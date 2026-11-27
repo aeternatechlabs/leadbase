@@ -22,7 +22,11 @@ import { adminApi, keys, useApiMutation, useTeams, type Team } from "@/lib/admin
 
 function AddTeam() {
   const [error, setError] = useState<string | undefined>();
-  const create = useApiMutation(adminApi.createTeam, { invalidate: [keys.teams], success: "Team added", fieldErrors: true });
+  const create = useApiMutation(adminApi.createTeam, {
+    invalidate: [keys.teams],
+    success: "Team added",
+    fieldErrors: true,
+  });
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -42,7 +46,11 @@ function AddTeam() {
   }
 
   return (
-    <form onSubmit={(e) => void onSubmit(e)} noValidate className="mb-6 flex max-w-lg items-start gap-2">
+    <form
+      onSubmit={(e) => void onSubmit(e)}
+      noValidate
+      className="mb-6 flex max-w-lg items-start gap-2"
+    >
       <div className="flex-1">
         <Field id="team-name" label="New team" error={error}>
           <Input
@@ -65,13 +73,20 @@ function AddTeam() {
 
 function TeamRow({ team }: { team: Team }) {
   const [editing, setEditing] = useState(false);
-  const rename = useApiMutation(adminApi.renameTeam, { invalidate: [keys.teams], success: "Team renamed" });
-  const remove = useApiMutation(adminApi.deleteTeam, { invalidate: [keys.teams], success: `${team.name} deleted` });
+  const rename = useApiMutation(adminApi.renameTeam, {
+    invalidate: [keys.teams],
+    success: "Team renamed",
+  });
+  const remove = useApiMutation(adminApi.deleteTeam, {
+    invalidate: [keys.teams],
+    success: `${team.name} deleted`,
+  });
 
   async function onRename(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const name = String(new FormData(e.currentTarget).get("name")).trim();
-    if (name && name !== team.name) await rename.mutateAsync({ id: team.id, name }).catch(() => undefined);
+    if (name && name !== team.name)
+      await rename.mutateAsync({ id: team.id, name }).catch(() => undefined);
     setEditing(false);
   }
 
@@ -80,11 +95,22 @@ function TeamRow({ team }: { team: Team }) {
       <TableCell className="font-medium">
         {editing ? (
           <form onSubmit={(e) => void onRename(e)} className="flex items-center gap-2">
-            <Input name="name" defaultValue={team.name} aria-label={`New name for ${team.name}`} className="h-8 max-w-xs" autoFocus />
+            <Input
+              name="name"
+              defaultValue={team.name}
+              aria-label={`New name for ${team.name}`}
+              className="h-8 max-w-xs"
+              autoFocus
+            />
             <Button type="submit" variant="ghost" size="icon" aria-label="Save name">
               <Check aria-hidden />
             </Button>
-            <Button variant="ghost" size="icon" aria-label="Cancel rename" onClick={() => setEditing(false)}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Cancel rename"
+              onClick={() => setEditing(false)}
+            >
               <X aria-hidden />
             </Button>
           </form>
@@ -95,7 +121,12 @@ function TeamRow({ team }: { team: Team }) {
       <TableCell className="tabular-nums text-text-muted">{team.memberCount}</TableCell>
       <TableCell>
         <div className="flex justify-end gap-1">
-          <Button variant="ghost" size="icon" aria-label={`Rename ${team.name}`} onClick={() => setEditing(true)}>
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label={`Rename ${team.name}`}
+            onClick={() => setEditing(true)}
+          >
             <Pencil aria-hidden />
           </Button>
           <Button
@@ -118,14 +149,21 @@ export function TeamsView() {
   const teams = useTeams();
   return (
     <>
-      <PageHeader title="Teams" description="Group people so managers can see their team's records." />
+      <PageHeader
+        title="Teams"
+        description="Group people so managers can see their team's records."
+      />
       <AddTeam />
       {teams.isPending ? (
         <ListSkeleton label="Loading teams" />
       ) : teams.isError ? (
         <ListError error={teams.error} onRetry={() => void teams.refetch()} />
       ) : teams.data.teams.length === 0 ? (
-        <EmptyState icon={UsersRound} title="No teams yet" description="Teams are optional. Add one when you need team-scoped access." />
+        <EmptyState
+          icon={UsersRound}
+          title="No teams yet"
+          description="Teams are optional. Add one when you need team-scoped access."
+        />
       ) : (
         <Table>
           <TableCaption>Teams</TableCaption>

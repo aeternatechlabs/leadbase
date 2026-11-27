@@ -73,7 +73,10 @@ export function toErrorResponse(err: unknown): { status: number; body: ApiError 
     }
     const status = err.status ?? err.statusCode ?? 500;
     if (status >= 400 && status < 500) {
-      return { status: 400, body: { error: { code: "bad_request", message: "Malformed request." } } };
+      return {
+        status: 400,
+        body: { error: { code: "bad_request", message: "Malformed request." } },
+      };
     }
   }
   return {

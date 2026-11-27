@@ -13,9 +13,15 @@ function serialize(t: { id: string; name: string; createdAt: Date; _count: { use
 export function createTeamService(prisma: PrismaClient) {
   async function assertNameFree(name: string, exceptId?: string) {
     const clash = await prisma.team.findFirst({
-      where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+      where: {
+        name: { equals: name, mode: "insensitive" },
+        ...(exceptId ? { NOT: { id: exceptId } } : {}),
+      },
     });
-    if (clash) throw new AppError("validation_failed", "Some fields are invalid.", { name: ["A team with this name already exists."] });
+    if (clash)
+      throw new AppError("validation_failed", "Some fields are invalid.", {
+        name: ["A team with this name already exists."],
+      });
   }
 
   async function load(id: string) {
@@ -33,7 +39,13 @@ export function createTeamService(prisma: PrismaClient) {
     async create(name: string, meta: Meta) {
       await assertNameFree(name);
       const team = await prisma.team.create({ data: { name }, include });
-      await writeAudit(prisma, { ...meta, action: "team.created", entity: "team", entityId: team.id, after: { name } });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "team.created",
+        entity: "team",
+        entityId: team.id,
+        after: { name },
+      });
       return serialize(team);
     },
 
@@ -54,11 +66,18 @@ export function createTeamService(prisma: PrismaClient) {
 
     async remove(id: string, meta: Meta) {
       const team = await load(id);
-      if (team._count.users > 0) throw new AppError("conflict", "Move this team's members to another team first.");
+      if (team._count.users > 0)
+        throw new AppError("conflict", "Move this team's members to another team first.");
       await prisma.$transaction(async (tx) => {
         await tx.invite.updateMany({ where: { teamId: id }, data: { teamId: null } });
         await tx.team.delete({ where: { id } });
-        await writeAudit(tx, { ...meta, action: "team.deleted", entity: "team", entityId: id, before: { name: team.name } });
+        await writeAudit(tx, {
+          ...meta,
+          action: "team.deleted",
+          entity: "team",
+          entityId: id,
+          before: { name: team.name },
+        });
       });
     },
   };

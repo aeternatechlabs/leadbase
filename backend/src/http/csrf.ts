@@ -18,7 +18,13 @@ function readCookie(req: Request, name: string): string | undefined {
  * GET /api/csrf and echoes it in the x-csrf-token header on every state-changing request.
  * The Origin header must also be an allowed origin.
  */
-export function createCsrf({ secure, allowedOrigins }: { secure: boolean; allowedOrigins: string[] }): Csrf {
+export function createCsrf({
+  secure,
+  allowedOrigins,
+}: {
+  secure: boolean;
+  allowedOrigins: string[];
+}): Csrf {
   // __Host- needs Secure, so plain http in development uses an unprefixed name.
   const cookieName = secure ? "__Host-leadbase.csrf" : "leadbase.csrf";
   const cookieOptions: CookieOptions = { httpOnly: true, secure, sameSite: "lax", path: "/" };
@@ -43,7 +49,12 @@ export function createCsrf({ secure, allowedOrigins }: { secure: boolean; allowe
     const cookie = readCookie(req, cookieName);
     const header = req.get(CSRF_HEADER);
     if (!cookie || !header || !safeEqual(cookie, header)) {
-      next(new AppError("csrf_failed", "Missing or invalid CSRF token. Reload the page and try again."));
+      next(
+        new AppError(
+          "csrf_failed",
+          "Missing or invalid CSRF token. Reload the page and try again.",
+        ),
+      );
       return;
     }
     next();

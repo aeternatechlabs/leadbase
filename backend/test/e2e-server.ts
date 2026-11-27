@@ -21,7 +21,11 @@ migrateTestDatabase();
 const prisma = testPrisma();
 await rm(outbox, { recursive: true, force: true });
 await resetDatabase(prisma);
-await seedAdmins(prisma, ["ravi.m@aeternatechlabs.com", "arun.s@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
+await seedAdmins(
+  prisma,
+  ["ravi.m@aeternatechlabs.com", "arun.s@aeternatechlabs.com"],
+  env.ALLOWED_EMAIL_DOMAIN,
+);
 
 await startMockIdp({ port: 4455, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
 const app = createApp({

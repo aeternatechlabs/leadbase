@@ -27,7 +27,13 @@ export function toPermissionMap(rows: { permission: string; scope: Scope }[]): P
  * Verifies the session on every request, so deactivation and role changes apply at once.
  * Enforces the 7-day maximum session age; Better Auth handles the 12-hour idle expiry.
  */
-export function createRequireAuth({ auth, prisma }: { auth: Auth; prisma: PrismaClient }): RequestHandler {
+export function createRequireAuth({
+  auth,
+  prisma,
+}: {
+  auth: Auth;
+  prisma: PrismaClient;
+}): RequestHandler {
   return handler(async (req, res, next) => {
     const result = await auth.api.getSession({
       headers: fromNodeHeaders(req.headers),

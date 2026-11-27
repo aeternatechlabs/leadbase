@@ -72,7 +72,11 @@ const disabledPaths = [
 export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
   const cookies = cookieConfig(env);
 
-  async function refuse(code: RefusalCode, email: string | null, userId: string | null = null): Promise<never> {
+  async function refuse(
+    code: RefusalCode,
+    email: string | null,
+    userId: string | null = null,
+  ): Promise<never> {
     const meta = currentRequestMeta();
     await writeAudit(prisma, {
       actorId: null,
@@ -95,13 +99,19 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
   async function findPendingInvite(token: string | null | undefined) {
     if (!token) return null;
     const invite = await prisma.invite.findUnique({ where: { tokenHash: sha256(token) } });
-    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date()) return null;
+    if (!invite || invite.acceptedAt || invite.revokedAt || invite.expiresAt <= new Date())
+      return null;
     return invite;
   }
 
   async function notifyBreakGlassUse(userId: string, email: string) {
     const admins = await prisma.user.findMany({
-      where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" }, NOT: { id: userId } },
+      where: {
+        status: "active",
+        isBreakGlass: false,
+        roleRef: { name: "Admin" },
+        NOT: { id: userId },
+      },
       select: { email: true },
     });
     if (!admins.length) return;
@@ -126,7 +136,10 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
     baseURL: env.API_URL,
     basePath: "/api/auth",
     secret: env.BETTER_AUTH_SECRET,
-    trustedOrigins: [env.APP_URL, ...(env.NODE_ENV === "production" ? [] : ["http://localhost:3000"])],
+    trustedOrigins: [
+      env.APP_URL,
+      ...(env.NODE_ENV === "production" ? [] : ["http://localhost:3000"]),
+    ],
     database: prismaAdapter(prisma, { provider: "postgresql" }),
     telemetry: { enabled: false },
     disabledPaths,
@@ -164,7 +177,11 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
     },
     account: {
       encryptOAuthTokens: true,
-      accountLinking: { enabled: true, trustedProviders: ["microsoft"], allowDifferentEmails: false },
+      accountLinking: {
+        enabled: true,
+        trustedProviders: ["microsoft"],
+        allowDifferentEmails: false,
+      },
     },
     session: {
       expiresIn: SESSION_IDLE_SECONDS,
@@ -181,7 +198,12 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
       // prefix is __Secure-, so it is turned off and the prefix and Secure flag are set here.
       useSecureCookies: false,
       cookiePrefix: cookies.prefix,
-      defaultCookieAttributes: { secure: cookies.secure, httpOnly: true, sameSite: "lax", path: "/" },
+      defaultCookieAttributes: {
+        secure: cookies.secure,
+        httpOnly: true,
+        sameSite: "lax",
+        path: "/",
+      },
       database: { generateId: false },
     },
     databaseHooks: {
@@ -228,7 +250,12 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
               action: "user.created",
               entity: "user",
               entityId: user.id,
-              after: { email: user.email, name: user.name, roleId: invite?.roleId, teamId: invite?.teamId },
+              after: {
+                email: user.email,
+                name: user.name,
+                roleId: invite?.roleId,
+                teamId: invite?.teamId,
+              },
               ...meta,
             });
           },
@@ -242,7 +269,12 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
             await enforceProfile(user.email, user.id);
             if (user.status !== "active") return refuse("account_deactivated", user.email, user.id);
             const method = signInMethodForPath(ctx?.path);
-            if (!isMethodAllowed({ isBreakGlass: user.isBreakGlass, twoFactorEnabled: user.twoFactorEnabled }, method)) {
+            if (
+              !isMethodAllowed(
+                { isBreakGlass: user.isBreakGlass, twoFactorEnabled: user.twoFactorEnabled },
+                method,
+              )
+            ) {
               return refuse("method_not_allowed", user.email, user.id);
             }
           },

@@ -10,7 +10,10 @@ import {
   uniqueEmail,
 } from "./support";
 
-test("admin invites a colleague, who signs in and sees only what their role allows", async ({ page, browser }) => {
+test("admin invites a colleague, who signs in and sees only what their role allows", async ({
+  page,
+  browser,
+}) => {
   await signInAsAdmin(page);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Ravi");
 
@@ -61,9 +64,27 @@ test("admin invites a colleague, who signs in and sees only what their role allo
 });
 
 const refusals = [
-  { name: "an uninvited company account", email: () => uniqueEmail("stranger"), tid: TENANT, code: "not_invited", text: "hasn't been invited" },
-  { name: "a non-company email", email: () => uniqueEmail("someone", "gmail.com"), tid: TENANT, code: "domain_not_allowed", text: "Only @aeternatechlabs.com" },
-  { name: "another Microsoft tenant", email: () => uniqueEmail("outsider"), tid: OTHER_TENANT, code: "wrong_tenant", text: "Microsoft 365 organisation" },
+  {
+    name: "an uninvited company account",
+    email: () => uniqueEmail("stranger"),
+    tid: TENANT,
+    code: "not_invited",
+    text: "hasn't been invited",
+  },
+  {
+    name: "a non-company email",
+    email: () => uniqueEmail("someone", "gmail.com"),
+    tid: TENANT,
+    code: "domain_not_allowed",
+    text: "Only @aeternatechlabs.com",
+  },
+  {
+    name: "another Microsoft tenant",
+    email: () => uniqueEmail("outsider"),
+    tid: OTHER_TENANT,
+    code: "wrong_tenant",
+    text: "Microsoft 365 organisation",
+  },
 ];
 
 for (const r of refusals) {

@@ -38,7 +38,9 @@ createServer((req, res) => {
   }
   const file = resolveFile(url.pathname);
   const target = file ?? path.join(root, "404.html");
-  res.writeHead(file ? 200 : 404, { "content-type": types[path.extname(target)] ?? "application/octet-stream" });
+  res.writeHead(file ? 200 : 404, {
+    "content-type": types[path.extname(target)] ?? "application/octet-stream",
+  });
   createReadStream(target).pipe(res);
 }).listen(3000, () => {
   console.log("static CRM on :3000");

@@ -19,7 +19,10 @@ export const navSections: NavSection[] = [
 ];
 
 /** Only the items this user may open; empty sections are dropped. */
-export function visibleNav(perms: PermissionMap, sections: NavSection[] = navSections): NavSection[] {
+export function visibleNav(
+  perms: PermissionMap,
+  sections: NavSection[] = navSections,
+): NavSection[] {
   return sections
     .map((s) => ({ ...s, items: s.items.filter((i) => !i.permission || can(perms, i.permission)) }))
     .filter((s) => s.items.length > 0);

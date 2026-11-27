@@ -12,12 +12,20 @@ export async function csrfToken(agent: Agent): Promise<string> {
 }
 
 /** A browser-like POST to our API: CRM origin plus CSRF header. */
-export async function post(agent: Agent, path: string, body: object = {}): Promise<request.Response> {
+export async function post(
+  agent: Agent,
+  path: string,
+  body: object = {},
+): Promise<request.Response> {
   const token = await csrfToken(agent);
   return agent.post(path).set("origin", APP).set("x-csrf-token", token).send(body);
 }
 
-export async function patch(agent: Agent, path: string, body: object = {}): Promise<request.Response> {
+export async function patch(
+  agent: Agent,
+  path: string,
+  body: object = {},
+): Promise<request.Response> {
   const token = await csrfToken(agent);
   return agent.patch(path).set("origin", APP).set("x-csrf-token", token).send(body);
 }
@@ -40,7 +48,8 @@ export async function signInWithMicrosoft(
   const agent = opts.agent ?? request.agent(app);
   if (opts.inviteToken) {
     const res = await post(agent, "/api/invites/accept", { token: opts.inviteToken });
-    if (res.status !== 200) throw new Error(`invite accept failed: ${res.status} ${JSON.stringify(res.body)}`);
+    if (res.status !== 200)
+      throw new Error(`invite accept failed: ${res.status} ${JSON.stringify(res.body)}`);
   }
   const start = await agent
     .post("/api/auth/sign-in/social")
@@ -51,7 +60,8 @@ export async function signInWithMicrosoft(
       errorCallbackURL: `${APP}/login/`,
       disableRedirect: true,
     });
-  if (start.status !== 200) throw new Error(`sign-in start failed: ${start.status} ${JSON.stringify(start.body)}`);
+  if (start.status !== 200)
+    throw new Error(`sign-in start failed: ${start.status} ${JSON.stringify(start.body)}`);
 
   idp.queue(identity);
   const authorize = await fetch((start.body as { url: string }).url, { redirect: "manual" });

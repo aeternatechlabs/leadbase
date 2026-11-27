@@ -57,11 +57,14 @@ export const keys = {
   audit: (filter: string) => ["audit", filter] as const,
 };
 
-export const useUsers = () => useQuery({ queryKey: keys.users, queryFn: () => api<{ users: User[] }>("/api/users") });
+export const useUsers = () =>
+  useQuery({ queryKey: keys.users, queryFn: () => api<{ users: User[] }>("/api/users") });
 export const useInvites = () =>
   useQuery({ queryKey: keys.invites, queryFn: () => api<{ invites: Invite[] }>("/api/invites") });
-export const useRoles = () => useQuery({ queryKey: keys.roles, queryFn: () => api<{ roles: Role[] }>("/api/roles") });
-export const useTeams = () => useQuery({ queryKey: keys.teams, queryFn: () => api<{ teams: Team[] }>("/api/teams") });
+export const useRoles = () =>
+  useQuery({ queryKey: keys.roles, queryFn: () => api<{ roles: Role[] }>("/api/roles") });
+export const useTeams = () =>
+  useQuery({ queryKey: keys.teams, queryFn: () => api<{ teams: Team[] }>("/api/teams") });
 
 /** Shows an API error as a toast. A stale session for a sensitive change offers to sign in again. */
 export function toastError(err: unknown) {
@@ -100,8 +103,15 @@ export const adminApi = {
   invite: (body: { email: string; roleId: string; teamId?: string | null }) =>
     api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
   revokeInvite: (id: string) => api(`/api/invites/${id}/revoke`, { method: "POST" }),
-  updateUser: ({ id, ...body }: { id: string; roleId?: string; teamId?: string | null; onDuty?: boolean }) =>
-    api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),
+  updateUser: ({
+    id,
+    ...body
+  }: {
+    id: string;
+    roleId?: string;
+    teamId?: string | null;
+    onDuty?: boolean;
+  }) => api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),
   deactivate: (id: string) => api(`/api/users/${id}/deactivate`, { method: "POST" }),
   reactivate: (id: string) => api(`/api/users/${id}/reactivate`, { method: "POST" }),
   createRole: (body: { name: string; description?: string | null; copyFromRoleId?: string }) =>
@@ -111,10 +121,13 @@ export const adminApi = {
     api<{ role: Role }>(`/api/roles/${id}/permissions`, {
       method: "PUT",
       body: {
-        permissions: (Object.entries(permissions) as [PermissionKey, Scope][]).map(([key, scope]) => ({ key, scope })),
+        permissions: (Object.entries(permissions) as [PermissionKey, Scope][]).map(
+          ([key, scope]) => ({ key, scope }),
+        ),
       },
     }),
-  createTeam: (name: string) => api<{ team: Team }>("/api/teams", { method: "POST", body: { name } }),
+  createTeam: (name: string) =>
+    api<{ team: Team }>("/api/teams", { method: "POST", body: { name } }),
   renameTeam: ({ id, name }: { id: string; name: string }) =>
     api<{ team: Team }>(`/api/teams/${id}`, { method: "PATCH", body: { name } }),
   deleteTeam: (id: string) => api(`/api/teams/${id}`, { method: "DELETE" }),

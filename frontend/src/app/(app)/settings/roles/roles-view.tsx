@@ -1,6 +1,13 @@
 "use client";
 
-import { adminOnlyPermissions, can, isScoped, type PermissionKey, type PermissionMap, type Scope } from "@leadbase/shared";
+import {
+  adminOnlyPermissions,
+  can,
+  isScoped,
+  type PermissionKey,
+  type PermissionMap,
+  type Scope,
+} from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -34,7 +41,11 @@ function CreateRoleDialog({ roles }: { roles: Role[] }) {
   const [open, setOpen] = useState(false);
   const [copyFrom, setCopyFrom] = useState("none");
   const [error, setError] = useState<string | undefined>();
-  const create = useApiMutation(adminApi.createRole, { invalidate: [keys.roles], success: "Role created", fieldErrors: true });
+  const create = useApiMutation(adminApi.createRole, {
+    invalidate: [keys.roles],
+    success: "Role created",
+    fieldErrors: true,
+  });
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -44,7 +55,10 @@ function CreateRoleDialog({ roles }: { roles: Role[] }) {
       return;
     }
     try {
-      await create.mutateAsync({ name, ...(copyFrom === "none" ? {} : { copyFromRoleId: copyFrom }) });
+      await create.mutateAsync({
+        name,
+        ...(copyFrom === "none" ? {} : { copyFromRoleId: copyFrom }),
+      });
       setOpen(false);
       setCopyFrom("none");
       setError(undefined);
@@ -64,7 +78,9 @@ function CreateRoleDialog({ roles }: { roles: Role[] }) {
       <DialogContent>
         <DialogHeader>
           <DialogTitle>New role</DialogTitle>
-          <DialogDescription>Start empty or copy another role, then adjust its permissions.</DialogDescription>
+          <DialogDescription>
+            Start empty or copy another role, then adjust its permissions.
+          </DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)} noValidate>
           <Field id="role-name" label="Name" error={error}>
@@ -127,9 +143,14 @@ function PermissionRow({
         id={id}
         checked={value !== undefined}
         disabled={disabled}
-        onCheckedChange={(checked) => onChange(checked === true ? (scoped ? "own" : "all") : undefined)}
+        onCheckedChange={(checked) =>
+          onChange(checked === true ? (scoped ? "own" : "all") : undefined)
+        }
       />
-      <label htmlFor={id} className={cn("flex-1 text-sm", disabled ? "text-text-muted" : "text-text")}>
+      <label
+        htmlFor={id}
+        className={cn("flex-1 text-sm", disabled ? "text-text-muted" : "text-text")}
+      >
         {permissionLabels[permKey]}
       </label>
       {scoped && value !== undefined ? (
@@ -152,8 +173,14 @@ function PermissionRow({
 
 function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
   const [draft, setDraft] = useState<PermissionMap>(role.permissions);
-  const save = useApiMutation(adminApi.setPermissions, { invalidate: [keys.roles], success: `${role.name} saved` });
-  const remove = useApiMutation(adminApi.deleteRole, { invalidate: [keys.roles], success: `${role.name} deleted` });
+  const save = useApiMutation(adminApi.setPermissions, {
+    invalidate: [keys.roles],
+    success: `${role.name} saved`,
+  });
+  const remove = useApiMutation(adminApi.deleteRole, {
+    invalidate: [keys.roles],
+    success: `${role.name} deleted`,
+  });
   const dirty = JSON.stringify(draft) !== JSON.stringify(role.permissions);
   const readOnly = role.locked || !canEdit;
 
@@ -170,7 +197,10 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
     <section aria-labelledby={`role-${role.id}`} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 id={`role-${role.id}`} className="flex items-center gap-2 text-xl font-semibold text-text">
+          <h2
+            id={`role-${role.id}`}
+            className="flex items-center gap-2 text-xl font-semibold text-text"
+          >
             {role.name}
             {role.system ? <Badge>Built-in</Badge> : null}
           </h2>
@@ -192,10 +222,17 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
                 Delete
               </Button>
             ) : null}
-            <Button variant="secondary" disabled={!dirty || save.isPending} onClick={() => setDraft(role.permissions)}>
+            <Button
+              variant="secondary"
+              disabled={!dirty || save.isPending}
+              onClick={() => setDraft(role.permissions)}
+            >
               Discard
             </Button>
-            <Button disabled={!dirty || save.isPending} onClick={() => save.mutate({ id: role.id, permissions: draft })}>
+            <Button
+              disabled={!dirty || save.isPending}
+              onClick={() => save.mutate({ id: role.id, permissions: draft })}
+            >
               {save.isPending ? <Loader2 aria-hidden className="animate-spin" /> : null}
               Save changes
             </Button>
@@ -209,7 +246,10 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
         {permissionGroups.map((group) => (
           <fieldset key={group.label} className="rounded-card border border-border bg-surface">
             <legend className="sr-only">{group.label}</legend>
-            <p aria-hidden className="border-b border-border px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-text-muted">
+            <p
+              aria-hidden
+              className="border-b border-border px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-text-muted"
+            >
               {group.label}
             </p>
             {group.keys.map((key) => (
@@ -257,15 +297,27 @@ export function RolesView() {
               aria-current={current?.id === r.id ? "true" : undefined}
               className={cn(
                 "flex h-10 items-center justify-between rounded-input px-3 text-left text-sm transition-colors duration-150",
-                current?.id === r.id ? "bg-primary-tint font-medium text-primary" : "text-text hover:bg-subtle",
+                current?.id === r.id
+                  ? "bg-primary-tint font-medium text-primary"
+                  : "text-text hover:bg-subtle",
               )}
             >
               <span>{r.name}</span>
-              {r.locked ? <Lock aria-label="Locked" className="size-3.5" /> : <span className="text-13 text-text-muted">{r.userCount}</span>}
+              {r.locked ? (
+                <Lock aria-label="Locked" className="size-3.5" />
+              ) : (
+                <span className="text-13 text-text-muted">{r.userCount}</span>
+              )}
             </button>
           ))}
         </nav>
-        {current ? <RoleEditor key={`${current.id}-${JSON.stringify(current.permissions)}`} role={current} canEdit={canEdit} /> : null}
+        {current ? (
+          <RoleEditor
+            key={`${current.id}-${JSON.stringify(current.permissions)}`}
+            role={current}
+            canEdit={canEdit}
+          />
+        ) : null}
       </div>
     </>
   );

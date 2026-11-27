@@ -35,17 +35,51 @@ export const permissionLabels: Record<PermissionKey, string> = {
 };
 
 export const permissionGroups: PermissionGroup[] = [
-  { label: "Leads and contacts", keys: ["leads.read", "leads.write", "leads.assign", "contacts.read", "contacts.write", "contacts.assign"] },
+  {
+    label: "Leads and contacts",
+    keys: [
+      "leads.read",
+      "leads.write",
+      "leads.assign",
+      "contacts.read",
+      "contacts.write",
+      "contacts.assign",
+    ],
+  },
   { label: "Inbox", keys: ["inbox.read", "inbox.reply", "templates.manage"] },
   {
     label: "Calls",
-    keys: ["dialer.use", "calls.read", "recordings.listen", "recordings.download", "recordings.control", "recordings.delete"],
+    keys: [
+      "dialer.use",
+      "calls.read",
+      "recordings.listen",
+      "recordings.download",
+      "recordings.control",
+      "recordings.delete",
+    ],
   },
-  { label: "Campaigns and AI", keys: ["campaigns.manage", "ai_calls.manage", "sourcing.manage", "knowledge.edit", "knowledge.approve"] },
+  {
+    label: "Campaigns and AI",
+    keys: [
+      "campaigns.manage",
+      "ai_calls.manage",
+      "sourcing.manage",
+      "knowledge.edit",
+      "knowledge.approve",
+    ],
+  },
   { label: "Reports and data", keys: ["reports.read", "data.export"] },
   {
     label: "Administration (Admin only)",
-    keys: ["users.manage", "roles.manage", "integrations.manage", "budgets.manage", "recording_policy.manage", "audit.read", "compliance.manage"],
+    keys: [
+      "users.manage",
+      "roles.manage",
+      "integrations.manage",
+      "budgets.manage",
+      "recording_policy.manage",
+      "audit.read",
+      "compliance.manage",
+    ],
   },
 ];
 

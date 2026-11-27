@@ -59,7 +59,9 @@ export async function breakGlassPassword(email: string, password: string) {
 }
 
 export async function breakGlassCode(code: string, kind: "totp" | "backup") {
-  return authApi(kind === "totp" ? "/two-factor/verify-totp" : "/two-factor/verify-backup-code", { code });
+  return authApi(kind === "totp" ? "/two-factor/verify-totp" : "/two-factor/verify-backup-code", {
+    code,
+  });
 }
 
 export function useSignOut() {

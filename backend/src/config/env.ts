@@ -35,16 +35,30 @@ export const envSchema = z
       .min(1)
       .transform((v) => v.toLowerCase()),
     ALERT_EMAILS: emailList,
-    LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
+    LOG_LEVEL: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .default("info"),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;
     if (env.MS_AUTHORITY !== MICROSOFT_AUTHORITY)
-      ctx.addIssue({ code: "custom", path: ["MS_AUTHORITY"], message: "must be the Microsoft authority in production" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["MS_AUTHORITY"],
+        message: "must be the Microsoft authority in production",
+      });
     if (env.MAIL_TRANSPORT !== "graph")
-      ctx.addIssue({ code: "custom", path: ["MAIL_TRANSPORT"], message: "must be graph in production" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["MAIL_TRANSPORT"],
+        message: "must be graph in production",
+      });
     if (!env.APP_URL.startsWith("https://") || !env.API_URL.startsWith("https://"))
-      ctx.addIssue({ code: "custom", path: ["APP_URL"], message: "APP_URL and API_URL must be https in production" });
+      ctx.addIssue({
+        code: "custom",
+        path: ["APP_URL"],
+        message: "APP_URL and API_URL must be https in production",
+      });
   });
 
 export type Env = z.infer<typeof envSchema>;
@@ -53,7 +67,9 @@ export type Env = z.infer<typeof envSchema>;
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
   const result = envSchema.safeParse(source);
   if (!result.success) {
-    const problems = result.error.issues.map((i) => `  ${i.path.join(".")}: ${i.message}`).join("\n");
+    const problems = result.error.issues
+      .map((i) => `  ${i.path.join(".")}: ${i.message}`)
+      .join("\n");
     throw new Error(`Invalid environment configuration:\n${problems}`);
   }
   return result.data;

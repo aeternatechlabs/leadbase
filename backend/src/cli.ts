@@ -52,8 +52,12 @@ async function main() {
       const logger = createLogger("silent");
       const auth = createAuth({ env, prisma, logger, mailer: createMailer(env) });
       const result = await setupBreakGlass(prisma, auth, { email: args[0] ?? "", password });
-      console.log("\nBreak-glass account ready. Shown once; store it offline, not in chat or email.");
-      console.log("\n1. Add this to an authenticator app (paste as a setup key URI or make a QR from it):");
+      console.log(
+        "\nBreak-glass account ready. Shown once; store it offline, not in chat or email.",
+      );
+      console.log(
+        "\n1. Add this to an authenticator app (paste as a setup key URI or make a QR from it):",
+      );
       console.log(`   ${result.totpURI}`);
       console.log("\n2. One-time backup codes:");
       for (const code of result.backupCodes) console.log(`   ${code}`);

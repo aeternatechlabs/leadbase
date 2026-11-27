@@ -43,7 +43,10 @@ export function InviteAccept() {
       <AuthCard
         title="This invite can't be used"
         footer={
-          <Link href="/login/" className="font-medium text-primary underline-offset-4 hover:underline">
+          <Link
+            href="/login/"
+            className="font-medium text-primary underline-offset-4 hover:underline"
+          >
             Go to sign in
           </Link>
         }
@@ -67,11 +70,12 @@ export function InviteAccept() {
       ) : (
         <>
           <p className="text-sm text-text">
-            You have been invited to Leadbase as <strong className="font-semibold">{invite.data.role}</strong>.
+            You have been invited to Leadbase as{" "}
+            <strong className="font-semibold">{invite.data.role}</strong>.
           </p>
           <p className="mt-2 text-sm text-text-muted">
-            Sign in with <span className="font-mono text-13 text-text">{invite.data.email}</span>. Other accounts
-            will not be accepted.
+            Sign in with <span className="font-mono text-13 text-text">{invite.data.email}</span>.
+            Other accounts will not be accepted.
           </p>
           {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
           <Button

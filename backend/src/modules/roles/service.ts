@@ -40,12 +40,15 @@ function invalid(field: string, message: string): AppError {
 }
 
 /** Checks a permission set against the rules in MASTER-PLAN §8.2. */
-export function validatePermissions(perms: SetPermissionsInput["permissions"]): Map<PermissionKey, Scope> {
+export function validatePermissions(
+  perms: SetPermissionsInput["permissions"],
+): Map<PermissionKey, Scope> {
   const result = new Map<PermissionKey, Scope>();
   for (const { key, scope } of perms) {
     if (result.has(key)) throw invalid("permissions", `${key} is listed twice.`);
     if (adminOnlyPermissions.includes(key)) throw invalid("permissions", `${key} is admin-only.`);
-    if (!isScoped(key) && scope !== "all") throw invalid("permissions", `${key} is on/off, so its scope must be "all".`);
+    if (!isScoped(key) && scope !== "all")
+      throw invalid("permissions", `${key} is on/off, so its scope must be "all".`);
     result.set(key, scope);
   }
   return result;
@@ -60,14 +63,20 @@ export function createRoleService(prisma: PrismaClient) {
 
   async function assertNameFree(name: string, exceptId?: string) {
     const clash = await prisma.role.findFirst({
-      where: { name: { equals: name, mode: "insensitive" }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
+      where: {
+        name: { equals: name, mode: "insensitive" },
+        ...(exceptId ? { NOT: { id: exceptId } } : {}),
+      },
     });
     if (clash) throw invalid("name", "A role with this name already exists.");
   }
 
   return {
     async list() {
-      const roles = await prisma.role.findMany({ include, orderBy: [{ system: "desc" }, { createdAt: "asc" }] });
+      const roles = await prisma.role.findMany({
+        include,
+        orderBy: [{ system: "desc" }, { createdAt: "asc" }],
+      });
       return roles.map(serialize);
     },
 
@@ -81,7 +90,11 @@ export function createRoleService(prisma: PrismaClient) {
           .map((p) => ({ permission: p.permission, scope: p.scope }));
       }
       const role = await prisma.role.create({
-        data: { name: input.name, description: input.description ?? null, permissions: { create: permissions } },
+        data: {
+          name: input.name,
+          description: input.description ?? null,
+          permissions: { create: permissions },
+        },
         include,
       });
       await writeAudit(prisma, {
@@ -114,7 +127,8 @@ export function createRoleService(prisma: PrismaClient) {
 
     async setPermissions(id: string, input: SetPermissionsInput, meta: Meta) {
       const before = await load(id);
-      if (before.name === ADMIN) throw new AppError("conflict", "The Admin role always has every permission.");
+      if (before.name === ADMIN)
+        throw new AppError("conflict", "The Admin role always has every permission.");
       const next = validatePermissions(input.permissions);
       const after = await prisma.$transaction(async (tx) => {
         await tx.rolePermission.deleteMany({ where: { roleId: id } });
@@ -138,7 +152,8 @@ export function createRoleService(prisma: PrismaClient) {
     async remove(id: string, meta: Meta) {
       const role = await load(id);
       if (role.system) throw new AppError("conflict", "Built-in roles cannot be deleted.");
-      if (role._count.users > 0) throw new AppError("conflict", "Move this role's users to another role first.");
+      if (role._count.users > 0)
+        throw new AppError("conflict", "Move this role's users to another role first.");
       const pending = await prisma.invite.count({
         where: { roleId: id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
       });

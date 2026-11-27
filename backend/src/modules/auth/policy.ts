@@ -53,7 +53,8 @@ export function signInMethodForPath(path: string | undefined): SignInMethod | nu
   if (!path) return null;
   if (path.startsWith("/callback/")) return "microsoft";
   if (path === "/sign-in/email") return "break_glass_password";
-  if (path === "/two-factor/verify-totp" || path === "/two-factor/verify-backup-code") return "break_glass_totp";
+  if (path === "/two-factor/verify-totp" || path === "/two-factor/verify-backup-code")
+    return "break_glass_totp";
   return null;
 }
 

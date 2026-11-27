@@ -29,8 +29,12 @@ describe("defaultRolePermissions (MASTER-PLAN §8.2)", () => {
   });
 
   it("matches the matrix rows that differ between roles", () => {
-    const { Manager, "Lead gen agent": lead, "Support agent": support, Viewer } =
-      defaultRolePermissions;
+    const {
+      Manager,
+      "Lead gen agent": lead,
+      "Support agent": support,
+      Viewer,
+    } = defaultRolePermissions;
     expect(Manager["reports.read"]).toBe("team");
     expect(Manager["recordings.delete"]).toBeUndefined();
     expect(lead["leads.assign"]).toBeUndefined();

@@ -2,7 +2,15 @@ import type { ReactNode } from "react";
 import { BrandLockup } from "./brand";
 
 /** Centered card used by the sign-in, invite and break-glass screens. */
-export function AuthCard({ title, children, footer }: { title: string; children: ReactNode; footer?: ReactNode }) {
+export function AuthCard({
+  title,
+  children,
+  footer,
+}: {
+  title: string;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
   return (
     <main className="flex flex-1 items-center justify-center px-4 py-12">
       <div className="w-full max-w-[400px]">
