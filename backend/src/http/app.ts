@@ -15,6 +15,13 @@ import { createRequireAuth } from "../modules/auth/middleware.js";
 import { meRoutes } from "../modules/auth/routes.js";
 import { inviteRoutes } from "../modules/invites/routes.js";
 import { createInviteService } from "../modules/invites/service.js";
+import { auditRoutes } from "../modules/audit/routes.js";
+import { roleRoutes } from "../modules/roles/routes.js";
+import { createRoleService } from "../modules/roles/service.js";
+import { teamRoutes } from "../modules/teams/routes.js";
+import { createTeamService } from "../modules/teams/service.js";
+import { userRoutes } from "../modules/users/routes.js";
+import { createUserService } from "../modules/users/service.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
 import { createRateLimiters, defaultRateLimits, type RateLimits } from "./rate-limit.js";
@@ -82,6 +89,10 @@ export function createApp(deps: AppDeps): Express {
 
   app.use("/api", meRoutes(requireAuth));
   app.use("/api", inviteRoutes({ service: invites, requireAuth, inviteCookie: cookies.invite }));
+  app.use("/api", userRoutes({ service: createUserService(prisma), requireAuth }));
+  app.use("/api", roleRoutes({ service: createRoleService(prisma), requireAuth }));
+  app.use("/api", teamRoutes({ service: createTeamService(prisma), requireAuth }));
+  app.use("/api", auditRoutes({ prisma, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
