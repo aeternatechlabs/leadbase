@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "cli": "tsx --env-file-if-exists=.env src/cli.ts",
-    "mock-idp": "tsx test/mock-idp-server.ts"
+    "e2e:server": "tsx test/e2e-server.ts"
   },
   "dependencies": {
     "@better-auth/utils": "0.5.1",
