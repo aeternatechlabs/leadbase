@@ -1,12 +1,14 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "globalEnv": ["NODE_ENV", "NEXT_PUBLIC_API_URL"],
+  "globalPassThroughEnv": ["CI", "DATABASE_URL", "DATABASE_URL_TEST"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "out/**", ".next/**", "!.next/cache/**"]
     },
     "dev": {
+      "dependsOn": ["^build"],
       "cache": false,
       "persistent": true
     },
