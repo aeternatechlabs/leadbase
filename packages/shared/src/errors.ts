@@ -6,12 +6,14 @@ export const errorCodes = [
   "validation_failed",
   "unauthenticated",
   "forbidden",
+  "reauth_required",
   "not_found",
   "conflict",
   "csrf_failed",
   "rate_limited",
   "payload_too_large",
   "internal_error",
+  "service_unavailable",
 ] as const;
 
 export type ErrorCode = (typeof errorCodes)[number];
