@@ -72,7 +72,7 @@ function UserMenu({ me }: { me: Me }) {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={`Account menu for ${me.user.name}`}
+          aria-label={`${initials(me.user.name)}, account menu for ${me.user.name}`}
           className="flex size-8 items-center justify-center rounded-full bg-primary-tint text-13 font-semibold text-primary transition-colors hover:bg-primary hover:text-on-primary"
         >
           {initials(me.user.name)}
