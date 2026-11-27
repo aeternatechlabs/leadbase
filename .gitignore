@@ -1,0 +1,39 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# builds
+.next/
+out/
+dist/
+build/
+.turbo/
+.open-next/
+.wrangler/
+
+# env and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.age
+
+# tests
+coverage/
+playwright-report/
+test-results/
+blob-report/
+
+# logs and OS
+*.log
+.DS_Store
+Thumbs.db
+
+# editors
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# claude code local state
+.claude/settings.local.json

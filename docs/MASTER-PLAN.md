@@ -1,0 +1,816 @@
+# Leadbase: Master Plan
+
+Leadbase is the internal AI CRM for **Aeterna Tech Labs** (aeternatechlabs.com, Koramangala, Bengaluru). This document is the single source of truth for the whole build. Every decision in it was made and confirmed with the project owner on 27 November 2026. A new chat must read this file completely before doing anything, and must not re-decide anything in it.
+
+"AeternaOne" is a different, unrelated CRM. Never touch it, import from it, or mention it.
+
+---
+
+## 0. How to use this document
+
+1. Each phase in §20 runs in its **own new Claude Code chat**, started with the prompt in §22.
+2. At the start of a phase, Claude stops and asks for that phase's inputs, in the listed order. The owner provides them. Claude then builds the whole phase, tests it and reports.
+3. When a phase is done, Claude updates the status tracker in §21 and commits the change.
+4. If something in this plan turns out to be impossible or wrong, Claude stops, explains why with sources, and waits for the owner's decision before changing the plan.
+
+---
+
+## 1. What we are building
+
+An internal CRM for the company's sales and lead-generation team. It contains:
+
+- **WhatsApp AI receptionist.** Replies to customers in their own language using the approved company knowledge, and hands the conversation to a person when needed.
+- **AI voice calls (Sarvam).** Calls people who asked for a callback, and existing clients, then records the outcome in the CRM.
+- **Team dialer.** Click-to-call from the CRM. The agent's own mobile rings first, then the customer, who sees the company number. Recording is configurable.
+- **Lead pipeline.** Contacts, companies, leads, tasks, notes, a timeline, filters, saved views and reports.
+- **Lead sourcing (Apify).** Scraped prospects for manual outreach only.
+- **Appointment booking** in Outlook calendars, with Teams links.
+- **Automation (n8n).** Schedules and alerts only.
+
+Users are the company's own staff. The CEO and the owner are the first admins.
+
+---
+
+## 2. Settled decisions
+
+| Area | Decision |
+|---|---|
+| Repo | pnpm + Turborepo monorepo in `c:\Workspace\LEADBASE-PROJECT\leadbase` |
+| Backend | Node.js 24 LTS, Express 5, TypeScript (strict), Prisma, Zod |
+| Database | PostgreSQL 17. Locally: installed directly on Windows (EDB installer). Production: Docker on the server. Not MongoDB, not Supabase. |
+| Jobs | pg-boss (job queue inside PostgreSQL). No Redis. |
+| CRM frontend | Next.js 16 (App Router, `output: "export"` static build), React 19, Tailwind CSS 4, shadcn/ui on Radix, TanStack Query, TanStack Table, Lucide icons |
+| CRM hosting | Cloudflare Workers static assets (free) at `app.aeternatechlabs.com` |
+| API hosting | New dedicated AWS Lightsail instance `leadbase-backend`: Mumbai, Ubuntu 24.04, $24 plan (4 GB RAM, 2 vCPU, 80 GB), static IP. Docker Engine + Compose. It runs Caddy, the API, PostgreSQL and n8n. It does not share a server with the company's two existing backends. |
+| Domains | `app.aeternatechlabs.com` (CRM), `api.aeternatechlabs.com` (API and webhooks), `n8n.aeternatechlabs.com` (n8n). DNS in Cloudflare, proxied. TLS between Cloudflare and the server uses a Cloudflare Origin CA certificate with SSL mode "Full (strict)". Ports 80/443 accept only Cloudflare's IP ranges. |
+| File storage | Cloudflare R2, private buckets: `leadbase-backups` (encrypted DB dumps) and `leadbase-files` (WhatsApp media, call recordings, imports) |
+| Login | Better Auth. "Sign in with Microsoft" restricted to the company's Microsoft 365 tenant and `@aeternatechlabs.com`. Invite-only, no public sign-up. Microsoft handles passwords and MFA (security defaults on). One break-glass local admin account with password and TOTP, for Microsoft outages only. |
+| Email | Microsoft Graph `sendMail` from the shared mailbox `no-reply@aeternatechlabs.com`, scoped to that one mailbox with Exchange "RBAC for Applications". No SMTP. |
+| AI chat | Google Gemini `gemini-3.1-flash-lite`, paid tier only (free-tier data is used by Google). Model name is a setting (`GEMINI_MODEL`). |
+| WhatsApp | Meta WhatsApp Cloud API directly, no reseller. Development and testing use Meta's free test number. Production uses a new number, business verification and a payment method (Phase 9). |
+| AI voice | Sarvam Voice Agents, pay as you go (₹3.50/min + ₹0.20 per 30 s pulse telephony), on the number already rented from Sarvam (11/79/80 series). |
+| Team dialer | The company's own Vobiz account (Sarvam's underlying carrier): click-to-call bridge, server-side recording with start/stop, HMAC-signed callbacks. No separate dialer software and no per-agent licence. |
+| Lead sourcing | Apify, Google Maps Scraper (`compass/crawler-google-places`), free plan ($5 usage, about 1,250 places a month), then Starter ($19) when needed |
+| Booking | Microsoft Graph calendar API (Outlook), not the Bookings API |
+| Automation | n8n Community, self-hosted, version 2.13 or later (2.13 is the first version where its MCP server can build workflows). Schedules and alerts only, no business rules. Workflows exported as JSON to `n8n/workflows/`. |
+| Design | Light theme only (tokens allow a dark theme later). Fonts: Plus Jakarta Sans (UI), Fraunces (display headings only), JetBrains Mono (phone numbers and IDs). Teal primary on warm neutrals (§9). |
+| Languages | CRM interface in English. AI replies in the customer's language among Sarvam's 12: English, Hindi, Kannada, Tamil, Telugu, Bengali, Marathi, Gujarati, Malayalam, Punjabi, Odia, Assamese. WhatsApp templates in English, Hindi and Kannada. |
+| Hours | Support/business: Monday–Sunday 09:30–22:00 IST. Outbound calls (AI and team): Monday–Saturday 10:00–19:00 IST. Both are settings. |
+| Naming | Repo `leadbase`, with top-level folders `frontend/` (CRM, the existing Next.js folder kept in place) and `backend/` (API). No `apps/` folder. Deployed names: Cloudflare Worker `leadbase-frontend` (in `frontend/wrangler.jsonc`), Lightsail instance `leadbase-backend`, Docker containers `leadbase-api`, `leadbase-worker`, `leadbase-postgres`, `leadbase-n8n`, `leadbase-caddy`. CI jobs "Deploy frontend (Cloudflare)" and "Deploy backend (Lightsail)". |
+| Git | `main` protected. Short feature branches. Small Conventional Commits. The owner pushes and squash-merges PRs. No AI attribution in commits (§17). |
+
+---
+
+## 3. Compliance rules (built into the system)
+
+These rules are enforced in code, not left to the team. The owner's lawyer reviews them before real customers go live (Phase 9).
+
+### 3.1 Telecom (TRAI TCCCPR, February 2025 amendment)
+- Promotional or sales calls to people who have not consented must come from a **140-series** number through a DLT-registered sender. Penalty: complaints from 5 different people within 10 days bar all of the company's telecom resources for 15 days. A second violation disconnects them for 1 year and blacklists the company.
+- **AI calls** go only to: (a) people who asked for a callback, within the consent window (setting, default 7 days, from TRAI's service-call definition), and (b) existing clients, about their own project. No promotional robocalls at launch, so no 140-series number is needed at launch.
+- **Team dialer:** enquiries and existing clients are called from the ordinary Vobiz number. Cold leads (Apify, purchased lists) can only be called from a 140-series number. Until one is configured, the CRM blocks those calls and shows why.
+- Getting a 140-series number from Vobiz: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. Minimum 30 channels, 12-month lock-in, calls only 09:00–21:00, outbound only. This is the company's decision (Phase 9 input).
+- No more than 2 attempts per number per campaign, at least 24 hours apart. Calls only within the outbound hours.
+
+### 3.2 Privacy (DPDP Act 2023, main obligations from 13 May 2027)
+- Every consent is stored with its channel, purpose, exact wording, wording version, source and time.
+- Withdrawing consent is as easy as giving it. STOP on WhatsApp, "stop calling" on a call, or the CRM button suppresses the contact on every channel at once.
+- Data requests are supported: access/export and erasure, logged in a data-request log.
+- Personal-data breaches are logged. Application logs are kept for 1 year. No secrets or OTPs are ever logged.
+- Scraped (Apify) prospects are for manual human outreach only. They never receive automated WhatsApp messages or AI calls. Reasons: Google's terms forbid scraping, and the DPDP "publicly available data" exemption (section 3(c)(ii)) has an unsettled scope.
+
+### 3.3 WhatsApp (Meta)
+- Business-initiated messages only go to contacts with WhatsApp opt-in.
+- Outside the 24-hour customer service window, only approved templates can be sent. The CRM enforces this.
+- The AI says it is an AI assistant and always offers a route to a person.
+- WhatsApp data is never used to train AI models.
+
+### 3.4 Call recording
+- A business may record calls it is a party to. When recording starts, the customer hears a notice (text set per language in Settings): *"This call is recorded for quality and our records."*
+- Only permitted roles can listen. Every playback and download is written to the audit log.
+- Recordings are deleted automatically after the retention period (default 90 days) unless marked Keep.
+- Customers who object are marked "Do not record", which overrides every other rule.
+
+### 3.5 Website privacy policy
+The current policy at aeternatechlabs.com/privacy only covers replying to quote-form enquiries. In Phase 9 Claude drafts an updated policy that names Meta, Google, Sarvam, Vobiz and Microsoft as processors and covers WhatsApp AI, AI calls and recording. Phase 2 adds two separate, unticked consent checkboxes to the quote form: "WhatsApp updates" and "Callback from our AI assistant".
+
+---
+
+## 4. System architecture
+
+```
+                 ┌────────────────────────── Cloudflare ───────────────────────────┐
+Staff browser ─► │ app.aeternatechlabs.com  (static Next.js CRM, Workers assets)    │
+                 │ DNS · proxy · Origin CA TLS · R2 (leadbase-backups, -files)       │
+                 └───────────────┬──────────────────────────────────────────────────┘
+                                 │ HTTPS, cookie session (credentials: include)
+                 ┌───────────────▼──────── Lightsail leadbase-backend (Docker) ────────┐
+Meta ──────────► │ Caddy ─► api (Express)                                          │
+Sarvam ────────► │          ├─ /webhooks/*  verify → store raw → 200 → enqueue       │
+Vobiz ─────────► │          ├─ /api/*       business rules, consent, permissions     │
+Website form ──► │          ├─ /api/events  SSE live updates                         │
+                 │          └─ worker (pg-boss jobs: AI replies, downloads, sends)   │
+                 │ postgres:17  (single source of truth)                             │
+                 │ n8n  (n8n.aeternatechlabs.com, schedules + alerts, admins only)   │
+                 └───────────────┬──────────────────────────────────────────────────┘
+                                 │ outbound HTTPS
+         Gemini · Meta Graph · Sarvam · Vobiz · Microsoft Graph · Apify · R2
+```
+
+### 4.1 Rules that hold everywhere
+1. **Business rules live only in the API.** The CRM and n8n call the API.
+2. **Webhook pipeline:** verify the signature or token → insert into `webhook_events` (raw payload, provider, unique event key) → reply 200 → process in a pg-boss job. A duplicate event key is ignored, so retried events don't repeat actions.
+3. **Before any outbound message or call:** check the suppression list, consent, hours and attempt limits.
+4. **Audit:** every write by a person, and every sensitive read (recording playback, export), creates an `audit_log` row.
+5. **If n8n is down,** inbound WhatsApp, the dialer and the CRM keep working.
+6. **Cost caps:** each paid provider has a daily cap in Settings, tracked in `budget_ledger`. At 80% admins get an alert. At 100% that provider's automated actions stop, the alert repeats, and human-initiated actions continue.
+
+### 4.2 Sessions across subdomains
+The API at `api.` sets a host-only `__Host-` session cookie (Secure, HttpOnly, SameSite=Lax, Path=/). `app.` and `api.` are the same site, so the CRM's `fetch` with `credentials: "include"` sends the cookie. CORS allows only `https://app.aeternatechlabs.com` (and `http://localhost:3000` in development). State-changing requests also need a CSRF token header.
+
+### 4.3 Webhook endpoints
+
+| Endpoint | Caller | Verification |
+|---|---|---|
+| `GET/POST /webhooks/meta` | Meta | Verify token on GET. `X-Hub-Signature-256` HMAC with the app secret on POST. |
+| `POST /webhooks/vobiz/{answer,hangup,recording,status}` | Vobiz | `X-Vobiz-Signature` (V1, covers parameters) and `X-Vobiz-Signature-V3` + nonce. Seen nonces cached for 5 minutes. Constant-time compare. |
+| `POST /webhooks/sarvam/{token}/on-start` and `/on-end` | Sarvam | Secret token in the path, plus the call/interaction ID checked against our records |
+| `POST /webhooks/website-form` | Company website | HMAC-SHA256 of timestamp + body with `WEBSITE_FORM_SECRET`. Rejected if older than 5 minutes. |
+| `POST /internal/jobs/{name}` | n8n | Bearer `N8N_INTERNAL_TOKEN`. Rejected unless the request comes through the internal Docker network. |
+
+---
+
+## 5. Tech stack and tooling
+
+- **Runtime:** Node 24 LTS (already installed: v24.14.1). pnpm (latest, installed with `npm install -g pnpm@latest`; Corepack is not used because Node 25+ drops it). Turborepo.
+- **Language and checks:** TypeScript strict, ESLint (flat config), Prettier.
+- **Tests:** Vitest (unit), Supertest (API integration against a real test database), Playwright (CRM end-to-end), axe-core accessibility checks in Playwright.
+- **Server code:** Express 5, Zod for validation and config, pino structured logs, helmet, rate limiting, Better Auth (Prisma adapter, Microsoft provider, admin and two-factor plugins), Prisma Migrate, pg-boss.
+- **Provider SDKs:** `@vobiz/sdk` for Vobiz. The official Google Gen AI SDK for Gemini. Plain HTTPS (fetch) for Meta, Sarvam, Apify and Microsoft Graph, unless an official SDK is clearly better. AWS S3 SDK for R2.
+- **Web:** Next.js 16 static export, Tailwind 4, shadcn/ui, TanStack Query and Table, `next/font` self-hosted fonts.
+- **Next.js 16 rule:** this version has breaking changes. Before writing Next.js code, read the guides in `node_modules/next/dist/docs/` and follow its deprecation notices.
+- **CI:** GitHub Actions running lint, typecheck, unit, integration (Postgres 17 service container), build and Playwright on every PR. Merges to `main` deploy (from Phase 3).
+
+---
+
+## 6. Repository structure
+
+```
+leadbase/
+  CLAUDE.md                 Session rules for Claude Code (auto-loaded)
+  docs/
+    MASTER-PLAN.md          This file
+    runbooks/               deploy, rollback, restore, rotate-secrets, incident
+  pnpm-workspace.yaml       packages: frontend, backend, packages/*
+  frontend/                 Next.js CRM (the existing folder, kept in place)
+    src/app/                routes: (auth)/login, (app)/home, inbox, leads, contacts,
+                            dialer, calls, ai-calls, tasks, campaigns, sourcing,
+                            knowledge, reports, settings/*, audit
+    src/components/         app components (built on packages/ui)
+    src/lib/                api client, auth hooks, permissions, formatting
+  backend/
+    src/
+      config/               env schema (zod), constants
+      http/                 app, middleware (auth, csrf, rate limit, errors), routes
+      modules/              auth, users, roles, teams, contacts, companies, leads,
+                            tasks, notes, consent, suppression, conversations,
+                            whatsapp, ai, knowledge, handoffs, calls, dialer,
+                            recordings, voice-ai, campaigns, sourcing, bookings,
+                            reports, settings, audit, budget, files, notifications
+        <module>/           routes.ts, service.ts, repo.ts, schema.ts, *.test.ts
+      webhooks/             meta, vobiz, sarvam, website-form
+      jobs/                 pg-boss workers and job definitions
+      integrations/         gemini, meta, sarvam, vobiz, graph, apify, r2
+    .env.example
+  packages/
+    db/                     prisma/schema.prisma, migrations, seed
+    shared/                 zod schemas, permission keys, types shared by frontend + backend
+    ui/                     design tokens, Tailwind theme, base components
+    config/                 tsconfig, eslint, prettier presets
+  n8n/workflows/            exported workflow JSON
+  infra/
+    docker-compose.prod.yml
+    Caddyfile
+    scripts/                bootstrap-server.sh, backup.sh, restore.sh, deploy.sh
+  tests/e2e/                Playwright specs
+  .github/workflows/        ci.yml, deploy.yml
+```
+
+---
+
+## 7. Data model
+
+All tables have `id` (cuid), `createdAt` and `updatedAt`. Phone numbers are stored in E.164 format. Money is stored in paise or micro-USD integers.
+
+| Area | Tables and key fields |
+|---|---|
+| Access | `users` (name, email, roleId, teamId, status, onDuty, mobileE164), `roles` (name, system flag), `role_permissions` (permission key, scope own/team/all), `teams`, `invites` (email, roleId, token hash, expiresAt, acceptedAt), Better Auth tables (`session`, `account`, `verification`, `twoFactor`) |
+| People | `contacts` (name, email, language, doNotRecord, ownerId, source), `contact_phones` (e164, label, primary), `companies`, `tags`, `contact_tags` |
+| Pipeline | `leads` (contactId, stage, ownerId, source, serviceInterest, valueEstimate, nextActionAt, lostReason), `lead_stage_history`, `notes`, `tasks` (type, dueAt, assigneeId, status, related record) |
+| Consent | `consents` (contactId, channel whatsapp/ai_call/call/email, purpose, wordingVersion, wordingText, source, grantedAt, withdrawnAt), `consent_wordings` (versioned), `suppressions` (e164, channels, reason, createdById) |
+| WhatsApp | `conversations` (contactId, windowExpiresAt, status ai/human/closed, assigneeId), `messages` (direction, type, body, mediaFileId, waMessageId unique, status, sentBy ai/user/system), `templates` (name, language, category, status, body, variables) |
+| AI | `knowledge_versions` (content, status draft/approved/live, approvedById), `ai_runs` (model, inputTokens, outputTokens, costMicroUsd, intent, confidence, decision), `handoffs` (conversationId, reason, assigneeId, status, escalatedAt) |
+| Calls | `calls` (channel ai/human, direction, callType, agentId, contactId, leadId, numberSeries, providerCallId unique, status, outcome, startedAt, answeredAt, endedAt, durationSec, recordingDecision), `call_recordings` (callId, segment no, fileId, durationSec, keep, deleteAfter), `call_transcripts`, `call_types` (name, recordingRule always/never/agent, defaultOn) |
+| Campaigns | `campaigns` (kind whatsapp_template/ai_call, status, settings), `campaign_members` (contactId, status, attempts, lastAttemptAt, rejectionReason), `call_lists` (fileId, rowCount, acceptedCount, rejectedCount) |
+| Sourcing | `import_jobs` (provider, query, status, cost), `prospects` (business name, phone, website, address, category, convertedContactId) |
+| Booking | `bookings` (contactId, staffUserId, startAt, endAt, graphEventId, teamsUrl, status) |
+| Files | `files` (bucket, key, mime, size, sha256, purpose) |
+| System | `webhook_events` (provider, eventKey unique, payload json, status, error), `audit_log` (actorId, action, entity, entityId, before, after, ip), `settings` (key, value json), `budget_ledger` (provider, date, amount), `saved_views` (userId, module, filters json, shared), `notifications`, `data_requests` |
+
+---
+
+## 8. Access control
+
+### 8.1 Users
+- No public registration. An admin invites a colleague by office email and picks a role. The colleague gets a link (single use, expires in 48 hours) and signs in with Microsoft.
+- Only Microsoft accounts from the company tenant with an `@aeternatechlabs.com` address are accepted. The invited email must match the Microsoft account.
+- Deactivating a user ends all of their sessions immediately. Users are never hard-deleted. Disabling someone in Microsoft also blocks them.
+- The first admins (CEO and owner) are seeded by a server command. At least one admin must always exist.
+- Sessions: 12 hours idle, 7 days maximum. Changing roles or sensitive settings requires a recent sign-in.
+- Break-glass admin: one local account with a password and TOTP, used only during Microsoft outages. Each use is audited and emails the other admins.
+
+### 8.2 Permissions
+Each permission has a scope: **own**, **team** or **all**. Roles are editable in Settings. These are the default roles:
+
+| Permission | Admin | Manager | Lead gen agent | Support agent | Viewer |
+|---|---|---|---|---|---|
+| leads / contacts read | all | all | own | own | all (read) |
+| leads / contacts write, assign | all | all | own (no assign) | own | no |
+| inbox read / reply | all | all | own | all | no |
+| dialer.use | yes | yes | yes | no | no |
+| calls.read | all | all | own | no | no |
+| recordings.listen | all | all | own | no | no |
+| recordings.download | yes | yes | no | no | no |
+| recordings.control (start/stop on "agent decides") | yes | yes | yes | no | no |
+| recordings.delete | yes | no | no | no | no |
+| campaigns.manage, ai_calls.manage | yes | yes | no | no | no |
+| sourcing.manage | yes | yes | no | no | no |
+| knowledge.edit / knowledge.approve | yes / yes | yes / yes | no | no | no |
+| templates.manage | yes | yes | no | no | no |
+| reports.read | all | team | own | own | all |
+| data.export | yes | yes | no | no | no |
+| Admin-only: users.manage, roles.manage, integrations.manage, budgets.manage, recording_policy.manage, audit.read, compliance.manage | yes | no | no | no | no |
+
+The n8n web interface has its own login, which only admins have.
+
+---
+
+## 9. Design system
+
+**Theme:** light only. Calm, premium and clean. White space on a 4 px grid. Hairline borders rather than heavy shadows. Corner radius 10 px on cards and 8 px on inputs. Lucide icons. Motion is limited to short transitions of 150–200 ms, and respects `prefers-reduced-motion`.
+
+**Fonts:** all free under the SIL Open Font License, self-hosted with `next/font`, Latin subset only.
+
+| Font | Use |
+|---|---|
+| Plus Jakarta Sans (400/500/600/700) | All interface text. Use `font-variant-numeric: tabular-nums` in tables and figures. |
+| Fraunces (one weight, optical size on) | Page titles, login screen, empty states and report headlines only |
+| JetBrains Mono (400) | Phone numbers, IDs, payloads |
+
+**Type scale (px):** 12, 13, 14 (body), 16, 18, 20, 24, 30, 36.
+
+**Colour tokens:**
+
+| Token | Value | Use |
+|---|---|---|
+| `bg` | `#FAFAF7` | App background |
+| `surface` | `#FFFFFF` | Cards, panels, tables |
+| `subtle` | `#F5F5F0` | Sidebar, hovered rows |
+| `border` | `#E7E5E0` | Dividers and card outlines (decorative only) |
+| `border-control` | `#8C8580` | Input, select and checkbox outlines (3.6:1) |
+| `text` | `#1C1917` | Main text (about 17:1) |
+| `text-muted` | `#57534E` | Labels, timestamps (about 7.3:1) |
+| `primary` / `primary-hover` / `primary-tint` / `on-primary` | `#0F766E` / `#115E59` / `#F0FDFA` / `#FFFFFF` | Buttons, links, active items, focus ring |
+| `success` | `#15803D` | Consented, booked, delivered |
+| `warning` | `#B45309` | Pending, window closing, budget at 80% |
+| `danger` | `#B91C1C` | Opted out, failed, errors |
+| `info` | `#1D4ED8` | AI-handled, notices |
+
+Each status colour also has a pale tint for badge backgrounds. Colours are never the only signal, so status badges also carry an icon or text.
+
+**Accessibility:** WCAG 2.2 AA. Full keyboard use and a visible focus ring. axe-core runs in Playwright on every page. Every list and view has designed loading, empty and error states.
+
+**Layout:** left sidebar navigation, top bar (global search, notifications, user menu). The inbox has three panes: list, thread and contact panel. Keyboard shortcuts: `/` search, `j/k` move through lists, `e` close conversation, `c` call.
+
+---
+
+## 10. CRM modules
+
+| Module | Contents |
+|---|---|
+| Home | Today's tasks and callbacks, waiting handoffs, calls today, funnel counts, budget usage |
+| Inbox | WhatsApp conversations showing AI and human messages together, the 24-hour window indicator, template picker, assignment, handoff banner |
+| Leads | Board and table views, stages, owner, next action, duplicate merge |
+| Contacts and companies | Profile, phones, consent status per channel, Do-not-record flag, full timeline of messages, calls, notes, tasks, bookings and consent changes |
+| Dialer | Click-to-call, power queue that loads the next lead automatically, live call panel, mandatory outcome |
+| AI calls | Upload or select a call list, see validation results, run the campaign, see results |
+| Calls and recordings | Every AI and human call, filters, player with transcript, keep/delete controls |
+| Tasks and calendar | Follow-ups, callbacks, Outlook bookings |
+| Campaigns | WhatsApp template sends and AI call campaigns |
+| Lead sourcing | Apify imports into the prospect pool, conversion to lead after consent |
+| Knowledge base | Versioned content with draft → approve → live, and a test console |
+| Reports | Funnel, agent performance, call outcomes, AI quality, costs |
+| Settings | Users, roles, teams, hours, call types and recording, dialer, AI, WhatsApp, knowledge, integrations, budgets, compliance |
+| Audit log | Admins only |
+
+**Lead stages:** New → Contacted → Qualified → Discovery booked → Proposal sent → Won / Lost (lost reason required). Two extra states: Nurture and Do not contact.
+
+**Lead sources and what they allow:**
+
+| Source | Consent | Allowed |
+|---|---|---|
+| Website quote form | Checkboxes: WhatsApp, AI callback | Team calls; AI callback within the consent window; WhatsApp if ticked |
+| Inbound WhatsApp | The customer opened the 24-hour window | AI and human replies |
+| Inbound call to the Vobiz number | The customer called | Team call back |
+| Manual entry / CSV import | The entering user must give the consent source | According to that consent |
+| Apify | None | Manual outreach only; calls only from a 140-series number |
+
+**Assignment:** round-robin among on-duty agents with the right permission. Managers can reassign one by one or in bulk.
+
+**Duplicates:** detected by normalised E.164 phone or email. The CRM suggests a merge.
+
+---
+
+## 11. Main flows
+
+### 11.1 Website quote form → lead (Phase 2)
+1. The website form posts to `/webhooks/website-form` (HMAC-signed by the website's server) with name, email, phone, services, message and the two consent checkboxes.
+2. The API creates or matches the contact, creates a lead (source "website") and stores consent records with the exact checkbox wording and its version.
+3. The lead is assigned round-robin, and the assignee is notified.
+4. The website keeps sending its existing confirmation email.
+
+### 11.2 Inbound WhatsApp (Phase 4)
+1. The webhook is verified, stored and queued.
+2. The job finds or creates the contact and conversation, and sets `windowExpiresAt` to now + 24 h.
+3. An opt-out keyword suppresses the contact on every channel, sends a confirmation and stops. Keywords: STOP, UNSUBSCRIBE, बंद करो, रोको, ನಿಲ್ಲಿಸಿ (editable).
+4. If the conversation is in human mode, the message goes to the assignee with no AI reply.
+5. Otherwise Gemini gets the system rules, the live knowledge version (cached context) and the recent thread. The customer's text is treated as untrusted input. Gemini returns structured JSON: `{reply, language, intent, confidence, handoff, handoffReason}`.
+6. **Handoff** happens if the topic is price, negotiation, a complaint or legal; if the customer asks for a human; if confidence is below the threshold (default 0.7); or if the AI budget is used up. The AI tells the customer that a person will reply. The handoff goes round-robin to on-duty users, and escalates to admins if not picked up in 30 minutes during business hours. Outside hours, the customer is told the team replies from 09:30.
+7. Otherwise the reply is sent, `ai_runs` records the cost, and the inbox updates live over SSE.
+8. The AI never states prices. It explains that the team sends a written scope and quote after a discovery call.
+9. Media (images, documents, voice notes) is downloaded right away to R2, because Meta media links expire.
+
+### 11.3 AI calls (Phase 7)
+1. A manager uploads a CSV/XLSX file or selects contacts from a filtered view.
+2. Validation rejects a row, with the reason shown, if: the number is invalid; it is suppressed; there is no valid consent (the callback consent is older than the window and the contact is not an existing client); it is a prospect from scraping; it is outside the calling hours; or the attempt limit is reached.
+3. Accepted rows are sent as a Sarvam campaign with variables: name, service interest, language, lead ID.
+4. The **on-start hook** returns context to Sarvam.
+5. **Script:** the agent says it is the Aeterna Tech Labs automated assistant, gives the recording notice and the reason for the call, and checks it is a good time (if not, it takes a callback time). It asks up to four qualifying questions (what they want, business or institution, timeline, existing system). It offers a discovery call and records the preferred time. On price: "our team sends a written scope and quote after the discovery call". On not interested: it asks whether they want no further calls. If the person asks for a human during business hours, it transfers to the staff number; otherwise it offers a callback. It closes with a summary and a WhatsApp confirmation if WhatsApp consent exists. Maximum 5 minutes per call. Written in English, Hindi and Kannada.
+6. **Output variables:** outcome (booked, callback, not_interested, wrong_number, opted_out, transferred, voicemail), service_interest, timeline, preferred_time, language, summary.
+7. The **on-end hook** updates the call, lead and tasks. A job downloads the WAV recording and transcript through Sarvam's Analytics API to R2. "opted_out" suppresses the contact on every channel.
+8. AI calls are always recorded (Sarvam records every connected call). This is shown as locked in Settings.
+
+### 11.4 Team dialer and recording (Phase 6)
+1. The agent clicks **Call** (or starts the power queue) and picks a call type.
+2. The API checks: the number is not suppressed; the right number series is used (cold leads need 140); the hours are allowed; the agent has permission for this record.
+3. The recording decision, in order:
+   1. Contact is "Do not record" → never record.
+   2. "Record all calls" is on → record.
+   3. Otherwise the call type's rule: Always / Never / Agent decides (with its default).
+4. Vobiz calls the agent's mobile. When the agent answers, Vobiz dials the customer, who sees the company caller ID. The `answer_url` XML flow plays the recording notice when recording is on.
+5. The live call panel shows the timer, the recording state, Record/Stop (only on "Agent decides" call types, and only with `recordings.control`), notes and lead details. Each start/stop creates a separate segment through the Vobiz Record API.
+6. Signed callbacks (hangup, recording) are verified. The audio is downloaded to R2 and the call is saved to the timeline.
+7. The agent must choose an outcome before the next call: Interested, Not interested, Callback (creates a task), Booked, No answer, Busy, Wrong number, Do not contact (suppresses the contact).
+8. **Inbound calls** to the Vobiz number ring on-duty agents (simultaneously or in order, as a setting). They are recorded under the "Inbound" call type rule. A missed call creates a callback task.
+9. Calls dialled directly from a personal phone are never captured (Android has blocked third-party call recording since May 2022). Placing calls through the CRM is a team rule.
+
+**Default call types:**
+
+| Call type | Recording rule |
+|---|---|
+| Lead call | Always |
+| Follow-up | Agent decides, default on |
+| Confirmation | Never |
+| Client support | Agent decides, default off |
+| Inbound | Always |
+
+Admins can add, rename or remove call types.
+
+### 11.5 Lead sourcing (Phase 8)
+An admin or manager defines a search (category + city). The API starts the Apify actor with a maximum charge per run. Results become `prospects`, de-duplicated against contacts. Agents work prospects manually (email, LinkedIn, or calls from a 140-series number only). A prospect becomes a contact/lead only once consent is recorded.
+
+### 11.6 Booking (Phase 8)
+The CRM reads free/busy for staff who take meetings through Graph `getSchedule`, inside working hours, with buffers. Booking creates an Outlook event on the staff calendar with a Teams link and the customer as attendee, and sends a WhatsApp utility-template confirmation when consent exists. The AI offers times on WhatsApp. On voice calls the AI records a preferred time and a staff member confirms it.
+
+---
+
+## 12. Filters and views (every list)
+
+Every list has: field filters, full-text search, sorting, a column picker, saved views (personal, or shared by an admin), bulk actions (assign, tag, change stage, add to campaign, export), and CSV export (permission-gated and audited). Filter state is part of the URL, so a view can be shared as a link.
+
+**Calls and recordings filters:** date range, channel (AI/human), direction, call type, agent, campaign, outcome, lead stage, duration, recorded or not, language, tag, and transcript text search. **Built-in views:** My calls today, Unreviewed lead calls, Failed AI calls, Calls over 5 minutes. **Player:** 1×/1.5×/2× speed, jump to a transcript line, download (permission), mark Keep, delete early (admin).
+
+---
+
+## 13. Settings (admin)
+
+| Section | Contents |
+|---|---|
+| Users, roles, teams | Invite, assign roles, edit permissions with scope, deactivate, on-duty status |
+| Business hours | Support hours, outbound calling hours, holidays |
+| Calls and recording | Call types and their rules, Record all calls, recording notice in EN/HI/KN, retention (default 90 days), who can listen and download, AI calls shown as locked "always recorded" |
+| Dialer | Agent mobiles, caller ID per number series, maximum attempts, time between attempts, time an agent gets after each call, inbound ring strategy |
+| AI | Model, tone, handoff topics, confidence threshold, consent window (default 7 days), daily caps |
+| WhatsApp | Templates and their approval status, opt-out keywords, out-of-hours reply |
+| Knowledge base | Versions, approval, live version |
+| Integrations | Status and a "test" button for Meta, Gemini, Sarvam, Vobiz, Microsoft, Apify and R2. Secrets stay in server env and are never shown. |
+| Budgets | Daily caps per provider, current spend |
+| Compliance | Consent wording versions, suppression list, data-request log, breach log |
+
+---
+
+## 14. Notifications and n8n
+
+- **In-app, live over SSE:** handoff assigned, callback due in 15 minutes, lead assigned, booking made, call recording ready.
+- **Email from `no-reply@`:** invites, handoff escalation, daily summary, budget 80%/100%, integration failure, backup failure.
+- **n8n workflows** (Phase 5). Each calls a `/internal/jobs/*` endpoint:
+  - daily summary at 09:00
+  - overdue task digest
+  - handoff escalation sweep every 5 minutes
+  - retention clean-up nightly (recordings and media)
+  - budget check hourly
+  - integration health check every 15 minutes
+  - backup verification each morning
+  - Meta template status sync hourly
+
+  An n8n error workflow emails the admins.
+
+---
+
+## 15. Security and operations
+
+- Secrets only in env files: `backend/.env` locally and `/opt/leadbase/.env` on the server, never committed. `.env.example` lists every variable with no values. Claude never asks for secrets in chat and never prints them.
+- Server: SSH keys only, no root login, ufw firewall, unattended security upgrades, Docker log rotation, Postgres not exposed publicly.
+- HTTP: helmet security headers, strict CORS, CSRF tokens, rate limits on auth and webhooks, request body size limits, Zod validation on every input.
+- Backups: nightly `pg_dump`, encrypted with `age` (the private key is held offline by the owner, not on the server), uploaded to R2 `leadbase-backups`. Kept for 30 daily and 12 monthly copies. A monthly restore test runs into a scratch database.
+- Deploys: CI builds images. The deploy job runs a backup, applies migrations, restarts the containers, then runs a health check, and rolls back on failure.
+- Monitoring: `/health` (liveness) and `/ready` (database, queue) endpoints. An external uptime monitor (UptimeRobot free plan) checks `api.` and `app.` and emails admins. Alerts also come from n8n and the API.
+- Runbooks in `docs/runbooks/`: deploy, rollback, restore, rotate secrets, incident response.
+
+---
+
+## 16. Quality standards (every phase)
+
+- Every feature ships with tests. Unit tests cover rules (consent, recording decision, permissions, handoff). Integration tests replay recorded webhook payloads. Playwright tests cover the main user paths.
+- A phase is done only when lint, typecheck, all tests, the build and the phase's done check pass.
+- No `any` without a comment explaining it. No unused code. Errors are typed and every API error returns a consistent shape `{error: {code, message}}`.
+- UI: every screen has loading, empty and error states, works by keyboard, and passes axe.
+
+---
+
+## 17. Git workflow
+
+- The owner creates the GitHub repo, adds the remote and pushes. Claude commits locally and never pushes.
+- `main` is protected and always deployable. Work happens on short branches: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`, `docs/<topic>`. A phase usually has several branches.
+- Commits are small, one logical change each, in Conventional Commits style, lowercase and imperative: `feat(api): add whatsapp webhook signature check`.
+- **Never add `Co-Authored-By`, "Generated with Claude Code" or any AI attribution** to commits or PRs.
+- When a branch is ready, Claude says so. The owner pushes, opens a PR (its title becomes the squash commit message), squash-merges after CI passes, and deletes the branch.
+
+---
+
+## 18. Environment variables (`backend/.env.example`)
+
+```
+# Core
+NODE_ENV=
+PORT=4000
+APP_URL=                  # https://app.aeternatechlabs.com | http://localhost:3000
+API_URL=                  # https://api.aeternatechlabs.com | http://localhost:4000
+DATABASE_URL=
+DATABASE_URL_TEST=
+BETTER_AUTH_SECRET=       # generated by Claude locally with a CSPRNG, written straight to .env
+# Microsoft 365
+MS_TENANT_ID=
+MS_CLIENT_ID=
+MS_CLIENT_SECRET=
+MAIL_SENDER=no-reply@aeternatechlabs.com
+ALLOWED_EMAIL_DOMAIN=aeternatechlabs.com
+# Meta WhatsApp
+META_APP_SECRET=
+META_VERIFY_TOKEN=
+META_ACCESS_TOKEN=
+META_PHONE_NUMBER_ID=
+META_WABA_ID=
+META_GRAPH_VERSION=
+# Gemini
+GEMINI_API_KEY=
+GEMINI_MODEL=gemini-3.1-flash-lite
+# Sarvam
+SARVAM_API_KEY=
+SARVAM_ORG_ID=
+SARVAM_WORKSPACE_ID=
+SARVAM_APP_ID=
+SARVAM_WEBHOOK_TOKEN=
+# Vobiz
+VOBIZ_AUTH_ID=
+VOBIZ_AUTH_TOKEN=
+VOBIZ_CALLER_ID=          # ordinary DID
+VOBIZ_CALLER_ID_140=      # empty until a 140-series number exists
+# Apify
+APIFY_TOKEN=
+# Cloudflare R2
+R2_ACCOUNT_ID=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_BUCKET_FILES=leadbase-files
+R2_BUCKET_BACKUPS=leadbase-backups
+BACKUP_AGE_PUBLIC_KEY=
+# Website and n8n
+WEBSITE_FORM_SECRET=
+N8N_INTERNAL_TOKEN=
+ALERT_EMAILS=
+```
+
+The CRM needs only `NEXT_PUBLIC_API_URL`.
+
+---
+
+## 19. Costs (verified 27 Nov 2026, excluding 18% GST)
+
+| Item | Cost |
+|---|---|
+| Lightsail `leadbase-backend` | $24/month |
+| Cloudflare (Workers assets, DNS, R2 ≤ 10 GB) | ₹0 |
+| n8n Community, GitHub private repo, Microsoft 365 (already paid), UptimeRobot free | ₹0 |
+| Gemini 3.1 Flash-Lite | $0.25 / 1M input tokens, $1.50 / 1M output tokens. About $0.0015 per reply. Default cap $1/day. |
+| WhatsApp (India) | Messages from users free. Service replies: first 1,000/month free, then ₹0.115. Utility/authentication templates ₹0.115, marketing ₹0.8631. Default cap ₹100/day. |
+| Sarvam | ₹3.50/min agent + ₹0.20 per 30 s pulse. Number ₹59 per 30 days (keep at least ₹500 credit or the number is released). Unanswered calls are free. Default cap ₹500/day. |
+| Vobiz | Pay as you go, India rates by quote (Phase 6 input). Recording about $0.0012/min, storage free. |
+| Apify | Free ($5/month) → Starter $19/month |
+
+---
+
+## 20. Phases
+
+Each phase lists its **inputs** in the order Claude asks for them. "(.env)" means the owner writes the value into the env file; "(chat)" means a non-secret answer in chat. Claude gives exact click-by-click steps for every input.
+
+### Phase 1: Foundation and sign-in
+**Goal:** a working monorepo, design system and secure invite-only Microsoft sign-in, running locally.
+
+**Inputs:**
+1. `pnpm -v` works, PostgreSQL 17 is installed and running on port 5432, and the owner has put `DATABASE_URL` and `DATABASE_URL_TEST` in `backend/.env` (Claude creates the file with placeholders and the two databases' names). (.env)
+2. `git init` done in the repo folder. A private GitHub repo named `leadbase` created and added as `origin`. (chat: confirm)
+3. Microsoft 365, done by the global admin from Claude's steps:
+   - security defaults enabled
+   - app registration "Leadbase CRM" (single tenant), with redirect URIs `http://localhost:4000/api/auth/callback/microsoft` and `https://api.aeternatechlabs.com/api/auth/callback/microsoft`, delegated `User.Read` only
+   - client secret (24 months)
+   - shared mailbox `no-reply@aeternatechlabs.com`
+   - the Exchange Online PowerShell commands Claude gives for RBAC for Applications (`Application Mail.Send` scoped to `no-reply@`)
+
+   Then `MS_TENANT_ID`, `MS_CLIENT_ID` and `MS_CLIENT_SECRET` go in .env. (.env)
+4. Office emails of the two first admins (CEO and owner). (chat)
+5. Logo as SVG or high-resolution PNG, if available. Otherwise the wordmark is used until Phase 2. (file in `frontend/public/brand/`)
+
+**Deliverables:**
+- `frontend/` kept in place and converted to a workspace package; `backend/` created; pnpm workspace (`frontend`, `backend`, `packages/*`); Turborepo; shared configs; `packages/{db,shared,ui,config}`.
+- Design tokens, fonts and base components (button, input, select, checkbox, dialog, dropdown, table, badge, toast, tabs, tooltip, skeleton, empty state) in `packages/ui`.
+- Prisma schema for access, audit, settings and Better Auth tables, with migrations and a seed.
+- API skeleton: config validation, logging, error handling, `/health`, `/ready`, security middleware, CSRF.
+- Better Auth with Microsoft, tenant and domain restriction, invite-only, invite flow with Graph email, break-glass admin with TOTP, session rules.
+- Roles, permissions with scope, teams. Users & roles admin screens. Audit log (writes and a basic admin view).
+- CRM app shell: sidebar, top bar, login page, home placeholder, permission-aware navigation.
+- `docs/runbooks/` skeleton. CI workflow `ci.yml`.
+
+**Done check:** locally, the seeded admin invites a colleague → the colleague receives the email from `no-reply@`, signs in with Microsoft and sees only what their role allows → a non-company or uninvited account is refused → the audit log shows these events → all checks and Playwright pass → CI passes on GitHub after the owner pushes.
+
+### Phase 2: Core CRM
+**Goal:** the everyday CRM: contacts, leads, tasks, timeline, consent, filters and the website form intake.
+
+**Inputs:**
+1. Confirm Phase 1 is merged to `main`. (chat)
+2. Access to the company website's source repo, or a developer who will apply Claude's form change (signed server-side post to the CRM plus the two consent checkboxes). (chat)
+3. Logo, if not given in Phase 1. (file)
+4. Optional: initial tags and the list of services shown as "service interest" (default: the 8 services on the website). (chat)
+
+**Deliverables:**
+- Contacts, phones (E.164 via libphonenumber), companies, tags.
+- Leads with board and table views, stage history, lost reason, owner, next action. Round-robin assignment among on-duty users. Duplicate detection and merge.
+- Notes, tasks, unified timeline.
+- Consent records with versioned wordings, suppression list, consent badges on contacts, Do-not-record flag.
+- Filters, search, sort, column picker, saved views, bulk actions, permission-gated CSV export, all with URL state.
+- CSV import with a required consent source.
+- Settings: business hours, outbound hours, holidays, on-duty.
+- In-app notifications over SSE. Home dashboard.
+- `/webhooks/website-form` (HMAC), plus a ready-to-apply patch and instructions for the website repo. `WEBSITE_FORM_SECRET` is generated by Claude straight into .env.
+
+**Done check:** a signed test submission creates a contact, lead and consents and notifies the assignee → filters and saved views work and survive a reload → bulk assign and export are permission-checked and audited → Playwright and axe pass.
+
+### Phase 3: Production deployment and operations
+**Goal:** the CRM and API live at their domains, deployed by CI, backed up and monitored. n8n is installed (configured in Phase 5).
+
+**Inputs:**
+1. Lightsail: create `leadbase-backend` (Mumbai, Ubuntu 24.04, $24 plan), attach a static IP, firewall ports 22, 80, 443. Send the static IP. (chat)
+2. SSH: the owner connects and runs Claude's `infra/scripts/bootstrap-server.sh` (Docker Engine, deploy user, ufw limited to Cloudflare ranges, unattended upgrades). Paste the script's summary output. (chat)
+3. Cloudflare:
+   - DNS records `app`, `api`, `n8n` (Claude gives exact values; proxied)
+   - Origin CA certificate for `api.` and `n8n.`, installed on the server at the path Claude gives
+   - SSL mode Full (strict)
+   - R2 activated, buckets `leadbase-backups` and `leadbase-files`, R2 API token (object read/write on those two buckets)
+   - API token for Workers deploys (Workers Scripts Edit, Account)
+   - Cloudflare account ID
+
+   Done by the owner. (.env on server / GitHub secrets)
+4. GitHub: branch protection on `main` (PR + passing CI required). Repository secrets: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (a deploy key the owner creates following Claude's steps), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. (GitHub)
+5. Server `/opt/leadbase/.env` filled from Claude's template. Backup: the owner generates an `age` key pair on their own machine following Claude's steps, keeps the private key offline, and puts the public key in .env. (.env on server)
+6. UptimeRobot free account. The owner adds the monitors Claude lists. (chat: confirm)
+
+**Deliverables:** Dockerfiles (api, worker); `docker-compose.prod.yml` (caddy, api, worker, postgres, n8n); Caddyfile with origin certificate; `deploy.yml` (deploy the API over SSH with backup → migrate → restart → health check → rollback; deploy the CRM to Cloudflare Workers static assets at `app.`); nightly encrypted backup to R2 and `restore.sh`; log rotation; runbooks for deploy, rollback, restore, rotate secrets and incidents; production admin seed command.
+
+**Done check:** `https://app.aeternatechlabs.com` sign-in works with Microsoft in production → `/ready` is green → a backup lands in R2 and a restore test into a scratch database passes → merging to `main` deploys automatically → `https://n8n.aeternatechlabs.com` shows the n8n owner setup page.
+
+**After this phase, before Phase 5:** the owner creates the n8n owner account with 2FA, turns on Settings → Instance-level MCP, creates an n8n API key, and adds the n8n MCP server to Claude Code using the command given at the end of Phase 3.
+
+### Phase 4: WhatsApp AI receptionist
+**Goal:** customers on WhatsApp get correct AI replies in their language, with handoff to the team.
+
+**Inputs:**
+1. Meta test setup, following Claude's steps: an app with the "Connect with customers through WhatsApp" use case; Phone number ID; WhatsApp Business Account ID; App secret; permanent system-user token (`business_management`, `whatsapp_business_messaging`, `whatsapp_business_management`). Values go in .env (local and server). (.env)
+2. Up to 5 tester WhatsApp numbers added and verified in the Meta dashboard. (chat: confirm)
+3. Gemini: API key from AI Studio on the paid tier, restricted to the Generative Language API, $20 budget alert. (.env)
+4. Webhook: Claude generates `META_VERIFY_TOKEN` into .env. The owner sets the callback URL `https://api.aeternatechlabs.com/webhooks/meta` and the verify token in the Meta dashboard and subscribes to `messages`. (chat: confirm)
+5. Knowledge base approval: Claude drafts it from www.aeternatechlabs.com (all service pages and both product sites) and the owner approves or corrects it. Optional extras: typical timelines, client names allowed, support terms. (chat)
+6. Template approval: Claude drafts greeting, follow-up, booking confirmation and reminder templates in EN/HI/KN. The owner approves them before they're submitted to Meta. (chat)
+7. At least one on-duty user to receive handoffs during testing. (chat)
+
+**Deliverables:** Meta webhook with signature check and idempotency; contact and conversation creation; media to R2; three-pane inbox with live updates; 24-hour window enforcement; template management (create, submit, status sync, send with variables); opt-out keywords; Gemini integration with structured output, prompt-injection-safe system rules, cached knowledge, the price rule and AI disclosure; knowledge versioning and approval, plus a test console; handoff rules, round-robin assignment and 30-minute escalation; out-of-hours reply; budget ledger and caps; `ai_runs` logging.
+
+**Done check:** a tester's message in English, Hindi or Kannada gets a correct reply in the same language → a price question hands off to the on-duty user with an in-app alert → STOP suppresses the contact and confirms → a template sends and its status updates → a free-form send outside the 24-hour window is blocked in the UI and the API.
+
+### Phase 5: Automation with n8n
+**Goal:** scheduled jobs and alerts running from n8n.
+
+**Inputs:**
+1. n8n MCP tools are available in this chat (set up after Phase 3). If they are not, Claude stops and gives the setup steps. (chat: confirm)
+2. n8n API key, as a fallback. (.env)
+3. Alert recipient emails. (chat)
+4. Claude generates `N8N_INTERNAL_TOKEN` into the server .env and stores it as an n8n credential. (no owner action)
+
+**Deliverables:** the `/internal/jobs/*` endpoints; every workflow in §14 built through the n8n MCP, validated and published; an error workflow; exported JSON in `n8n/workflows/`; a runbook entry.
+
+**Done check:** each workflow runs on schedule and when run manually → a forced failure sends an alert email → the exported JSON matches the live workflows.
+
+### Phase 6: Team dialer and call recording (Vobiz)
+**Goal:** click-to-call from the CRM, with configurable recording, and inbound calls.
+
+**Inputs:**
+1. Vobiz account with KYC complete (company PAN, GST, certificate of incorporation, signatory Aadhaar). (chat: confirm)
+2. Vobiz's written India rate quote (per minute per leg, number rental, recording). (chat)
+3. One ordinary Vobiz India number. `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN` and `VOBIZ_CALLER_ID` in .env. (.env)
+4. Agents: name, office email, mobile number and role (they are invited through the CRM). (chat)
+5. Confirm or edit the default call types and recording rules (§11.4), the recording notice wording in EN/HI/KN, retention (default 90 days) and the inbound ring strategy. (chat)
+6. 140-series status: none yet / in progress / number available (then `VOBIZ_CALLER_ID_140`). (chat)
+
+**Deliverables:** Vobiz integration (`@vobiz/sdk`); click-to-call bridge with `answer_url` XML flow; recording decision engine; notice playback; mid-call start/stop segments; signed callback verification (V1 + V3, nonce replay cache); recording download to R2; playback through 5-minute presigned URLs after a permission check, with audit; dialer UI with power queue, live call panel and mandatory outcomes; inbound routing and missed-call tasks; number-series guard and calling hours; Calls & recordings module with every filter and view in §12; retention job; settings screens.
+
+**Done check:** an agent clicks Call → their mobile rings → the customer (a tester) sees the company number → recording follows each rule (Always / Never / Agent decides / Record all / Do not record) → the recording plays in the CRM within 5 minutes and the playback is audited → a cold prospect call is blocked with the reason shown → an inbound call rings the on-duty agents, and a missed one creates a task.
+
+### Phase 7: AI voice calls (Sarvam)
+**Goal:** AI callback campaigns with results, recordings and transcripts in the CRM.
+
+**Inputs:**
+1. Sarvam: KYC complete, credit of at least ₹500. `SARVAM_API_KEY`, `SARVAM_ORG_ID` and `SARVAM_WORKSPACE_ID` in .env. (.env)
+2. Staff transfer number for "speak to a person". (chat)
+3. Script approval: Claude drafts it from §11.3 in EN/HI/KN. (chat)
+4. Agent setup: the owner creates the agent in the Sarvam dashboard using Claude's field-by-field configuration (prompt, variables, output variables, hooks with `SARVAM_WEBHOOK_TOKEN`, language switching, transfer, 5-minute limit, rented number), chooses one of the 3 voices Claude shortlists, and gives the agent ID (`SARVAM_APP_ID` in .env). (.env + chat)
+5. One person available to answer test calls. (chat)
+
+**Deliverables:** call-list upload (CSV/XLSX) with the validation report; campaign creation through the Sarvam API; on-start and on-end hooks; outcome mapping to leads, tasks and suppression; recording and transcript fetch to R2; attempt limits and hours; the AI calls module; cost tracking and caps.
+
+**Done check:** a test campaign calls the tester → the outcome, summary, recording and transcript appear on the lead → "stop calling" suppresses the number on every channel → rejected rows show reasons → the cap stops campaigns at 100%.
+
+### Phase 8: Lead sourcing, booking and reports
+**Goal:** the prospect pool from Apify, Outlook booking, and reports.
+
+**Inputs:**
+1. Apify free account; personal API token `leadbase` in .env (no card on the account). (.env)
+2. First searches to run: business categories and cities. (chat)
+3. Staff who take meetings: their office emails, meeting length and buffer. (chat)
+4. The owner runs Claude's Exchange commands that grant `Application Calendars.ReadWrite` scoped to those staff mailboxes. (chat: confirm)
+
+**Deliverables:** Apify actor runs with a maximum charge per run; prospects with de-duplication; manual outreach pipeline and conversion after consent; availability through `getSchedule`; booking with an Outlook event and Teams link; WhatsApp confirmation and reminder templates; AI slot offers on WhatsApp; reports (funnel, agent performance, call outcomes, AI quality, costs) with export.
+
+**Done check:** an import creates prospects without duplicates → a prospect cannot be AI-called or auto-messaged → a booking appears in the staff Outlook calendar with a Teams link and a confirmation is sent → reports match the test data.
+
+### Phase 9: Go-live
+**Goal:** real customers on production, with every check passed.
+
+**Inputs:**
+1. Meta business verification completed. A new phone number not used on WhatsApp (not the Sarvam or Vobiz number). A payment method added in Meta billing. (chat: confirm)
+2. Lawyer review completed of: the privacy policy draft, consent wordings, call classification and the recording notice. (chat: confirm + any changes)
+3. The updated privacy policy published on the website (Claude provides the text and patch). (chat: confirm)
+4. 140-series decision: proceed (DLT registration with Vobiz) or not now. (chat)
+5. Final list of users to invite, with roles. (chat)
+6. Go-live date and time. (chat)
+
+**Deliverables:** registration of the production number and switch in config; templates re-submitted on the production WhatsApp account; security review (OWASP ASVS level 2 checklist, dependency audit, headers, rate limits, secrets scan); full accessibility pass; performance and load smoke test; data-request (export/erase) drill; backup restore drill; final runbooks; a short user guide for each role; handover notes.
+
+**Done check:** a real customer message is handled end to end → all checklists are green → users are invited → monitoring and alerts are verified.
+
+---
+
+## 21. Phase status tracker
+
+| Phase | Status | Completed on | Notes |
+|---|---|---|---|
+| 1. Foundation and sign-in | Not started | | |
+| 2. Core CRM | Not started | | |
+| 3. Production deployment | Not started | | |
+| 4. WhatsApp AI receptionist | Not started | | |
+| 5. n8n automation | Not started | | |
+| 6. Team dialer and recording | Not started | | |
+| 7. AI voice calls | Not started | | |
+| 8. Sourcing, booking, reports | Not started | | |
+| 9. Go-live | Not started | | |
+
+---
+
+## 22. Phase prompts (paste one into a new chat)
+
+All prompts share this text. Replace `N` and `NAME` with the phase you are starting:
+
+```
+Read CLAUDE.md and docs/MASTER-PLAN.md completely before doing anything else.
+We are executing Phase N (NAME) exactly as defined in §20 of docs/MASTER-PLAN.md.
+
+1. Check the status tracker in §21. For Phase 2 onward, verify the previous phase is
+   marked done and its done check still passes (git status, git log, run the tests).
+   If not, stop and tell me what is missing.
+2. Stop and ask me for every input listed for Phase N, in the listed order, as one
+   numbered list. For each input give the exact steps to get it and where it goes
+   (chat, .env, GitHub, server). Never ask me to paste secrets into chat.
+   Do not write any code until I reply that the inputs are ready.
+3. When I reply, verify each input works (for example a test API call) without
+   printing secret values. Tell me about any problem and wait for a fix.
+4. Build the whole phase end to end, following the plan and CLAUDE.md: short feature
+   branches, small commits, tests for every feature, lint, typecheck, tests, build and
+   Playwright all passing.
+5. Run the phase done check. Update the tracker in §21 and any docs that changed,
+   then report what was built, the test results, anything I must do, and which
+   branches are ready for me to push and squash-merge.
+
+Do not change any decision in the plan. If something in the plan is impossible or
+wrong, stop and explain it with sources, and wait for my decision.
+```
+
+| Phase | First line to use |
+|---|---|
+| 1 | `We are executing Phase 1 (Foundation and sign-in)` |
+| 2 | `We are executing Phase 2 (Core CRM)` |
+| 3 | `We are executing Phase 3 (Production deployment and operations)` |
+| 4 | `We are executing Phase 4 (WhatsApp AI receptionist)` |
+| 5 | `We are executing Phase 5 (Automation with n8n)` |
+| 6 | `We are executing Phase 6 (Team dialer and call recording)` |
+| 7 | `We are executing Phase 7 (AI voice calls)` |
+| 8 | `We are executing Phase 8 (Lead sourcing, booking and reports)` |
+| 9 | `We are executing Phase 9 (Go-live)` |
+
+If a chat runs long or stops partway through a phase, open a new chat with: `Read CLAUDE.md and docs/MASTER-PLAN.md, check git log and the tracker, and continue Phase N from where it stopped.`
+
+---
+
+## 23. Items only the company can do (start early)
+
+| Item | Needed by | Lead time |
+|---|---|---|
+| Meta business verification | Phase 9 | Days to weeks |
+| Vobiz account and KYC | Phase 6 | Days |
+| Tata DLT registration and 140-series (only if cold calling) | Phase 9 decision | 1–2 weeks |
+| Lawyer review | Phase 9 | Book early |
+| Microsoft 365 admin steps | Phase 1 | 20 minutes |
+
+---
+
+## 24. Sources (verified 27 Nov 2026)
+
+- Gemini pricing: https://ai.google.dev/gemini-api/docs/pricing
+- WhatsApp pricing: https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing
+- WhatsApp Cloud API get started: https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started
+- Sarvam pricing: https://docs.sarvam.ai/voice-agents/pricing
+- Sarvam languages: https://docs.sarvam.ai/voice-agents/overview
+- Sarvam hooks: https://docs.sarvam.ai/voice-agents/build/on-start-on-end-hooks.md
+- Sarvam variables: https://docs.sarvam.ai/voice-agents/build/variables-personalization
+- Sarvam call transfer: https://docs.sarvam.ai/voice-agents/build/tools/call-transfer
+- Sarvam recordings: https://docs.sarvam.ai/voice-agents/monitor/call-recordings
+- Sarvam Analytics API: https://docs.sarvam.ai/voice-agents/api/analytics/overview
+- Vobiz recording API: https://www.vobiz.ai/docs/call/record-calls/start-recording
+- Vobiz callback signatures: https://www.vobiz.ai/docs/concepts/validating-callbacks
+- Vobiz Node SDK: https://www.vobiz.ai/docs/integrations/node-sdk
+- Vobiz India coverage and number rules: https://www.vobiz.ai/coverage/in/index.md
+- Vobiz 140/160 provisioning: https://www.vobiz.ai/docs/best-practices/did-provisioning
+- TRAI TCCCPR amendment 2025: https://trai.gov.in/sites/default/files/2025-02/Regulation_12022025.pdf
+- TRAI press release 11/2025: https://trai.gov.in/sites/default/files/2025-02/PR_No.11of2025.pdf
+- DPDP Act 2023: https://egazette.gov.in/WriteReadData/2023/248045.pdf
+- Call recording law in India: https://www.sonexlabs.com/blog/is-call-recording-legal-india
+- Google Play call-recording restriction: https://support.google.com/googleplay/android-developer/answer/16558241
+- Exchange RBAC for Applications: https://learn.microsoft.com/en-us/exchange/permissions-exo/application-rbac
+- SMTP AUTH retirement: https://techcommunity.microsoft.com/blog/exchange/updated-exchange-online-smtp-auth-basic-authentication-deprecation-timeline/4489835
+- Graph create event: https://learn.microsoft.com/en-us/graph/api/calendar-post-events
+- Better Auth admin plugin: https://better-auth.com/docs/plugins/admin
+- Better Auth 2FA: https://better-auth.com/docs/plugins/2fa
+- OWASP Authentication Cheat Sheet: https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html
+- n8n MCP server: https://docs.n8n.io/connect/connect-to-n8n-mcp-server
+- Cloudflare Workers limits: https://developers.cloudflare.com/workers/platform/limits/
+- Lightsail pricing: https://aws.amazon.com/lightsail/pricing/
+- Apify Google Maps Scraper: https://apify.com/compass/crawler-google-places/pricing
+- pnpm installation: https://pnpm.io/installation
+- Docker Desktop Windows requirements: https://docs.docker.com/desktop/setup/install/windows-install/
