@@ -1,0 +1,14 @@
+packages:
+  - frontend
+  - backend
+  - packages/*
+
+allowBuilds:
+  "@prisma/engines": true
+  prisma: true
+  esbuild: true
+  sharp: true
+  unrs-resolver: true
+
+minimumReleaseAgeExclude:
+  - eslint-config-prettier@10.1.9
