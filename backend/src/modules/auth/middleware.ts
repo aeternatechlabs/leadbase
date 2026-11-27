@@ -12,6 +12,7 @@ import { AppError } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
 import type { Auth } from "./auth.js";
 import { isFresh, isSessionPastMaxAge } from "./policy.js";
+import type { AuthContext } from "./types.js";
 
 export function toPermissionMap(rows: { permission: string; scope: Scope }[]): PermissionMap {
   const map: PermissionMap = {};
@@ -91,10 +92,21 @@ export function requirePermission(key: PermissionKey, min: Scope = "own"): Reque
 }
 
 /** Role changes and sensitive settings need a recent sign-in (MASTER-PLAN §8.1). */
+export function assertFresh(auth: AuthContext): void {
+  if (!isFresh(auth.session.createdAt)) {
+    throw new AppError("reauth_required", "For security, sign in again to make this change.");
+  }
+}
+
 export const requireFreshSession: RequestHandler = (req, _res, next) => {
-  if (!req.auth || !isFresh(req.auth.session.createdAt)) {
-    next(new AppError("reauth_required", "For security, sign in again to make this change."));
+  if (!req.auth) {
+    next(new AppError("unauthenticated", "Sign in to continue."));
     return;
   }
-  next();
+  try {
+    assertFresh(req.auth);
+    next();
+  } catch (err) {
+    next(err);
+  }
 };
