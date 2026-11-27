@@ -14,6 +14,7 @@
     "mock-idp": "tsx test/mock-idp-server.ts"
   },
   "dependencies": {
+    "@better-auth/utils": "0.5.1",
     "@leadbase/db": "workspace:*",
     "@leadbase/shared": "workspace:*",
     "better-auth": "1.7.28",
