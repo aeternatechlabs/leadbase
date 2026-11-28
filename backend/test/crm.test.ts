@@ -239,9 +239,9 @@ describe("own / team / all scope on routes (§8.2)", () => {
     expect(theirs.status).toBe(201);
 
     const list = await a.agent.get("/api/leads");
-    expect(list.body.leads.map((l: { contact: { name: string } }) => l.contact.name)).toEqual([
-      "Asha",
-    ]);
+    expect((list.body.leads as { contact: { name: string } }[]).map((l) => l.contact.name)).toEqual(
+      ["Asha"],
+    );
     expect((await a.agent.get(`/api/leads/${theirs.body.id as string}`)).status).toBe(403);
     expect(
       (await patch(a.agent, `/api/leads/${theirs.body.id as string}`, { stage: "contacted" }))
@@ -450,7 +450,7 @@ describe("duplicates and merge (§10)", () => {
     await prisma.lead.create({ data: { contactId: dup.id, source: "import" } });
     const keepId = first.body.contactId as string;
     const dups = await admin.get(`/api/contacts/${keepId}/duplicates`);
-    expect(dups.body.duplicates.map((d: { id: string }) => d.id)).toEqual([dup.id]);
+    expect((dups.body.duplicates as { id: string }[]).map((d) => d.id)).toEqual([dup.id]);
     expect(
       (await post(admin, `/api/contacts/${keepId}/merge`, { duplicateId: dup.id })).status,
     ).toBe(200);
@@ -489,7 +489,9 @@ describe("saved views (§12)", () => {
     }[];
     expect(views.map((v) => v.name).sort()).toEqual(["Mine", "Website"]);
     expect(
-      (await admin.get("/api/views?module=leads")).body.views.map((v: { name: string }) => v.name),
+      ((await admin.get("/api/views?module=leads")).body.views as { name: string }[]).map(
+        (v) => v.name,
+      ),
     ).toEqual(["Website"]);
   });
 });
