@@ -27,9 +27,10 @@ Windows 11, PowerShell, Node 24, pnpm, PostgreSQL 17 installed natively (no Dock
 
 ## Background jobs and live updates
 
-- The API only queues jobs (pg-boss, schema `pgboss` in the same database). The worker runs them. Without the worker, website enquiries are stored in `webhook_events` but no lead appears until it starts; nothing is lost.
+- The API only queues jobs (pg-boss, schema `pgboss` in the same database). The worker runs them: website enquiries, and the "callback due in 15 minutes" sweep, which pg-boss schedules every minute. Without the worker, website enquiries are stored in `webhook_events` but no lead appears until it starts; nothing is lost.
 - Live updates (`/api/events`) use PostgreSQL LISTEN/NOTIFY, so the API and the worker can be separate processes.
-- Tests and `pnpm test:e2e` run jobs inside the API process, so they need no worker.
+- `pnpm test` includes `backend/test/worker.test.ts`, which runs both jobs through real pg-boss instances: one that only queues, as the API does, and one that works, as the worker does.
+- The other tests and `pnpm test:e2e` run jobs inside the API process, so they need no worker.
 
 ## Testing the website form locally
 
