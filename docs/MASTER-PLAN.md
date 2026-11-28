@@ -451,7 +451,13 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 
 ## 16. Quality standards (every phase)
 
-- Every feature ships with tests. Unit tests cover rules (consent, recording decision, permissions, handoff). Integration tests replay recorded webhook payloads. Playwright tests cover the main user paths.
+- Every feature ships with meaningful tests, scoped to where a bug costs money, breaks the law, loses data or opens a security hole. Not a test file for every source file.
+- **Test:**
+  - Business rules (unit): consent, suppression, recording decision, permissions with own/team/all scope, handoff, number-series and calling-hours guards, budget caps, the 24-hour WhatsApp window.
+  - Security (integration): webhook signature checks, sign-in and invites, permission checks on API routes, CSRF.
+  - Integrations (integration): replay recorded provider payloads, duplicate events processed once, provider failures.
+  - Main user flows (a few Playwright specs per phase, from the phase done check), plus one axe check per page.
+- **Don't test:** simple presentational components, styling or layout, pass-through code, framework or provider behaviour (Next.js, Prisma, Express, SDKs), snapshots. No code-coverage percentage target. Prefer API-level tests over browser tests when both can check the same thing.
 - A phase is done only when lint, typecheck, all tests, the build and the phase's done check pass.
 - No `any` without a comment explaining it. No unused code. Errors are typed and every API error returns a consistent shape `{error: {code, message}}`.
 - UI: every screen has loading, empty and error states, works by keyboard, and passes axe.

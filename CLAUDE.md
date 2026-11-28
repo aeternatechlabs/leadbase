@@ -7,7 +7,7 @@ Leadbase is the internal AI CRM for Aeterna Tech Labs. `docs/MASTER-PLAN.md` is 
 - If the plan is impossible or wrong, stop, explain why with sources, and wait for the owner.
 - "AeternaOne" is an unrelated CRM. Never touch it or mention it.
 - Before writing Next.js code, read the relevant guide in `node_modules/next/dist/docs/` (Next.js 16 has breaking changes).
-- Every feature ships with tests. A phase is done only when lint, typecheck, unit, integration, build, Playwright and axe all pass, and the phase done check passes.
+- Every feature ships with meaningful tests, scoped as in MASTER-PLAN §16: business rules, security, integrations and a few main flows. No tests for simple UI, styling, pass-through code or framework behaviour, no snapshots, no coverage target. A phase is done only when lint, typecheck, unit, integration, build, Playwright and axe all pass, and the phase done check passes.
 - When a phase is complete, update the status tracker in MASTER-PLAN §21.
 
 ## Secrets
