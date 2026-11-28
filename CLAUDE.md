@@ -16,10 +16,11 @@ Leadbase is the internal AI CRM for Aeterna Tech Labs. `docs/MASTER-PLAN.md` is 
 
 ## Git
 - The owner creates the remote and pushes. Never push.
-- `main` is protected. Work on short branches: `feat/…`, `fix/…`, `chore/…`, `docs/…`.
+- `main` is protected. One branch per phase, created from `main`: `phase-<n>-<topic>` (e.g. `phase-2-core-crm`). Small fixes between phases use one `fix/…` or `docs/…` branch.
 - Small commits, one logical change each, Conventional Commits, lowercase imperative, e.g. `feat(api): add whatsapp webhook signature check`.
 - Never add `Co-Authored-By`, "Generated with Claude Code" or any AI attribution to commits or PRs.
-- When a branch is ready, tell the owner to push it, open a PR and squash-merge.
+- When the phase is done, tell the owner to push the one branch, open one PR and squash-merge it.
+- CI on the PR runs format, lint, typecheck, unit/integration tests and build. Playwright e2e and axe run locally as part of the phase done check, not in CI. If an e2e test is flaky (fails on working code), fix it once; if it stays flaky, delete it.
 
 ## Commands
 - `pnpm install`, `pnpm dev`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm test:e2e`, `pnpm build` (defined in Phase 1).
