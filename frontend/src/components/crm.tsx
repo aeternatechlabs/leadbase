@@ -169,10 +169,13 @@ export function SavedViews({
   module,
   query,
   onApply,
+  builtIn,
 }: {
   module: ViewModule;
   query: string;
   onApply: (query: string) => void;
+  /** Fixed views shipped with the list. They replace "All records" and can't be deleted. */
+  builtIn?: { name: string; query: string }[];
 }) {
   const views = useViews(module);
   const me = useMe().data;
@@ -182,7 +185,8 @@ export function SavedViews({
   const [shared, setShared] = useState(false);
   const [error, setError] = useState<string>();
   const isAdmin = me ? can(me.permissions, "users.manage") : false;
-  const current = views.data?.views.find((v) => v.query === query);
+  const current =
+    builtIn?.find((v) => v.query === query) ?? views.data?.views.find((v) => v.query === query);
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -225,7 +229,17 @@ export function SavedViews({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="w-64">
-          <DropdownMenuItem onSelect={() => onApply("")}>All records</DropdownMenuItem>
+          {builtIn ? (
+            builtIn.map((v) => (
+              <DropdownMenuItem key={`built-in:${v.name}`} onSelect={() => onApply(v.query)}>
+                {v.query === query ? <Check aria-hidden /> : <span className="w-4" />}
+                <span className="truncate">{v.name}</span>
+                <span className="ml-auto text-xs text-text-muted">Built-in</span>
+              </DropdownMenuItem>
+            ))
+          ) : (
+            <DropdownMenuItem onSelect={() => onApply("")}>All records</DropdownMenuItem>
+          )}
           {views.data?.views.length ? <DropdownMenuSeparator /> : null}
           {views.data?.views.map((v) => (
             <div key={v.id} className="flex items-center">

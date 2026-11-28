@@ -111,6 +111,7 @@ export type Task = {
   completedAt: string | null;
   contact: Ref | null;
   assignee: Ref;
+  createdAt: string;
 };
 
 export type Notification = {
@@ -124,7 +125,7 @@ export type Notification = {
 };
 
 export type SavedView = { id: string; name: string; query: string; shared: boolean; mine: boolean };
-export type ViewModule = "leads" | "contacts" | "companies";
+export type ViewModule = "leads" | "contacts" | "companies" | "tasks";
 
 export type CompanyRow = {
   id: string;
@@ -280,7 +281,8 @@ export const useDuplicates = (id: string) =>
 export const useTasks = (query: string) =>
   useQuery({
     queryKey: crmKeys.tasks(query),
-    queryFn: () => api<{ tasks: Task[] }>(withQuery("/api/tasks", query)),
+    queryFn: () => api<{ tasks: Task[]; total: number }>(withQuery("/api/tasks", query)),
+    placeholderData: (prev) => prev,
   });
 
 export const useNotifications = () =>
@@ -393,6 +395,11 @@ export const crmApi = {
     dueAt: string;
     assigneeId?: string;
   }) => api<{ task: Task }>("/api/tasks", { method: "POST", body }),
+  bulkTasks: (
+    body:
+      | { action: "complete"; ids: string[] }
+      | { action: "reassign"; ids: string[]; assigneeId: string },
+  ) => api<{ updated: number; skipped: number }>("/api/tasks/bulk", { method: "POST", body }),
   updateTask: ({ id, ...body }: { id: string; status?: "open" | "done" }) =>
     api(`/api/tasks/${id}`, { method: "PATCH", body }),
   markRead: (id?: string) => api("/api/notifications/read", { method: "POST", body: { id } }),

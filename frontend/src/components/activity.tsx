@@ -236,7 +236,7 @@ export function TaskItem({ task, showContact = false }: { task: Task; showContac
 
 /** Open tasks for one contact, newest due first. */
 export function ContactTasks({ contactId }: { contactId: string }) {
-  const tasks = useTasks(`view=mine&contactId=${contactId}`);
+  const tasks = useTasks(`assignee=any&contactId=${contactId}`);
   if (tasks.isPending) return <ListSkeleton label="Loading tasks" rows={2} />;
   if (tasks.isError) return <ListError error={tasks.error} onRetry={() => void tasks.refetch()} />;
   if (!tasks.data.tasks.length) return <p className="text-13 text-text-muted">No open tasks.</p>;
