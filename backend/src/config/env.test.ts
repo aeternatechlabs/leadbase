@@ -1,0 +1,50 @@
+import { describe, expect, it } from "vitest";
+import { loadEnv } from "./env.js";
+
+const base = {
+  NODE_ENV: "development",
+  APP_URL: "http://localhost:3000",
+  API_URL: "http://localhost:4000",
+  DATABASE_URL: "postgresql://u:p@localhost:5432/db",
+  BETTER_AUTH_SECRET: "x".repeat(40),
+  MS_TENANT_ID: "11111111-1111-4111-8111-111111111111",
+  MS_CLIENT_ID: "22222222-2222-4222-8222-222222222222",
+  MS_CLIENT_SECRET: "very-secret-value",
+  MAIL_SENDER: "no-reply@aeternatechlabs.com",
+  ALLOWED_EMAIL_DOMAIN: "AeternaTechLabs.com",
+};
+
+describe("loadEnv", () => {
+  it("parses a valid environment with defaults", () => {
+    const env = loadEnv(base);
+    expect(env.PORT).toBe(4000);
+    expect(env.MAIL_TRANSPORT).toBe("graph");
+    expect(env.ALLOWED_EMAIL_DOMAIN).toBe("aeternatechlabs.com");
+  });
+
+  it("names the bad variable without echoing secret values", () => {
+    try {
+      loadEnv({ ...base, BETTER_AUTH_SECRET: "short", MS_CLIENT_ID: "very-secret-value" });
+      expect.unreachable();
+    } catch (e) {
+      const msg = (e as Error).message;
+      expect(msg).toContain("BETTER_AUTH_SECRET");
+      expect(msg).toContain("MS_CLIENT_ID");
+      expect(msg).not.toContain("very-secret-value");
+      expect(msg).not.toContain("short");
+    }
+  });
+
+  it("refuses test shortcuts in production", () => {
+    expect(() =>
+      loadEnv({
+        ...base,
+        NODE_ENV: "production",
+        APP_URL: "https://app.aeternatechlabs.com",
+        API_URL: "https://api.aeternatechlabs.com",
+        MAIL_TRANSPORT: "outbox",
+        MS_AUTHORITY: "http://127.0.0.1:4455",
+      }),
+    ).toThrow(/MS_AUTHORITY[\s\S]*MAIL_TRANSPORT/);
+  });
+});

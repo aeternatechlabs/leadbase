@@ -43,3 +43,6 @@ Thumbs.db
 
 # prisma generated client
 packages/db/src/generated/
+
+# local mail outbox
+.outbox/
