@@ -1,16 +1,17 @@
 import { cn } from "@leadbase/ui";
 
-type BrandMarkProps = { size: number; className?: string };
+/** The two sizes the mark is exported at, from the 1024 px master, each at 1x, 2x and 3x. */
+type BrandMarkProps = { size: 28 | 72; className?: string };
 
 /** The Aeterna quill. Decorative wherever the "Leadbase" name is shown next to it. */
 export function BrandMark({ size, className }: BrandMarkProps) {
-  const src =
-    size <= 32 ? "/brand/mark-64.png" : size <= 64 ? "/brand/mark-128.png" : "/brand/mark-256.png";
+  const base = `/brand/mark-${size}`;
   return (
     // Static export: next/image optimisation is unavailable, so a plain img with fixed size avoids layout shift.
     // eslint-disable-next-line @next/next/no-img-element
     <img
-      src={src}
+      src={`${base}@1x.png`}
+      srcSet={`${base}@1x.png 1x, ${base}@2x.png 2x, ${base}@3x.png 3x`}
       width={size}
       height={size}
       alt=""
