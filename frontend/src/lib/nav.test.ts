@@ -7,21 +7,38 @@ const labels = (perms: Parameters<typeof visibleNav>[0]) =>
   visibleNav(perms).flatMap((s) => s.items.map((i) => i.label));
 
 describe("visibleNav", () => {
-  it("shows admin pages to admins", () => {
+  it("shows the CRM and admin pages to admins", () => {
     expect(labels(defaultRolePermissions.Admin)).toEqual([
       "Home",
+      "Leads",
+      "Contacts",
+      "Tasks",
+      "Import",
       "Users",
       "Roles",
       "Teams",
+      "Hours",
+      "Tags",
+      "Compliance",
       "Audit log",
     ]);
   });
 
   it("hides admin pages and the empty Admin section from other roles", () => {
-    for (const role of ["Manager", "Lead gen agent", "Support agent", "Viewer"] as const) {
-      expect(labels(defaultRolePermissions[role])).toEqual(["Home"]);
+    for (const role of ["Manager", "Lead gen agent", "Support agent"] as const) {
+      expect(labels(defaultRolePermissions[role])).toEqual([
+        "Home",
+        "Leads",
+        "Contacts",
+        "Tasks",
+        "Import",
+      ]);
       expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "Admin")).toBe(false);
     }
+  });
+
+  it("shows a viewer the read-only pages, without Import", () => {
+    expect(labels(defaultRolePermissions.Viewer)).toEqual(["Home", "Leads", "Contacts", "Tasks"]);
   });
 });
 

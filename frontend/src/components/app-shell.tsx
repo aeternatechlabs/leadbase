@@ -12,13 +12,16 @@ import {
   Skeleton,
   cn,
 } from "@leadbase/ui";
-import { Bell, CircleAlert, LogOut, Menu, Search, X } from "lucide-react";
+import { CircleAlert, LogOut, Menu, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMe, useSignOut, type Me } from "@/lib/auth";
+import { useLiveUpdates } from "@/lib/live";
 import { isActive, visibleNav } from "@/lib/nav";
 import { BrandLockup } from "./brand";
+import { GlobalSearch } from "./global-search";
+import { NotificationsMenu } from "./notifications-menu";
 
 function initials(name: string): string {
   return name
@@ -110,18 +113,9 @@ function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
       >
         <Menu aria-hidden />
       </Button>
-      {/* Global search arrives with contacts and leads in Phase 2. */}
-      <div
-        aria-disabled="true"
-        className="hidden h-9 w-full max-w-md items-center gap-2 rounded-input border border-border bg-surface px-3 text-sm text-text-muted sm:flex"
-      >
-        <Search aria-hidden className="size-4" />
-        <span>Search arrives with contacts and leads</span>
-      </div>
+      <GlobalSearch />
       <div className="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="icon" aria-label="Notifications (none yet)">
-          <Bell aria-hidden />
-        </Button>
+        <NotificationsMenu />
         <UserMenu me={me} />
       </div>
     </header>
@@ -153,6 +147,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const router = useRouter();
   // The mobile menu closes through Sidebar's onNavigate when a link is followed.
   const [menuOpen, setMenuOpen] = useState(false);
+  // One SSE stream per signed-in tab; it refreshes notifications, leads and tasks (§14).
+  useLiveUpdates(!!me.data);
 
   useEffect(() => {
     if (me.isSuccess && !me.data) router.replace("/login/");

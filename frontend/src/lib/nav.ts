@@ -1,18 +1,48 @@
 import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
-import { House, ScrollText, ShieldCheck, Users, UsersRound, type LucideIcon } from "lucide-react";
+import {
+  CalendarCheck,
+  Clock,
+  Contact,
+  House,
+  KanbanSquare,
+  Scale,
+  ScrollText,
+  ShieldCheck,
+  Tags,
+  Upload,
+  Users,
+  UsersRound,
+  type LucideIcon,
+} from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; permission?: PermissionKey };
 export type NavSection = { label?: string; items: NavItem[] };
 
 /** Sidebar navigation. Modules from later phases are added here as they ship. */
 export const navSections: NavSection[] = [
-  { items: [{ href: "/home/", label: "Home", icon: House }] },
+  {
+    items: [
+      { href: "/home/", label: "Home", icon: House },
+      { href: "/leads/", label: "Leads", icon: KanbanSquare, permission: "leads.read" },
+      { href: "/contacts/", label: "Contacts", icon: Contact, permission: "contacts.read" },
+      { href: "/tasks/", label: "Tasks", icon: CalendarCheck },
+      { href: "/import/", label: "Import", icon: Upload, permission: "leads.write" },
+    ],
+  },
   {
     label: "Admin",
     items: [
       { href: "/settings/users/", label: "Users", icon: Users, permission: "users.manage" },
       { href: "/settings/roles/", label: "Roles", icon: ShieldCheck, permission: "users.manage" },
       { href: "/settings/teams/", label: "Teams", icon: UsersRound, permission: "users.manage" },
+      { href: "/settings/hours/", label: "Hours", icon: Clock, permission: "users.manage" },
+      { href: "/settings/tags/", label: "Tags", icon: Tags, permission: "users.manage" },
+      {
+        href: "/settings/compliance/",
+        label: "Compliance",
+        icon: Scale,
+        permission: "compliance.manage",
+      },
       { href: "/audit/", label: "Audit log", icon: ScrollText, permission: "audit.read" },
     ],
   },
