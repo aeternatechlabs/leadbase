@@ -82,6 +82,8 @@ export function createApp(deps: AppDeps): Express {
       credentials: true,
       methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
       allowedHeaders: ["content-type", CSRF_HEADER],
+      // The CSV export's file name is in Content-Disposition (§12).
+      exposedHeaders: ["content-disposition"],
       maxAge: 600,
     }),
   );
