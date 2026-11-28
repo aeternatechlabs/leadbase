@@ -1,9 +1,10 @@
 "use client";
 
-import { EmptyState, Tabs, TabsList, TabsTrigger } from "@leadbase/ui";
+import { EmptyState } from "@leadbase/ui";
 import { CalendarCheck } from "lucide-react";
 import { TaskItem } from "@/components/activity";
 import { PageHeader } from "@/components/app-shell";
+import { ViewSwitch } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useTasks } from "@/lib/crm-api";
 import { useUrlState } from "@/lib/url-state";
@@ -15,8 +16,9 @@ const views = [
   { value: "upcoming", label: "Upcoming" },
   { value: "done", label: "Done" },
 ] as const;
+type ViewValue = (typeof views)[number]["value"];
 
-const empty: Record<string, string> = {
+const empty: Record<ViewValue, string> = {
   mine: "No open tasks. Add follow-ups and callbacks from a lead or contact.",
   overdue: "Nothing overdue.",
   today: "Nothing due today.",
@@ -27,21 +29,19 @@ const empty: Record<string, string> = {
 /** Your follow-ups and callbacks (§10). The view is in the URL so it survives a reload. */
 export function TasksView() {
   const url = useUrlState();
-  const view = views.some((v) => v.value === url.get("view")) ? url.get("view") : "mine";
+  const view: ViewValue = views.find((v) => v.value === url.get("view"))?.value ?? "mine";
   const tasks = useTasks(`view=${view}`);
 
   return (
     <>
       <PageHeader title="Tasks" description="Your follow-ups and callbacks, in IST." />
-      <Tabs value={view} onValueChange={(v) => url.set({ view: v === "mine" ? null : v })}>
-        <TabsList className="mb-4">
-          {views.map((v) => (
-            <TabsTrigger key={v.value} value={v.value}>
-              {v.label}
-            </TabsTrigger>
-          ))}
-        </TabsList>
-      </Tabs>
+      <ViewSwitch
+        label="Show tasks"
+        value={view}
+        options={[...views]}
+        onChange={(v) => url.set({ view: v === "mine" ? null : v })}
+        className="mb-4"
+      />
       {tasks.isPending ? (
         <ListSkeleton label="Loading tasks" />
       ) : tasks.isError ? (

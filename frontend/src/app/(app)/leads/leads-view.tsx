@@ -32,9 +32,6 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tabs,
-  TabsList,
-  TabsTrigger,
   cn,
   toast,
 } from "@leadbase/ui";
@@ -64,7 +61,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
-import { FilterMenu, SavedViews, StageBadge, downloadFromApi } from "@/components/crm";
+import { FilterMenu, SavedViews, StageBadge, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
@@ -709,21 +706,15 @@ export function LeadsView() {
               </DropdownMenuContent>
             </DropdownMenu>
           ) : null}
-          <Tabs
+          <ViewSwitch
+            label="Show leads as"
             value={view}
-            onValueChange={(v) => url.set({ view: v === "board" ? "board" : null, page: null })}
-          >
-            <TabsList className="border-0">
-              <TabsTrigger value="table">
-                <Rows3 aria-hidden className="size-4" />
-                Table
-              </TabsTrigger>
-              <TabsTrigger value="board">
-                <KanbanSquare aria-hidden className="size-4" />
-                Board
-              </TabsTrigger>
-            </TabsList>
-          </Tabs>
+            options={[
+              { value: "table", label: "Table", icon: Rows3 },
+              { value: "board", label: "Board", icon: KanbanSquare },
+            ]}
+            onChange={(v) => url.set({ view: v === "board" ? "board" : null, page: null })}
+          />
         </div>
       </div>
 

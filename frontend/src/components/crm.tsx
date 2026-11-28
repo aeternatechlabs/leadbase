@@ -354,6 +354,55 @@ export function ConsentSourceFields({
   );
 }
 
+/**
+ * A row of toggle buttons for switching a list's view (table/board, task views). It changes what
+ * one list shows rather than switching between panels, so it is a button group with aria-pressed,
+ * not ARIA tabs.
+ */
+export function ViewSwitch<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  className,
+}: {
+  label: string;
+  value: T;
+  options: { value: T; label: string; icon?: typeof Check }[];
+  onChange: (v: T) => void;
+  className?: string;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      className={cn("inline-flex rounded-input border border-border bg-subtle p-0.5", className)}
+    >
+      {options.map((o) => {
+        const active = o.value === value;
+        const Icon = o.icon;
+        return (
+          <button
+            key={o.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(o.value)}
+            className={cn(
+              "inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-13 font-medium transition-colors duration-150",
+              active
+                ? "bg-surface text-text shadow-[0_0_0_1px_var(--lb-border)]"
+                : "text-text-muted hover:text-text",
+            )}
+          >
+            {Icon ? <Icon aria-hidden className="size-4" /> : null}
+            {o.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 /** Downloads a file from the API with the session cookie (export, §12). */
 export async function downloadFromApi(url: string, fallbackName: string) {
   const res = await fetch(url, { credentials: "include" });

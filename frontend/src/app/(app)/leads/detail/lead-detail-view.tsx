@@ -176,7 +176,7 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
 
   return (
     <>
-      <dl className="grid gap-4 sm:grid-cols-2">
+      <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="lead-stage">Stage</Label>
           {canWrite ? (
@@ -280,12 +280,13 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
             </form>
           </>
         ) : (
-          <>
+          // Read-only values are a description list; the grid cells come from its children.
+          <dl className="contents">
             <Detail label="Next action">{formatDateTime(lead.nextActionAt)}</Detail>
             <Detail label="Estimated value">{formatRupees(lead.valueEstimatePaise)}</Detail>
-          </>
+          </dl>
         )}
-      </dl>
+      </div>
       {canWrite ? (
         <fieldset className="mt-5 flex flex-col gap-2">
           <legend className="mb-1 text-13 font-medium text-text">Service interest</legend>
@@ -310,9 +311,9 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
           </div>
         </fieldset>
       ) : (
-        <div className="mt-4">
+        <dl className="mt-4">
           <Detail label="Service interest">{servicesLabel(lead.serviceInterest)}</Detail>
-        </div>
+        </dl>
       )}
       <LostDialog
         open={lostOpen}
