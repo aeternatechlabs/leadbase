@@ -60,18 +60,20 @@ export function createGraphMailer(env: Env): Mailer {
 }
 
 /** Writes each message as JSON to a folder. Used by tests and offline development. */
-export function createOutboxMailer(dir: string): Mailer {
+export function createOutboxMailer(dir: string, from: string): Mailer {
   return {
     async send(message) {
       await mkdir(dir, { recursive: true });
       const file = path.join(dir, `${Date.now()}-${randomToken(6)}.json`);
-      await writeFile(file, JSON.stringify(message, null, 2));
+      await writeFile(file, JSON.stringify({ from, ...message }, null, 2));
     },
   };
 }
 
 export function createMailer(env: Env): Mailer {
-  return env.MAIL_TRANSPORT === "graph" ? createGraphMailer(env) : createOutboxMailer(env.MAIL_OUTBOX_DIR);
+  return env.MAIL_TRANSPORT === "graph"
+    ? createGraphMailer(env)
+    : createOutboxMailer(env.MAIL_OUTBOX_DIR, env.MAIL_SENDER);
 }
 
 const escapeMap: Record<string, string> = {
