@@ -12,6 +12,9 @@ export type AuditEntry = {
   userAgent?: string | null;
 };
 
+/** Who did it, from where: passed from routes to services. */
+export type AuditMeta = Pick<AuditEntry, "actorId" | "ip" | "userAgent">;
+
 type AuditWriter = Pick<PrismaClient, "auditLog"> | Prisma.TransactionClient;
 
 const json = (v: unknown) => (v === undefined ? undefined : (v as Prisma.InputJsonValue));

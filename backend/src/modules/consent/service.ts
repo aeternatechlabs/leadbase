@@ -1,0 +1,280 @@
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import {
+  consentChannels,
+  type ConsentChannel,
+  type LeadStage,
+  type ReplyChoice,
+} from "@leadbase/shared";
+import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { AppError, notFound } from "../../lib/errors.js";
+import type { SettingsService } from "../settings/service.js";
+import {
+  channelStatus,
+  enquiryRenewals,
+  planEnquiry,
+  stageUpgrades,
+  type ChannelStatus,
+} from "./rules.js";
+
+type Tx = Prisma.TransactionClient;
+
+/** The evidence stored with every consent, so it can go to TRAI's Consent Register later (§3.1). */
+export type ConsentEvidence = {
+  source: string;
+  sourceRef: string | null;
+  wordingVersion: string;
+  wordingText: string;
+};
+
+export function createConsentService(prisma: PrismaClient, settings: SettingsService) {
+  async function existing(tx: Tx, contactId: string) {
+    return tx.consent.findMany({
+      where: { contactId },
+      select: {
+        id: true,
+        channel: true,
+        purpose: true,
+        basis: true,
+        expiresAt: true,
+        withdrawnAt: true,
+      },
+    });
+  }
+
+  return {
+    /**
+     * Applies a website enquiry (§3.1, §3.5): new consents for the chosen channel, the updates box,
+     * and renewal of the contact's existing enquiry consents. Returns how many were created and renewed.
+     */
+    async applyEnquiry(
+      tx: Tx,
+      input: {
+        contactId: string;
+        leadId: string;
+        choice: ReplyChoice;
+        updates: boolean;
+        at: Date;
+        evidence: ConsentEvidence;
+      },
+    ) {
+      const rules = await settings.compliance(tx);
+      const plan = planEnquiry(
+        { choice: input.choice, updates: input.updates, at: input.at },
+        await existing(tx, input.contactId),
+        rules,
+      );
+      for (const c of plan.create) {
+        await tx.consent.create({
+          data: {
+            contactId: input.contactId,
+            leadId: input.leadId,
+            ...c,
+            ...input.evidence,
+            grantedAt: input.at,
+          },
+        });
+      }
+      for (const r of plan.renew) {
+        await tx.consent.update({
+          where: { id: r.id },
+          data: {
+            expiresAt: r.expiresAt,
+            renewedAt: input.at,
+            renewedBy: `${input.evidence.source}:${input.evidence.sourceRef ?? ""}`,
+          },
+        });
+      }
+      return { created: plan.create.length, renewed: plan.renew.length };
+    },
+
+    /**
+     * An inbound WhatsApp message or an email from the customer (§3.1): extends existing enquiry
+     * consents only. Used from Phase 4; kept here so the rule has one home.
+     */
+    async renewFromMessage(tx: Tx, contactId: string, at: Date, event: string) {
+      const rules = await settings.compliance(tx);
+      const renewals = enquiryRenewals(await existing(tx, contactId), at, rules);
+      for (const r of renewals) {
+        await tx.consent.update({
+          where: { id: r.id },
+          data: { expiresAt: r.expiresAt, renewedAt: at, renewedBy: event },
+        });
+      }
+      return renewals.length;
+    },
+
+    /** A lead stage change that starts a longer basis (§3.1). */
+    async applyStage(tx: Tx, contactId: string, stage: LeadStage, at: Date, leadId: string) {
+      const rules = await settings.compliance(tx);
+      const upgrades = stageUpgrades(stage, await existing(tx, contactId), at, rules);
+      for (const u of upgrades) {
+        await tx.consent.update({
+          where: { id: u.id },
+          data: {
+            basis: u.basis,
+            basisStartedAt: at,
+            expiresAt: u.expiresAt,
+            renewedAt: at,
+            renewedBy: `lead-stage:${leadId}:${stage}`,
+          },
+        });
+      }
+      return upgrades.length;
+    },
+
+    /** A consent recorded by a person (manual entry or CSV import), with its source (§10). */
+    async record(
+      tx: Tx,
+      input: {
+        contactId: string;
+        leadId?: string | null;
+        channels: ConsentChannel[];
+        at: Date;
+        evidence: ConsentEvidence;
+      },
+    ) {
+      const rules = await settings.compliance(tx);
+      const plan = planEnquiry({ choice: "email", updates: false, at: input.at }, [], rules);
+      const expiresAt = plan.create[0]?.expiresAt ?? null;
+      for (const channel of input.channels) {
+        await tx.consent.create({
+          data: {
+            contactId: input.contactId,
+            leadId: input.leadId ?? null,
+            channel,
+            purpose: "enquiry",
+            basis: "enquiry",
+            basisStartedAt: input.at,
+            expiresAt,
+            ...input.evidence,
+            grantedAt: input.at,
+          },
+        });
+      }
+    },
+
+    /**
+     * Withdrawal is as easy as giving consent (§3.2): one action stops every channel, withdraws
+     * every consent and adds the contact's phones and email to the suppression list.
+     */
+    async stopAll(contactId: string, reason: string, meta: AuditMeta) {
+      return prisma.$transaction(async (tx) => {
+        const contact = await tx.contact.findUnique({
+          where: { id: contactId },
+          include: { phones: true },
+        });
+        if (!contact) throw notFound("Contact");
+        const now = new Date();
+        const { count } = await tx.consent.updateMany({
+          where: { contactId, withdrawnAt: null },
+          data: { withdrawnAt: now, withdrawnBy: meta.actorId ?? "system" },
+        });
+        const channels = [...consentChannels];
+        const rows: Prisma.SuppressionCreateManyInput[] = [
+          ...contact.phones.map((p) => ({
+            e164: p.e164,
+            channels,
+            reason,
+            contactId,
+            createdById: meta.actorId ?? null,
+          })),
+          ...(contact.emailKey
+            ? [
+                {
+                  emailKey: contact.emailKey,
+                  channels,
+                  reason,
+                  contactId,
+                  createdById: meta.actorId ?? null,
+                },
+              ]
+            : []),
+        ];
+        if (rows.length) await tx.suppression.createMany({ data: rows });
+        await tx.lead.updateMany({
+          where: { contactId, stage: { notIn: ["won", "lost"] } },
+          data: { stage: "do_not_contact" },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "contact.suppressed",
+          entity: "contact",
+          entityId: contactId,
+          after: { reason, consentsWithdrawn: count, suppressions: rows.length },
+        });
+        return { consentsWithdrawn: count, suppressions: rows.length };
+      });
+    },
+
+    /** True when a phone or email is on the suppression list for the channel (§4.1). */
+    async isSuppressed(
+      db: PrismaClient | Tx,
+      target: { e164?: string | null; emailKey?: string | null },
+      channel: ConsentChannel,
+    ): Promise<boolean> {
+      const or: Prisma.SuppressionWhereInput[] = [];
+      if (target.e164) or.push({ e164: target.e164 });
+      if (target.emailKey) or.push({ emailKey: target.emailKey });
+      if (!or.length) return false;
+      const hit = await db.suppression.findFirst({
+        where: { OR: or, channels: { has: channel } },
+        select: { id: true },
+      });
+      return hit !== null;
+    },
+
+    /** Per-channel badge state for a contact (§10). */
+    async badges(
+      db: PrismaClient | Tx,
+      contactId: string,
+    ): Promise<Record<ConsentChannel, ChannelStatus>> {
+      const list = await db.consent.findMany({
+        where: { contactId },
+        select: {
+          id: true,
+          channel: true,
+          purpose: true,
+          basis: true,
+          expiresAt: true,
+          withdrawnAt: true,
+        },
+      });
+      const now = new Date();
+      return Object.fromEntries(
+        consentChannels.map((ch) => [ch, channelStatus(list, ch, now)]),
+      ) as Record<ConsentChannel, ChannelStatus>;
+    },
+
+    async listForContact(contactId: string) {
+      return prisma.consent.findMany({
+        where: { contactId },
+        orderBy: [{ grantedAt: "desc" }],
+      });
+    },
+
+    async listSuppressions(limit = 200) {
+      return prisma.suppression.findMany({ orderBy: { createdAt: "desc" }, take: limit });
+    },
+
+    async removeSuppression(id: string, meta: AuditMeta) {
+      await prisma.$transaction(async (tx) => {
+        const row = await tx.suppression.findUnique({ where: { id } });
+        if (!row) throw notFound("Suppression");
+        await tx.suppression.delete({ where: { id } });
+        await writeAudit(tx, {
+          ...meta,
+          action: "suppression.removed",
+          entity: "suppression",
+          entityId: id,
+          before: { e164: row.e164, emailKey: row.emailKey, reason: row.reason },
+        });
+      });
+    },
+
+    assertNotSuppressedReason(suppressed: boolean) {
+      if (suppressed) throw new AppError("conflict", "This contact has asked us to stop.");
+    },
+  };
+}
+
+export type ConsentService = ReturnType<typeof createConsentService>;

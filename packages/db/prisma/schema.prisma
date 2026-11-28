@@ -452,22 +452,24 @@ model Note {
 }
 
 model Task {
-  id          String     @id @default(cuid())
+  id            String     @id @default(cuid())
   /// A key from @leadbase/shared taskTypes
-  type        String
-  title       String
-  dueAt       DateTime
-  assigneeId  String
-  status      TaskStatus @default(open)
-  completedAt DateTime?
-  contactId   String?
-  leadId      String?
-  createdById String?
-  createdAt   DateTime   @default(now())
-  updatedAt   DateTime   @updatedAt
-  assignee    User       @relation("TaskAssignee", fields: [assigneeId], references: [id])
-  contact     Contact?   @relation(fields: [contactId], references: [id], onDelete: Cascade)
-  lead        Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  type          String
+  title         String
+  dueAt         DateTime
+  assigneeId    String
+  status        TaskStatus @default(open)
+  completedAt   DateTime?
+  /// When the "due in 15 minutes" notice was sent, so it is sent once (§14).
+  dueNotifiedAt DateTime?
+  contactId     String?
+  leadId        String?
+  createdById   String?
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+  assignee      User       @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  contact       Contact?   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  lead          Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([assigneeId, status, dueAt])
   @@index([contactId])
