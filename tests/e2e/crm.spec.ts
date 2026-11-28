@@ -295,3 +295,81 @@ test("companies: the list links to a company page with its contacts and leads", 
   await contacts.getByRole("link", { name: person }).click();
   await expect(page.getByRole("heading", { level: 1, name: person })).toBeVisible();
 });
+
+test("tasks: built-in views, filters and a saved view; bulk complete and export are audited", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  const stamp = String(Date.now());
+  const lead = await apiPost(page, "/api/leads", {
+    name: `Task Person ${stamp}`,
+    phone: `96${stamp.slice(-8)}`,
+    consent: { channels: ["call"], evidence: "Asked for a callback at the clinic expo." },
+  });
+  const contactId = lead.contactId as string;
+  const overdue = `Overdue call ${stamp}`;
+  const later = `Later meeting ${stamp}`;
+  await apiPost(page, "/api/tasks", {
+    contactId,
+    type: "callback",
+    title: overdue,
+    dueAt: new Date(Date.now() - 30 * 60_000).toISOString(),
+  });
+  await apiPost(page, "/api/tasks", {
+    contactId,
+    type: "meeting",
+    title: later,
+    dueAt: new Date(Date.now() + 2 * 24 * 60 * 60_000).toISOString(),
+  });
+
+  // The five fixed views are built-in saved views: a click sets the URL query.
+  await page.goto("/tasks/");
+  // The saved-views button also shows the current view name, so look inside the view switch.
+  const overdueView = page
+    .getByRole("group", { name: "Show tasks" })
+    .getByRole("button", { name: "Overdue", exact: true });
+  await overdueView.click();
+  await expect(page).toHaveURL(/due=overdue/);
+  await expect(overdueView).toHaveAttribute("aria-pressed", "true");
+
+  await page.goto(`/tasks/?due=overdue&q=${stamp}`);
+  await expect(page.getByText(overdue)).toBeVisible();
+  await expect(page.getByText(later)).toHaveCount(0);
+
+  // Type filter, then save it as a view that survives a reload.
+  await page.goto(`/tasks/?q=${stamp}`);
+  await page.getByRole("button", { name: "Type" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Meeting" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/type=meeting/);
+  await expect(page.getByText(later)).toBeVisible();
+  await expect(page.getByText(overdue)).toHaveCount(0);
+  const viewName = `Meetings ${stamp}`;
+  await page.getByRole("button", { name: "Views" }).click();
+  await page.getByRole("menuitem", { name: "Save current filters…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Save this view" });
+  await dialog.getByLabel("Name").fill(viewName);
+  await dialog.getByRole("button", { name: "Save view" }).click();
+  await page.reload();
+  await expect(page).toHaveURL(/type=meeting/);
+  await expect(page.getByRole("button", { name: viewName })).toBeVisible();
+
+  // Bulk complete, then export.
+  await page.goto(`/tasks/?q=${stamp}`);
+  await page.getByRole("checkbox", { name: `Select ${overdue}` }).click();
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bulk.getByText("1 task selected")).toBeVisible();
+  await expectAccessible(page);
+  await bulk.getByRole("button", { name: "Mark done" }).click();
+  await expect(page.getByText(/Completed 1 tasks/)).toBeVisible();
+  await expect(page.getByText(overdue)).toHaveCount(0);
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^leadbase-tasks-.*\.csv$/);
+
+  await page.goto("/audit/?type=task");
+  const table = page.getByRole("table");
+  await expect(table.getByText("Task completed").first()).toBeVisible();
+  await expect(table.getByText("Tasks exported").first()).toBeVisible();
+});
