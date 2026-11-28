@@ -1,0 +1,218 @@
+import { createHmac, randomUUID } from "node:crypto";
+import { expect, test, type Page } from "@playwright/test";
+import { API, expectAccessible, signInAsAdmin } from "./support";
+
+// Phase 2 done check (MASTER-PLAN §20): a signed website form creates a contact, lead and
+// consents and notifies the assignee; filters and saved views survive a reload; bulk assign and
+// export are audited; and every new page passes axe.
+
+/** The e2e API uses the test-only secret from backend/test/helpers.ts, never a real one. */
+const FORM_SECRET = "test-website-form-secret-0123456789abcdef";
+
+const wording = {
+  version: "2026-11-28",
+  notice:
+    "Aeterna Tech Labs will contact you about this enquiry by the method you choose. Calls may come from our team or our automated assistant and may be recorded. You can ask us to stop at any time.",
+  replyLabel: "Phone call",
+  updatesLabel: "Also send me occasional updates from Aeterna Tech Labs by email.",
+};
+
+let counter = 0;
+
+/** Posts a form exactly as the website's Server Action does: raw JSON, timestamp and HMAC. */
+async function sendWebsiteForm(page: Page, name: string) {
+  counter += 1;
+  const body = JSON.stringify({
+    submissionId: randomUUID(),
+    submittedAt: new Date().toISOString(),
+    name,
+    email: `${name.toLowerCase().replace(/\s+/g, ".")}.${Date.now()}${counter}@example.com`,
+    phone: `98${String(Date.now()).slice(-6)}${String(counter).padStart(2, "0")}`,
+    services: ["crm-solutions"],
+    message: "We need a CRM for our clinic.",
+    reply: "phone",
+    updates: true,
+    wording,
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac("sha256", FORM_SECRET).update(`${ts}.${body}`).digest("hex");
+  const res = await page.request.post(`${API}/webhooks/website-form`, {
+    headers: {
+      "content-type": "application/json",
+      "x-leadbase-timestamp": ts,
+      "x-leadbase-signature": signature,
+    },
+    data: body,
+  });
+  expect(res.status()).toBe(200);
+  expect(((await res.json()) as { status: string }).status).toBe("accepted");
+}
+
+async function goOnDuty(page: Page) {
+  await page.goto("/home/");
+  const duty = page.getByRole("checkbox", { name: "On duty" });
+  await expect(duty).toBeVisible();
+  if ((await duty.getAttribute("aria-checked")) !== "true") {
+    await duty.click();
+    await expect(duty).toHaveAttribute("aria-checked", "true");
+  }
+}
+
+test("a signed website enquiry creates a lead with consents and notifies the assignee", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  await goOnDuty(page);
+
+  const name = `Meera Rao ${Date.now()}`;
+  await sendWebsiteForm(page, name);
+
+  // The assignee is told live, without a reload.
+  await expect(page.getByRole("button", { name: /Notifications, \d+ unread/ })).toBeVisible();
+  await page.getByRole("button", { name: /Notifications/ }).click();
+  await page.getByRole("menuitem", { name: new RegExp(`New website enquiry: ${name}`) }).click();
+
+  await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
+  await expect(page.getByText("Website form")).toBeVisible();
+  await expect(page.getByText("Phone call", { exact: true })).toBeVisible();
+  const consent = page.getByRole("list", { name: "Consent by channel" });
+  await expect(consent.getByText("Team call: Allowed")).toBeVisible();
+  await expect(consent.getByText("AI call: Allowed")).toBeVisible();
+  await expect(consent.getByText("WhatsApp: No consent")).toBeVisible();
+
+  // The contact page keeps the exact wording and version as evidence (§3.1).
+  await page.getByRole("link", { name: "Open contact" }).click();
+  await expect(page.getByText(`wording ${wording.version}`).first()).toBeVisible();
+  await page.getByText("Wording shown").first().click();
+  await expect(page.getByText(wording.notice, { exact: false }).first()).toBeVisible();
+});
+
+test("filters and a saved view survive a reload", async ({ page }) => {
+  await signInAsAdmin(page);
+  await sendWebsiteForm(page, `Filter Person ${Date.now()}`);
+
+  await page.goto("/leads/");
+  await page.getByRole("button", { name: "Stage" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "New" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/stage=new/);
+  await page.getByRole("button", { name: "Source" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Website form" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page).toHaveURL(/source=website/);
+
+  const viewName = `New website ${Date.now()}`;
+  await page.getByRole("button", { name: "Views" }).click();
+  await page.getByRole("menuitem", { name: "Save current filters…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Save this view" });
+  await dialog.getByLabel("Name").fill(viewName);
+  await dialog.getByRole("button", { name: "Save view" }).click();
+  await expect(page.getByRole("button", { name: viewName })).toBeVisible();
+
+  await page.reload();
+  await expect(page).toHaveURL(/stage=new/);
+  await expect(page).toHaveURL(/source=website/);
+  await expect(page.getByRole("button", { name: "Stage, 1 selected" })).toBeVisible();
+  await expect(page.getByRole("button", { name: viewName })).toBeVisible();
+
+  // Applying the view from a clean list restores the same filters.
+  await page.goto("/leads/");
+  await page.getByRole("button", { name: "Views" }).click();
+  await page.getByRole("menuitem", { name: viewName }).click();
+  await expect(page).toHaveURL(/stage=new/);
+  await expect(page).toHaveURL(/source=website/);
+});
+
+test("bulk assign and export are recorded in the audit log", async ({ page }) => {
+  await signInAsAdmin(page);
+  const name = `Bulk Person ${Date.now()}`;
+  await sendWebsiteForm(page, name);
+
+  await page.goto(`/leads/?q=${encodeURIComponent(name)}`);
+  await expect(page.getByRole("link", { name })).toBeVisible();
+  await page.getByRole("checkbox", { name: `Select ${name}` }).click();
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bulk.getByText("1 selected")).toBeVisible();
+  await bulk.getByRole("button", { name: "Assign" }).click();
+  await page.getByRole("menuitem", { name: "Unassigned" }).click();
+  await expect(page.getByText(/Unassigned 1 leads/)).toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^leadbase-leads-.*\.csv$/);
+
+  await page.goto("/audit/?type=lead");
+  const table = page.getByRole("table");
+  await expect(table.getByText("Lead assigned").first()).toBeVisible();
+  await expect(table.getByText("Leads exported").first()).toBeVisible();
+});
+
+test.describe("phase 2 pages pass axe", () => {
+  test.beforeEach(async ({ page }) => {
+    await signInAsAdmin(page);
+  });
+
+  test("home with data", async ({ page }) => {
+    await sendWebsiteForm(page, `Home Person ${Date.now()}`);
+    await page.goto("/home/");
+    await expect(page.getByRole("heading", { name: "Pipeline" })).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  test("leads table, board and the new lead dialog", async ({ page }) => {
+    await sendWebsiteForm(page, `Axe Person ${Date.now()}`);
+    await page.goto("/leads/");
+    await expect(page.getByRole("table")).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Board" }).click();
+    await expect(page.getByRole("button", { name: "Board" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    await expect(page.getByRole("heading", { name: "Proposal sent" })).toBeVisible();
+    await expectAccessible(page);
+    await page.goto("/leads/");
+    await page.getByRole("button", { name: "New lead" }).click();
+    await expect(page.getByRole("dialog", { name: "New lead" })).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  test("lead and contact pages", async ({ page }) => {
+    const name = `Detail Person ${Date.now()}`;
+    await sendWebsiteForm(page, name);
+    await page.goto(`/leads/?q=${encodeURIComponent(name)}`);
+    await page.getByRole("link", { name }).click();
+    await expect(page.getByRole("heading", { name: "Stage history" })).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("link", { name: "Open contact" }).click();
+    await expect(page.getByRole("heading", { name: "Phones" })).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Stop all contact" }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  test("contacts, tasks and import", async ({ page }) => {
+    await page.goto("/contacts/");
+    await expect(page.getByRole("heading", { level: 1, name: "Contacts" })).toBeVisible();
+    await expectAccessible(page);
+    await page.goto("/tasks/");
+    await expect(page.getByRole("heading", { level: 1, name: "Tasks" })).toBeVisible();
+    await expectAccessible(page);
+    await page.goto("/import/");
+    await expect(page.getByLabel("CSV file")).toBeVisible();
+    await expectAccessible(page);
+  });
+
+  test("hours, tags and compliance settings", async ({ page }) => {
+    await page.goto("/settings/hours/");
+    await expect(page.getByRole("group", { name: "Support hours days" })).toBeVisible();
+    await expectAccessible(page);
+    await page.goto("/settings/tags/");
+    await expect(page.getByText("priority")).toBeVisible();
+    await expectAccessible(page);
+    await page.goto("/settings/compliance/");
+    await expect(page.getByLabel("AI calls to real customers")).toBeVisible();
+    await expectAccessible(page);
+  });
+});
