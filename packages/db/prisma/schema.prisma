@@ -1,4 +1,5 @@
-// Leadbase database schema. Phase 1: access, audit, settings and Better Auth tables (MASTER-PLAN §7).
+// Leadbase database schema (MASTER-PLAN §7). Phase 1: access, audit, settings and Better Auth.
+// Phase 2: people, pipeline, consent, saved views, notifications and webhook events.
 // Every table has a cuid id, createdAt and updatedAt. Better Auth is configured with
 // generateId: false so these database defaults generate its ids too.
 
@@ -59,6 +60,13 @@ model User {
   twoFactors  TwoFactor[]
   invitesSent Invite[]    @relation("InvitedBy")
   auditLogs   AuditLog[]
+
+  ownedContacts Contact[]      @relation("ContactOwner")
+  ownedLeads    Lead[]         @relation("LeadOwner")
+  tasks         Task[]         @relation("TaskAssignee")
+  notes         Note[]
+  savedViews    SavedView[]
+  notifications Notification[]
 
   @@index([roleId])
   @@index([teamId])
@@ -226,4 +234,317 @@ model Setting {
   updatedAt DateTime @updatedAt
 
   @@map("settings")
+}
+
+/// Raw inbound webhook payloads. A duplicate eventKey is ignored, so retries never repeat actions (§4.1).
+model WebhookEvent {
+  id          String             @id @default(cuid())
+  provider    String
+  eventKey    String             @unique
+  payload     Json
+  status      WebhookEventStatus @default(received)
+  error       String?
+  processedAt DateTime?
+  createdAt   DateTime           @default(now())
+  updatedAt   DateTime           @updatedAt
+
+  @@index([provider, status])
+  @@map("webhook_events")
+}
+
+enum WebhookEventStatus {
+  received
+  processed
+  failed
+}
+
+model SavedView {
+  id        String   @id @default(cuid())
+  userId    String
+  /// "leads" | "contacts"
+  module    String
+  name      String
+  /// The list's URL query string (filters, sort, columns), so a view is the same as a shared link.
+  filters   Json
+  /// Shared views are created by admins and visible to everyone (§12).
+  shared    Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([module, userId])
+  @@map("saved_views")
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  /// A key from @leadbase/shared notificationKinds
+  kind      String
+  title     String
+  body      String?
+  /// CRM path to open, for example /leads/detail/?id=...
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+// ---------- People ----------
+
+model Company {
+  id        String    @id @default(cuid())
+  name      String
+  website   String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  contacts  Contact[]
+
+  @@index([name])
+  @@map("companies")
+}
+
+model Contact {
+  id             String         @id @default(cuid())
+  name           String
+  email          String?
+  /// Lower-cased email, for duplicate detection (§10).
+  emailKey       String?
+  /// A key from @leadbase/shared languages
+  language       String         @default("en")
+  /// Overrides every recording rule (§3.4).
+  doNotRecord    Boolean        @default(false)
+  /// Existing relationship basis under TCCCPR §2(bb)(i). Set when a lead is Won (§10).
+  existingClient Boolean        @default(false)
+  ownerId        String?
+  /// A key from @leadbase/shared leadSources
+  source         String
+  companyId      String?
+  /// Set when this contact was merged into another; merged contacts are hidden from lists.
+  mergedIntoId   String?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  owner          User?          @relation("ContactOwner", fields: [ownerId], references: [id])
+  company        Company?       @relation(fields: [companyId], references: [id])
+  phones         ContactPhone[]
+  tags           ContactTag[]
+  leads          Lead[]
+  notes          Note[]
+  tasks          Task[]
+  consents       Consent[]
+
+  @@index([emailKey])
+  @@index([ownerId])
+  @@index([mergedIntoId])
+  @@map("contacts")
+}
+
+model ContactPhone {
+  id        String   @id @default(cuid())
+  contactId String
+  /// E.164, normalised with libphonenumber (§7)
+  e164      String
+  label     String   @default("mobile")
+  primary   Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  contact   Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@unique([contactId, e164])
+  @@index([e164])
+  @@map("contact_phones")
+}
+
+model Tag {
+  id        String       @id @default(cuid())
+  name      String       @unique
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  contacts  ContactTag[]
+
+  @@map("tags")
+}
+
+model ContactTag {
+  id        String   @id @default(cuid())
+  contactId String
+  tagId     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  contact   Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  tag       Tag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@unique([contactId, tagId])
+  @@index([tagId])
+  @@map("contact_tags")
+}
+
+// ---------- Pipeline ----------
+
+model Lead {
+  id                 String             @id @default(cuid())
+  contactId          String
+  /// A key from @leadbase/shared leadStages
+  stage              String             @default("new")
+  ownerId            String?
+  /// A key from @leadbase/shared leadSources
+  source             String
+  /// Service slugs, the same as the website's (§10)
+  serviceInterest    String[]
+  /// The website form's "How should we reply?" choice
+  preferredChannel   String?
+  /// Paise
+  valueEstimatePaise Int?
+  nextActionAt       DateTime?
+  lostReason         String?
+  /// The customer's own words from the enquiry
+  message            String?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+  contact            Contact            @relation(fields: [contactId], references: [id])
+  owner              User?              @relation("LeadOwner", fields: [ownerId], references: [id])
+  stageHistory       LeadStageHistory[]
+  notes              Note[]
+  tasks              Task[]
+  consents           Consent[]
+
+  @@index([stage])
+  @@index([ownerId])
+  @@index([contactId])
+  @@index([nextActionAt])
+  @@map("leads")
+}
+
+model LeadStageHistory {
+  id          String   @id @default(cuid())
+  leadId      String
+  fromStage   String?
+  toStage     String
+  changedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  lead        Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([leadId])
+  @@map("lead_stage_history")
+}
+
+model Note {
+  id        String   @id @default(cuid())
+  contactId String
+  leadId    String?
+  body      String
+  /// Null for notes the system writes, such as a repeat enquiry.
+  authorId  String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  contact   Contact  @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  lead      Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  author    User?    @relation(fields: [authorId], references: [id])
+
+  @@index([contactId])
+  @@index([leadId])
+  @@map("notes")
+}
+
+model Task {
+  id          String     @id @default(cuid())
+  /// A key from @leadbase/shared taskTypes
+  type        String
+  title       String
+  dueAt       DateTime
+  assigneeId  String
+  status      TaskStatus @default(open)
+  completedAt DateTime?
+  contactId   String?
+  leadId      String?
+  createdById String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  assignee    User       @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  contact     Contact?   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  lead        Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([assigneeId, status, dueAt])
+  @@index([contactId])
+  @@index([leadId])
+  @@map("tasks")
+}
+
+enum TaskStatus {
+  open
+  done
+}
+
+// ---------- Consent (§3) ----------
+
+/// Versioned consent wordings. Each consent row also keeps the exact text, so it stands alone.
+model ConsentWording {
+  id        String   @id @default(cuid())
+  /// For example "website-form"
+  key       String
+  version   String
+  text      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([key, version])
+  @@map("consent_wordings")
+}
+
+/// One permission for one channel, with its TCCCPR relationship basis (§3.1) and its evidence.
+model Consent {
+  id             String    @id @default(cuid())
+  contactId      String
+  leadId         String?
+  /// A key from @leadbase/shared consentChannels
+  channel        String
+  /// "enquiry" | "promotional"
+  purpose        String
+  /// "enquiry" | "application" | "relationship"
+  basis          String
+  basisStartedAt DateTime
+  /// Null means no fixed expiry (existing relationship, promotional until withdrawn).
+  expiresAt      DateTime?
+  renewedAt      DateTime?
+  /// The event that last renewed it, for example "website-form:<submission id>"
+  renewedBy      String?
+  wordingVersion String
+  wordingText    String
+  /// Where it came from: "website-form", "import", "manual", "whatsapp"
+  source         String
+  /// Evidence reference: the submission id, the import file and row, or the user's note
+  sourceRef      String?
+  grantedAt      DateTime
+  withdrawnAt    DateTime?
+  withdrawnBy    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  contact        Contact   @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  lead           Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([contactId, channel])
+  @@map("consents")
+}
+
+/// Suppressed numbers and addresses. Checked before any outbound message or call (§4.1).
+model Suppression {
+  id          String   @id @default(cuid())
+  e164        String?
+  emailKey    String?
+  /// Channels from @leadbase/shared consentChannels; a contact-wide stop lists all of them.
+  channels    String[]
+  reason      String
+  contactId   String?
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([e164])
+  @@index([emailKey])
+  @@map("suppressions")
 }
