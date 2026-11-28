@@ -34,6 +34,10 @@ const filters = [
   { value: "user", label: "Users", action: "user." },
   { value: "role", label: "Roles", action: "role." },
   { value: "team", label: "Teams", action: "team." },
+  { value: "lead", label: "Leads", action: "lead." },
+  { value: "contact", label: "Contacts", action: "contact." },
+  { value: "consent", label: "Consent", action: "consent." },
+  { value: "settings", label: "Settings", action: "settings." },
 ] as const;
 
 const actionLabels: Record<string, string> = {
@@ -59,16 +63,40 @@ const actionLabels: Record<string, string> = {
   "team.created": "Team created",
   "team.renamed": "Team renamed",
   "team.deleted": "Team deleted",
+  "user.duty_changed": "On-duty changed",
+  "lead.created": "Lead created",
+  "lead.updated": "Lead updated",
+  "lead.assigned": "Lead assigned",
+  "lead.stage_changed": "Stage changed",
+  "lead.exported": "Leads exported",
+  "import.completed": "CSV imported",
+  "contact.updated": "Contact updated",
+  "contact.phone_added": "Phone added",
+  "contact.merged": "Contacts merged",
+  "contact.tagged": "Contact tagged",
+  "contact.suppressed": "Stopped all contact",
+  "consent.recorded": "Consent recorded",
+  "suppression.removed": "Suppression removed",
+  "note.created": "Note added",
+  "task.created": "Task created",
+  "task.updated": "Task updated",
+  "task.completed": "Task completed",
+  "view.created": "View saved",
+  "view.deleted": "View deleted",
+  "tag.created": "Tag created",
+  "tag.deleted": "Tag deleted",
+  "settings.updated": "Settings changed",
 };
 
 function tone(action: string) {
   if (
     action === "auth.sign_in_refused" ||
     action === "user.deactivated" ||
+    action === "contact.suppressed" ||
     action.endsWith(".deleted")
   )
     return "danger";
-  if (action === "auth.break_glass_used") return "warning";
+  if (action === "auth.break_glass_used" || action === "lead.exported") return "warning";
   if (action.startsWith("auth.")) return "info";
   return "neutral";
 }
