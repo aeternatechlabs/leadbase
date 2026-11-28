@@ -22,6 +22,11 @@ import { teamRoutes } from "../modules/teams/routes.js";
 import { createTeamService } from "../modules/teams/service.js";
 import { userRoutes } from "../modules/users/routes.js";
 import { createUserService } from "../modules/users/service.js";
+import type { EventHub } from "../lib/events.js";
+import type { JobQueue } from "../lib/queue.js";
+import { crmRoutes } from "../modules/crm/routes.js";
+import { createServices, type Services } from "../services.js";
+import { websiteFormRoutes } from "../webhooks/website-form.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
 import { createRateLimiters, defaultRateLimits, type RateLimits } from "./rate-limit.js";
@@ -32,6 +37,11 @@ export type AppDeps = {
   prisma: PrismaClient;
   logger: Logger;
   mailer: Mailer;
+  /** Background jobs: pg-boss in the server, an inline queue in tests. */
+  queue: JobQueue;
+  services?: Services;
+  /** Live updates for /api/events. Absent in tests that don't need them. */
+  events?: EventHub;
   rateLimits?: RateLimits;
   auth?: Auth;
 };
@@ -52,6 +62,7 @@ export function createApp(deps: AppDeps): Express {
   const auth = deps.auth ?? createAuth({ env, prisma, logger, mailer });
   const requireAuth = createRequireAuth({ auth, prisma });
   const invites = createInviteService({ env, prisma, mailer, logger });
+  const services = deps.services ?? createServices(prisma);
 
   const app = express();
   app.disable("x-powered-by");
@@ -79,10 +90,22 @@ export function createApp(deps: AppDeps): Express {
 
   app.use(healthRoutes(prisma));
 
+  // Webhooks verify their own signature on the raw body, so they come before JSON parsing and CSRF.
+  app.use(
+    websiteFormRoutes({
+      prisma,
+      secret: env.WEBSITE_FORM_SECRET,
+      queue: deps.queue,
+      limiter: limits.webhook,
+    }),
+  );
+
   // Better Auth parses its own body and checks Origin on state-changing requests.
   app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
 
   app.use("/api", limits.api);
+  // CSV import sends the file's text (up to 2,000 rows); everything else stays small.
+  app.use("/api/import", express.json({ limit: "1mb" }));
   app.use(express.json({ limit: "100kb" }));
   app.get("/api/csrf", csrf.issue);
   app.use("/api", csrf.verify);
@@ -93,6 +116,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", roleRoutes({ service: createRoleService(prisma), requireAuth }));
   app.use("/api", teamRoutes({ service: createTeamService(prisma), requireAuth }));
   app.use("/api", auditRoutes({ prisma, requireAuth }));
+  app.use("/api", crmRoutes({ prisma, services, requireAuth, events: deps.events }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

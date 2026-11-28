@@ -2,7 +2,11 @@
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { createApp } from "../src/http/app.js";
+import { createEventHub } from "../src/lib/events.js";
 import { createLogger } from "../src/lib/logger.js";
+import { createInlineQueue } from "../src/lib/queue.js";
+import { seedDefaultTags } from "../src/modules/views/service.js";
+import { createServices, jobHandlers } from "../src/services.js";
 import { createOutboxMailer } from "../src/lib/mailer.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
 import migrateTestDatabase from "./global-setup.js";
@@ -27,13 +31,24 @@ await seedAdmins(
   env.ALLOWED_EMAIL_DOMAIN,
 );
 
+await seedDefaultTags(prisma);
+
+const logger = createLogger("warn");
+const services = createServices(prisma);
+// Jobs run in this process right after the request, so a signed form shows up at once.
+const queue = createInlineQueue(() => jobHandlers(services), logger);
+const events = createEventHub(env.DATABASE_URL, logger);
+
 await startMockIdp({ port: 4455, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
 const app = createApp({
   env,
   prisma,
-  logger: createLogger("warn"),
+  logger,
   mailer: createOutboxMailer(outbox, env.MAIL_SENDER),
-  rateLimits: { authPerMinute: 10_000, apiPerMinute: 10_000 },
+  queue,
+  services,
+  events,
+  rateLimits: { authPerMinute: 10_000, apiPerMinute: 10_000, webhookPerMinute: 10_000 },
 });
 app.listen(env.PORT, () => {
   console.log(`e2e api on :${env.PORT}, mock identity provider on :4455`);

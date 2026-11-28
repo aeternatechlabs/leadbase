@@ -1,11 +1,17 @@
 import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
-import { memoryMailer, silentLogger, testEnv, testPrisma } from "./helpers.js";
+import { memoryMailer, nullQueue, silentLogger, testEnv, testPrisma } from "./helpers.js";
 
 const env = testEnv();
 const prisma = testPrisma();
-const app = createApp({ env, prisma, logger: silentLogger, mailer: memoryMailer() });
+const app = createApp({
+  env,
+  prisma,
+  logger: silentLogger,
+  mailer: memoryMailer(),
+  queue: nullQueue,
+});
 
 beforeAll(async () => {
   await prisma.$connect();
@@ -117,6 +123,7 @@ describe("limits", () => {
       logger: silentLogger,
       mailer: memoryMailer(),
       rateLimits: { authPerMinute: 1, apiPerMinute: 2 },
+      queue: nullQueue,
     });
     await request(limited).get("/api/csrf");
     await request(limited).get("/api/csrf");

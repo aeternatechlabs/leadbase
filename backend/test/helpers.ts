@@ -5,6 +5,7 @@ import type { Env } from "../src/config/env.js";
 import { loadEnv } from "../src/config/env.js";
 import { createLogger } from "../src/lib/logger.js";
 import type { MailMessage, Mailer } from "../src/lib/mailer.js";
+import type { JobQueue } from "../src/lib/queue.js";
 
 const envFile = fileURLToPath(new URL("../.env", import.meta.url));
 if (!process.env.DATABASE_URL_TEST && existsSync(envFile)) process.loadEnvFile(envFile);
@@ -66,3 +67,6 @@ export function memoryMailer(): Mailer & { sent: MailMessage[] } {
     },
   };
 }
+
+/** A queue that drops jobs, for tests that never send one. */
+export const nullQueue: JobQueue = { send: () => Promise.resolve() };

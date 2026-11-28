@@ -6,7 +6,14 @@ import { createApp } from "../src/http/app.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedAdmins, setupBreakGlass } from "../src/modules/users/bootstrap.js";
 import { APP, post, signInWithMicrosoft } from "./auth-flow.js";
-import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
+import {
+  memoryMailer,
+  nullQueue,
+  resetDatabase,
+  silentLogger,
+  testEnv,
+  testPrisma,
+} from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
 const env = testEnv();
@@ -14,7 +21,15 @@ const prisma = testPrisma();
 const mailer = memoryMailer();
 const auth = createAuth({ env, prisma, logger: silentLogger, mailer });
 const rateLimits = { authPerMinute: 10_000, apiPerMinute: 10_000 };
-const app = createApp({ env, prisma, logger: silentLogger, mailer, auth, rateLimits });
+const app = createApp({
+  env,
+  prisma,
+  logger: silentLogger,
+  mailer,
+  auth,
+  rateLimits,
+  queue: nullQueue,
+});
 const TENANT = env.MS_TENANT_ID;
 let idp: MockIdp;
 
@@ -221,6 +236,7 @@ describe("invites", () => {
       mailer: failing,
       auth,
       rateLimits,
+      queue: nullQueue,
     });
     const { agent } = await signInWithMicrosoft(brokenApp, idp, ravi);
     const role = await prisma.role.findUniqueOrThrow({ where: { name: "Viewer" } });
