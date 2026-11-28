@@ -1,3 +1,4 @@
+import { Check } from "lucide-react";
 import { DropdownMenu as MenuPrimitive } from "radix-ui";
 import type { ComponentProps } from "react";
 import { cn } from "../lib/cn";
@@ -39,6 +40,36 @@ export function DropdownMenuItem({
       )}
       {...props}
     />
+  );
+}
+
+/** A menu item that toggles; used for multi-select filters. Stays open so several can be picked. */
+export function DropdownMenuCheckboxItem({
+  className,
+  children,
+  onSelect,
+  ...props
+}: ComponentProps<typeof MenuPrimitive.CheckboxItem>) {
+  return (
+    <MenuPrimitive.CheckboxItem
+      data-slot="dropdown-menu-checkbox-item"
+      className={cn(
+        "relative flex h-8 cursor-default select-none items-center gap-2 rounded-md pl-8 pr-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
+        className,
+      )}
+      onSelect={(e) => {
+        e.preventDefault();
+        onSelect?.(e);
+      }}
+      {...props}
+    >
+      <span className="absolute left-2 flex size-4 items-center justify-center rounded-[4px] border border-border-control">
+        <MenuPrimitive.ItemIndicator>
+          <Check aria-hidden className="size-3.5 text-primary" strokeWidth={3} />
+        </MenuPrimitive.ItemIndicator>
+      </span>
+      {children}
+    </MenuPrimitive.CheckboxItem>
   );
 }
 
