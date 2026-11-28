@@ -1,0 +1,229 @@
+// Leadbase database schema. Phase 1: access, audit, settings and Better Auth tables (MASTER-PLAN §7).
+// Every table has a cuid id, createdAt and updatedAt. Better Auth is configured with
+// generateId: false so these database defaults generate its ids too.
+
+generator client {
+  provider            = "prisma-client"
+  output              = "../src/generated/prisma"
+  moduleFormat        = "esm"
+  importFileExtension = "js"
+  runtime             = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserStatus {
+  active
+  deactivated
+}
+
+enum Scope {
+  own
+  team
+  all
+}
+
+// ---------- Access ----------
+
+model User {
+  id               String     @id @default(cuid())
+  name             String
+  email            String     @unique
+  emailVerified    Boolean    @default(false)
+  image            String?
+  roleId           String
+  teamId           String?
+  status           UserStatus @default(active)
+  onDuty           Boolean    @default(false)
+  mobileE164       String?
+  /// The single local password + TOTP account for Microsoft outages (§8.1).
+  isBreakGlass     Boolean    @default(false)
+  lastSignInAt     DateTime?
+  deactivatedAt    DateTime?
+  // Better Auth admin plugin
+  role             String?
+  banned           Boolean?   @default(false)
+  banReason        String?
+  banExpires       DateTime?
+  // Better Auth two-factor plugin
+  twoFactorEnabled Boolean?   @default(false)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  roleRef     Role        @relation(fields: [roleId], references: [id])
+  team        Team?       @relation(fields: [teamId], references: [id])
+  sessions    Session[]
+  accounts    Account[]
+  twoFactors  TwoFactor[]
+  invitesSent Invite[]    @relation("InvitedBy")
+  auditLogs   AuditLog[]
+
+  @@index([roleId])
+  @@index([teamId])
+  @@index([status])
+  @@map("users")
+}
+
+model Role {
+  id          String           @id @default(cuid())
+  name        String           @unique
+  description String?
+  /// System roles come from the seed; they can be edited but not deleted.
+  system      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  permissions RolePermission[]
+  users       User[]
+  invites     Invite[]
+
+  @@map("roles")
+}
+
+model RolePermission {
+  id         String   @id @default(cuid())
+  roleId     String
+  /// A key from @leadbase/shared permissionKeys
+  permission String
+  scope      Scope
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permission])
+  @@map("role_permissions")
+}
+
+model Team {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  users     User[]
+  invites   Invite[]
+
+  @@map("teams")
+}
+
+model Invite {
+  id          String    @id @default(cuid())
+  email       String
+  roleId      String
+  teamId      String?
+  /// SHA-256 of the token sent by email; the token itself is never stored.
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  acceptedAt  DateTime?
+  revokedAt   DateTime?
+  invitedById String
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  role        Role      @relation(fields: [roleId], references: [id])
+  team        Team?     @relation(fields: [teamId], references: [id])
+  invitedBy   User      @relation("InvitedBy", fields: [invitedById], references: [id])
+
+  @@index([email])
+  @@map("invites")
+}
+
+// ---------- Better Auth ----------
+
+model Session {
+  id             String   @id @default(cuid())
+  expiresAt      DateTime
+  token          String   @unique
+  ipAddress      String?
+  userAgent      String?
+  userId         String
+  impersonatedBy String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model TwoFactor {
+  id                      String    @id @default(cuid())
+  secret                  String
+  backupCodes             String
+  userId                  String
+  verified                Boolean?  @default(true)
+  failedVerificationCount Int?      @default(0)
+  lockedUntil             DateTime?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([secret])
+  @@index([userId])
+  @@map("twoFactor")
+}
+
+// ---------- System ----------
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  /// Null for system actions (seed, jobs).
+  actorId   String?
+  action    String
+  entity    String
+  entityId  String?
+  before    Json?
+  after     Json?
+  ip        String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  actor     User?    @relation(fields: [actorId], references: [id])
+
+  @@index([createdAt])
+  @@index([actorId])
+  @@index([entity, entityId])
+  @@index([action])
+  @@map("audit_log")
+}
+
+model Setting {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("settings")
+}

@@ -40,3 +40,6 @@ Thumbs.db
 
 # playwright mcp scratch
 .playwright-mcp/
+
+# prisma generated client
+packages/db/src/generated/
