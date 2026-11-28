@@ -9,6 +9,9 @@ import type { MailMessage, Mailer } from "../src/lib/mailer.js";
 const envFile = fileURLToPath(new URL("../.env", import.meta.url));
 if (!process.env.DATABASE_URL_TEST && existsSync(envFile)) process.loadEnvFile(envFile);
 
+/** Test-only website form secret. Real secrets never appear in tests. */
+export const TEST_FORM_SECRET = "test-website-form-secret-0123456789abcdef";
+
 /** Test env: test database, mock identity provider, no real secrets needed. */
 export function testEnv(overrides: Partial<Record<string, string>> = {}): Env {
   const url = process.env.DATABASE_URL_TEST;
@@ -27,6 +30,7 @@ export function testEnv(overrides: Partial<Record<string, string>> = {}): Env {
     MAIL_TRANSPORT: "outbox",
     ALLOWED_EMAIL_DOMAIN: "aeternatechlabs.com",
     LOG_LEVEL: "silent",
+    WEBSITE_FORM_SECRET: TEST_FORM_SECRET,
     ...overrides,
   });
 }

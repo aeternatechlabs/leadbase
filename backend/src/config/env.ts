@@ -12,7 +12,7 @@ const emailList = z
       .filter(Boolean),
   );
 
-/** Phase 1 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
+/** Phase 1 and 2 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -35,6 +35,8 @@ export const envSchema = z
       .min(1)
       .transform((v) => v.toLowerCase()),
     ALERT_EMAILS: emailList,
+    /** Shared with the company website's server; signs /webhooks/website-form (MASTER-PLAN §4.3). */
+    WEBSITE_FORM_SECRET: z.string().min(32, "WEBSITE_FORM_SECRET must be at least 32 characters"),
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),

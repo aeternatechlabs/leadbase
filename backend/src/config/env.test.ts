@@ -12,6 +12,7 @@ const base = {
   MS_CLIENT_SECRET: "very-secret-value",
   MAIL_SENDER: "no-reply@aeternatechlabs.com",
   ALLOWED_EMAIL_DOMAIN: "AeternaTechLabs.com",
+  WEBSITE_FORM_SECRET: "f".repeat(43),
 };
 
 describe("loadEnv", () => {
