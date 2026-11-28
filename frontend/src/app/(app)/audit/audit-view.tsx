@@ -37,6 +37,7 @@ const filters = [
   { value: "lead", label: "Leads", action: "lead." },
   { value: "contact", label: "Contacts", action: "contact." },
   { value: "company", label: "Companies", action: "company." },
+  { value: "task", label: "Tasks", action: "task." },
   { value: "consent", label: "Consent", action: "consent." },
   { value: "settings", label: "Settings", action: "settings." },
 ] as const;
@@ -86,6 +87,8 @@ const actionLabels: Record<string, string> = {
   "task.created": "Task created",
   "task.updated": "Task updated",
   "task.completed": "Task completed",
+  "task.reassigned": "Task reassigned",
+  "task.exported": "Tasks exported",
   "view.created": "View saved",
   "view.deleted": "View deleted",
   "tag.created": "Tag created",
