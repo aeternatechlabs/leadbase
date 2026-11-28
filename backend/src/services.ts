@@ -1,6 +1,7 @@
 import type { PrismaClient } from "@leadbase/db";
 import { jobNames, type JobHandlers } from "./lib/queue.js";
 import { createActivityService } from "./modules/activity/service.js";
+import { createCompanyService } from "./modules/companies/service.js";
 import { createConsentService } from "./modules/consent/service.js";
 import { createContactService } from "./modules/contacts/service.js";
 import { createImportService } from "./modules/import/service.js";
@@ -15,11 +16,13 @@ export function createServices(prisma: PrismaClient) {
   const settings = createSettingsService(prisma);
   const notifications = createNotificationService(prisma);
   const consent = createConsentService(prisma, settings);
+  const contacts = createContactService(prisma, consent);
   return {
     settings,
     notifications,
     consent,
-    contacts: createContactService(prisma, consent),
+    contacts,
+    companies: createCompanyService(prisma, contacts),
     leads: createLeadService(prisma, { consent, notifications }),
     activity: createActivityService(prisma, notifications),
     views: createViewService(prisma),

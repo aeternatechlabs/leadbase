@@ -585,3 +585,120 @@ describe("contacts: bulk actions and export (§12)", () => {
     expect(audit.after).toMatchObject({ rows: 1, filters: { client: "no" } });
   });
 });
+
+describe("companies (§10, §12)", () => {
+  async function companyId(name: string) {
+    return (await prisma.company.findFirstOrThrow({ where: { name } })).id;
+  }
+
+  it("follow contact scope: an agent sees only companies with their own contacts", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    await post(a.agent, "/api/leads", {
+      name: "Asha",
+      phone: "9876543210",
+      companyName: "Acme Clinics",
+      consent: consentSource,
+    });
+    await post(admin, "/api/leads", {
+      name: "Bala",
+      phone: "9876543211",
+      companyName: "Globex Schools",
+      ownerId: null,
+      consent: consentSource,
+    });
+    await post(admin, "/api/leads", {
+      name: "Chitra",
+      phone: "9876543212",
+      companyName: "Acme Clinics",
+      ownerId: null,
+      consent: consentSource,
+    });
+
+    const all = await admin.get("/api/companies");
+    expect(all.body.total).toBe(2);
+    const acme = (all.body.companies as { name: string; contacts: number; leads: number }[]).find(
+      (c) => c.name === "Acme Clinics",
+    );
+    expect(acme).toMatchObject({ contacts: 2, leads: 2 });
+
+    const mine = await a.agent.get("/api/companies");
+    expect((mine.body.companies as { name: string }[]).map((c) => c.name)).toEqual([
+      "Acme Clinics",
+    ]);
+    // Counts stay inside the agent's own scope.
+    expect(mine.body.companies[0]).toMatchObject({ contacts: 1, leads: 1 });
+    expect((await a.agent.get(`/api/companies/${await companyId("Globex Schools")}`)).status).toBe(
+      404,
+    );
+  });
+
+  it("the company page lists its contacts and leads", async () => {
+    await post(admin, "/api/leads", {
+      name: "Asha",
+      phone: "9876543210",
+      companyName: "Acme Clinics",
+      serviceInterest: ["crm-solutions"],
+      consent: consentSource,
+    });
+    const res = await admin.get(`/api/companies/${await companyId("Acme Clinics")}`);
+    expect(res.status).toBe(200);
+    expect(res.body.company.name).toBe("Acme Clinics");
+    expect((res.body.company.contacts as { name: string }[]).map((c) => c.name)).toEqual(["Asha"]);
+    expect(res.body.company.leads[0]).toMatchObject({
+      stage: "new",
+      serviceInterest: ["crm-solutions"],
+      contact: { name: "Asha" },
+    });
+  });
+
+  it("editing needs contacts.write on all and is audited", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    await post(a.agent, "/api/leads", {
+      name: "Asha",
+      phone: "9876543210",
+      companyName: "Acme Clinics",
+      consent: consentSource,
+    });
+    const id = await companyId("Acme Clinics");
+    expect((await patch(a.agent, `/api/companies/${id}`, { name: "Acme" })).status).toBe(403);
+    const bad = await patch(admin, `/api/companies/${id}`, { website: "acme" });
+    expect(bad.status).toBe(400);
+    const ok = await patch(admin, `/api/companies/${id}`, {
+      name: "Acme Health",
+      website: "https://acme.example",
+    });
+    expect(ok.status).toBe(200);
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "company.updated" } });
+    expect(audit.before).toMatchObject({ name: "Acme Clinics" });
+    expect(audit.after).toMatchObject({ name: "Acme Health", website: "https://acme.example" });
+  });
+
+  it("bulk tag acts on the companies' contacts in scope, and export is gated and audited", async () => {
+    for (const [i, company] of ["Acme Clinics", "Globex Schools"].entries()) {
+      await post(admin, "/api/leads", {
+        name: `Person ${i}`,
+        phone: `987654321${i}`,
+        companyName: company,
+        consent: consentSource,
+      });
+    }
+    const tag = await prisma.tag.findFirstOrThrow({ where: { name: "partner" } });
+    const res = await post(admin, "/api/companies/bulk", {
+      action: "tag",
+      ids: [await companyId("Acme Clinics")],
+      tagId: tag.id,
+    });
+    expect(res.body).toEqual({ updated: 1, skipped: 0 });
+    expect(await prisma.contactTag.count({ where: { tagId: tag.id } })).toBe(1);
+
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    expect((await a.agent.get("/api/companies/export")).status).toBe(403);
+    const csv = await admin.get("/api/companies/export?q=acme");
+    expect(csv.status).toBe(200);
+    expect(csv.headers["content-disposition"]).toMatch(/leadbase-companies-.*\.csv/);
+    expect(csv.text).toContain('"Acme Clinics"');
+    expect(csv.text).not.toContain("Globex");
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "company.exported" } });
+    expect(audit.after).toMatchObject({ rows: 1, filters: { q: "acme" } });
+  });
+});

@@ -26,6 +26,11 @@ import {
   stopSchema,
   updateContactSchema,
 } from "../contacts/schema.js";
+import {
+  companyBulkSchema,
+  companyQuerySchema,
+  updateCompanySchema,
+} from "../companies/service.js";
 import { importSchema } from "../import/service.js";
 import {
   bulkSchema,
@@ -70,6 +75,7 @@ export function crmRoutes({
   r.use(
     [
       "/contacts",
+      "/companies",
       "/leads",
       "/notes",
       "/tasks",
@@ -218,6 +224,55 @@ export function crmRoutes({
       if (!contact) throw new AppError("not_found", "Contact not found");
       assertInScope(auth, "contacts.write", contact);
       res.json(await s.consent.stopAll(contact.id, reason, requestMeta(req)));
+    }),
+  );
+
+  // ---------- Companies (§10) ----------
+  r.get(
+    "/companies",
+    handler(async (req, res) => {
+      res.json(await s.companies.list(authOf(req), companyQuerySchema.parse(req.query)));
+    }),
+  );
+  r.get(
+    "/companies/export",
+    handler(async (req, res) => {
+      sendCsv(
+        res,
+        "companies",
+        await s.companies.exportCsv(
+          authOf(req),
+          companyQuerySchema.parse(req.query),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/companies/bulk",
+    handler(async (req, res) => {
+      res.json(
+        await s.companies.bulk(authOf(req), companyBulkSchema.parse(req.body), requestMeta(req)),
+      );
+    }),
+  );
+  r.get(
+    "/companies/:id",
+    handler(async (req, res) => {
+      res.json({ company: await s.companies.get(authOf(req), id(req)) });
+    }),
+  );
+  r.patch(
+    "/companies/:id",
+    handler(async (req, res) => {
+      res.json(
+        await s.companies.update(
+          authOf(req),
+          id(req),
+          updateCompanySchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
     }),
   );
 
