@@ -1,0 +1,442 @@
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import { can, taskTypeLabels, taskTypeSchema, type TaskType } from "@leadbase/shared";
+import { z } from "zod";
+import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { toCsv } from "../../lib/csv.js";
+import { publish } from "../../lib/events.js";
+import { AppError, notFound } from "../../lib/errors.js";
+import {
+  assertInScope,
+  contactOwnerWhere,
+  inScope,
+  requireScope,
+  scopeFor,
+} from "../access/scope.js";
+import type { AuthContext } from "../auth/types.js";
+import type { NotificationService } from "../notifications/service.js";
+
+// Notes and tasks (MASTER-PLAN §10). Both hang off a contact and optionally a lead. Access follows
+// the contact: you may add a note or task where you may write the contact.
+
+export const noteSchema = z.object({
+  contactId: z.string().min(1).max(64),
+  leadId: z.string().min(1).max(64).nullable().optional(),
+  body: z.string().trim().min(1, "Write the note.").max(5000),
+});
+
+export const createTaskSchema = z.object({
+  contactId: z.string().min(1).max(64),
+  leadId: z.string().min(1).max(64).nullable().optional(),
+  type: taskTypeSchema,
+  title: z.string().trim().min(2, "Give the task a title.").max(200),
+  dueAt: z.iso.datetime({ offset: true }),
+  assigneeId: z.string().min(1).max(64).optional(),
+});
+
+export const updateTaskSchema = z
+  .object({
+    status: z.enum(["open", "done"]).optional(),
+    title: z.string().trim().min(2).max(200).optional(),
+    dueAt: z.iso.datetime({ offset: true }).optional(),
+  })
+  .strict()
+  .refine((v) => Object.keys(v).length > 0, "Nothing to update.");
+
+/** A comma-separated query value, such as ?type=callback,meeting, read as a list of known values. */
+const csv = <T extends z.ZodType>(item: T) =>
+  z.preprocess(
+    (v) => (typeof v === "string" ? v.slice(0, 500).split(",").filter(Boolean) : v),
+    z.array(item).max(20),
+  );
+
+/**
+ * Task list filters (§12). They mirror the CRM's URL query, so a saved view is the same as a
+ * shared link. The five built-in views (All open, Overdue, Today, Upcoming, Done) are presets of
+ * `status` and `due`.
+ */
+export const taskQuerySchema = z.object({
+  q: z.string().trim().max(100).optional(),
+  type: csv(taskTypeSchema).optional(),
+  status: z.enum(["open", "done", "all"]).default("open"),
+  due: z.enum(["overdue", "today", "upcoming"]).optional(),
+  dueFrom: z.iso.date().optional(),
+  dueTo: z.iso.date().optional(),
+  /** "me" (the default), "any" (every task you may see) or a colleague's id. */
+  assignee: z.string().min(1).max(64).default("me"),
+  contactId: z.string().max(64).optional(),
+  leadId: z.string().max(64).optional(),
+  sort: z
+    .enum(["dueAt", "-dueAt", "createdAt", "-createdAt", "title", "-title", "-completedAt"])
+    .optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
+});
+export type TaskQuery = z.infer<typeof taskQuerySchema>;
+
+const taskIds = z.array(z.string().min(1).max(64)).min(1).max(500);
+
+/** Bulk actions on tasks (§12). Each is permission-checked per task and audited. */
+export const taskBulkSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("complete"), ids: taskIds }),
+  z.object({
+    action: z.literal("reassign"),
+    ids: taskIds,
+    assigneeId: z.string().min(1).max(64),
+  }),
+]);
+
+const istDayStart = (d: string) => new Date(`${d}T00:00:00+05:30`);
+const istDayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:30`);
+
+const DAY = 24 * 60 * 60 * 1000;
+
+/** Start of today in IST, as a UTC instant. */
+export function istToday(now = new Date()): Date {
+  const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+  const midnight = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
+  return new Date(midnight - 5.5 * 60 * 60 * 1000);
+}
+
+const taskInclude = {
+  contact: { select: { id: true, name: true } },
+  assignee: { select: { id: true, name: true } },
+} as const;
+
+/**
+ * The tasks a user may see (§8.2): their own, plus tasks on contacts inside their contact read
+ * scope. Then the list filters (§12) narrow that set.
+ */
+export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.TaskWhereInput {
+  const readScope = scopeFor(auth, "contacts.read");
+  const visible: Prisma.TaskWhereInput = readScope
+    ? {
+        OR: [
+          { assigneeId: auth.user.id },
+          { contact: { AND: [{ mergedIntoId: null }, contactOwnerWhere(auth, readScope)] } },
+        ],
+      }
+    : { assigneeId: auth.user.id };
+  const and: Prisma.TaskWhereInput[] = [visible];
+
+  const assignee = q.assignee ?? "me";
+  if (assignee === "me") and.push({ assigneeId: auth.user.id });
+  else if (assignee !== "any") and.push({ assigneeId: assignee });
+
+  const status = q.status ?? "open";
+  if (status !== "all") and.push({ status });
+  if (q.type?.length) and.push({ type: { in: q.type } });
+  if (q.contactId) and.push({ contactId: q.contactId });
+  if (q.leadId) and.push({ leadId: q.leadId });
+  if (q.q) {
+    and.push({
+      OR: [
+        { title: { contains: q.q, mode: "insensitive" } },
+        { contact: { name: { contains: q.q, mode: "insensitive" } } },
+      ],
+    });
+  }
+
+  const now = new Date();
+  const today = istToday(now);
+  const tomorrow = new Date(today.getTime() + DAY);
+  if (q.due === "overdue") and.push({ dueAt: { lt: now } });
+  else if (q.due === "today") and.push({ dueAt: { gte: today, lt: tomorrow } });
+  else if (q.due === "upcoming") and.push({ dueAt: { gte: tomorrow } });
+  if (q.dueFrom) and.push({ dueAt: { gte: istDayStart(q.dueFrom) } });
+  if (q.dueTo) and.push({ dueAt: { lte: istDayEnd(q.dueTo) } });
+  return { AND: and };
+}
+
+/** Open tasks sort by due date; done tasks by when they were finished, newest first. */
+function taskOrder(q: Partial<TaskQuery>): Prisma.TaskOrderByWithRelationInput[] {
+  const sort = q.sort ?? (q.status === "done" ? "-completedAt" : "dueAt");
+  const field = sort.replace("-", "") as "dueAt" | "createdAt" | "title" | "completedAt";
+  const dir = sort.startsWith("-") ? "desc" : "asc";
+  if (field === "completedAt")
+    return [{ completedAt: { sort: dir, nulls: "last" } }, { id: "asc" }];
+  return [{ [field]: dir }, { id: "asc" }];
+}
+
+export function createActivityService(prisma: PrismaClient, notifications: NotificationService) {
+  async function contactFor(auth: AuthContext, contactId: string, leadId?: string | null) {
+    const contact = await prisma.contact.findFirst({
+      where: { id: contactId, mergedIntoId: null },
+      include: { owner: { select: { teamId: true } } },
+    });
+    if (!contact) throw notFound("Contact");
+    assertInScope(auth, "contacts.write", contact);
+    if (leadId) {
+      const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+      if (lead?.contactId !== contactId) throw notFound("Lead");
+    }
+    return contact;
+  }
+
+  return {
+    async addNote(auth: AuthContext, input: z.infer<typeof noteSchema>, meta: AuditMeta) {
+      await contactFor(auth, input.contactId, input.leadId);
+      return prisma.$transaction(async (tx) => {
+        const note = await tx.note.create({
+          data: {
+            contactId: input.contactId,
+            leadId: input.leadId ?? null,
+            body: input.body,
+            authorId: auth.user.id,
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "note.created",
+          entity: "note",
+          entityId: note.id,
+          after: { contactId: input.contactId, leadId: input.leadId ?? null },
+        });
+        return note;
+      });
+    },
+
+    async createTask(auth: AuthContext, input: z.infer<typeof createTaskSchema>, meta: AuditMeta) {
+      const contact = await contactFor(auth, input.contactId, input.leadId);
+      const assigneeId = input.assigneeId ?? auth.user.id;
+      if (assigneeId !== auth.user.id) {
+        // Giving work to someone else is an assignment (§8.2).
+        assertInScope(auth, "contacts.assign", contact);
+        const active = await prisma.user.count({ where: { id: assigneeId, status: "active" } });
+        if (!active)
+          throw new AppError("validation_failed", "Some fields are invalid.", {
+            assigneeId: ["Choose an active colleague."],
+          });
+      }
+      return prisma.$transaction(async (tx) => {
+        const task = await tx.task.create({
+          data: {
+            type: input.type,
+            title: input.title,
+            dueAt: new Date(input.dueAt),
+            assigneeId,
+            contactId: input.contactId,
+            leadId: input.leadId ?? null,
+            createdById: auth.user.id,
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "task.created",
+          entity: "task",
+          entityId: task.id,
+          after: { title: task.title, assigneeId, dueAt: task.dueAt },
+        });
+        await publish(tx, { userId: assigneeId, type: "task.changed", data: { id: task.id } });
+        return task;
+      });
+    },
+
+    async updateTask(
+      auth: AuthContext,
+      id: string,
+      input: z.infer<typeof updateTaskSchema>,
+      meta: AuditMeta,
+    ) {
+      const task = await prisma.task.findUnique({
+        where: { id },
+        include: { contact: { include: { owner: { select: { teamId: true } } } } },
+      });
+      if (!task) throw notFound("Task");
+      const own = task.assigneeId === auth.user.id;
+      if (
+        !own &&
+        !(task.contact && inScope(auth, requireScope(auth, "contacts.write"), task.contact))
+      )
+        throw new AppError("forbidden", "You do not have permission to do this.");
+      return prisma.$transaction(async (tx) => {
+        const after = await tx.task.update({
+          where: { id },
+          data: {
+            ...(input.title ? { title: input.title } : {}),
+            ...(input.dueAt ? { dueAt: new Date(input.dueAt), dueNotifiedAt: null } : {}),
+            ...(input.status
+              ? { status: input.status, completedAt: input.status === "done" ? new Date() : null }
+              : {}),
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: input.status === "done" ? "task.completed" : "task.updated",
+          entity: "task",
+          entityId: id,
+          before: { status: task.status, title: task.title, dueAt: task.dueAt },
+          after: { status: after.status, title: after.title, dueAt: after.dueAt },
+        });
+        await publish(tx, { userId: task.assigneeId, type: "task.changed", data: { id } });
+        return after;
+      });
+    },
+
+    where: taskWhere,
+
+    async listTasks(auth: AuthContext, q: TaskQuery) {
+      if (q.contactId) {
+        const c = await prisma.contact.findUnique({
+          where: { id: q.contactId },
+          include: { owner: { select: { teamId: true } } },
+        });
+        if (!c) throw notFound("Contact");
+        assertInScope(auth, "contacts.read", c);
+      }
+      const filter = taskWhere(auth, q);
+      const [tasks, total] = await Promise.all([
+        prisma.task.findMany({
+          where: filter,
+          include: taskInclude,
+          orderBy: taskOrder(q),
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
+        prisma.task.count({ where: filter }),
+      ]);
+      return { tasks, total };
+    },
+
+    /**
+     * Bulk actions (§12). Completing needs the same right as completing one task: it is yours, or
+     * you may write its contact. Reassigning gives work to someone else, so it needs
+     * contacts.assign over the task's contact. Tasks outside that are skipped, never changed, and
+     * every changed task gets its own audit row.
+     */
+    async bulkTasks(auth: AuthContext, input: z.infer<typeof taskBulkSchema>, meta: AuditMeta) {
+      const tasks = await prisma.task.findMany({
+        where: { id: { in: input.ids } },
+        include: { contact: { include: { owner: { select: { teamId: true } } } } },
+      });
+      const writeScope = scopeFor(auth, "contacts.write");
+      const assignScope = scopeFor(auth, "contacts.assign");
+      const allowed = tasks.filter((t) => {
+        if (input.action === "complete") {
+          if (t.assigneeId === auth.user.id) return true;
+          return !!t.contact && !!writeScope && inScope(auth, writeScope, t.contact);
+        }
+        return !!t.contact && !!assignScope && inScope(auth, assignScope, t.contact);
+      });
+      if (input.action === "reassign") {
+        if (!assignScope) throw new AppError("forbidden", "You can't reassign tasks.");
+        const active = await prisma.user.count({
+          where: { id: input.assigneeId, status: "active" },
+        });
+        if (!active)
+          throw new AppError("validation_failed", "Some fields are invalid.", {
+            assigneeId: ["Choose an active colleague."],
+          });
+      }
+      const now = new Date();
+      let updated = 0;
+      await prisma.$transaction(async (tx) => {
+        for (const t of allowed) {
+          if (input.action === "complete") {
+            if (t.status === "done") continue;
+            await tx.task.update({
+              where: { id: t.id },
+              data: { status: "done", completedAt: now },
+            });
+            await writeAudit(tx, {
+              ...meta,
+              action: "task.completed",
+              entity: "task",
+              entityId: t.id,
+              before: { status: t.status },
+              after: { status: "done", bulk: true },
+            });
+            await publish(tx, { userId: t.assigneeId, type: "task.changed", data: { id: t.id } });
+          } else {
+            if (t.assigneeId === input.assigneeId) continue;
+            // A new owner gets a fresh "due soon" notice.
+            await tx.task.update({
+              where: { id: t.id },
+              data: { assigneeId: input.assigneeId, dueNotifiedAt: null },
+            });
+            await writeAudit(tx, {
+              ...meta,
+              action: "task.reassigned",
+              entity: "task",
+              entityId: t.id,
+              before: { assigneeId: t.assigneeId },
+              after: { assigneeId: input.assigneeId, bulk: true },
+            });
+            for (const userId of [t.assigneeId, input.assigneeId])
+              await publish(tx, { userId, type: "task.changed", data: { id: t.id } });
+          }
+          updated += 1;
+        }
+      });
+      return { updated, skipped: input.ids.length - allowed.length };
+    },
+
+    /**
+     * CSV export (§12): needs data.export, covers only tasks the caller may see, and is audited as
+     * a sensitive read with the filters and row count.
+     */
+    async exportTasks(auth: AuthContext, q: TaskQuery, meta: AuditMeta) {
+      if (!can(auth.permissions, "data.export"))
+        throw new AppError("forbidden", "You do not have permission to export data.");
+      const rows = await prisma.task.findMany({
+        where: taskWhere(auth, q),
+        include: taskInclude,
+        orderBy: taskOrder(q),
+        take: 10_000,
+      });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "task.exported",
+        entity: "task",
+        after: { rows: rows.length, filters: { ...q, page: undefined, pageSize: undefined } },
+      });
+      return toCsv([
+        ["Title", "Type", "Status", "Due", "Contact", "Assignee", "Completed", "Created"],
+        ...rows.map((t) => [
+          t.title,
+          t.type in taskTypeLabels ? taskTypeLabels[t.type as TaskType] : t.type,
+          t.status === "done" ? "Done" : "Open",
+          t.dueAt.toISOString(),
+          t.contact?.name ?? "",
+          t.assignee.name,
+          t.completedAt?.toISOString() ?? "",
+          t.createdAt.toISOString(),
+        ]),
+      ]);
+    },
+
+    /**
+     * "Callback due in 15 minutes" (§14). Run by the worker every minute; each task is notified once.
+     */
+    async notifyDueTasks(now = new Date()) {
+      const soon = new Date(now.getTime() + 15 * 60 * 1000);
+      const due = await prisma.task.findMany({
+        where: {
+          status: "open",
+          dueNotifiedAt: null,
+          dueAt: { lte: soon, gte: new Date(now.getTime() - DAY) },
+        },
+        include: { contact: { select: { name: true, id: true } } },
+        take: 200,
+      });
+      for (const t of due) {
+        await prisma.$transaction(async (tx) => {
+          const claimed = await tx.task.updateMany({
+            where: { id: t.id, dueNotifiedAt: null },
+            data: { dueNotifiedAt: now },
+          });
+          if (!claimed.count) return;
+          await notifications.notify(tx, {
+            userId: t.assigneeId,
+            kind: "task_due",
+            title: `${t.type === "callback" ? "Callback" : "Task"} due: ${t.title}`,
+            body: t.contact?.name ?? null,
+            link: t.contact ? `/contacts/detail/?id=${t.contact.id}` : "/tasks/",
+          });
+        });
+      }
+      return due.length;
+    },
+  };
+}
+
+export type ActivityService = ReturnType<typeof createActivityService>;

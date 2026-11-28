@@ -2,7 +2,9 @@
   "extends": "@leadbase/config/tsconfig.node.json",
   "compilerOptions": {
     "outDir": "dist",
-    "rootDir": "."
+    "rootDir": ".",
+    "declaration": false,
+    "declarationMap": false
   },
   "include": ["src", "test", "vitest.config.ts"]
 }

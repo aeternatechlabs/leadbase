@@ -1,0 +1,702 @@
+diff --git a/.env.example b/.env.example
+index 0251fca..1eda4cf 100644
+--- a/.env.example
++++ b/.env.example
+@@ -17,3 +17,18 @@ CONTACT_TO_EMAIL=
+ # a confirmation go to the contact email. For example
+ # Aeterna Tech Labs <website@notifications.aeternatechlabs.com>
+ CONTACT_FROM_EMAIL=
++
++# Leadbase, the company CRM. Each enquiry is also posted there, signed with
++# the shared secret. Leave both empty until Leadbase is live; the form then
++# works exactly as before. If the post fails, the enquiry email still goes
++# out, so no enquiry is lost.
++# https://api.aeternatechlabs.com/webhooks/website-form
++LEADBASE_FORM_URL=
++# The same value as WEBSITE_FORM_SECRET in Leadbase's server .env. Copy it
++# from server to server; never paste it into chat or commit it.
++WEBSITE_FORM_SECRET=
++
++# The production WhatsApp number in international format, for example
++# +91 98765 43210. The "Chat on WhatsApp" button stays hidden until it is set
++# (Leadbase Phase 9).
++NEXT_PUBLIC_WHATSAPP_NUMBER=
+diff --git a/src/components/forms/quote-form.tsx b/src/components/forms/quote-form.tsx
+index d5f25b6..0aef72c 100644
+--- a/src/components/forms/quote-form.tsx
++++ b/src/components/forms/quote-form.tsx
+@@ -11,6 +11,7 @@ import {
+ } from "react";
+ import { Button } from "@/components/ui/button";
+ import { CheckIcon, PlusIcon } from "@/components/ui/icons";
++import { consentWording } from "@/content/consent";
+ import { site } from "@/content/site";
+ import { cn } from "@/lib/cn";
+ import {
+@@ -36,6 +37,7 @@ const FIELD_ORDER: EnquiryField[] = [
+   "phone",
+   "services",
+   "message",
++  "reply",
+ ];
+ 
+ const initialState: EnquiryState = { status: "idle" };
+@@ -189,6 +191,7 @@ function QuoteFormFields({
+   const [state, formAction, pending] = useActionState(sendEnquiry, initial);
+   const formRef = useRef<HTMLFormElement>(null);
+   const servicesRef = useRef<HTMLFieldSetElement>(null);
++  const replyRef = useRef<HTMLFieldSetElement>(null);
+   const statusRef = useRef<HTMLDivElement>(null);
+ 
+   const errors = state.status === "error" ? state.errors : undefined;
+@@ -223,18 +226,33 @@ function QuoteFormFields({
+   useEffect(() => {
+     if (state.status === "idle") return;
+     // React resets the form after each send, which unticks every box, so
+-    // put the chosen services back.
++    // put the chosen services, reply choice and updates box back.
++    const replyBoxes = Array.from(
++      replyRef.current?.querySelectorAll<HTMLInputElement>(
++        'input[name="reply"]',
++      ) ?? [],
++    );
+     if (state.status === "error") {
+       for (const box of serviceBoxes()) {
+         box.checked = state.values.services.includes(box.value);
+       }
++      for (const box of replyBoxes) {
++        box.checked = state.values.reply === box.value;
++      }
++      const updates = formRef.current?.elements.namedItem("updates");
++      if (updates instanceof HTMLInputElement) {
++        updates.checked = state.values.updates;
++      }
+     }
+     const firstError = FIELD_ORDER.find((field) => errors?.[field]);
+-    // The services are a group, so focus goes to its first checkbox
++    // The services and the reply choice are groups, so focus goes to their
++    // first box
+     const field =
+       firstError === "services"
+         ? serviceBoxes()[0]
+-        : firstError && formRef.current?.elements.namedItem(firstError);
++        : firstError === "reply"
++          ? replyBoxes[0]
++          : firstError && formRef.current?.elements.namedItem(firstError);
+     if (field instanceof HTMLElement) {
+       field.focus();
+     } else {
+@@ -331,12 +349,7 @@ function QuoteFormFields({
+         />
+       </Field>
+ 
+-      <Field
+-        id="quote-phone"
+-        label="Phone number"
+-        optional
+-        error={errors?.phone}
+-      >
++      <Field id="quote-phone" label="Phone number" error={errors?.phone}>
+         <input
+           id="quote-phone"
+           name="phone"
+@@ -345,9 +358,12 @@ function QuoteFormFields({
+           maxLength={30}
+           defaultValue={values?.phone}
+           aria-invalid={errors?.phone ? true : undefined}
+-          aria-describedby={describedBy("phone")}
++          aria-describedby={describedBy("phone", "quote-phone-hint")}
+           className={fieldClasses}
+         />
++        <p id="quote-phone-hint" className="text-small text-muted">
++          Needed if you&apos;d like a call or a WhatsApp reply.
++        </p>
+       </Field>
+ 
+       {/* Checkboxes, so several services can be chosen. A browser can't
+@@ -410,6 +426,67 @@ function QuoteFormFields({
+         />
+       </Field>
+ 
++      {/* How the visitor wants us to reply. Required, but checked on the
++          server like the services, so every error shows in one pass. The
++          notice under it is plain text, not a checkbox: replying about the
++          enquiry is what the visitor asked for. Leadbase stores this exact
++          wording and its version with the consent. */}
++      <fieldset
++        ref={replyRef}
++        aria-describedby={describedBy("reply", "quote-reply-notice")}
++        className="grid min-w-0 gap-2 sm:col-span-2"
++      >
++        <legend className="mb-1 text-small font-semibold">
++          {consentWording.replyQuestion}
++        </legend>
++        {errors?.reply && (
++          <p id="quote-reply-error" className="text-small text-error">
++            <span className="sr-only">Error: </span>
++            {errors.reply}
++          </p>
++        )}
++        <div className="grid gap-2 sm:flex sm:flex-wrap">
++          {consentWording.replyOptions.map((option) => (
++            <label key={option.value} className={chipClasses}>
++              <input
++                type="radio"
++                name="reply"
++                value={option.value}
++                defaultChecked={values?.reply === option.value}
++                className="peer sr-only"
++              />
++              <span className="size-4 shrink-0 rounded-full border border-muted peer-checked:hidden" />
++              <CheckIcon className="hidden size-4 shrink-0 text-gold-400 peer-checked:block" />
++              {option.label}
++            </label>
++          ))}
++        </div>
++        <p id="quote-reply-notice" className="mt-1 text-sm text-muted">
++          {consentWording.notice}{" "}
++          <Link
++            href="/privacy"
++            className="text-text underline decoration-gold-400 hover:text-gold-400"
++          >
++            Privacy policy
++          </Link>
++        </p>
++      </fieldset>
++
++      {/* Optional and unticked: promotional email only (MASTER-PLAN §3.5) */}
++      <div className="flex items-start gap-3 sm:col-span-2">
++        <input
++          id="quote-updates"
++          name="updates"
++          type="checkbox"
++          value="yes"
++          defaultChecked={values?.updates}
++          className="mt-1 size-4 shrink-0 accent-gold-400"
++        />
++        <label htmlFor="quote-updates" className="text-sm text-text">
++          {consentWording.updatesLabel}
++        </label>
++      </div>
++
+       {/* A trap for bots: hidden from people and screen readers, skipped by Tab */}
+       <div
+         aria-hidden="true"
+@@ -435,14 +512,7 @@ function QuoteFormFields({
+           {pending ? "Sending…" : "Send enquiry"}
+         </Button>
+         <p className="max-w-[40ch] text-sm text-muted">
+-          Free and no obligation. We only use your details to reply to your
+-          enquiry.{" "}
+-          <Link
+-            href="/privacy"
+-            className="text-text underline decoration-gold-400 hover:text-gold-400"
+-          >
+-            Privacy policy
+-          </Link>
++          Free and no obligation.
+         </p>
+       </div>
+     </form>
+diff --git a/src/components/forms/send-enquiry.ts b/src/components/forms/send-enquiry.ts
+index 895a5df..d61e2ea 100644
+--- a/src/components/forms/send-enquiry.ts
++++ b/src/components/forms/send-enquiry.ts
+@@ -13,6 +13,7 @@ import {
+   type EnquiryState,
+   type EnquiryValues,
+ } from "@/lib/enquiry";
++import { sendToLeadbase } from "@/lib/leadbase";
+ 
+ function failed(values: EnquiryValues): EnquiryState {
+   return {
+@@ -108,6 +109,14 @@ export async function sendEnquiry(
+     return failed(values);
+   }
+ 
++  // The enquiry has reached the team's inbox, so the CRM copy and the
++  // visitor's confirmation run after the response. Neither can lose the
++  // enquiry: a failure is only logged.
++  after(async () => {
++    const result = await sendToLeadbase(values);
++    if (result === "sent") console.info("Quote form: sent to Leadbase.");
++  });
++
+   after(async () => {
+     try {
+       const response = await sendEmail(
+diff --git a/src/components/sections/quote-section.tsx b/src/components/sections/quote-section.tsx
+index 734a325..5dc77f0 100644
+--- a/src/components/sections/quote-section.tsx
++++ b/src/components/sections/quote-section.tsx
+@@ -1,11 +1,17 @@
+ import type { ComponentType, ReactNode } from "react";
+ import { QuoteForm } from "@/components/forms/quote-form";
+ import { Container } from "@/components/ui/container";
+-import { MailIcon, PhoneIcon, PinIcon } from "@/components/ui/icons";
++import {
++  MailIcon,
++  MessageIcon,
++  PhoneIcon,
++  PinIcon,
++} from "@/components/ui/icons";
+ import { SectionHeading } from "@/components/ui/section-heading";
+ import { contactSection } from "@/content/home";
+ import { site } from "@/content/site";
+ import { emailHref, phoneHref } from "@/lib/contact";
++import { whatsappHref } from "@/lib/whatsapp";
+ 
+ /**
+  * One contact detail: an icon, a bold label and the value under it. A <dl>
+@@ -65,6 +71,7 @@ function ContactLink({
+  */
+ export function QuoteSection({ service }: { service?: string } = {}) {
+   const { email, phone, secondaryPhone, address } = site.contact;
++  const whatsapp = whatsappHref();
+ 
+   return (
+     <section
+@@ -102,6 +109,19 @@ export function QuoteSection({ service }: { service?: string } = {}) {
+               </address>
+             </ContactDetail>
+           </dl>
++          {/* Hidden until the production WhatsApp number is set */}
++          {whatsapp && (
++            <a
++              href={whatsapp}
++              target="_blank"
++              rel="noopener noreferrer"
++              className="mt-8 inline-flex min-h-11 items-center gap-2 rounded-full border border-line-strong px-5 py-2.5 font-semibold text-text transition-colors hover:border-gold-400 hover:text-gold-400"
++            >
++              <MessageIcon className="size-[18px] text-gold-400" />
++              Chat on WhatsApp
++              <span className="sr-only"> (opens WhatsApp)</span>
++            </a>
++          )}
+         </div>
+ 
+         <QuoteForm defaultService={service} />
+diff --git a/src/content/consent.ts b/src/content/consent.ts
+new file mode 100644
+index 0000000..ac2f273
+--- /dev/null
++++ b/src/content/consent.ts
+@@ -0,0 +1,31 @@
++// The quote form's reply choice, notice and updates box, word for word.
++// Leadbase stores this text and version with every consent, as the record of
++// what the visitor saw and chose. Change the version whenever any of the text
++// changes, so old and new consents can be told apart.
++
++export const consentWording = {
++  /** YYYY-MM-DD the wording last changed */
++  version: "2026-11-28",
++  replyQuestion: "How should we reply?",
++  replyOptions: [
++    { value: "phone", label: "Phone call" },
++    { value: "whatsapp", label: "WhatsApp" },
++    { value: "email", label: "Email" },
++  ],
++  notice:
++    "Aeterna Tech Labs will contact you about this enquiry by the method you choose. Calls may come from our team or our automated assistant and may be recorded. You can ask us to stop at any time.",
++  updatesLabel:
++    "Also send me occasional updates from Aeterna Tech Labs by email.",
++} as const;
++
++export type ReplyChoice = (typeof consentWording.replyOptions)[number]["value"];
++
++export const REPLY_CHOICES: readonly string[] = consentWording.replyOptions.map(
++  (option) => option.value,
++);
++
++/** The label of a reply choice, or undefined if the value isn't one of ours. */
++export function replyLabel(value: string): string | undefined {
++  return consentWording.replyOptions.find((option) => option.value === value)
++    ?.label;
++}
+diff --git a/src/lib/enquiry.ts b/src/lib/enquiry.ts
+index 68ee05a..68ae25d 100644
+--- a/src/lib/enquiry.ts
++++ b/src/lib/enquiry.ts
+@@ -1,4 +1,5 @@
+ import { services } from "@/content/services";
++import { REPLY_CHOICES, replyLabel } from "@/content/consent";
+ 
+ // The quote form's fields, checks and email. Plain functions with no server
+ // code, so the form, the Server Action and the tests all share them.
+@@ -12,13 +13,18 @@ export const SERVICE_CHOICES = [
+   NOT_SURE,
+ ];
+ 
+-export type EnquiryField = "name" | "email" | "phone" | "services" | "message";
++export type EnquiryField =
++  "name" | "email" | "phone" | "services" | "reply" | "message";
+ export type EnquiryValues = {
+   name: string;
+   email: string;
+   phone: string;
+   /** One or more slugs from SERVICE_CHOICES, in that order */
+   services: string[];
++  /** "phone", "whatsapp" or "email": how the visitor wants us to reply */
++  reply: string;
++  /** The optional "Also send me occasional updates by email" box */
++  updates: boolean;
+   message: string;
+ };
+ export type EnquiryErrors = Partial<Record<EnquiryField, string>>;
+@@ -62,6 +68,9 @@ export function readEnquiry(formData: FormData): EnquiryValues {
+         .filter((value) => typeof value === "string")
+         .map((value) => value.trim()),
+     ),
++    reply: read("reply"),
++    // An unticked checkbox sends nothing; a ticked one sends "yes"
++    updates: formData.get("updates") === "yes",
+     message: read("message"),
+   };
+ }
+@@ -110,7 +119,13 @@ export function validateEnquiry(values: EnquiryValues): EnquiryErrors {
+       "Enter an email address in the correct format, like name@example.com";
+   }
+ 
+-  if (
++  // A call or a WhatsApp reply needs a number to reach
++  const needsPhone = values.reply === "phone" || values.reply === "whatsapp";
++  if (needsPhone && !values.phone) {
++    errors.phone = `Enter a phone number so we can reply by ${
++      values.reply === "phone" ? "phone" : "WhatsApp"
++    }`;
++  } else if (
+     values.phone &&
+     (values.phone.length > MAX_LENGTH.phone ||
+       !PHONE_PATTERN.test(values.phone))
+@@ -125,6 +140,10 @@ export function validateEnquiry(values: EnquiryValues): EnquiryErrors {
+     errors.services = "Select the services you need, or select Not sure yet";
+   }
+ 
++  if (!REPLY_CHOICES.includes(values.reply)) {
++    errors.reply = "Select how you'd like us to reply";
++  }
++
+   if (values.message.length > MAX_LENGTH.message) {
+     errors.message = "Project details must be 5,000 characters or fewer";
+   }
+@@ -150,6 +169,8 @@ export function enquiryEmail(values: EnquiryValues) {
+       `Email: ${values.email}`,
+       `Phone: ${values.phone || "Not given"}`,
+       `${names.length > 1 ? "Services" : "Service"}: ${names.join(", ")}`,
++      `Reply by: ${replyLabel(values.reply) ?? "Not given"}`,
++      `Email updates: ${values.updates ? "Yes" : "No"}`,
+       "",
+       "Project details:",
+       values.message || "Not given",
+diff --git a/src/lib/leadbase.ts b/src/lib/leadbase.ts
+new file mode 100644
+index 0000000..1846ef7
+--- /dev/null
++++ b/src/lib/leadbase.ts
+@@ -0,0 +1,86 @@
++import { createHmac, randomUUID } from "node:crypto";
++import { consentWording, replyLabel } from "@/content/consent";
++import type { EnquiryValues } from "@/lib/enquiry";
++
++// Sends each enquiry to Leadbase, the company CRM, as a signed server-side
++// post. Server only: it uses node:crypto and the secret never reaches the
++// browser. The signature is HMAC-SHA256 of `${timestamp}.${body}` with
++// WEBSITE_FORM_SECRET; Leadbase rejects a wrong signature or one older than
++// five minutes. It stays off until both LEADBASE_FORM_URL and
++// WEBSITE_FORM_SECRET are set, so the site works the same before Leadbase is
++// live.
++
++export const SIGNATURE_HEADER = "x-leadbase-signature";
++export const TIMESTAMP_HEADER = "x-leadbase-timestamp";
++
++/** The JSON Leadbase expects. `wording` is the exact text the visitor saw. */
++export function leadbasePayload(
++  values: EnquiryValues,
++  submissionId: string,
++  submittedAt: Date,
++) {
++  return {
++    submissionId,
++    submittedAt: submittedAt.toISOString(),
++    name: values.name,
++    email: values.email,
++    phone: values.phone || null,
++    services: values.services,
++    message: values.message || null,
++    reply: values.reply,
++    updates: values.updates,
++    wording: {
++      version: consentWording.version,
++      notice: consentWording.notice,
++      replyLabel: replyLabel(values.reply) ?? values.reply,
++      updatesLabel: consentWording.updatesLabel,
++    },
++  };
++}
++
++export function signBody(secret: string, timestamp: string, body: string) {
++  return createHmac("sha256", secret)
++    .update(`${timestamp}.${body}`)
++    .digest("hex");
++}
++
++export type LeadbaseResult = "sent" | "off" | "failed";
++
++/**
++ * Posts the enquiry with a 10-second limit. Never throws: the business email
++ * has already gone out, so a failed post is only logged and no enquiry is
++ * lost. Leadbase ignores a retried submissionId, so a retry is safe.
++ */
++export async function sendToLeadbase(
++  values: EnquiryValues,
++  env: { url?: string; secret?: string } = {
++    url: process.env.LEADBASE_FORM_URL,
++    secret: process.env.WEBSITE_FORM_SECRET,
++  },
++): Promise<LeadbaseResult> {
++  if (!env.url || !env.secret) return "off";
++  const body = JSON.stringify(
++    leadbasePayload(values, randomUUID(), new Date()),
++  );
++  const timestamp = String(Math.floor(Date.now() / 1000));
++  try {
++    const response = await fetch(env.url, {
++      method: "POST",
++      headers: {
++        "Content-Type": "application/json",
++        [TIMESTAMP_HEADER]: timestamp,
++        [SIGNATURE_HEADER]: signBody(env.secret, timestamp, body),
++      },
++      body,
++      signal: AbortSignal.timeout(10_000),
++    });
++    if (!response.ok) {
++      console.error(`Quote form: Leadbase answered ${response.status}.`);
++      return "failed";
++    }
++    return "sent";
++  } catch (error) {
++    console.error("Quote form: the request to Leadbase failed.", error);
++    return "failed";
++  }
++}
+diff --git a/src/lib/whatsapp.ts b/src/lib/whatsapp.ts
+new file mode 100644
+index 0000000..45e06ad
+--- /dev/null
++++ b/src/lib/whatsapp.ts
+@@ -0,0 +1,14 @@
++// The "Chat on WhatsApp" link. It opens a chat with the number in
++// NEXT_PUBLIC_WHATSAPP_NUMBER, which is set when the production WhatsApp
++// number is live on Leadbase (MASTER-PLAN §3.5, Phase 9). Until then the
++// button stays hidden, so chats never land on a phone outside the CRM.
++
++/** A wa.me link for the number, or undefined when no valid number is set. */
++export function whatsappHref(
++  number: string | undefined = process.env.NEXT_PUBLIC_WHATSAPP_NUMBER,
++): string | undefined {
++  // wa.me takes the full number in digits, with no +, spaces or dashes
++  const digits = number?.replace(/\D/g, "") ?? "";
++  if (digits.length < 10 || digits.length > 15) return undefined;
++  return `https://wa.me/${digits}`;
++}
+diff --git a/tests/enquiry.test.ts b/tests/enquiry.test.ts
+index 91f2058..95e36c0 100644
+--- a/tests/enquiry.test.ts
++++ b/tests/enquiry.test.ts
+@@ -14,6 +14,8 @@ const valid: EnquiryValues = {
+   email: "priya@example.com",
+   phone: "+91 98765 43210",
+   services: ["web-development"],
++  reply: "email",
++  updates: false,
+   message: "A website for our clinic.",
+ };
+ 
+@@ -26,10 +28,22 @@ describe("readEnquiry", () => {
+       email: "",
+       phone: "",
+       services: [],
++      reply: "",
++      updates: false,
+       message: "",
+     });
+   });
+ 
++  it("reads the reply choice and the updates box", () => {
++    const formData = new FormData();
++    formData.set("reply", "whatsapp");
++    formData.set("updates", "yes");
++    expect(readEnquiry(formData)).toMatchObject({
++      reply: "whatsapp",
++      updates: true,
++    });
++  });
++
+   it("reads every ticked service", () => {
+     const formData = new FormData();
+     formData.append("service", "crm-solutions");
+@@ -95,9 +109,32 @@ describe("validateEnquiry", () => {
+       email: "",
+       phone: "",
+       services: [],
++      reply: "",
++      updates: false,
+       message: "",
+     });
+-    expect(Object.keys(errors).sort()).toEqual(["email", "name", "services"]);
++    expect(Object.keys(errors).sort()).toEqual([
++      "email",
++      "name",
++      "reply",
++      "services",
++    ]);
++  });
++
++  it("needs a phone number for a call or a WhatsApp reply, not for email", () => {
++    expect(validateEnquiry({ ...valid, reply: "phone", phone: "" }).phone).toBe(
++      "Enter a phone number so we can reply by phone",
++    );
++    expect(
++      validateEnquiry({ ...valid, reply: "whatsapp", phone: "" }).phone,
++    ).toBe("Enter a phone number so we can reply by WhatsApp");
++    expect(validateEnquiry({ ...valid, reply: "email", phone: "" })).toEqual(
++      {},
++    );
++  });
++
++  it("rejects a reply choice that isn't ours", () => {
++    expect(validateEnquiry({ ...valid, reply: "pigeon" }).reply).toBeDefined();
+   });
+ 
+   it("rejects a badly formed email and phone", () => {
+@@ -141,6 +178,8 @@ describe("enquiryEmail", () => {
+       "New enquiry: Web Development from Priya Bcc: someone@example.com",
+     );
+     expect(text).toContain("Service: Web Development");
++    expect(text).toContain("Reply by: Email");
++    expect(text).toContain("Email updates: No");
+   });
+ 
+   it("lists every service, and counts the extra ones in the subject", () => {
+diff --git a/tests/leadbase.test.ts b/tests/leadbase.test.ts
+new file mode 100644
+index 0000000..9d90a2b
+--- /dev/null
++++ b/tests/leadbase.test.ts
+@@ -0,0 +1,115 @@
++import { createHmac } from "node:crypto";
++import { afterEach, describe, expect, it, vi } from "vitest";
++import { consentWording } from "@/content/consent";
++import type { EnquiryValues } from "@/lib/enquiry";
++import {
++  leadbasePayload,
++  sendToLeadbase,
++  SIGNATURE_HEADER,
++  signBody,
++  TIMESTAMP_HEADER,
++} from "@/lib/leadbase";
++import { whatsappHref } from "@/lib/whatsapp";
++
++const values: EnquiryValues = {
++  name: "Priya Sharma",
++  email: "priya@example.com",
++  phone: "+91 98765 43210",
++  services: ["crm-solutions"],
++  reply: "phone",
++  updates: true,
++  message: "A CRM for our clinic.",
++};
++
++const env = {
++  url: "https://api.example.test/webhooks/website-form",
++  secret: "test-secret-test-secret-test-secret",
++};
++
++afterEach(() => {
++  vi.restoreAllMocks();
++  vi.unstubAllGlobals();
++});
++
++describe("leadbasePayload", () => {
++  it("carries the exact wording the visitor saw, with its version", () => {
++    const at = new Date("2026-12-01T10:00:00.000Z");
++    const payload = leadbasePayload(values, "a-submission-id", at);
++    expect(payload).toMatchObject({
++      submissionId: "a-submission-id",
++      submittedAt: "2026-12-01T10:00:00.000Z",
++      reply: "phone",
++      updates: true,
++      wording: {
++        version: consentWording.version,
++        notice: consentWording.notice,
++        replyLabel: "Phone call",
++        updatesLabel: consentWording.updatesLabel,
++      },
++    });
++  });
++
++  it("sends empty optional fields as null", () => {
++    const payload = leadbasePayload(
++      { ...values, phone: "", message: "" },
++      "id",
++      new Date(),
++    );
++    expect(payload.phone).toBeNull();
++    expect(payload.message).toBeNull();
++  });
++});
++
++describe("sendToLeadbase", () => {
++  it("stays off until both the URL and the secret are set", async () => {
++    const fetch = vi.fn();
++    vi.stubGlobal("fetch", fetch);
++    expect(await sendToLeadbase(values, { url: env.url })).toBe("off");
++    expect(await sendToLeadbase(values, { secret: env.secret })).toBe("off");
++    expect(fetch).not.toHaveBeenCalled();
++  });
++
++  it("signs the timestamp and the exact body with HMAC-SHA256", async () => {
++    const fetch = vi
++      .fn()
++      .mockResolvedValue(new Response("{}", { status: 200 }));
++    vi.stubGlobal("fetch", fetch);
++    expect(await sendToLeadbase(values, env)).toBe("sent");
++
++    const [url, init] = fetch.mock.calls[0] as [string, RequestInit];
++    const headers = init.headers as Record<string, string>;
++    const body = init.body as string;
++    const expected = createHmac("sha256", env.secret)
++      .update(`${headers[TIMESTAMP_HEADER]}.${body}`)
++      .digest("hex");
++    expect(url).toBe(env.url);
++    expect(headers[SIGNATURE_HEADER]).toBe(expected);
++    expect(signBody(env.secret, headers[TIMESTAMP_HEADER]!, body)).toBe(
++      expected,
++    );
++    expect(JSON.parse(body)).toMatchObject({ name: "Priya Sharma" });
++  });
++
++  it("never throws, so a CRM outage can't lose the enquiry", async () => {
++    vi.spyOn(console, "error").mockImplementation(() => undefined);
++    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
++    expect(await sendToLeadbase(values, env)).toBe("failed");
++    vi.stubGlobal(
++      "fetch",
++      vi.fn().mockResolvedValue(new Response("", { status: 401 })),
++    );
++    expect(await sendToLeadbase(values, env)).toBe("failed");
++  });
++});
++
++describe("whatsappHref", () => {
++  it("builds a wa.me link from the number's digits", () => {
++    expect(whatsappHref("+91 98861 09955")).toBe("https://wa.me/919886109955");
++  });
++
++  it("stays hidden while no valid number is set", () => {
++    expect(whatsappHref(undefined)).toBeUndefined();
++    expect(whatsappHref("")).toBeUndefined();
++    expect(whatsappHref("12345")).toBeUndefined();
++  });
++});

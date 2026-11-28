@@ -65,11 +65,28 @@ Users are the company's own staff. The CEO and the owner are the first admins.
 
 These rules are enforced in code, not left to the team. The owner's lawyer reviews them before real customers go live (Phase 9).
 
-### 3.1 Telecom (TRAI TCCCPR, February 2025 amendment)
+### 3.1 Telecom (TRAI TCCCPR: February 2025 and September 2026 amendments)
 - Promotional or sales calls to people who have not consented must come from a **140-series** number through a DLT-registered sender. Penalty: complaints from 5 different people within 10 days bar all of the company's telecom resources for 15 days. A second violation disconnects them for 1 year and blacklists the company.
-- **AI calls** go only to: (a) people who asked for a callback, within the consent window (setting, default 7 days, from TRAI's service-call definition), and (b) existing clients, about their own project. No promotional robocalls at launch, so no 140-series number is needed at launch.
-- **Team dialer:** enquiries and existing clients are called from the ordinary Vobiz number. Cold leads (Apify, purchased lists) can only be called from a 140-series number. Until one is configured, the CRM blocks those calls and shows why.
-- Getting a 140-series number from Vobiz: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. Minimum 30 channels, 12-month lock-in, calls only 09:00–21:00, outbound only. This is the company's decision (Phase 9 input).
+- **Relationship bases (TCCCPR §2(bb), as amended 18 Sep 2026).** Every call or message to a customer needs a valid basis. Each consent stores its basis, the time the basis started and its expiry.
+
+  | Basis | Starts | Lasts | Source |
+  |---|---|---|---|
+  | Enquiry | The latest written or digital enquiry | 7 days | §2(bb)(ii) |
+  | Application | The lead reaches "Proposal sent" | 3 months | §2(bb)(iii); TRAI Direction 27 Nov 2026, Annexure-II (d) |
+  | Existing relationship | The contact is an existing client, or a lead is Won | No fixed expiry, until the customer says stop | §2(bb)(i) |
+
+  The durations and the stage-to-basis mapping are admin settings, pending the Phase 9 lawyer, so the lawyer's answer changes settings, not code. A stop request on any channel ends every basis (§3.2).
+- **Renewal.** Only a written or digital message from the customer renews an enquiry basis. Verbal agreement on a call never does. Each consent stores the event that started or last renewed it.
+  - An inbound WhatsApp message or an email from the customer extends only the enquiry consents they already have. It never adds a channel they didn't choose.
+  - A new website form is a new choice. It creates consents for the channel chosen and renews their existing enquiry consents.
+  - An inbound WhatsApp message always opens the 24-hour WhatsApp reply window (§3.3), whatever its effect on consent.
+- **Consent Register readiness.** Every enquiry choice is stored with its exact wording, wording version, time and source, so it can be registered in TRAI's Consent Register later if required.
+- **AI calls.** Every AI-initiated call is an A2P call (§2(ea)). Under Regulation 4 as amended on 18 Sep 2026, Aeterna must declare its A2P use and the CLI ranges to the originating access provider in advance, and the declaration is recorded on DLT. Undeclared A2P calls are treated as unsolicited commercial communication (UCC). AI calls go only to (a) contacts who chose "Phone call" on an enquiry, while their basis is valid, and (b) existing clients, about their own project. No promotional robocalls.
+- **AI calls to real customers stay disabled** (compliance setting "AI calls to real customers", off) until two things are done: the A2P declaration is made and confirmed in writing by Vobiz/Sarvam, and the Phase 9 lawyer and telco check answers whether enquiry consents must be registered in TRAI's Consent Register (§2(y) counts consent captured outside the register as explicit only once registered). Until then AI calls go only to test numbers listed in Settings.
+- **Team calls.** Human service calls to existing clients about their own project need no explicit consent (§2(bh)(i)). Any promotional content makes it a promotional call (§2(av)), which needs a 140-series number. Enquiry follow-ups need a valid basis. The dialer enforces bases from Phase 6.
+- **Team calls to real customers stay disabled** (compliance setting "Team calls to real customers", off, next to the AI-calls switch) until Vobiz confirms in writing which of its number series may be used for enquiry follow-ups and existing-client calls. Until then team calls go only to test numbers listed in Settings. WhatsApp is not affected.
+- **Cold leads** (Apify, purchased lists) stay blocked, and the CRM shows why. A 140-series number does not by itself authorise cold calling: promotional calls also need DND scrubbing or explicit consent. Vobiz 140 numbers need a Tata DLT entity, allow calls 9 AM–9 PM only, have no DND bypass, are outbound only, and carry a 30-channel minimum and a 12-month lock-in. Getting one: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. This is the company's decision (Phase 9 input).
+- **1601-series** numbers are not available to Aeterna Tech Labs. IT services is not an eligible sector, and eligible entities also need an annual turnover of ₹500 crore or more in at least one of the last three financial years (TRAI press release 164/2026).
 - No more than 2 attempts per number per campaign, at least 24 hours apart. Calls only within the outbound hours.
 
 ### 3.2 Privacy (DPDP Act 2023, main obligations from 13 May 2027)
@@ -92,7 +109,24 @@ These rules are enforced in code, not left to the team. The owner's lawyer revie
 - Customers who object are marked "Do not record", which overrides every other rule.
 
 ### 3.5 Website privacy policy
-The current policy at aeternatechlabs.com/privacy only covers replying to quote-form enquiries. In Phase 9 Claude drafts an updated policy that names Meta, Google, Sarvam, Vobiz and Microsoft as processors and covers WhatsApp AI, AI calls and recording. Phase 2 adds two separate, unticked consent checkboxes to the quote form: "WhatsApp updates" and "Callback from our AI assistant".
+The current policy at aeternatechlabs.com/privacy only covers replying to quote-form enquiries. In Phase 9 Claude drafts an updated policy that names Meta, Google, Sarvam, Vobiz and Microsoft as processors and covers WhatsApp AI, AI calls and recording.
+
+Phase 2 changes the quote form:
+1. A required choice, **"How should we reply?"**: Phone call / WhatsApp / Email. A phone number is required for Phone call and WhatsApp.
+2. This notice under it, as plain text, not a checkbox: *"Aeterna Tech Labs will contact you about this enquiry by the method you choose. Calls may come from our team or our automated assistant and may be recorded. You can ask us to stop at any time. [Privacy policy]"*
+3. An optional, unticked checkbox: *"Also send me occasional updates from Aeterna Tech Labs by email."*
+4. A "Chat on WhatsApp" `wa.me` button. It reads `NEXT_PUBLIC_WHATSAPP_NUMBER` and stays hidden until that is set (Phase 9, with the production number).
+
+What each choice allows:
+
+| Choice | Allows | Consent stored |
+|---|---|---|
+| Phone call | Team call and AI callback about this enquiry, while the relationship basis is valid (§3.1) | `call` and `ai_call`, purpose `enquiry`, basis `enquiry` |
+| WhatsApp | WhatsApp opt-in for this enquiry | `whatsapp`, purpose `enquiry` |
+| Email | Email reply only | `email`, purpose `enquiry` |
+| Updates box ticked | Promotional email | `email`, purpose `promotional`, until withdrawn |
+
+Each consent row stores the exact notice and label wording, the wording version, the time and the source.
 
 ---
 
@@ -205,9 +239,9 @@ All tables have `id` (cuid), `createdAt` and `updatedAt`. Phone numbers are stor
 | Area | Tables and key fields |
 |---|---|
 | Access | `users` (name, email, roleId, teamId, status, onDuty, mobileE164), `roles` (name, system flag), `role_permissions` (permission key, scope own/team/all), `teams`, `invites` (email, roleId, token hash, expiresAt, acceptedAt), Better Auth tables (`session`, `account`, `verification`, `twoFactor`) |
-| People | `contacts` (name, email, language, doNotRecord, ownerId, source), `contact_phones` (e164, label, primary), `companies`, `tags`, `contact_tags` |
-| Pipeline | `leads` (contactId, stage, ownerId, source, serviceInterest, valueEstimate, nextActionAt, lostReason), `lead_stage_history`, `notes`, `tasks` (type, dueAt, assigneeId, status, related record) |
-| Consent | `consents` (contactId, channel whatsapp/ai_call/call/email, purpose, wordingVersion, wordingText, source, grantedAt, withdrawnAt), `consent_wordings` (versioned), `suppressions` (e164, channels, reason, createdById) |
+| People | `contacts` (name, email, language, doNotRecord, existingClient, ownerId, source), `contact_phones` (e164, label, primary), `companies`, `tags`, `contact_tags` |
+| Pipeline | `leads` (contactId, stage, ownerId, source, serviceInterest (list of service slugs), preferredChannel, valueEstimate, nextActionAt, lostReason), `lead_stage_history`, `notes`, `tasks` (type, dueAt, assigneeId, status, related record) |
+| Consent | `consents` (contactId, leadId, channel whatsapp/ai_call/call/email, purpose enquiry/promotional, basis enquiry/application/relationship, basisStartedAt, expiresAt, renewedAt, renewedBy (event), wordingVersion, wordingText, source, sourceRef, grantedAt, withdrawnAt), `consent_wordings` (versioned), `suppressions` (e164 or email, channels, reason, createdById) |
 | WhatsApp | `conversations` (contactId, windowExpiresAt, status ai/human/closed, assigneeId), `messages` (direction, type, body, mediaFileId, waMessageId unique, status, sentBy ai/user/system), `templates` (name, language, category, status, body, variables) |
 | AI | `knowledge_versions` (content, status draft/approved/live, approvedById), `ai_runs` (model, inputTokens, outputTokens, costMicroUsd, intent, confidence, decision), `handoffs` (conversationId, reason, assigneeId, status, escalatedAt) |
 | Calls | `calls` (channel ai/human, direction, callType, agentId, contactId, leadId, numberSeries, providerCallId unique, status, outcome, startedAt, answeredAt, endedAt, durationSec, recordingDecision), `call_recordings` (callId, segment no, fileId, durationSec, keep, deleteAfter), `call_transcripts`, `call_types` (name, recordingRule always/never/agent, defaultOn) |
@@ -302,7 +336,7 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 | Inbox | WhatsApp conversations showing AI and human messages together, the 24-hour window indicator, template picker, assignment, handoff banner |
 | Leads | Board and table views, stages, owner, next action, duplicate merge |
 | Contacts and companies | Profile, phones, consent status per channel, Do-not-record flag, full timeline of messages, calls, notes, tasks, bookings and consent changes |
-| Dialer | Click-to-call, power queue that loads the next lead automatically, live call panel, mandatory outcome |
+| Dialer | Click-to-call, a power queue that loads the next lead's details (it never dials; the agent clicks Call for every call, TCCCPR §2(ea)), live call panel, mandatory outcome |
 | AI calls | Upload or select a call list, see validation results, run the campaign, see results |
 | Calls and recordings | Every AI and human call, filters, player with transcript, keep/delete controls |
 | Tasks and calendar | Follow-ups, callbacks, Outlook bookings |
@@ -319,25 +353,27 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 
 | Source | Consent | Allowed |
 |---|---|---|
-| Website quote form | Checkboxes: WhatsApp, AI callback | Team calls; AI callback within the consent window; WhatsApp if ticked |
-| Inbound WhatsApp | The customer opened the 24-hour window | AI and human replies |
+| Website quote form | Required reply choice, plus optional email updates (§3.5); a new form renews existing enquiry consents (§3.1) | Phone call: team call and AI callback while the relationship basis is valid (§3.1). WhatsApp: WhatsApp for this enquiry. Email: email reply only. Updates: promotional email. |
+| Inbound WhatsApp | The customer opened the 24-hour window; the message also extends the enquiry consents they already have, never adding a channel (§3.1) | AI and human replies |
 | Inbound call to the Vobiz number | The customer called | Team call back |
 | Manual entry / CSV import | The entering user must give the consent source | According to that consent |
-| Apify | None | Manual outreach only; calls only from a 140-series number |
+| Apify | None | Manual outreach only (email, LinkedIn). Calls stay blocked: a 140-series number alone is not enough, promotional calls also need DND scrubbing or explicit consent (§3.1) |
 
 **Assignment:** round-robin among on-duty agents with the right permission. Managers can reassign one by one or in bulk.
 
 **Duplicates:** detected by normalised E.164 phone or email. The CRM suggests a merge.
+
+**Service interest** is a multi-select field holding the website's 8 services, with the same slugs as the website (`web-development`, `mobile-app-development`, `business-automation`, `crm-solutions`, `lms-development`, `e-commerce`, `it-cloud-services`, `ai-data-solutions`), plus `not-sure`. **Existing client** is a yes/no field on the contact, set automatically when a lead is Won and editable by managers. Source, stage, owner, service interest and existing client are fields, never tags. **Tags** are short labels that can apply together. They start as `priority`, `referral` and `partner`, and admins manage the list in Settings.
 
 ---
 
 ## 11. Main flows
 
 ### 11.1 Website quote form → lead (Phase 2)
-1. The website form posts to `/webhooks/website-form` (HMAC-signed by the website's server) with name, email, phone, services, message and the two consent checkboxes.
-2. The API creates or matches the contact, creates a lead (source "website") and stores consent records with the exact checkbox wording and its version.
+1. The website form's Server Action posts to `/webhooks/website-form` (HMAC-signed by the website's server) with name, email, phone, services, message, the reply choice, the updates box, and the wording version of the notice and labels shown.
+2. The API creates or matches the contact, creates a lead (source "website") and stores consent records as in §3.5, each with the exact wording, its version, the time, the source and its relationship basis. A repeat enquiry is a new choice: it adds consents for the channel chosen and renews the contact's existing enquiry consents (§3.1).
 3. The lead is assigned round-robin, and the assignee is notified.
-4. The website keeps sending its existing confirmation email.
+4. The website keeps sending its existing enquiry and confirmation emails. If the post to the API fails, the enquiry email still goes out, so no lead is lost. The post is enabled only when `LEADBASE_FORM_URL` and `WEBSITE_FORM_SECRET` are set on the website's host.
 
 ### 11.2 Inbound WhatsApp (Phase 4)
 1. The webhook is verified, stored and queued.
@@ -352,7 +388,7 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 
 ### 11.3 AI calls (Phase 7)
 1. A manager uploads a CSV/XLSX file or selects contacts from a filtered view.
-2. Validation rejects a row, with the reason shown, if: the number is invalid; it is suppressed; there is no valid consent (the callback consent is older than the window and the contact is not an existing client); it is a prospect from scraping; it is outside the calling hours; or the attempt limit is reached.
+2. Validation rejects a row, with the reason shown, if: the number is invalid; it is suppressed; there is no valid consent (the contact has no `ai_call` consent whose relationship basis is still valid, §3.1); it is a prospect from scraping; it is outside the calling hours; the attempt limit is reached; or AI calls to real customers are still disabled (§3.1) and the number is not a listed test number.
 3. Accepted rows are sent as a Sarvam campaign with variables: name, service interest, language, lead ID.
 4. The **on-start hook** returns context to Sarvam.
 5. **Script:** the agent says it is the Aeterna Tech Labs automated assistant, gives the recording notice and the reason for the call, and checks it is a good time (if not, it takes a callback time). It asks up to four qualifying questions (what they want, business or institution, timeline, existing system). It offers a discovery call and records the preferred time. On price: "our team sends a written scope and quote after the discovery call". On not interested: it asks whether they want no further calls. If the person asks for a human during business hours, it transfers to the staff number; otherwise it offers a callback. It closes with a summary and a WhatsApp confirmation if WhatsApp consent exists. Maximum 5 minutes per call. Written in English, Hindi and Kannada.
@@ -361,8 +397,8 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 8. AI calls are always recorded (Sarvam records every connected call). This is shown as locked in Settings.
 
 ### 11.4 Team dialer and recording (Phase 6)
-1. The agent clicks **Call** (or starts the power queue) and picks a call type.
-2. The API checks: the number is not suppressed; the right number series is used (cold leads need 140); the hours are allowed; the agent has permission for this record.
+1. The agent clicks **Call** and picks a call type. The power queue only loads the next lead's details. It never dials automatically, so every call starts with the agent's click, which keeps team calls human-dialled rather than A2P (TCCCPR §2(ea)).
+2. The API checks: the number is not suppressed; team calls to real customers are enabled, or the number is a listed test number (§3.1); the contact has a valid relationship basis (§3.1); the right number series is used (cold leads stay blocked); the hours are allowed; the agent has permission for this record.
 3. The recording decision, in order:
    1. Contact is "Do not record" → never record.
    2. "Record all calls" is on → record.
@@ -410,12 +446,12 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 | Business hours | Support hours, outbound calling hours, holidays |
 | Calls and recording | Call types and their rules, Record all calls, recording notice in EN/HI/KN, retention (default 90 days), who can listen and download, AI calls shown as locked "always recorded" |
 | Dialer | Agent mobiles, caller ID per number series, maximum attempts, time between attempts, time an agent gets after each call, inbound ring strategy |
-| AI | Model, tone, handoff topics, confidence threshold, consent window (default 7 days), daily caps |
+| AI | Model, tone, handoff topics, confidence threshold, daily caps |
 | WhatsApp | Templates and their approval status, opt-out keywords, out-of-hours reply |
 | Knowledge base | Versions, approval, live version |
 | Integrations | Status and a "test" button for Meta, Gemini, Sarvam, Vobiz, Microsoft, Apify and R2. Secrets stay in server env and are never shown. |
 | Budgets | Daily caps per provider, current spend |
-| Compliance | Consent wording versions, suppression list, data-request log, breach log |
+| Compliance | Consent wording versions, suppression list, relationship basis durations (enquiry 7 days, application 3 months) and the stage-to-basis mapping, "AI calls to real customers" (off) and "Team calls to real customers" (off) with their test numbers, data-request log, breach log |
 
 ---
 
@@ -603,7 +639,8 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 - CSV import with a required consent source.
 - Settings: business hours, outbound hours, holidays, on-duty.
 - In-app notifications over SSE. Home dashboard.
-- `/webhooks/website-form` (HMAC), plus a ready-to-apply patch and instructions for the website repo. `WEBSITE_FORM_SECRET` is generated by Claude straight into .env.
+- `/webhooks/website-form` (HMAC), plus a ready-to-apply patch and instructions for the website repo (reply choice, notice, email-updates box and wa.me button, §3.5). `WEBSITE_FORM_SECRET` is generated by Claude straight into .env.
+- Relationship bases, expiry and renewal on every consent (§3.1), with the durations, the stage-to-basis mapping and the "AI calls to real customers" and "Team calls to real customers" switches as compliance settings. The quill mark re-exported from the 1024 px master at 1×/2×/3×.
 
 **Done check:** a signed test submission creates a contact, lead and consents and notifies the assignee → filters and saved views work and survive a reload → bulk assign and export are permission-checked and audited → Playwright and axe pass.
 
@@ -666,7 +703,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 **Inputs:**
 1. Vobiz account with KYC complete (company PAN, GST, certificate of incorporation, signatory Aadhaar). (chat: confirm)
-2. Vobiz's written India rate quote (per minute per leg, number rental, recording). (chat)
+2. **Vobiz written confirmation**, required before team calls to real customers are enabled (§3.1). It must cover: which number series (91 or 92) may be used for enquiry follow-ups and existing-client calls; whether CRM click-to-call (the agent clicks, Vobiz dials) counts as an A2P call under Regulation 4; the A2P declaration and CLI registration for AI calls; and the written India price quote (per minute per leg, number rental, recording). (chat)
 3. One ordinary Vobiz India number. `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN` and `VOBIZ_CALLER_ID` in .env. (.env)
 4. Agents: name, office email, mobile number and role (they are invited through the CRM). (chat)
 5. Confirm or edit the default call types and recording rules (§11.4), the recording notice wording in EN/HI/KN, retention (default 90 days) and the inbound ring strategy. (chat)
@@ -681,10 +718,11 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 **Inputs:**
 1. Sarvam: KYC complete, credit of at least ₹500. `SARVAM_API_KEY`, `SARVAM_ORG_ID` and `SARVAM_WORKSPACE_ID` in .env. (.env)
-2. Staff transfer number for "speak to a person". (chat)
-3. Script approval: Claude drafts it from §11.3 in EN/HI/KN. (chat)
-4. Agent setup: the owner creates the agent in the Sarvam dashboard using Claude's field-by-field configuration (prompt, variables, output variables, hooks with `SARVAM_WEBHOOK_TOKEN`, language switching, transfer, 5-minute limit, rented number), chooses one of the 3 voices Claude shortlists, and gives the agent ID (`SARVAM_APP_ID` in .env). (.env + chat)
-5. One person available to answer test calls. (chat)
+2. **Vobiz written confirmation** (the same document as Phase 6 input 2), required before AI calls to real customers are enabled (§3.1): the number series for enquiry follow-ups and existing-client calls, whether CRM click-to-call counts as A2P under Regulation 4, the A2P declaration and CLI registration for AI calls, and the written price quote. Until it arrives, Phase 7 is built and tested on listed test numbers only. (chat)
+3. Staff transfer number for "speak to a person". (chat)
+4. Script approval: Claude drafts it from §11.3 in EN/HI/KN. (chat)
+5. Agent setup: the owner creates the agent in the Sarvam dashboard using Claude's field-by-field configuration (prompt, variables, output variables, hooks with `SARVAM_WEBHOOK_TOKEN`, language switching, transfer, 5-minute limit, rented number), chooses one of the 3 voices Claude shortlists, and gives the agent ID (`SARVAM_APP_ID` in .env). (.env + chat)
+6. One person available to answer test calls. (chat)
 
 **Deliverables:** call-list upload (CSV/XLSX) with the validation report; campaign creation through the Sarvam API; on-start and on-end hooks; outcome mapping to leads, tasks and suppression; recording and transcript fetch to R2; attempt limits and hours; the AI calls module; cost tracking and caps.
 
@@ -708,7 +746,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 **Inputs:**
 1. Meta business verification completed. A new phone number not used on WhatsApp (not the Sarvam or Vobiz number). A payment method added in Meta billing. (chat: confirm)
-2. Lawyer review completed of: the privacy policy draft, consent wordings, call classification and the recording notice. (chat: confirm + any changes)
+2. Lawyer review completed of: the privacy policy draft, consent wordings, call classification and the recording notice. The lawyer and telco also confirm whether enquiry consents must be registered in TRAI's Consent Register, that the A2P declaration is complete, and the relationship basis durations and stage mapping (§3.1). (chat: confirm + any changes)
 3. The updated privacy policy published on the website (Claude provides the text and patch). (chat: confirm)
 4. 140-series decision: proceed (DLT registration with Vobiz) or not now. (chat)
 5. Final list of users to invite, with roles. (chat)
@@ -725,7 +763,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | Phase | Status | Completed on | Notes |
 |---|---|---|---|
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
-| 2. Core CRM | Not started | | |
+| 2. Core CRM | Done | 2026-11-28 | Merge pending. Built on `phase-2-core-crm`; done check passed locally, including the pg-boss worker against the dev database. Website patch in `docs/website-form/` not yet applied to the website repo. |
 | 3. Production deployment | Not started | | |
 | 4. WhatsApp AI receptionist | Not started | | |
 | 5. n8n automation | Not started | | |
@@ -811,6 +849,13 @@ If a chat runs long or stops partway through a phase, open a new chat with: `Rea
 - Vobiz 140/160 provisioning: https://www.vobiz.ai/docs/best-practices/did-provisioning
 - TRAI TCCCPR amendment 2025: https://trai.gov.in/sites/default/files/2025-02/Regulation_12022025.pdf
 - TRAI press release 11/2025: https://trai.gov.in/sites/default/files/2025-02/PR_No.11of2025.pdf
+- TRAI TCCCPR Third Amendment 2026 (18 Sep 2026): https://trai.gov.in/sites/default/files/2026-09/Regulation_18092026.pdf
+- TRAI press release 119/2026: https://www.trai.gov.in/sites/default/files/2026-09/PR_No119of2026.pdf
+- TRAI Direction on the 1601-series, 27 Nov 2026 (Annexure-II): https://www.trai.gov.in/sites/default/files/2026-11/Direction_27112026.pdf
+- TRAI press release 164/2026 (1601-series eligibility): https://trai.gov.in/sites/default/files/2026-11/PR_No164of2026.pdf
+- Vobiz India number series (91, 140, 160): https://www.vobiz.ai/coverage/in/index.md
+- Vobiz Dial XML: https://www.vobiz.ai/docs/xml/dial
+- Vobiz recording: https://www.vobiz.ai/docs/recording
 - DPDP Act 2023: https://egazette.gov.in/WriteReadData/2023/248045.pdf
 - Call recording law in India: https://www.sonexlabs.com/blog/is-call-recording-legal-india
 - Google Play call-recording restriction: https://support.google.com/googleplay/android-developer/answer/16558241

@@ -9,6 +9,8 @@ export type AuthUser = {
   roleName: string;
   teamId: string | null;
   isBreakGlass: boolean;
+  /** Round-robin assignment reads it (MASTER-PLAN §10). */
+  onDuty: boolean;
 };
 
 export type AuthSession = {

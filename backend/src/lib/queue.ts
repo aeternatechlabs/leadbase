@@ -1,0 +1,112 @@
+import { PgBoss } from "pg-boss";
+import type { Logger } from "./logger.js";
+
+/**
+ * Background jobs (MASTER-PLAN §2: pg-boss inside PostgreSQL, no Redis). The API only sends jobs;
+ * the worker process runs them. Tests use the inline queue, which runs the handler right after
+ * the request, so they can await it with drain().
+ */
+export const jobNames = {
+  websiteForm: "website-form.process",
+  /** "Callback due in 15 minutes" (§14). Scheduled every minute by the worker. */
+  notifyDueTasks: "tasks.notify-due",
+} as const;
+export type JobName = (typeof jobNames)[keyof typeof jobNames];
+export type JobData = {
+  [jobNames.websiteForm]: { eventId: string };
+  [jobNames.notifyDueTasks]: Record<string, never>;
+};
+export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
+
+/** pg-boss cron runs at minute resolution; every minute keeps a reminder within 1 minute of due-15. */
+export const DUE_SWEEP_CRON = "* * * * *";
+
+export type JobQueue = {
+  send<K extends JobName>(name: K, data: JobData[K]): Promise<void>;
+};
+
+export function createPgBossQueue(boss: PgBoss): JobQueue {
+  return {
+    async send(name, data) {
+      await boss.send(name, data, { retryLimit: 5, retryDelay: 30, retryBackoff: true });
+    },
+  };
+}
+
+export type PgBossOptions = {
+  /** Seconds between polls for new jobs. Default 2; tests use 0.5. */
+  pollingIntervalSeconds?: number;
+  /** Whether this instance runs cron schedules. Only the worker does. */
+  schedule?: boolean;
+};
+
+export async function startPgBoss(
+  connectionString: string,
+  logger: Logger,
+  opts: PgBossOptions = {},
+): Promise<PgBoss> {
+  const boss = new PgBoss({
+    connectionString,
+    schema: "pgboss",
+    schedule: opts.schedule ?? false,
+  });
+  boss.on("error", (err: unknown) => {
+    logger.error({ err }, "job queue error");
+  });
+  await boss.start();
+  for (const name of Object.values(jobNames)) await boss.createQueue(name);
+  return boss;
+}
+
+/**
+ * Registers every job handler on pg-boss and schedules the due-task sweep. Used by the worker
+ * process. A failed job is retried by pg-boss with backoff.
+ */
+export async function startWorkers(
+  boss: PgBoss,
+  handlers: JobHandlers,
+  logger: Logger,
+  opts: Pick<PgBossOptions, "pollingIntervalSeconds"> = {},
+): Promise<void> {
+  const workOptions = { pollingIntervalSeconds: opts.pollingIntervalSeconds ?? 2 };
+  for (const name of Object.values(jobNames)) {
+    await boss.work<JobData[typeof name]>(name, workOptions, async (jobs) => {
+      for (const job of jobs) {
+        try {
+          await handlers[name](job.data as never);
+          logger.info({ job: name, jobId: job.id }, "job done");
+        } catch (err) {
+          logger.error({ err, job: name, jobId: job.id }, "job failed");
+          throw err;
+        }
+      }
+    });
+  }
+  await boss.schedule(jobNames.notifyDueTasks, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+}
+
+/** Runs handlers in the same process after the current request. For tests and the e2e server. */
+export function createInlineQueue(
+  handlers: () => JobHandlers,
+  logger: Logger,
+): JobQueue & { drain(): Promise<void> } {
+  let pending: Promise<void>[] = [];
+  return {
+    send(name, data) {
+      const run = new Promise<void>((resolve) => setImmediate(resolve))
+        .then(() => handlers()[name](data))
+        .catch((err: unknown) => {
+          logger.error({ err, job: name }, "inline job failed");
+        });
+      pending.push(run);
+      return Promise.resolve();
+    },
+    async drain() {
+      while (pending.length) {
+        const batch = pending;
+        pending = [];
+        await Promise.all(batch);
+      }
+    },
+  };
+}
