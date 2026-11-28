@@ -216,3 +216,82 @@ test.describe("phase 2 pages pass axe", () => {
     await expectAccessible(page);
   });
 });
+
+/** A browser-like API write from the signed-in page: CRM origin plus the CSRF header. */
+async function apiPost(page: Page, path: string, data: object) {
+  const csrf = (await (await page.request.get(`${API}/api/csrf`)).json()) as { token: string };
+  const res = await page.request.post(`${API}${path}`, {
+    headers: { origin: "http://localhost:3000", "x-csrf-token": csrf.token },
+    data,
+  });
+  expect(res.ok()).toBe(true);
+  return res.json() as Promise<Record<string, unknown>>;
+}
+
+test("contacts: column picker survives a reload; bulk tag and export are audited", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  const name = `Contacts Person ${Date.now()}`;
+  await sendWebsiteForm(page, name);
+
+  await page.goto(`/contacts/?q=${encodeURIComponent(name)}`);
+  await expect(page.getByRole("link", { name })).toBeVisible();
+
+  await page.getByRole("button", { name: "Columns" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Email" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("columnheader", { name: "Email" })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("link", { name })).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Email" })).toHaveCount(0);
+
+  await page.getByRole("checkbox", { name: `Select ${name}` }).click();
+  const bulk = page.getByRole("region", { name: "Bulk actions" });
+  await expect(bulk.getByText("1 contact selected")).toBeVisible();
+  await expectAccessible(page);
+  await bulk.getByRole("button", { name: "Add tag" }).click();
+  await page.getByRole("menuitem", { name: "priority" }).click();
+  await expect(page.getByText(/Tagged priority: 1 contacts/)).toBeVisible();
+
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export CSV" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^leadbase-contacts-.*\.csv$/);
+
+  await page.goto("/audit/?type=contact");
+  const table = page.getByRole("table");
+  await expect(table.getByText("Contact tagged").first()).toBeVisible();
+  await expect(table.getByText("Contacts exported").first()).toBeVisible();
+});
+
+test("companies: the list links to a company page with its contacts and leads", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  const company = `Acme Clinics ${Date.now()}`;
+  const person = `Company Person ${Date.now()}`;
+  await apiPost(page, "/api/leads", {
+    name: person,
+    phone: `97${String(Date.now()).slice(-8)}`,
+    companyName: company,
+    serviceInterest: ["crm-solutions"],
+    consent: { channels: ["call"], evidence: "Asked for a callback at the clinic expo." },
+  });
+
+  await page.goto(`/companies/?q=${encodeURIComponent(company)}`);
+  await expect(page.getByRole("link", { name: company })).toBeVisible();
+  await expectAccessible(page);
+
+  await page.getByRole("link", { name: company }).click();
+  await expect(page.getByRole("heading", { level: 1, name: company })).toBeVisible();
+  const contacts = page.getByRole("table", { name: `Contacts at ${company}` });
+  await expect(contacts.getByRole("link", { name: person })).toBeVisible();
+  const leads = page.getByRole("table", { name: `Leads at ${company}` });
+  await expect(leads.getByRole("link", { name: person })).toBeVisible();
+  await expect(leads.getByText("CRM Solutions")).toBeVisible();
+  await expectAccessible(page);
+
+  // The contact page links back to its company.
+  await contacts.getByRole("link", { name: person }).click();
+  await expect(page.getByRole("heading", { level: 1, name: person })).toBeVisible();
+});
