@@ -763,7 +763,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | Phase | Status | Completed on | Notes |
 |---|---|---|---|
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
-| 2. Core CRM | Done | 2026-11-28 | Merge pending. Built on `phase-2-core-crm`; done check passed locally, including the pg-boss worker against the dev database. Website patch in `docs/website-form/` not yet applied to the website repo. |
+| 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
 | 3. Production deployment | Not started | | |
 | 4. WhatsApp AI receptionist | Not started | | |
 | 5. n8n automation | Not started | | |
