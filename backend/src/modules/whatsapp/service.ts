@@ -126,6 +126,19 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       category: string;
     };
   }) {
+    // §3.3: outside the 24-hour window only templates may be sent, whoever sends (AI, person,
+    // automatic reply). Checked here so no path can skip it.
+    if (!input.template) {
+      const c = await prisma.conversation.findUniqueOrThrow({
+        where: { id: input.conversationId },
+        select: { windowExpiresAt: true },
+      });
+      if (!isWindowOpen(c.windowExpiresAt, new Date()))
+        throw new AppError(
+          "conflict",
+          "The 24-hour window has closed. Send an approved template instead.",
+        );
+    }
     const msg = await prisma.message.create({
       data: {
         conversationId: input.conversationId,
@@ -353,6 +366,9 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       where: { id: conversationId },
     });
     if (conversation.status !== "ai") return;
+    // A late webhook for a message over 24 hours old: no free-form reply is allowed, so don't
+    // spend a model call on one (§3.3). The team sees the message and can send a template.
+    if (!isWindowOpen(conversation.windowExpiresAt, new Date())) return;
     const suppressed = await deps.consent.isSuppressed(
       prisma,
       { e164: conversation.e164 },

@@ -498,3 +498,18 @@ describe("24-hour window (§3.3)", () => {
     expect((await prisma.message.findUniqueOrThrow({ where: { id: row.id } })).status).toBe("read");
   });
 });
+
+describe("late delivery outside the window (§3.3)", () => {
+  it("never sends a free-form reply when the customer's message is over 24 hours old", async () => {
+    const body = inbound("Hi from yesterday");
+    const m = body.entry?.[0]?.changes?.[0]?.value.messages?.[0];
+    if (m) m.timestamp = String(Math.floor((Date.now() - 25 * 3600_000) / 1000));
+    await deliver(body);
+    expect(sent).toHaveLength(0);
+    expect(aiCalls).toBe(0);
+    const out = await prisma.message.findFirst({
+      where: { direction: "out", status: { not: "failed" } },
+    });
+    expect(out).toBeNull();
+  });
+});
