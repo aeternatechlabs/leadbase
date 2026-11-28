@@ -140,5 +140,8 @@ export const languageLabels: Record<Language, string> = {
   as: "Assamese",
 };
 
+/** Starting tags, agreed with the owner (§10). Admins manage the list in Settings. */
+export const defaultTags = ["priority", "referral", "partner"] as const;
+
 export const notificationKinds = ["lead_assigned", "task_due", "system"] as const;
 export type NotificationKind = (typeof notificationKinds)[number];

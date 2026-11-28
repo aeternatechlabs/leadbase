@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { can } from "@leadbase/shared";
+import { can, defaultTags } from "@leadbase/shared";
 import { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
@@ -32,9 +32,6 @@ export const tagSchema = z.object({
       "Use lowercase letters, numbers and hyphens, like priority.",
     ),
 });
-
-/** Starting tags, agreed with the owner (§10). */
-export const defaultTags = ["priority", "referral", "partner"];
 
 export function createViewService(prisma: PrismaClient) {
   return {
