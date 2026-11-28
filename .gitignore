@@ -37,3 +37,6 @@ Thumbs.db
 
 # claude code local state
 .claude/settings.local.json
+
+# playwright mcp scratch
+.playwright-mcp/

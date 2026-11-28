@@ -12,3 +12,4 @@ allowBuilds:
 
 minimumReleaseAgeExclude:
   - eslint-config-prettier@10.1.9
+  - lucide-react@1.82.0
