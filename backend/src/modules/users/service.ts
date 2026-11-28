@@ -1,0 +1,152 @@
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import { writeAudit, type AuditEntry } from "../../lib/audit.js";
+import { AppError, notFound } from "../../lib/errors.js";
+import type { UpdateUserInput } from "./schema.js";
+
+type Meta = Pick<AuditEntry, "actorId" | "ip" | "userAgent">;
+type Tx = Prisma.TransactionClient;
+
+const include = {
+  roleRef: { select: { id: true, name: true } },
+  team: { select: { id: true, name: true } },
+} as const;
+
+type UserRow = {
+  id: string;
+  name: string;
+  email: string;
+  image: string | null;
+  status: "active" | "deactivated";
+  onDuty: boolean;
+  mobileE164: string | null;
+  isBreakGlass: boolean;
+  lastSignInAt: Date | null;
+  deactivatedAt: Date | null;
+  createdAt: Date;
+  roleRef: { id: string; name: string };
+  team: { id: string; name: string } | null;
+};
+
+function serialize(u: UserRow) {
+  return {
+    id: u.id,
+    name: u.name,
+    email: u.email,
+    image: u.image,
+    status: u.status,
+    onDuty: u.onDuty,
+    mobileE164: u.mobileE164,
+    isBreakGlass: u.isBreakGlass,
+    lastSignInAt: u.lastSignInAt,
+    deactivatedAt: u.deactivatedAt,
+    createdAt: u.createdAt,
+    role: u.roleRef,
+    team: u.team,
+  };
+}
+
+const ADMIN = "Admin";
+
+/** At least one active Microsoft admin must always exist (MASTER-PLAN §8.1). Break-glass does not count. */
+async function assertAnotherAdmin(tx: Tx, excludingUserId: string) {
+  const others = await tx.user.count({
+    where: { status: "active", isBreakGlass: false, roleRef: { name: ADMIN }, NOT: { id: excludingUserId } },
+  });
+  if (others === 0) {
+    throw new AppError("conflict", "At least one admin must remain. Make someone else an admin first.");
+  }
+}
+
+export function createUserService(prisma: PrismaClient) {
+  async function load(tx: Tx, id: string) {
+    const user = await tx.user.findUnique({ where: { id }, include });
+    if (!user) throw notFound("User");
+    return user;
+  }
+
+  return {
+    async list() {
+      const users = await prisma.user.findMany({ include, orderBy: [{ status: "asc" }, { name: "asc" }] });
+      return users.map(serialize);
+    },
+
+    async update(id: string, input: UpdateUserInput, meta: Meta) {
+      return prisma.$transaction(async (tx) => {
+        const before = await load(tx, id);
+        if (input.roleId !== undefined && input.roleId !== before.roleId) {
+          const role = await tx.role.findUnique({ where: { id: input.roleId } });
+          if (!role) throw new AppError("validation_failed", "Some fields are invalid.", { roleId: ["Role not found."] });
+          if (before.isBreakGlass) throw new AppError("conflict", "The break-glass account is always an admin.");
+          if (before.roleRef.name === ADMIN && role.name !== ADMIN && before.status === "active") {
+            await assertAnotherAdmin(tx, id);
+          }
+        }
+        if (input.teamId && !(await tx.team.findUnique({ where: { id: input.teamId } }))) {
+          throw new AppError("validation_failed", "Some fields are invalid.", { teamId: ["Team not found."] });
+        }
+        const after = await tx.user.update({ where: { id }, data: input, include });
+        const changed = Object.keys(input) as (keyof UpdateUserInput)[];
+        const pick = (u: UserRow) =>
+          Object.fromEntries(
+            changed.map((k) => [k, k === "roleId" ? u.roleRef.name : k === "teamId" ? (u.team?.name ?? null) : u[k]]),
+          );
+        await writeAudit(tx, {
+          ...meta,
+          action: input.roleId !== undefined && input.roleId !== before.roleId ? "user.role_changed" : "user.updated",
+          entity: "user",
+          entityId: id,
+          before: pick(before),
+          after: pick(after),
+        });
+        return serialize(after);
+      });
+    },
+
+    /** Deactivation ends every session at once (MASTER-PLAN §8.1). Users are never hard-deleted. */
+    async deactivate(id: string, meta: Meta) {
+      return prisma.$transaction(async (tx) => {
+        const before = await load(tx, id);
+        if (before.status === "deactivated") return serialize(before);
+        if (before.roleRef.name === ADMIN && !before.isBreakGlass) await assertAnotherAdmin(tx, id);
+        const after = await tx.user.update({
+          where: { id },
+          data: { status: "deactivated", deactivatedAt: new Date(), onDuty: false },
+          include,
+        });
+        const { count } = await tx.session.deleteMany({ where: { userId: id } });
+        await writeAudit(tx, {
+          ...meta,
+          action: "user.deactivated",
+          entity: "user",
+          entityId: id,
+          before: { status: "active" },
+          after: { status: "deactivated", sessionsEnded: count },
+        });
+        return serialize(after);
+      });
+    },
+
+    async reactivate(id: string, meta: Meta) {
+      return prisma.$transaction(async (tx) => {
+        const before = await load(tx, id);
+        if (before.status === "active") return serialize(before);
+        const after = await tx.user.update({
+          where: { id },
+          data: { status: "active", deactivatedAt: null },
+          include,
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "user.reactivated",
+          entity: "user",
+          entityId: id,
+          before: { status: "deactivated" },
+          after: { status: "active" },
+        });
+        return serialize(after);
+      });
+    },
+  };
+}
+
+export type UserService = ReturnType<typeof createUserService>;
