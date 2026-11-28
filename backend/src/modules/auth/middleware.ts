@@ -70,6 +70,7 @@ export function createRequireAuth({
         roleName: user.roleRef.name,
         teamId: user.teamId,
         isBreakGlass: user.isBreakGlass,
+        onDuty: user.onDuty,
       },
       session: {
         id: data.session.id,

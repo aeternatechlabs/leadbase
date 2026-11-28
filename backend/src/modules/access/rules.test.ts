@@ -15,6 +15,7 @@ function auth(id: string, teamId: string | null): AuthContext {
       roleName: "Lead gen agent",
       teamId,
       isBreakGlass: false,
+      onDuty: false,
     },
     session: { id: "s", createdAt: new Date(), updatedAt: new Date(), expiresAt: new Date() },
     permissions: {},

@@ -13,6 +13,7 @@ export type Me = {
     image: string | null;
     teamId: string | null;
     isBreakGlass: boolean;
+    onDuty: boolean;
     role: { id: string; name: string };
   };
   permissions: PermissionMap;
