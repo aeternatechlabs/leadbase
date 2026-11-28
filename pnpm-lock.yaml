@@ -203,6 +203,9 @@ importers:
 
   backend:
     dependencies:
+      '@better-auth/utils':
+        specifier: 0.5.1
+        version: 0.5.1
       '@leadbase/db':
         specifier: workspace:*
         version: link:../packages/db

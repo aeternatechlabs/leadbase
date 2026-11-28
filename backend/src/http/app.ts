@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
+import { toNodeHandler } from "better-auth/node";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
@@ -7,6 +8,13 @@ import { pinoHttp } from "pino-http";
 import type { Env } from "../config/env.js";
 import type { Logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
+import { requestContext } from "../lib/request-context.js";
+import { createAuth, type Auth } from "../modules/auth/auth.js";
+import { cookieConfig } from "../modules/auth/cookies.js";
+import { createRequireAuth } from "../modules/auth/middleware.js";
+import { meRoutes } from "../modules/auth/routes.js";
+import { inviteRoutes } from "../modules/invites/routes.js";
+import { createInviteService } from "../modules/invites/service.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
 import { createRateLimiters, defaultRateLimits, type RateLimits } from "./rate-limit.js";
@@ -18,6 +26,7 @@ export type AppDeps = {
   logger: Logger;
   mailer: Mailer;
   rateLimits?: RateLimits;
+  auth?: Auth;
 };
 
 /** CORS allows only the CRM origin, plus localhost:3000 outside production (MASTER-PLAN §4.2). */
@@ -28,11 +37,14 @@ export function allowedOrigins(env: Env): string[] {
 }
 
 export function createApp(deps: AppDeps): Express {
-  const { env, prisma, logger } = deps;
+  const { env, prisma, logger, mailer } = deps;
   const origins = allowedOrigins(env);
-  const secure = env.API_URL.startsWith("https://");
+  const cookies = cookieConfig(env);
   const limits = createRateLimiters(deps.rateLimits ?? defaultRateLimits);
-  const csrf = createCsrf({ secure, allowedOrigins: origins });
+  const csrf = createCsrf({ secure: cookies.secure, allowedOrigins: origins });
+  const auth = deps.auth ?? createAuth({ env, prisma, logger, mailer });
+  const requireAuth = createRequireAuth({ auth, prisma });
+  const invites = createInviteService({ env, prisma, mailer, logger });
 
   const app = express();
   app.disable("x-powered-by");
@@ -56,13 +68,20 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
   app.use(cookieParser());
+  app.use(requestContext);
 
   app.use(healthRoutes(prisma));
+
+  // Better Auth parses its own body and checks Origin on state-changing requests.
+  app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
 
   app.use("/api", limits.api);
   app.use(express.json({ limit: "100kb" }));
   app.get("/api/csrf", csrf.issue);
   app.use("/api", csrf.verify);
+
+  app.use("/api", meRoutes(requireAuth));
+  app.use("/api", inviteRoutes({ service: invites, requireAuth, inviteCookie: cookies.invite }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
