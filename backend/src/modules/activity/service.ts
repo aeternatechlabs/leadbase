@@ -1,10 +1,17 @@
-import type { PrismaClient } from "@leadbase/db";
-import { taskTypeSchema } from "@leadbase/shared";
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import { can, taskTypeLabels, taskTypeSchema, type TaskType } from "@leadbase/shared";
 import { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { toCsv } from "../../lib/csv.js";
 import { publish } from "../../lib/events.js";
 import { AppError, notFound } from "../../lib/errors.js";
-import { assertInScope, inScope, requireScope } from "../access/scope.js";
+import {
+  assertInScope,
+  contactOwnerWhere,
+  inScope,
+  requireScope,
+  scopeFor,
+} from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { NotificationService } from "../notifications/service.js";
 
@@ -35,11 +42,51 @@ export const updateTaskSchema = z
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update.");
 
+/** A comma-separated query value, such as ?type=callback,meeting, read as a list of known values. */
+const csv = <T extends z.ZodType>(item: T) =>
+  z.preprocess(
+    (v) => (typeof v === "string" ? v.slice(0, 500).split(",").filter(Boolean) : v),
+    z.array(item).max(20),
+  );
+
+/**
+ * Task list filters (§12). They mirror the CRM's URL query, so a saved view is the same as a
+ * shared link. The five built-in views (All open, Overdue, Today, Upcoming, Done) are presets of
+ * `status` and `due`.
+ */
 export const taskQuerySchema = z.object({
-  view: z.enum(["mine", "overdue", "today", "upcoming", "done"]).default("mine"),
+  q: z.string().trim().max(100).optional(),
+  type: csv(taskTypeSchema).optional(),
+  status: z.enum(["open", "done", "all"]).default("open"),
+  due: z.enum(["overdue", "today", "upcoming"]).optional(),
+  dueFrom: z.iso.date().optional(),
+  dueTo: z.iso.date().optional(),
+  /** "me" (the default), "any" (every task you may see) or a colleague's id. */
+  assignee: z.string().min(1).max(64).default("me"),
   contactId: z.string().max(64).optional(),
   leadId: z.string().max(64).optional(),
+  sort: z
+    .enum(["dueAt", "-dueAt", "createdAt", "-createdAt", "title", "-title", "-completedAt"])
+    .optional(),
+  page: z.coerce.number().int().min(1).max(10_000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(200).default(50),
 });
+export type TaskQuery = z.infer<typeof taskQuerySchema>;
+
+const taskIds = z.array(z.string().min(1).max(64)).min(1).max(500);
+
+/** Bulk actions on tasks (§12). Each is permission-checked per task and audited. */
+export const taskBulkSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("complete"), ids: taskIds }),
+  z.object({
+    action: z.literal("reassign"),
+    ids: taskIds,
+    assigneeId: z.string().min(1).max(64),
+  }),
+]);
+
+const istDayStart = (d: string) => new Date(`${d}T00:00:00+05:30`);
+const istDayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:30`);
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -48,6 +95,66 @@ export function istToday(now = new Date()): Date {
   const ist = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
   const midnight = Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate());
   return new Date(midnight - 5.5 * 60 * 60 * 1000);
+}
+
+const taskInclude = {
+  contact: { select: { id: true, name: true } },
+  assignee: { select: { id: true, name: true } },
+} as const;
+
+/**
+ * The tasks a user may see (§8.2): their own, plus tasks on contacts inside their contact read
+ * scope. Then the list filters (§12) narrow that set.
+ */
+export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.TaskWhereInput {
+  const readScope = scopeFor(auth, "contacts.read");
+  const visible: Prisma.TaskWhereInput = readScope
+    ? {
+        OR: [
+          { assigneeId: auth.user.id },
+          { contact: { AND: [{ mergedIntoId: null }, contactOwnerWhere(auth, readScope)] } },
+        ],
+      }
+    : { assigneeId: auth.user.id };
+  const and: Prisma.TaskWhereInput[] = [visible];
+
+  const assignee = q.assignee ?? "me";
+  if (assignee === "me") and.push({ assigneeId: auth.user.id });
+  else if (assignee !== "any") and.push({ assigneeId: assignee });
+
+  const status = q.status ?? "open";
+  if (status !== "all") and.push({ status });
+  if (q.type?.length) and.push({ type: { in: q.type } });
+  if (q.contactId) and.push({ contactId: q.contactId });
+  if (q.leadId) and.push({ leadId: q.leadId });
+  if (q.q) {
+    and.push({
+      OR: [
+        { title: { contains: q.q, mode: "insensitive" } },
+        { contact: { name: { contains: q.q, mode: "insensitive" } } },
+      ],
+    });
+  }
+
+  const now = new Date();
+  const today = istToday(now);
+  const tomorrow = new Date(today.getTime() + DAY);
+  if (q.due === "overdue") and.push({ dueAt: { lt: now } });
+  else if (q.due === "today") and.push({ dueAt: { gte: today, lt: tomorrow } });
+  else if (q.due === "upcoming") and.push({ dueAt: { gte: tomorrow } });
+  if (q.dueFrom) and.push({ dueAt: { gte: istDayStart(q.dueFrom) } });
+  if (q.dueTo) and.push({ dueAt: { lte: istDayEnd(q.dueTo) } });
+  return { AND: and };
+}
+
+/** Open tasks sort by due date; done tasks by when they were finished, newest first. */
+function taskOrder(q: Partial<TaskQuery>): Prisma.TaskOrderByWithRelationInput[] {
+  const sort = q.sort ?? (q.status === "done" ? "-completedAt" : "dueAt");
+  const field = sort.replace("-", "") as "dueAt" | "createdAt" | "title" | "completedAt";
+  const dir = sort.startsWith("-") ? "desc" : "asc";
+  if (field === "completedAt")
+    return [{ completedAt: { sort: dir, nulls: "last" } }, { id: "asc" }];
+  return [{ [field]: dir }, { id: "asc" }];
 }
 
 export function createActivityService(prisma: PrismaClient, notifications: NotificationService) {
@@ -165,17 +272,9 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
       });
     },
 
-    async listTasks(auth: AuthContext, q: z.infer<typeof taskQuerySchema>) {
-      const today = istToday();
-      const tomorrow = new Date(today.getTime() + DAY);
-      const now = new Date();
-      const base =
-        q.contactId || q.leadId
-          ? {
-              ...(q.contactId ? { contactId: q.contactId } : {}),
-              ...(q.leadId ? { leadId: q.leadId } : {}),
-            }
-          : { assigneeId: auth.user.id };
+    where: taskWhere,
+
+    async listTasks(auth: AuthContext, q: TaskQuery) {
       if (q.contactId) {
         const c = await prisma.contact.findUnique({
           where: { id: q.contactId },
@@ -184,22 +283,125 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
         if (!c) throw notFound("Contact");
         assertInScope(auth, "contacts.read", c);
       }
-      const byView = {
-        mine: { status: "open" as const },
-        overdue: { status: "open" as const, dueAt: { lt: now } },
-        today: { status: "open" as const, dueAt: { gte: today, lt: tomorrow } },
-        upcoming: { status: "open" as const, dueAt: { gte: tomorrow } },
-        done: { status: "done" as const },
-      }[q.view];
-      return prisma.task.findMany({
-        where: { ...base, ...byView },
-        include: {
-          contact: { select: { id: true, name: true } },
-          assignee: { select: { id: true, name: true } },
-        },
-        orderBy: q.view === "done" ? { completedAt: "desc" } : { dueAt: "asc" },
-        take: 200,
+      const filter = taskWhere(auth, q);
+      const [tasks, total] = await Promise.all([
+        prisma.task.findMany({
+          where: filter,
+          include: taskInclude,
+          orderBy: taskOrder(q),
+          skip: (q.page - 1) * q.pageSize,
+          take: q.pageSize,
+        }),
+        prisma.task.count({ where: filter }),
+      ]);
+      return { tasks, total };
+    },
+
+    /**
+     * Bulk actions (§12). Completing needs the same right as completing one task: it is yours, or
+     * you may write its contact. Reassigning gives work to someone else, so it needs
+     * contacts.assign over the task's contact. Tasks outside that are skipped, never changed, and
+     * every changed task gets its own audit row.
+     */
+    async bulkTasks(auth: AuthContext, input: z.infer<typeof taskBulkSchema>, meta: AuditMeta) {
+      const tasks = await prisma.task.findMany({
+        where: { id: { in: input.ids } },
+        include: { contact: { include: { owner: { select: { teamId: true } } } } },
       });
+      const writeScope = scopeFor(auth, "contacts.write");
+      const assignScope = scopeFor(auth, "contacts.assign");
+      const allowed = tasks.filter((t) => {
+        if (input.action === "complete") {
+          if (t.assigneeId === auth.user.id) return true;
+          return !!t.contact && !!writeScope && inScope(auth, writeScope, t.contact);
+        }
+        return !!t.contact && !!assignScope && inScope(auth, assignScope, t.contact);
+      });
+      if (input.action === "reassign") {
+        if (!assignScope) throw new AppError("forbidden", "You can't reassign tasks.");
+        const active = await prisma.user.count({
+          where: { id: input.assigneeId, status: "active" },
+        });
+        if (!active)
+          throw new AppError("validation_failed", "Some fields are invalid.", {
+            assigneeId: ["Choose an active colleague."],
+          });
+      }
+      const now = new Date();
+      let updated = 0;
+      await prisma.$transaction(async (tx) => {
+        for (const t of allowed) {
+          if (input.action === "complete") {
+            if (t.status === "done") continue;
+            await tx.task.update({
+              where: { id: t.id },
+              data: { status: "done", completedAt: now },
+            });
+            await writeAudit(tx, {
+              ...meta,
+              action: "task.completed",
+              entity: "task",
+              entityId: t.id,
+              before: { status: t.status },
+              after: { status: "done", bulk: true },
+            });
+            await publish(tx, { userId: t.assigneeId, type: "task.changed", data: { id: t.id } });
+          } else {
+            if (t.assigneeId === input.assigneeId) continue;
+            // A new owner gets a fresh "due soon" notice.
+            await tx.task.update({
+              where: { id: t.id },
+              data: { assigneeId: input.assigneeId, dueNotifiedAt: null },
+            });
+            await writeAudit(tx, {
+              ...meta,
+              action: "task.reassigned",
+              entity: "task",
+              entityId: t.id,
+              before: { assigneeId: t.assigneeId },
+              after: { assigneeId: input.assigneeId, bulk: true },
+            });
+            for (const userId of [t.assigneeId, input.assigneeId])
+              await publish(tx, { userId, type: "task.changed", data: { id: t.id } });
+          }
+          updated += 1;
+        }
+      });
+      return { updated, skipped: input.ids.length - allowed.length };
+    },
+
+    /**
+     * CSV export (§12): needs data.export, covers only tasks the caller may see, and is audited as
+     * a sensitive read with the filters and row count.
+     */
+    async exportTasks(auth: AuthContext, q: TaskQuery, meta: AuditMeta) {
+      if (!can(auth.permissions, "data.export"))
+        throw new AppError("forbidden", "You do not have permission to export data.");
+      const rows = await prisma.task.findMany({
+        where: taskWhere(auth, q),
+        include: taskInclude,
+        orderBy: taskOrder(q),
+        take: 10_000,
+      });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "task.exported",
+        entity: "task",
+        after: { rows: rows.length, filters: { ...q, page: undefined, pageSize: undefined } },
+      });
+      return toCsv([
+        ["Title", "Type", "Status", "Due", "Contact", "Assignee", "Completed", "Created"],
+        ...rows.map((t) => [
+          t.title,
+          t.type in taskTypeLabels ? taskTypeLabels[t.type as TaskType] : t.type,
+          t.status === "done" ? "Done" : "Open",
+          t.dueAt.toISOString(),
+          t.contact?.name ?? "",
+          t.assignee.name,
+          t.completedAt?.toISOString() ?? "",
+          t.createdAt.toISOString(),
+        ]),
+      ]);
     },
 
     /**

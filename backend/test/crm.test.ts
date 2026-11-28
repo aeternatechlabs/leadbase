@@ -702,3 +702,146 @@ describe("companies (§10, §12)", () => {
     expect(audit.after).toMatchObject({ rows: 1, filters: { q: "acme" } });
   });
 });
+
+describe("tasks list (§12)", () => {
+  const soon = (minutes: number) => new Date(Date.now() + minutes * 60_000).toISOString();
+
+  async function taskFor(
+    agent: Agent,
+    contactId: string,
+    title: string,
+    dueAt: string,
+    type = "follow_up",
+  ) {
+    const res = await post(agent, "/api/tasks", { contactId, type, title, dueAt });
+    expect(res.status).toBe(201);
+    return res.body.task.id as string;
+  }
+
+  async function contactOf(agent: Agent, name: string, phone: string) {
+    const res = await post(agent, "/api/leads", { name, phone, consent: consentSource });
+    expect(res.status).toBe(201);
+    return res.body.contactId as string;
+  }
+
+  it("shows your own tasks by default, and others only within your contact scope", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    const b = await member(admin, "b.two@aeternatechlabs.com", "Lead gen agent");
+    const aContact = await contactOf(a.agent, "Asha", "9876543210");
+    const bContact = await contactOf(b.agent, "Bala", "9876543211");
+    await taskFor(a.agent, aContact, "Call Asha", soon(60));
+    await taskFor(b.agent, bContact, "Call Bala", soon(60));
+
+    const mine = await a.agent.get("/api/tasks");
+    expect((mine.body.tasks as { title: string }[]).map((t) => t.title)).toEqual(["Call Asha"]);
+    // "any" widens to every visible task, but an agent with own scope still can't see Bala's.
+    const any = await a.agent.get("/api/tasks?assignee=any");
+    expect(any.body.total).toBe(1);
+    // An admin with "all" scope sees both.
+    expect((await admin.get("/api/tasks?assignee=any")).body.total).toBe(2);
+  });
+
+  it("filters by type, due, status and search, and sorts", async () => {
+    const c = await contactOf(admin, "Chitra", "9876543212");
+    await taskFor(admin, c, "Callback Chitra", soon(-30), "callback");
+    await taskFor(admin, c, "Meeting Chitra", soon(3 * 24 * 60), "meeting");
+    const done = await taskFor(admin, c, "Old follow-up", soon(-60));
+    await patch(admin, `/api/tasks/${done}`, { status: "done" });
+
+    const titles = async (qs: string) =>
+      ((await admin.get(`/api/tasks?${qs}`)).body.tasks as { title: string }[]).map((t) => t.title);
+    expect(await titles("type=callback")).toEqual(["Callback Chitra"]);
+    expect(await titles("due=overdue")).toEqual(["Callback Chitra"]);
+    expect(await titles("due=upcoming")).toEqual(["Meeting Chitra"]);
+    expect(await titles("status=done")).toEqual(["Old follow-up"]);
+    expect(await titles("status=all&q=meeting")).toEqual(["Meeting Chitra"]);
+    expect(await titles("sort=-dueAt")).toEqual(["Meeting Chitra", "Callback Chitra"]);
+    expect((await admin.get("/api/tasks?type=rocket")).status).toBe(400);
+  });
+
+  it("bulk complete changes only tasks you may complete, and audits each one", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    const b = await member(admin, "b.two@aeternatechlabs.com", "Lead gen agent");
+    const aTask = await taskFor(
+      a.agent,
+      await contactOf(a.agent, "Asha", "9876543210"),
+      "Mine",
+      soon(60),
+    );
+    const bTask = await taskFor(
+      b.agent,
+      await contactOf(b.agent, "Bala", "9876543211"),
+      "Theirs",
+      soon(60),
+    );
+
+    const res = await post(a.agent, "/api/tasks/bulk", { action: "complete", ids: [aTask, bTask] });
+    expect(res.body).toEqual({ updated: 1, skipped: 1 });
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: aTask } })).status).toBe("done");
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: bTask } })).status).toBe("open");
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "task.completed", entityId: aTask },
+    });
+    expect(audit.after).toMatchObject({ status: "done", bulk: true });
+  });
+
+  it("bulk reassign needs contacts.assign, checks the assignee and audits each change", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    const m = await member(admin, "m.anager@aeternatechlabs.com", "Manager");
+    const task = await taskFor(
+      a.agent,
+      await contactOf(a.agent, "Asha", "9876543210"),
+      "Call Asha",
+      soon(10),
+    );
+    await prisma.task.update({ where: { id: task }, data: { dueNotifiedAt: new Date() } });
+
+    expect(
+      (
+        await post(a.agent, "/api/tasks/bulk", {
+          action: "reassign",
+          ids: [task],
+          assigneeId: m.id,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await post(m.agent, "/api/tasks/bulk", {
+          action: "reassign",
+          ids: [task],
+          assigneeId: "nobody",
+        })
+      ).status,
+    ).toBe(400);
+    const res = await post(m.agent, "/api/tasks/bulk", {
+      action: "reassign",
+      ids: [task],
+      assigneeId: m.id,
+    });
+    expect(res.body).toEqual({ updated: 1, skipped: 0 });
+    const after = await prisma.task.findUniqueOrThrow({ where: { id: task } });
+    expect(after.assigneeId).toBe(m.id);
+    // The new owner gets their own "due soon" notice.
+    expect(after.dueNotifiedAt).toBeNull();
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "task.reassigned" } });
+    expect(audit.before).toMatchObject({ assigneeId: a.id });
+    expect(audit.after).toMatchObject({ assigneeId: m.id, bulk: true });
+  });
+
+  it("export needs data.export, follows the filters and is audited", async () => {
+    const c = await contactOf(admin, "Chitra", "9876543212");
+    await taskFor(admin, c, "=cmd() callback", soon(60), "callback");
+    await taskFor(admin, c, "Meeting Chitra", soon(120), "meeting");
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    expect((await a.agent.get("/api/tasks/export")).status).toBe(403);
+
+    const res = await admin.get("/api/tasks/export?type=callback");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-disposition"]).toMatch(/leadbase-tasks-.*\.csv/);
+    expect(res.text).toContain(`"'=cmd() callback"`);
+    expect(res.text).not.toContain("Meeting Chitra");
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "task.exported" } });
+    expect(audit.after).toMatchObject({ rows: 1, filters: { type: ["callback"] } });
+  });
+});

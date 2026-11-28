@@ -12,6 +12,7 @@ import {
   createTaskSchema,
   istToday,
   noteSchema,
+  taskBulkSchema,
   taskQuerySchema,
   updateTaskSchema,
 } from "../activity/service.js";
@@ -349,9 +350,30 @@ export function crmRoutes({
   r.get(
     "/tasks",
     handler(async (req, res) => {
-      res.json({
-        tasks: await s.activity.listTasks(authOf(req), taskQuerySchema.parse(req.query)),
-      });
+      res.json(await s.activity.listTasks(authOf(req), taskQuerySchema.parse(req.query)));
+    }),
+  );
+  // Before /tasks/:id, so "export" and "bulk" are never read as ids.
+  r.get(
+    "/tasks/export",
+    handler(async (req, res) => {
+      sendCsv(
+        res,
+        "tasks",
+        await s.activity.exportTasks(
+          authOf(req),
+          taskQuerySchema.parse(req.query),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/tasks/bulk",
+    handler(async (req, res) => {
+      res.json(
+        await s.activity.bulkTasks(authOf(req), taskBulkSchema.parse(req.body), requestMeta(req)),
+      );
     }),
   );
   r.post(
