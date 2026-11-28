@@ -505,9 +505,10 @@ model Consent {
   channel        String
   /// "enquiry" | "promotional"
   purpose        String
-  /// "enquiry" | "application" | "relationship"
-  basis          String
-  basisStartedAt DateTime
+  /// "enquiry" | "application" | "relationship". Null for promotional email, which is not a
+  /// telecom relationship basis and lasts until withdrawn.
+  basis          String?
+  basisStartedAt DateTime?
   /// Null means no fixed expiry (existing relationship, promotional until withdrawn).
   expiresAt      DateTime?
   renewedAt      DateTime?
