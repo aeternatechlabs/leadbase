@@ -57,7 +57,7 @@ Users are the company's own staff. The CEO and the owner are the first admins.
 | Languages | CRM interface in English. AI replies in the customer's language among Sarvam's 12: English, Hindi, Kannada, Tamil, Telugu, Bengali, Marathi, Gujarati, Malayalam, Punjabi, Odia, Assamese. WhatsApp templates in English, Hindi and Kannada. |
 | Hours | Support/business: Monday–Sunday 09:30–22:00 IST. Outbound calls (AI and team): Monday–Saturday 10:00–19:00 IST. Both are settings. |
 | Naming | Repo `leadbase`, with top-level folders `frontend/` (CRM, the existing Next.js folder kept in place) and `backend/` (API). No `apps/` folder. Deployed names: Cloudflare Worker `leadbase-frontend` (in `frontend/wrangler.jsonc`), Lightsail instance `leadbase-backend`, Docker containers `leadbase-api`, `leadbase-worker`, `leadbase-postgres`, `leadbase-n8n`, `leadbase-caddy`. CI jobs "Deploy frontend (Cloudflare)" and "Deploy backend (Lightsail)". |
-| Git | `main` protected. Short feature branches. Small Conventional Commits. The owner pushes and squash-merges PRs. No AI attribution in commits (§17). |
+| Git | `main` protected. One branch and one PR per phase. Small Conventional Commits. The owner pushes and squash-merges. No AI attribution in commits (§17). |
 
 ---
 
@@ -149,7 +149,7 @@ The API at `api.` sets a host-only `__Host-` session cookie (Secure, HttpOnly, S
 - **Provider SDKs:** `@vobiz/sdk` for Vobiz. The official Google Gen AI SDK for Gemini. Plain HTTPS (fetch) for Meta, Sarvam, Apify and Microsoft Graph, unless an official SDK is clearly better. AWS S3 SDK for R2.
 - **Web:** Next.js 16 static export, Tailwind 4, shadcn/ui, TanStack Query and Table, `next/font` self-hosted fonts.
 - **Next.js 16 rule:** this version has breaking changes. Before writing Next.js code, read the guides in `node_modules/next/dist/docs/` and follow its deprecation notices.
-- **CI:** GitHub Actions running lint, typecheck, unit, integration (Postgres 17 service container), build and Playwright on every PR. Merges to `main` deploy (from Phase 3).
+- **CI:** GitHub Actions on every PR: format, lint, typecheck, unit, integration (Postgres 17 service container) and build. No second run on `main` after the merge. Playwright e2e and axe run locally in each phase's done check, not in CI. Merges to `main` deploy (from Phase 3).
 
 ---
 
@@ -467,10 +467,11 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 ## 17. Git workflow
 
 - The owner creates the GitHub repo, adds the remote and pushes. Claude commits locally and never pushes.
-- `main` is protected and always deployable. Work happens on short branches: `feat/<topic>`, `fix/<topic>`, `chore/<topic>`, `docs/<topic>`. A phase usually has several branches.
-- Commits are small, one logical change each, in Conventional Commits style, lowercase and imperative: `feat(api): add whatsapp webhook signature check`.
+- `main` is protected and always deployable. **One branch per phase**, created from `main` and named `phase-<n>-<topic>`, for example `phase-2-core-crm`. Small changes between phases use a single `fix/<topic>` or `docs/<topic>` branch.
+- Commits on that branch are small, one logical change each, in Conventional Commits style, lowercase and imperative: `feat(api): add whatsapp webhook signature check`. They make it easy to undo one change without losing the rest.
 - **Never add `Co-Authored-By`, "Generated with Claude Code" or any AI attribution** to commits or PRs.
-- When a branch is ready, Claude says so. The owner pushes, opens a PR (its title becomes the squash commit message), squash-merges after CI passes, and deletes the branch.
+- When the phase is done, Claude says so. The owner pushes the branch, opens **one PR** titled `Phase <n>: <name>`, squash-merges it after CI passes, and deletes the branch. `main` gets one commit per phase.
+- CI blocks the merge only on fast, reliable checks (format, lint, typecheck, unit/integration tests, build). Playwright e2e and axe run locally at the end of the phase. A flaky e2e test (fails on working code) is fixed once; if it stays flaky, it is deleted.
 
 ---
 
@@ -723,7 +724,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 | Phase | Status | Completed on | Notes |
 |---|---|---|---|
-| 1. Foundation and sign-in | In progress | | Built; lint, typecheck, unit, integration, build, Playwright and axe pass locally. Waiting for the owner's live Microsoft done check and the first CI run on GitHub. |
+| 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Not started | | |
 | 3. Production deployment | Not started | | |
 | 4. WhatsApp AI receptionist | Not started | | |
@@ -752,12 +753,12 @@ We are executing Phase N (NAME) exactly as defined in §20 of docs/MASTER-PLAN.m
    Do not write any code until I reply that the inputs are ready.
 3. When I reply, verify each input works (for example a test API call) without
    printing secret values. Tell me about any problem and wait for a fix.
-4. Build the whole phase end to end, following the plan and CLAUDE.md: short feature
-   branches, small commits, tests for every feature, lint, typecheck, tests, build and
-   Playwright all passing.
-5. Run the phase done check. Update the tracker in §21 and any docs that changed,
-   then report what was built, the test results, anything I must do, and which
-   branches are ready for me to push and squash-merge.
+4. Build the whole phase end to end on one branch named phase-<n>-<topic>, following the
+   plan and CLAUDE.md: small commits, tests scoped as in §16, and lint, typecheck,
+   tests and build all passing.
+5. Run the phase done check, including Playwright and axe locally. Update the tracker
+   in §21 and any docs that changed, then report what was built, the test results,
+   anything I must do, and the branch to push, open one PR for and squash-merge.
 
 Do not change any decision in the plan. If something in the plan is impossible or
 wrong, stop and explain it with sources, and wait for my decision.
