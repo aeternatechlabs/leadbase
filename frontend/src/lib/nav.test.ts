@@ -10,32 +10,57 @@ describe("visibleNav", () => {
   it("shows the CRM and admin pages to admins", () => {
     expect(labels(defaultRolePermissions.Admin)).toEqual([
       "Home",
+      "Inbox",
       "Leads",
       "Contacts",
       "Companies",
       "Tasks",
       "Import",
+      "Templates",
+      "Knowledge base",
       "Users",
       "Roles",
       "Teams",
       "Hours",
       "Tags",
       "Compliance",
+      "AI and WhatsApp",
+      "Integrations",
       "Audit log",
     ]);
   });
 
-  it("hides admin pages and the empty Admin section from other roles", () => {
+  it("shows managers templates and knowledge but no admin pages", () => {
+    expect(labels(defaultRolePermissions.Manager)).toEqual([
+      "Home",
+      "Inbox",
+      "Leads",
+      "Contacts",
+      "Companies",
+      "Tasks",
+      "Import",
+      "Templates",
+      "Knowledge base",
+    ]);
+  });
+
+  it("hides admin pages and the empty Admin and WhatsApp sections from agents", () => {
     for (const role of ["Manager", "Lead gen agent", "Support agent"] as const) {
+      expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "Admin")).toBe(false);
+    }
+    for (const role of ["Lead gen agent", "Support agent"] as const) {
       expect(labels(defaultRolePermissions[role])).toEqual([
         "Home",
+        "Inbox",
         "Leads",
         "Contacts",
         "Companies",
         "Tasks",
         "Import",
       ]);
-      expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "Admin")).toBe(false);
+      expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "WhatsApp")).toBe(
+        false,
+      );
     }
   });
 

@@ -211,13 +211,11 @@ beforeEach(async () => {
 
 describe("Meta webhook security (§4.3)", () => {
   it("answers Meta's verification only with the right token", async () => {
-    const ok = await request(app)
-      .get("/webhooks/meta")
-      .query({
-        "hub.mode": "subscribe",
-        "hub.verify_token": VERIFY_TOKEN,
-        "hub.challenge": "12345",
-      });
+    const ok = await request(app).get("/webhooks/meta").query({
+      "hub.mode": "subscribe",
+      "hub.verify_token": VERIFY_TOKEN,
+      "hub.challenge": "12345",
+    });
     expect(ok.status).toBe(200);
     expect(ok.text).toBe("12345");
     const bad = await request(app)
