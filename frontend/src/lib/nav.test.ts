@@ -12,6 +12,7 @@ describe("visibleNav", () => {
       "Home",
       "Leads",
       "Contacts",
+      "Companies",
       "Tasks",
       "Import",
       "Users",
@@ -30,6 +31,7 @@ describe("visibleNav", () => {
         "Home",
         "Leads",
         "Contacts",
+        "Companies",
         "Tasks",
         "Import",
       ]);
@@ -38,7 +40,13 @@ describe("visibleNav", () => {
   });
 
   it("shows a viewer the read-only pages, without Import", () => {
-    expect(labels(defaultRolePermissions.Viewer)).toEqual(["Home", "Leads", "Contacts", "Tasks"]);
+    expect(labels(defaultRolePermissions.Viewer)).toEqual([
+      "Home",
+      "Leads",
+      "Contacts",
+      "Companies",
+      "Tasks",
+    ]);
   });
 });
 

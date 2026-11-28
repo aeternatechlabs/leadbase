@@ -124,6 +124,40 @@ export type Notification = {
 };
 
 export type SavedView = { id: string; name: string; query: string; shared: boolean; mine: boolean };
+export type ViewModule = "leads" | "contacts" | "companies";
+
+export type CompanyRow = {
+  id: string;
+  name: string;
+  website: string | null;
+  contacts: number;
+  clients: number;
+  leads: number;
+  createdAt: string;
+};
+
+export type CompanyDetail = {
+  id: string;
+  name: string;
+  website: string | null;
+  createdAt: string;
+  contacts: {
+    id: string;
+    name: string;
+    email: string | null;
+    phone: string | null;
+    owner: Ref | null;
+    existingClient: boolean;
+  }[];
+  leads: {
+    id: string;
+    stage: LeadStage;
+    serviceInterest: string[];
+    owner: Ref | null;
+    contact: Ref;
+    createdAt: string;
+  }[];
+};
 export type Agent = { id: string; name: string; onDuty: boolean };
 
 export type Hours = {
@@ -168,6 +202,8 @@ export const crmKeys = {
   lead: (id: string) => ["lead", id] as const,
   contacts: (query: string) => ["contacts", query] as const,
   contact: (id: string) => ["contact", id] as const,
+  companies: (query: string) => ["companies", query] as const,
+  company: (id: string) => ["company", id] as const,
   timeline: (id: string) => ["contact", id, "timeline"] as const,
   consents: (id: string) => ["contact", id, "consents"] as const,
   duplicates: (id: string) => ["contact", id, "duplicates"] as const,
@@ -253,7 +289,22 @@ export const useNotifications = () =>
     queryFn: () => api<{ notifications: Notification[]; unread: number }>("/api/notifications"),
   });
 
-export const useViews = (module: "leads" | "contacts") =>
+export const useCompanies = (query: string) =>
+  useQuery({
+    queryKey: crmKeys.companies(query),
+    queryFn: () =>
+      api<{ companies: CompanyRow[]; total: number }>(withQuery("/api/companies", query)),
+    placeholderData: (prev) => prev,
+  });
+
+export const useCompany = (id: string) =>
+  useQuery({
+    queryKey: crmKeys.company(id),
+    queryFn: () => api<{ company: CompanyDetail }>(`/api/companies/${id}`),
+    enabled: !!id,
+  });
+
+export const useViews = (module: ViewModule) =>
   useQuery({
     queryKey: crmKeys.views(module),
     queryFn: () => api<{ views: SavedView[] }>(`/api/views?module=${module}`),
@@ -312,6 +363,16 @@ export const crmApi = {
       | { action: "stage"; ids: string[]; stage: LeadStage }
       | { action: "tag"; ids: string[]; tagId: string },
   ) => api<{ updated: number; skipped: number }>("/api/leads/bulk", { method: "POST", body }),
+  /** Bulk actions on contacts, or on the contacts of the selected companies (§12). */
+  bulkPeople: (
+    target: "contacts" | "companies",
+    body:
+      | { action: "assign"; ids: string[]; ownerId: string | null }
+      | { action: "tag"; ids: string[]; tagId: string }
+      | { action: "stop"; ids: string[]; reason: string },
+  ) => api<{ updated: number; skipped: number }>(`/api/${target}/bulk`, { method: "POST", body }),
+  updateCompany: ({ id, ...body }: { id: string; name?: string; website?: string | null }) =>
+    api(`/api/companies/${id}`, { method: "PATCH", body }),
   updateContact: ({ id, ...body }: { id: string } & Record<string, unknown>) =>
     api(`/api/contacts/${id}`, { method: "PATCH", body }),
   addPhone: ({ id, phone, label }: { id: string; phone: string; label: string }) =>
@@ -335,12 +396,8 @@ export const crmApi = {
   updateTask: ({ id, ...body }: { id: string; status?: "open" | "done" }) =>
     api(`/api/tasks/${id}`, { method: "PATCH", body }),
   markRead: (id?: string) => api("/api/notifications/read", { method: "POST", body: { id } }),
-  createView: (body: {
-    module: "leads" | "contacts";
-    name: string;
-    query: string;
-    shared: boolean;
-  }) => api<{ view: { id: string } }>("/api/views", { method: "POST", body }),
+  createView: (body: { module: ViewModule; name: string; query: string; shared: boolean }) =>
+    api<{ view: { id: string } }>("/api/views", { method: "POST", body }),
   deleteView: (id: string) => api(`/api/views/${id}`, { method: "DELETE" }),
   createTag: (name: string) => api<{ tag: Tag }>("/api/tags", { method: "POST", body: { name } }),
   deleteTag: (id: string) => api(`/api/tags/${id}`, { method: "DELETE" }),

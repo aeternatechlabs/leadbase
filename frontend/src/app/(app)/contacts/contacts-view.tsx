@@ -1,8 +1,10 @@
 "use client";
 
+import { can } from "@leadbase/shared";
 import {
   Badge,
   Button,
+  Checkbox,
   EmptyState,
   Input,
   Select,
@@ -17,14 +19,24 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  cn,
+  toast,
 } from "@leadbase/ui";
-import { ChevronLeft, ChevronRight, Contact, Search } from "lucide-react";
+import { Contact, Download, Search } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
-import { SavedViews } from "@/components/crm";
+import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
+import {
+  ColumnPicker,
+  Pager,
+  PeopleBulkBar,
+  useHiddenColumns,
+  useSelection,
+} from "@/components/list-tools";
+import { toastError } from "@/lib/admin-api";
+import { API_URL } from "@/lib/api";
+import { useMe } from "@/lib/auth";
 import { useAgents, useContacts, useTags } from "@/lib/crm-api";
 import { formatDate, formatPhone, sourceLabel } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
@@ -32,11 +44,25 @@ import { useUrlState } from "@/lib/url-state";
 
 const PAGE_SIZE = 25;
 
+/** Columns users can hide (§12). Name and selection always show. */
+const columns = [
+  { id: "phone", label: "Phone" },
+  { id: "email", label: "Email" },
+  { id: "company", label: "Company" },
+  { id: "owner", label: "Owner" },
+  { id: "tags", label: "Tags" },
+  { id: "source", label: "Source" },
+  { id: "created", label: "Created" },
+] as const;
+
 export function ContactsView() {
   const url = useUrlState();
+  const me = useMe().data;
   const contacts = useContacts(url.query);
   const agents = useAgents();
   const tags = useTags();
+  const cols = useHiddenColumns("leadbase.contacts.columns");
+  const selection = useSelection(url.query);
   const q = url.get("q");
   const [search, setSearch] = useState(q);
   const [seenQ, setSeenQ] = useState(q);
@@ -47,12 +73,28 @@ export function ContactsView() {
   useListKeys();
   const page = Number(url.get("page") || "1");
   const total = contacts.data?.total ?? 0;
-  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
+  const canExport = me ? can(me.permissions, "data.export") : false;
+  const canBulk = me ? can(me.permissions, "contacts.write") : false;
+  const rows = contacts.data?.contacts ?? [];
+  const allIds = rows.map((c) => c.id);
+  const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
   function onSearch(e: FormEvent) {
     e.preventDefault();
     url.set({ q: search.trim() || null });
+  }
+
+  async function onExport() {
+    try {
+      await downloadFromApi(
+        `${API_URL}/api/contacts/export${url.query ? `?${url.query}` : ""}`,
+        "contacts.csv",
+      );
+      toast.success("Export downloaded. It is recorded in the audit log.");
+    } catch (err) {
+      toastError(err);
+    }
   }
 
   return (
@@ -60,6 +102,14 @@ export function ContactsView() {
       <PageHeader
         title="Contacts"
         description="Everyone who has enquired, with their phones, consent and history."
+        actions={
+          canExport ? (
+            <Button variant="secondary" onClick={() => void onExport()}>
+              <Download aria-hidden />
+              Export CSV
+            </Button>
+          ) : undefined
+        }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <form role="search" onSubmit={onSearch}>
@@ -146,13 +196,16 @@ export function ContactsView() {
             Clear filters
           </Button>
         ) : null}
+        <div className="ml-auto">
+          <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+        </div>
       </div>
 
       {contacts.isPending ? (
         <ListSkeleton label="Loading contacts" rows={6} />
       ) : contacts.isError ? (
         <ListError error={contacts.error} onRetry={() => void contacts.refetch()} />
-      ) : contacts.data.contacts.length === 0 ? (
+      ) : rows.length === 0 ? (
         <EmptyState
           icon={Contact}
           title={filtered ? "No contacts match these filters" : "No contacts yet"}
@@ -164,22 +217,47 @@ export function ContactsView() {
         />
       ) : (
         <>
+          {canBulk && selection.ids.length ? (
+            <PeopleBulkBar
+              target="contacts"
+              ids={selection.ids}
+              noun={selection.ids.length === 1 ? "contact" : "contacts"}
+              onDone={selection.clear}
+            />
+          ) : null}
           <Table>
             <TableCaption>Contacts</TableCaption>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
+                {canBulk ? (
+                  <TableHead className="w-10">
+                    <Checkbox
+                      aria-label="Select all contacts on this page"
+                      checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
+                      onCheckedChange={(v) => selection.setAll(allIds, v === true)}
+                    />
+                  </TableHead>
+                ) : null}
                 <TableHead>Name</TableHead>
-                <TableHead>Phone</TableHead>
-                <TableHead>Email</TableHead>
-                <TableHead>Company</TableHead>
-                <TableHead>Owner</TableHead>
-                <TableHead>Source</TableHead>
-                <TableHead>Created</TableHead>
+                {columns
+                  .filter((c) => cols.isVisible(c.id))
+                  .map((c) => (
+                    <TableHead key={c.id}>{c.label}</TableHead>
+                  ))}
               </TableRow>
             </TableHeader>
             <TableBody>
-              {contacts.data.contacts.map((c) => (
+              {rows.map((c) => (
                 <TableRow key={c.id}>
+                  {canBulk ? (
+                    <TableCell>
+                      <Checkbox
+                        aria-label={`Select ${c.name}`}
+                        checked={selection.has(c.id)}
+                        onCheckedChange={(v) => selection.toggle(c.id, v === true)}
+                      />
+                    </TableCell>
+                  ) : null}
                   <TableCell>
                     <Link
                       href={`/contacts/detail/?id=${c.id}`}
@@ -194,46 +272,58 @@ export function ContactsView() {
                       </Badge>
                     ) : null}
                   </TableCell>
-                  <TableCell className="font-mono text-13">{formatPhone(c.phone)}</TableCell>
-                  <TableCell className="max-w-56 truncate">{c.email ?? "—"}</TableCell>
-                  <TableCell>{c.company?.name ?? "—"}</TableCell>
-                  <TableCell>
-                    {c.owner?.name ?? <span className="text-text-muted">Unassigned</span>}
-                  </TableCell>
-                  <TableCell>{sourceLabel(c.source)}</TableCell>
-                  <TableCell>{formatDate(c.createdAt)}</TableCell>
+                  {cols.isVisible("phone") ? (
+                    <TableCell className="font-mono text-13">{formatPhone(c.phone)}</TableCell>
+                  ) : null}
+                  {cols.isVisible("email") ? (
+                    <TableCell className="max-w-56 truncate">{c.email ?? "—"}</TableCell>
+                  ) : null}
+                  {cols.isVisible("company") ? (
+                    <TableCell>
+                      {c.company ? (
+                        <Link
+                          href={`/companies/detail/?id=${c.company.id}`}
+                          className="text-text hover:text-primary hover:underline"
+                        >
+                          {c.company.name}
+                        </Link>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("owner") ? (
+                    <TableCell>
+                      {c.owner?.name ?? <span className="text-text-muted">Unassigned</span>}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("tags") ? (
+                    <TableCell>
+                      {c.tags.length ? (
+                        <span className="flex flex-wrap gap-1">
+                          {c.tags.map((t) => (
+                            <Badge key={t.id}>{t.name}</Badge>
+                          ))}
+                        </span>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("source") ? <TableCell>{sourceLabel(c.source)}</TableCell> : null}
+                  {cols.isVisible("created") ? (
+                    <TableCell>{formatDate(c.createdAt)}</TableCell>
+                  ) : null}
                 </TableRow>
               ))}
             </TableBody>
           </Table>
-          <nav
-            aria-label="Pages"
-            className="mt-3 flex items-center justify-between text-13 text-text-muted"
-          >
-            <span className="tabular-nums">
-              {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, total)} of {total}
-            </span>
-            <div className={cn("flex gap-1", pages === 1 && "invisible")}>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page <= 1}
-                onClick={() => url.set({ page: String(page - 1) }, { keepPage: true })}
-              >
-                <ChevronLeft aria-hidden />
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page >= pages}
-                onClick={() => url.set({ page: String(page + 1) }, { keepPage: true })}
-              >
-                Next
-                <ChevronRight aria-hidden />
-              </Button>
-            </div>
-          </nav>
+          <Pager
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
+          />
         </>
       )}
     </>

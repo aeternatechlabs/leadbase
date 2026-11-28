@@ -45,7 +45,14 @@ import { useState, type FormEvent } from "react";
 import { ApiError } from "@/lib/api";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { crmApi, crmKeys, useViews, type ConsentSource, type ConsentStatus } from "@/lib/crm-api";
+import {
+  crmApi,
+  crmKeys,
+  useViews,
+  type ConsentSource,
+  type ConsentStatus,
+  type ViewModule,
+} from "@/lib/crm-api";
 import { stageLabel } from "@/lib/format";
 
 const stageTone: Record<
@@ -163,7 +170,7 @@ export function SavedViews({
   query,
   onApply,
 }: {
-  module: "leads" | "contacts";
+  module: ViewModule;
   query: string;
   onApply: (query: string) => void;
 }) {

@@ -36,6 +36,7 @@ const filters = [
   { value: "team", label: "Teams", action: "team." },
   { value: "lead", label: "Leads", action: "lead." },
   { value: "contact", label: "Contacts", action: "contact." },
+  { value: "company", label: "Companies", action: "company." },
   { value: "consent", label: "Consent", action: "consent." },
   { value: "settings", label: "Settings", action: "settings." },
 ] as const;
@@ -73,6 +74,10 @@ const actionLabels: Record<string, string> = {
   "contact.updated": "Contact updated",
   "contact.phone_added": "Phone added",
   "contact.merged": "Contacts merged",
+  "contact.assigned": "Contact assigned",
+  "contact.exported": "Contacts exported",
+  "company.updated": "Company updated",
+  "company.exported": "Companies exported",
   "contact.tagged": "Contact tagged",
   "contact.suppressed": "Stopped all contact",
   "consent.recorded": "Consent recorded",
@@ -96,7 +101,7 @@ function tone(action: string) {
     action.endsWith(".deleted")
   )
     return "danger";
-  if (action === "auth.break_glass_used" || action === "lead.exported") return "warning";
+  if (action === "auth.break_glass_used" || action.endsWith(".exported")) return "warning";
   if (action.startsWith("auth.")) return "info";
   return "neutral";
 }

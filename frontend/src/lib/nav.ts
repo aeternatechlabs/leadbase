@@ -1,5 +1,6 @@
 import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
 import {
+  Building2,
   CalendarCheck,
   Clock,
   Contact,
@@ -25,6 +26,7 @@ export const navSections: NavSection[] = [
       { href: "/home/", label: "Home", icon: House },
       { href: "/leads/", label: "Leads", icon: KanbanSquare, permission: "leads.read" },
       { href: "/contacts/", label: "Contacts", icon: Contact, permission: "contacts.read" },
+      { href: "/companies/", label: "Companies", icon: Building2, permission: "contacts.read" },
       { href: "/tasks/", label: "Tasks", icon: CalendarCheck },
       { href: "/import/", label: "Import", icon: Upload, permission: "leads.write" },
     ],
