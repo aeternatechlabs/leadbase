@@ -6,7 +6,13 @@ import { teamSchema } from "../roles/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import type { TeamService } from "./service.js";
 
-export function teamRoutes({ service, requireAuth }: { service: TeamService; requireAuth: RequestHandler }): Router {
+export function teamRoutes({
+  service,
+  requireAuth,
+}: {
+  service: TeamService;
+  requireAuth: RequestHandler;
+}): Router {
   const router = Router();
   const guard = [requireAuth, requirePermission("users.manage")];
 

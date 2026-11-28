@@ -50,7 +50,10 @@ test.describe("signed-in pages pass axe", () => {
     await page.goto("/settings/roles/");
     await expect(page.getByText("Admins always have every permission.")).toBeVisible();
     await expectAccessible(page);
-    await page.getByRole("navigation", { name: "Roles" }).getByRole("button", { name: /Manager/ }).click();
+    await page
+      .getByRole("navigation", { name: "Roles" })
+      .getByRole("button", { name: /Manager/ })
+      .click();
     await expect(page.getByRole("heading", { name: /Manager/ })).toBeVisible();
     await expectAccessible(page);
   });

@@ -3,7 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 type Call = { url: string; init: RequestInit | undefined };
 
 function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
 }
 
 describe("api client", () => {
@@ -25,7 +28,9 @@ describe("api client", () => {
   }
 
   it("sends cookies and a CSRF header on writes only", async () => {
-    stub((url) => (url.endsWith("/api/csrf") ? json(200, { token: "tok" }) : json(200, { ok: true })));
+    stub((url) =>
+      url.endsWith("/api/csrf") ? json(200, { token: "tok" }) : json(200, { ok: true }),
+    );
     const { api } = await import("./api");
     await api("/api/me");
     await api("/api/teams", { method: "POST", body: { name: "Sales" } });
@@ -42,7 +47,9 @@ describe("api client", () => {
     stub((url) => {
       if (url.endsWith("/api/csrf")) return json(200, { token: `tok${++tokens}` });
       posts++;
-      return posts === 1 ? json(403, { error: { code: "csrf_failed", message: "x" } }) : json(201, { ok: true });
+      return posts === 1
+        ? json(403, { error: { code: "csrf_failed", message: "x" } })
+        : json(201, { ok: true });
     });
     const { api } = await import("./api");
     await expect(api("/api/teams", { method: "POST", body: {} })).resolves.toEqual({ ok: true });
@@ -50,11 +57,19 @@ describe("api client", () => {
   });
 
   it("throws ApiError with the standard error shape", async () => {
-    stub(() => json(400, { error: { code: "validation_failed", message: "Bad", details: { email: ["No"] } } }));
+    stub(() =>
+      json(400, {
+        error: { code: "validation_failed", message: "Bad", details: { email: ["No"] } },
+      }),
+    );
     const { api, ApiError } = await import("./api");
     const err = await api("/api/me").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
-    expect(err).toMatchObject({ status: 400, code: "validation_failed", details: { email: ["No"] } });
+    expect(err).toMatchObject({
+      status: 400,
+      code: "validation_failed",
+      details: { email: ["No"] },
+    });
   });
 
   it("reports network failures clearly", async () => {

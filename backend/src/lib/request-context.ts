@@ -9,7 +9,10 @@ const storage = new AsyncLocalStorage<Store>();
 
 /** Makes the caller's IP and user agent available to code that has no `req`, such as auth hooks. */
 export const requestContext: RequestHandler = (req, _res, next) => {
-  storage.run({ ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null, values: new Map() }, next);
+  storage.run(
+    { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null, values: new Map() },
+    next,
+  );
 };
 
 export function currentRequestMeta(): RequestMeta {

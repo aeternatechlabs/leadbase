@@ -32,7 +32,12 @@ async function member(admin: Agent, email: string, role: string) {
   const res = await post(admin, "/api/invites", { email, roleId: await roleId(role) });
   expect(res.status).toBe(201);
   const token = /token=([\w-]+)/.exec(mailer.sent.at(-1)?.text ?? "")?.[1];
-  const { agent } = await signInWithMicrosoft(app, idp, { email, name: email, tid: TENANT }, { inviteToken: token ?? "" });
+  const { agent } = await signInWithMicrosoft(
+    app,
+    idp,
+    { email, name: email, tid: TENANT },
+    { inviteToken: token ?? "" },
+  );
   return agent;
 }
 
@@ -62,7 +67,9 @@ describe("permission rules (unit)", () => {
       ]),
     ).toThrow();
     expect(() => validatePermissions([{ key: "dialer.use", scope: "own" }])).toThrow();
-    expect(validatePermissions([{ key: "leads.read", scope: "team" }]).get("leads.read")).toBe("team");
+    expect(validatePermissions([{ key: "leads.read", scope: "team" }]).get("leads.read")).toBe(
+      "team",
+    );
   });
 });
 
@@ -91,16 +98,23 @@ describe("users", () => {
 
   it("needs a recent sign-in to change roles", async () => {
     await prisma.session.updateMany({ data: { createdAt: new Date(Date.now() - 60 * 60 * 1000) } });
-    const res = await patch(admin, `/api/users/${await userId(arun.email)}`, { roleId: await roleId("Viewer") });
+    const res = await patch(admin, `/api/users/${await userId(arun.email)}`, {
+      roleId: await roleId("Viewer"),
+    });
     expect(res.status).toBe(403);
     expect(res.body.error.code).toBe("reauth_required");
     // Other edits do not need it.
-    expect((await patch(admin, `/api/users/${await userId(arun.email)}`, { onDuty: true })).status).toBe(200);
+    expect(
+      (await patch(admin, `/api/users/${await userId(arun.email)}`, { onDuty: true })).status,
+    ).toBe(200);
   });
 
   it("deactivation ends the user's sessions immediately", async () => {
     const agent = await member(admin, "a.gent@aeternatechlabs.com", "Support agent");
-    const res = await post(admin, `/api/users/${await userId("a.gent@aeternatechlabs.com")}/deactivate`);
+    const res = await post(
+      admin,
+      `/api/users/${await userId("a.gent@aeternatechlabs.com")}/deactivate`,
+    );
     expect(res.status).toBe(200);
     expect(res.body.user.status).toBe("deactivated");
     expect((await agent.get("/api/me")).status).toBe(401);
@@ -119,7 +133,9 @@ describe("users", () => {
   });
 
   it("validates mobile numbers as E.164", async () => {
-    const res = await patch(admin, `/api/users/${await userId(arun.email)}`, { mobileE164: "98765 43210" });
+    const res = await patch(admin, `/api/users/${await userId(arun.email)}`, {
+      mobileE164: "98765 43210",
+    });
     expect(res.status).toBe(400);
     expect(res.body.error.details.mobileE164).toBeDefined();
   });
@@ -127,19 +143,33 @@ describe("users", () => {
 
 describe("roles", () => {
   it("creates a custom role, sets scoped permissions and applies them", async () => {
-    const created = await post(admin, "/api/roles", { name: "Interns", copyFromRoleId: await roleId("Viewer") });
+    const created = await post(admin, "/api/roles", {
+      name: "Interns",
+      copyFromRoleId: await roleId("Viewer"),
+    });
     expect(created.status).toBe(201);
-    expect(created.body.role.permissions).toEqual({ "leads.read": "all", "contacts.read": "all", "reports.read": "all" });
+    expect(created.body.role.permissions).toEqual({
+      "leads.read": "all",
+      "contacts.read": "all",
+      "reports.read": "all",
+    });
     const id = created.body.role.id as string;
 
     const set = await admin
       .put(`/api/roles/${id}/permissions`)
       .set("origin", "http://localhost:3000")
       .set("x-csrf-token", (await admin.get("/api/csrf")).body.token as string)
-      .send({ permissions: [{ key: "leads.read", scope: "team" }, { key: "dialer.use", scope: "all" }] });
+      .send({
+        permissions: [
+          { key: "leads.read", scope: "team" },
+          { key: "dialer.use", scope: "all" },
+        ],
+      });
     expect(set.status).toBe(200);
     expect(set.body.role.permissions).toEqual({ "leads.read": "team", "dialer.use": "all" });
-    const log = await prisma.auditLog.findFirstOrThrow({ where: { action: "role.permissions_changed" } });
+    const log = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "role.permissions_changed" },
+    });
     expect(log.before).toMatchObject({ "leads.read": "all" });
   });
 
@@ -161,7 +191,9 @@ describe("roles", () => {
 
   it("protects built-in roles and roles in use", async () => {
     expect((await del(admin, `/api/roles/${await roleId("Viewer")}`)).status).toBe(409);
-    expect((await patch(admin, `/api/roles/${await roleId("Viewer")}`, { name: "Readers" })).status).toBe(409);
+    expect(
+      (await patch(admin, `/api/roles/${await roleId("Viewer")}`, { name: "Readers" })).status,
+    ).toBe(409);
     const custom = await post(admin, "/api/roles", { name: "Temp" });
     expect((await del(admin, `/api/roles/${custom.body.role.id as string}`)).status).toBe(204);
   });
@@ -179,15 +211,21 @@ describe("teams", () => {
     expect(created.status).toBe(201);
     const id = created.body.team.id as string;
     expect((await post(admin, "/api/teams", { name: "sales" })).status).toBe(400);
-    expect((await patch(admin, `/api/teams/${id}`, { name: "Inside sales" })).body.team.name).toBe("Inside sales");
+    expect((await patch(admin, `/api/teams/${id}`, { name: "Inside sales" })).body.team.name).toBe(
+      "Inside sales",
+    );
 
     await patch(admin, `/api/users/${await userId(arun.email)}`, { teamId: id });
     expect((await del(admin, `/api/teams/${id}`)).status).toBe(409);
     await patch(admin, `/api/users/${await userId(arun.email)}`, { teamId: null });
     expect((await del(admin, `/api/teams/${id}`)).status).toBe(204);
 
-    const actions = (await prisma.auditLog.findMany({ where: { entity: "team" } })).map((r) => r.action);
-    expect(actions).toEqual(expect.arrayContaining(["team.created", "team.renamed", "team.deleted"]));
+    const actions = (await prisma.auditLog.findMany({ where: { entity: "team" } })).map(
+      (r) => r.action,
+    );
+    expect(actions).toEqual(
+      expect.arrayContaining(["team.created", "team.renamed", "team.deleted"]),
+    );
   });
 });
 

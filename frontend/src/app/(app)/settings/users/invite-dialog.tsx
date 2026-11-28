@@ -75,8 +75,8 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
         <DialogHeader>
           <DialogTitle>Invite a colleague</DialogTitle>
           <DialogDescription>
-            They get an email from no-reply@aeternatechlabs.com and sign in with Microsoft. The link expires in 48
-            hours.
+            They get an email from no-reply@aeternatechlabs.com and sign in with Microsoft. The link
+            expires in 48 hours.
           </DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)} noValidate>

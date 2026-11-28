@@ -39,7 +39,9 @@ function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
       {visibleNav(me.permissions).map((section, i) => (
         <div key={section.label ?? i} className="flex flex-col gap-0.5">
           {section.label ? (
-            <p className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-text-muted">{section.label}</p>
+            <p className="px-2 pb-1 text-xs font-medium uppercase tracking-wide text-text-muted">
+              {section.label}
+            </p>
           ) : null}
           {section.items.map((item) => {
             const active = isActive(pathname, item.href);
@@ -51,7 +53,9 @@ function Sidebar({ me, onNavigate }: { me: Me; onNavigate?: () => void }) {
                 aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex h-9 items-center gap-2.5 rounded-input px-2 text-sm font-medium transition-colors duration-150",
-                  active ? "bg-surface text-primary shadow-[0_0_0_1px_var(--lb-border)]" : "text-text-muted hover:bg-surface/70 hover:text-text",
+                  active
+                    ? "bg-surface text-primary shadow-[0_0_0_1px_var(--lb-border)]"
+                    : "text-text-muted hover:bg-surface/70 hover:text-text",
                 )}
               >
                 <item.icon aria-hidden className="size-4" />
@@ -97,7 +101,13 @@ function UserMenu({ me }: { me: Me }) {
 function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-border bg-bg/90 px-4 backdrop-blur md:px-6">
-      <Button variant="ghost" size="icon" className="md:hidden" aria-label="Open navigation" onClick={onMenu}>
+      <Button
+        variant="ghost"
+        size="icon"
+        className="md:hidden"
+        aria-label="Open navigation"
+        onClick={onMenu}
+      >
         <Menu aria-hidden />
       </Button>
       {/* Global search arrives with contacts and leads in Phase 2. */}
@@ -175,7 +185,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Sidebar me={me.data} />
       </aside>
       {menuOpen ? (
-        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
+        <div
+          className="fixed inset-0 z-40 md:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Navigation"
+        >
           <button
             type="button"
             aria-label="Close navigation"
@@ -206,7 +221,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 }
 
-export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+export function PageHeader({
+  title,
+  description,
+  actions,
+}: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+}) {
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div>

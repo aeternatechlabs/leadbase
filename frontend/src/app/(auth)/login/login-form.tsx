@@ -39,7 +39,10 @@ export function LoginForm() {
       footer={
         <>
           Microsoft unavailable?{" "}
-          <Link href="/login/break-glass/" className="font-medium text-primary underline-offset-4 hover:underline">
+          <Link
+            href="/login/break-glass/"
+            className="font-medium text-primary underline-offset-4 hover:underline"
+          >
             Emergency admin access
           </Link>
         </>
@@ -47,11 +50,19 @@ export function LoginForm() {
     >
       <p className="text-sm text-text-muted">Use your Aeterna Tech Labs Microsoft 365 account.</p>
       {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
-      <Button variant="secondary" size="lg" className="mt-6 w-full" onClick={signIn} disabled={pending}>
+      <Button
+        variant="secondary"
+        size="lg"
+        className="mt-6 w-full"
+        onClick={signIn}
+        disabled={pending}
+      >
         {pending ? <Loader2 aria-hidden className="animate-spin" /> : <MicrosoftLogo />}
         {pending ? "Opening Microsoft…" : "Sign in with Microsoft"}
       </Button>
-      <p className="mt-6 text-13 text-text-muted">Leadbase is invite-only. Ask an admin if you need access.</p>
+      <p className="mt-6 text-13 text-text-muted">
+        Leadbase is invite-only. Ask an admin if you need access.
+      </p>
     </AuthCard>
   );
 }

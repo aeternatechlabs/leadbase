@@ -25,4 +25,6 @@ export const setPermissionsSchema = z.object({
 });
 export type SetPermissionsInput = z.infer<typeof setPermissionsSchema>;
 
-export const teamSchema = z.object({ name: z.string().trim().min(2, "Use at least 2 characters.").max(60) });
+export const teamSchema = z.object({
+  name: z.string().trim().min(2, "Use at least 2 characters.").max(60),
+});

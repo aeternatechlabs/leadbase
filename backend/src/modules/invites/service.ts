@@ -55,7 +55,12 @@ const include = {
   invitedBy: { select: { id: true, name: true } },
 } as const;
 
-export function createInviteService(deps: { env: Env; prisma: PrismaClient; mailer: Mailer; logger: Logger }) {
+export function createInviteService(deps: {
+  env: Env;
+  prisma: PrismaClient;
+  mailer: Mailer;
+  logger: Logger;
+}) {
   const { env, prisma, mailer, logger } = deps;
 
   function inviteEmail(to: string, inviter: string, roleName: string, token: string) {
@@ -77,7 +82,11 @@ export function createInviteService(deps: { env: Env; prisma: PrismaClient; mail
 
   return {
     async list() {
-      const invites = await prisma.invite.findMany({ include, orderBy: { createdAt: "desc" }, take: 200 });
+      const invites = await prisma.invite.findMany({
+        include,
+        orderBy: { createdAt: "desc" },
+        take: 200,
+      });
       return invites.map(serialize);
     },
 
@@ -89,9 +98,14 @@ export function createInviteService(deps: { env: Env; prisma: PrismaClient; mail
         });
       }
       const role = await prisma.role.findUnique({ where: { id: input.roleId } });
-      if (!role) throw new AppError("validation_failed", "Some fields are invalid.", { roleId: ["Role not found."] });
+      if (!role)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          roleId: ["Role not found."],
+        });
       if (input.teamId && !(await prisma.team.findUnique({ where: { id: input.teamId } }))) {
-        throw new AppError("validation_failed", "Some fields are invalid.", { teamId: ["Team not found."] });
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          teamId: ["Team not found."],
+        });
       }
       const existing = await prisma.user.findUnique({ where: { email } });
       if (existing) {
@@ -136,7 +150,10 @@ export function createInviteService(deps: { env: Env; prisma: PrismaClient; mail
       } catch (err) {
         logger.error({ err, inviteId: invite.id }, "invite email failed");
         await prisma.invite.update({ where: { id: invite.id }, data: { revokedAt: new Date() } });
-        throw new AppError("service_unavailable", "The invite could not be emailed. Try again in a few minutes.");
+        throw new AppError(
+          "service_unavailable",
+          "The invite could not be emailed. Try again in a few minutes.",
+        );
       }
       return serialize(invite);
     },
@@ -144,8 +161,13 @@ export function createInviteService(deps: { env: Env; prisma: PrismaClient; mail
     async revoke(id: string, meta: Meta) {
       const invite = await prisma.invite.findUnique({ where: { id }, include });
       if (!invite) throw notFound("Invite");
-      if (inviteStatus(invite) !== "pending") throw new AppError("conflict", "Only pending invites can be revoked.");
-      const updated = await prisma.invite.update({ where: { id }, data: { revokedAt: new Date() }, include });
+      if (inviteStatus(invite) !== "pending")
+        throw new AppError("conflict", "Only pending invites can be revoked.");
+      const updated = await prisma.invite.update({
+        where: { id },
+        data: { revokedAt: new Date() },
+        include,
+      });
       await writeAudit(prisma, {
         ...meta,
         action: "invite.revoked",
@@ -159,9 +181,15 @@ export function createInviteService(deps: { env: Env; prisma: PrismaClient; mail
 
     /** Checks an invite token from the email link. The token itself is only ever compared as a hash. */
     async check(token: string) {
-      const invite = await prisma.invite.findUnique({ where: { tokenHash: sha256(token) }, include });
+      const invite = await prisma.invite.findUnique({
+        where: { tokenHash: sha256(token) },
+        include,
+      });
       if (!invite || inviteStatus(invite) !== "pending") {
-        throw new AppError("not_found", "This invite link is invalid or has expired. Ask an admin for a new one.");
+        throw new AppError(
+          "not_found",
+          "This invite link is invalid or has expired. Ask an admin for a new one.",
+        );
       }
       return { email: invite.email, role: invite.role.name, expiresAt: invite.expiresAt };
     },

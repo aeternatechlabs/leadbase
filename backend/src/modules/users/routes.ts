@@ -6,7 +6,13 @@ import { assertFresh, requirePermission } from "../auth/middleware.js";
 import { idParamSchema, updateUserSchema } from "./schema.js";
 import type { UserService } from "./service.js";
 
-export function userRoutes({ service, requireAuth }: { service: UserService; requireAuth: RequestHandler }): Router {
+export function userRoutes({
+  service,
+  requireAuth,
+}: {
+  service: UserService;
+  requireAuth: RequestHandler;
+}): Router {
   const router = Router();
   const guard = [requireAuth, requirePermission("users.manage")];
 

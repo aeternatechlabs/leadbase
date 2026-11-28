@@ -15,7 +15,13 @@ export const auditQuerySchema = z.object({
 });
 
 /** Admin-only audit log viewer (MASTER-PLAN §10), newest first with cursor paging. */
-export function auditRoutes({ prisma, requireAuth }: { prisma: PrismaClient; requireAuth: RequestHandler }): Router {
+export function auditRoutes({
+  prisma,
+  requireAuth,
+}: {
+  prisma: PrismaClient;
+  requireAuth: RequestHandler;
+}): Router {
   const router = Router();
 
   router.get(
@@ -30,7 +36,12 @@ export function auditRoutes({ prisma, requireAuth }: { prisma: PrismaClient; req
           ...(q.entity ? { entity: q.entity } : {}),
           ...(q.actorId ? { actorId: q.actorId } : {}),
           ...(q.from || q.to
-            ? { createdAt: { ...(q.from ? { gte: new Date(q.from) } : {}), ...(q.to ? { lte: new Date(q.to) } : {}) } }
+            ? {
+                createdAt: {
+                  ...(q.from ? { gte: new Date(q.from) } : {}),
+                  ...(q.to ? { lte: new Date(q.to) } : {}),
+                },
+              }
             : {}),
         },
         include: { actor: { select: { id: true, name: true, email: true } } },

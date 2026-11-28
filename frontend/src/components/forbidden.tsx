@@ -8,7 +8,13 @@ import type { ReactNode } from "react";
 import { useMe } from "@/lib/auth";
 
 /** Renders children only for users with the permission; the API enforces it too. */
-export function RequirePermission({ permission, children }: { permission: PermissionKey; children: ReactNode }) {
+export function RequirePermission({
+  permission,
+  children,
+}: {
+  permission: PermissionKey;
+  children: ReactNode;
+}) {
   const me = useMe();
   if (!me.data) return null;
   if (!can(me.data.permissions, permission)) {

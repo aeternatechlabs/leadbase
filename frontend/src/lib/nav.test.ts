@@ -8,7 +8,13 @@ const labels = (perms: Parameters<typeof visibleNav>[0]) =>
 
 describe("visibleNav", () => {
   it("shows admin pages to admins", () => {
-    expect(labels(defaultRolePermissions.Admin)).toEqual(["Home", "Users", "Roles", "Teams", "Audit log"]);
+    expect(labels(defaultRolePermissions.Admin)).toEqual([
+      "Home",
+      "Users",
+      "Roles",
+      "Teams",
+      "Audit log",
+    ]);
   });
 
   it("hides admin pages and the empty Admin section from other roles", () => {

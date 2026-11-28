@@ -15,7 +15,8 @@ function getQueryClient() {
           staleTime: 30_000,
           refetchOnWindowFocus: false,
           // Don't retry errors the user or server has to fix.
-          retry: (count, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
+          retry: (count, err) =>
+            !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
         },
       },
     });

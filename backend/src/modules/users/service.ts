@@ -50,10 +50,18 @@ const ADMIN = "Admin";
 /** At least one active Microsoft admin must always exist (MASTER-PLAN §8.1). Break-glass does not count. */
 async function assertAnotherAdmin(tx: Tx, excludingUserId: string) {
   const others = await tx.user.count({
-    where: { status: "active", isBreakGlass: false, roleRef: { name: ADMIN }, NOT: { id: excludingUserId } },
+    where: {
+      status: "active",
+      isBreakGlass: false,
+      roleRef: { name: ADMIN },
+      NOT: { id: excludingUserId },
+    },
   });
   if (others === 0) {
-    throw new AppError("conflict", "At least one admin must remain. Make someone else an admin first.");
+    throw new AppError(
+      "conflict",
+      "At least one admin must remain. Make someone else an admin first.",
+    );
   }
 }
 
@@ -66,7 +74,10 @@ export function createUserService(prisma: PrismaClient) {
 
   return {
     async list() {
-      const users = await prisma.user.findMany({ include, orderBy: [{ status: "asc" }, { name: "asc" }] });
+      const users = await prisma.user.findMany({
+        include,
+        orderBy: [{ status: "asc" }, { name: "asc" }],
+      });
       return users.map(serialize);
     },
 
@@ -75,24 +86,36 @@ export function createUserService(prisma: PrismaClient) {
         const before = await load(tx, id);
         if (input.roleId !== undefined && input.roleId !== before.roleId) {
           const role = await tx.role.findUnique({ where: { id: input.roleId } });
-          if (!role) throw new AppError("validation_failed", "Some fields are invalid.", { roleId: ["Role not found."] });
-          if (before.isBreakGlass) throw new AppError("conflict", "The break-glass account is always an admin.");
+          if (!role)
+            throw new AppError("validation_failed", "Some fields are invalid.", {
+              roleId: ["Role not found."],
+            });
+          if (before.isBreakGlass)
+            throw new AppError("conflict", "The break-glass account is always an admin.");
           if (before.roleRef.name === ADMIN && role.name !== ADMIN && before.status === "active") {
             await assertAnotherAdmin(tx, id);
           }
         }
         if (input.teamId && !(await tx.team.findUnique({ where: { id: input.teamId } }))) {
-          throw new AppError("validation_failed", "Some fields are invalid.", { teamId: ["Team not found."] });
+          throw new AppError("validation_failed", "Some fields are invalid.", {
+            teamId: ["Team not found."],
+          });
         }
         const after = await tx.user.update({ where: { id }, data: input, include });
         const changed = Object.keys(input) as (keyof UpdateUserInput)[];
         const pick = (u: UserRow) =>
           Object.fromEntries(
-            changed.map((k) => [k, k === "roleId" ? u.roleRef.name : k === "teamId" ? (u.team?.name ?? null) : u[k]]),
+            changed.map((k) => [
+              k,
+              k === "roleId" ? u.roleRef.name : k === "teamId" ? (u.team?.name ?? null) : u[k],
+            ]),
           );
         await writeAudit(tx, {
           ...meta,
-          action: input.roleId !== undefined && input.roleId !== before.roleId ? "user.role_changed" : "user.updated",
+          action:
+            input.roleId !== undefined && input.roleId !== before.roleId
+              ? "user.role_changed"
+              : "user.updated",
           entity: "user",
           entityId: id,
           before: pick(before),

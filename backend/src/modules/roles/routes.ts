@@ -6,7 +6,13 @@ import { idParamSchema } from "../users/schema.js";
 import { createRoleSchema, setPermissionsSchema, updateRoleSchema } from "./schema.js";
 import type { RoleService } from "./service.js";
 
-export function roleRoutes({ service, requireAuth }: { service: RoleService; requireAuth: RequestHandler }): Router {
+export function roleRoutes({
+  service,
+  requireAuth,
+}: {
+  service: RoleService;
+  requireAuth: RequestHandler;
+}): Router {
   const router = Router();
   // Reading roles is needed to invite and assign users; editing them needs roles.manage and a recent sign-in.
   const read = [requireAuth, requirePermission("users.manage")];
@@ -24,7 +30,9 @@ export function roleRoutes({ service, requireAuth }: { service: RoleService; req
     "/roles",
     ...write,
     handler(async (req, res) => {
-      res.status(201).json({ role: await service.create(createRoleSchema.parse(req.body), requestMeta(req)) });
+      res
+        .status(201)
+        .json({ role: await service.create(createRoleSchema.parse(req.body), requestMeta(req)) });
     }),
   );
 
@@ -33,7 +41,9 @@ export function roleRoutes({ service, requireAuth }: { service: RoleService; req
     ...write,
     handler(async (req, res) => {
       const { id } = idParamSchema.parse(req.params);
-      res.json({ role: await service.update(id, updateRoleSchema.parse(req.body), requestMeta(req)) });
+      res.json({
+        role: await service.update(id, updateRoleSchema.parse(req.body), requestMeta(req)),
+      });
     }),
   );
 
@@ -42,7 +52,13 @@ export function roleRoutes({ service, requireAuth }: { service: RoleService; req
     ...write,
     handler(async (req, res) => {
       const { id } = idParamSchema.parse(req.params);
-      res.json({ role: await service.setPermissions(id, setPermissionsSchema.parse(req.body), requestMeta(req)) });
+      res.json({
+        role: await service.setPermissions(
+          id,
+          setPermissionsSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
     }),
   );
 

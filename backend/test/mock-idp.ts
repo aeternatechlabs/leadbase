@@ -27,7 +27,8 @@ function readBody(req: IncomingMessage): Promise<URLSearchParams> {
   });
 }
 
-const escapeAttr = (v: string) => v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+const escapeAttr = (v: string) =>
+  v.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 const page = (redirect: URL, d: MockIdentity) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Mock Microsoft sign-in</title></head>
@@ -91,7 +92,11 @@ export async function startMockIdp({
       const form = await readBody(req);
       issueCode(
         new URL(form.get("redirect") ?? ""),
-        { email: form.get("email") ?? "", name: form.get("name") ?? "", tid: form.get("tid") ?? tenantId },
+        {
+          email: form.get("email") ?? "",
+          name: form.get("name") ?? "",
+          tid: form.get("tid") ?? tenantId,
+        },
         res,
       );
       return;

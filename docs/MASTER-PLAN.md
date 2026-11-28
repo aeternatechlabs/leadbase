@@ -485,6 +485,11 @@ MS_CLIENT_ID=
 MS_CLIENT_SECRET=
 MAIL_SENDER=no-reply@aeternatechlabs.com
 ALLOWED_EMAIL_DOMAIN=aeternatechlabs.com
+# Development and tests only; production refuses any other values (added in Phase 1)
+MS_AUTHORITY=https://login.microsoftonline.com
+MAIL_TRANSPORT=graph      # graph | outbox
+MAIL_OUTBOX_DIR=.outbox
+LOG_LEVEL=info
 # Meta WhatsApp
 META_APP_SECRET=
 META_VERIFY_TOKEN=
@@ -712,7 +717,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 | Phase | Status | Completed on | Notes |
 |---|---|---|---|
-| 1. Foundation and sign-in | Not started | | |
+| 1. Foundation and sign-in | In progress | | Built; lint, typecheck, unit, integration, build, Playwright and axe pass locally. Waiting for the owner's live Microsoft done check and the first CI run on GitHub. |
 | 2. Core CRM | Not started | | |
 | 3. Production deployment | Not started | | |
 | 4. WhatsApp AI receptionist | Not started | | |

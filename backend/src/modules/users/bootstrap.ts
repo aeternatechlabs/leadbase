@@ -29,7 +29,8 @@ export async function seedAdmins(prisma: PrismaClient, emails: string[], allowed
   const results: { email: string; status: "created" | "updated" }[] = [];
   for (const raw of emails) {
     const email = raw.trim().toLowerCase();
-    if (!isAllowedEmail(email, allowedDomain)) throw new Error(`${email} is not an @${allowedDomain} address`);
+    if (!isAllowedEmail(email, allowedDomain))
+      throw new Error(`${email} is not an @${allowedDomain} address`);
     const existing = await prisma.user.findUnique({ where: { email } });
     const user = existing
       ? await prisma.user.update({
@@ -67,11 +68,14 @@ export async function setupBreakGlass(
     throw new Error(`Password must be ${minPasswordLength}–${maxPasswordLength} characters`);
   }
 
-  const others = await prisma.user.count({ where: { isBreakGlass: true, NOT: { email: normalized } } });
+  const others = await prisma.user.count({
+    where: { isBreakGlass: true, NOT: { email: normalized } },
+  });
   if (others > 0) throw new Error("A break-glass account already exists with a different email");
 
   const existing = await prisma.user.findUnique({ where: { email: normalized } });
-  if (existing && !existing.isBreakGlass) throw new Error(`${normalized} is a normal user and cannot be break-glass`);
+  if (existing && !existing.isBreakGlass)
+    throw new Error(`${normalized} is a normal user and cannot be break-glass`);
 
   const roleId = await adminRoleId(prisma);
   const secret = generateRandomString(32);
@@ -81,7 +85,10 @@ export async function setupBreakGlass(
   });
   const passwordHash = await ctx.password.hash(password);
   const encryptedSecret = await symmetricEncrypt({ key: ctx.secretConfig, data: secret });
-  const encryptedCodes = await symmetricEncrypt({ key: ctx.secretConfig, data: JSON.stringify(backupCodes) });
+  const encryptedCodes = await symmetricEncrypt({
+    key: ctx.secretConfig,
+    data: JSON.stringify(backupCodes),
+  });
 
   const user = await prisma.$transaction(async (tx) => {
     const u = existing

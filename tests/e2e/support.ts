@@ -17,7 +17,10 @@ export function uniqueEmail(prefix: string, domain = "aeternatechlabs.com"): str
 }
 
 /** Completes the mock Microsoft sign-in page. */
-export async function completeMicrosoft(page: Page, identity: { email?: string; name?: string; tid?: string }) {
+export async function completeMicrosoft(
+  page: Page,
+  identity: { email?: string; name?: string; tid?: string },
+) {
   await page.waitForURL(/127\.0\.0\.1:4455/);
   if (identity.email) await page.getByLabel("Email").fill(identity.email);
   if (identity.name) await page.getByLabel("Name").fill(identity.name);
@@ -56,6 +59,8 @@ export async function expectAccessible(page: Page) {
   const results = await new AxeBuilder({ page })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
-  const summary = results.violations.map((v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`);
+  const summary = results.violations.map(
+    (v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`,
+  );
   expect(summary).toEqual([]);
 }

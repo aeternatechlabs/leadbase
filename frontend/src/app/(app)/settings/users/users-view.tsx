@@ -25,7 +25,15 @@ import {
   TabsList,
   TabsTrigger,
 } from "@leadbase/ui";
-import { CircleCheck, CircleOff, Clock, MailX, MoreHorizontal, ShieldAlert, UserPlus } from "lucide-react";
+import {
+  CircleCheck,
+  CircleOff,
+  Clock,
+  MailX,
+  MoreHorizontal,
+  ShieldAlert,
+  UserPlus,
+} from "lucide-react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
@@ -59,7 +67,10 @@ function StatusBadge({ user }: { user: User }) {
 }
 
 function RoleCell({ user, roles, isSelf }: { user: User; roles: Role[]; isSelf: boolean }) {
-  const update = useApiMutation(adminApi.updateUser, { invalidate: [keys.users, keys.roles], success: "Role updated" });
+  const update = useApiMutation(adminApi.updateUser, {
+    invalidate: [keys.users, keys.roles],
+    success: "Role updated",
+  });
   if (user.isBreakGlass) {
     return (
       <Badge tone="warning">
@@ -74,7 +85,10 @@ function RoleCell({ user, roles, isSelf }: { user: User; roles: Role[]; isSelf: 
       disabled={update.isPending || user.status !== "active"}
       onValueChange={(roleId) => update.mutate({ id: user.id, roleId })}
     >
-      <SelectTrigger className="h-8 w-44" aria-label={`Role for ${user.name}${isSelf ? " (you)" : ""}`}>
+      <SelectTrigger
+        className="h-8 w-44"
+        aria-label={`Role for ${user.name}${isSelf ? " (you)" : ""}`}
+      >
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -93,7 +107,10 @@ function UserActions({ user, isSelf }: { user: User; isSelf: boolean }) {
     invalidate: [keys.users],
     success: `${user.name} deactivated and signed out`,
   });
-  const reactivate = useApiMutation(adminApi.reactivate, { invalidate: [keys.users], success: `${user.name} reactivated` });
+  const reactivate = useApiMutation(adminApi.reactivate, {
+    invalidate: [keys.users],
+    success: `${user.name} reactivated`,
+  });
   if (isSelf) return <span className="text-13 text-text-muted">You</span>;
   return (
     <DropdownMenu>
@@ -104,7 +121,10 @@ function UserActions({ user, isSelf }: { user: User; isSelf: boolean }) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {user.status === "active" ? (
-          <DropdownMenuItem onSelect={() => deactivate.mutate(user.id)} className="text-danger [&_svg]:text-danger">
+          <DropdownMenuItem
+            onSelect={() => deactivate.mutate(user.id)}
+            className="text-danger [&_svg]:text-danger"
+          >
             <CircleOff aria-hidden />
             Deactivate and sign out
           </DropdownMenuItem>
@@ -152,7 +172,9 @@ function UsersTable({ users, roles }: { users: User[]; roles: Role[] }) {
               <TableCell>
                 <StatusBadge user={u} />
               </TableCell>
-              <TableCell className="text-13 text-text-muted">{formatDateTime(u.lastSignInAt)}</TableCell>
+              <TableCell className="text-13 text-text-muted">
+                {formatDateTime(u.lastSignInAt)}
+              </TableCell>
               <TableCell>
                 <UserActions user={u} isSelf={isSelf} />
               </TableCell>
@@ -164,11 +186,24 @@ function UsersTable({ users, roles }: { users: User[]; roles: Role[] }) {
   );
 }
 
-const inviteTone = { pending: "info", accepted: "success", revoked: "neutral", expired: "warning" } as const;
-const inviteLabel = { pending: "Pending", accepted: "Accepted", revoked: "Revoked", expired: "Expired" } as const;
+const inviteTone = {
+  pending: "info",
+  accepted: "success",
+  revoked: "neutral",
+  expired: "warning",
+} as const;
+const inviteLabel = {
+  pending: "Pending",
+  accepted: "Accepted",
+  revoked: "Revoked",
+  expired: "Expired",
+} as const;
 
 function InvitesTable({ invites }: { invites: Invite[] }) {
-  const revoke = useApiMutation(adminApi.revokeInvite, { invalidate: [keys.invites], success: "Invite revoked" });
+  const revoke = useApiMutation(adminApi.revokeInvite, {
+    invalidate: [keys.invites],
+    success: "Invite revoked",
+  });
   if (!invites.length) {
     return (
       <EmptyState
@@ -239,7 +274,11 @@ export function UsersView() {
       <PageHeader
         title="Users"
         description="Invite colleagues, set their role and remove access."
-        actions={roles.data && teams.data ? <InviteDialog roles={roles.data.roles} teams={teams.data.teams} /> : null}
+        actions={
+          roles.data && teams.data ? (
+            <InviteDialog roles={roles.data.roles} teams={teams.data.teams} />
+          ) : null
+        }
       />
       <Tabs defaultValue="users">
         <TabsList>
@@ -250,7 +289,10 @@ export function UsersView() {
           {users.isPending || roles.isPending ? (
             <ListSkeleton label="Loading users" />
           ) : users.isError || roles.isError ? (
-            <ListError error={users.error ?? roles.error} onRetry={() => void Promise.all([users.refetch(), roles.refetch()])} />
+            <ListError
+              error={users.error ?? roles.error}
+              onRetry={() => void Promise.all([users.refetch(), roles.refetch()])}
+            />
           ) : (
             <UsersTable users={users.data.users} roles={roles.data.roles} />
           )}

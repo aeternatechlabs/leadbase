@@ -89,13 +89,20 @@ export function escapeHtml(value: string): string {
 }
 
 /** Minimal, accessible email layout in the Leadbase palette. */
-export function renderEmail({ heading, paragraphs, action }: {
+export function renderEmail({
+  heading,
+  paragraphs,
+  action,
+}: {
   heading: string;
   paragraphs: string[];
   action?: { label: string; url: string };
 }): string {
   const body = paragraphs
-    .map((p) => `<p style="margin:0 0 16px;font-size:14px;line-height:22px;color:#1c1917">${escapeHtml(p)}</p>`)
+    .map(
+      (p) =>
+        `<p style="margin:0 0 16px;font-size:14px;line-height:22px;color:#1c1917">${escapeHtml(p)}</p>`,
+    )
     .join("");
   const button = action
     ? `<p style="margin:24px 0"><a href="${escapeHtml(action.url)}" style="display:inline-block;background:#0f766e;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 18px;border-radius:8px">${escapeHtml(action.label)}</a></p>

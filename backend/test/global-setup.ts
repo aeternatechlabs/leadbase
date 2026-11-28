@@ -11,7 +11,8 @@ export default function setup() {
   if (!process.env.DATABASE_URL_TEST && existsSync(envFile)) process.loadEnvFile(envFile);
   const url = process.env.DATABASE_URL_TEST;
   if (!url) throw new Error("DATABASE_URL_TEST is not set");
-  if (url === process.env.DATABASE_URL) throw new Error("DATABASE_URL_TEST must differ from DATABASE_URL");
+  if (url === process.env.DATABASE_URL)
+    throw new Error("DATABASE_URL_TEST must differ from DATABASE_URL");
 
   const dbDir = fileURLToPath(new URL("../../packages/db", import.meta.url));
   execFileSync("pnpm", ["exec", "prisma", "migrate", "deploy"], {

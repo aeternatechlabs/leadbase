@@ -62,7 +62,12 @@ const actionLabels: Record<string, string> = {
 };
 
 function tone(action: string) {
-  if (action === "auth.sign_in_refused" || action === "user.deactivated" || action.endsWith(".deleted")) return "danger";
+  if (
+    action === "auth.sign_in_refused" ||
+    action === "user.deactivated" ||
+    action.endsWith(".deleted")
+  )
+    return "danger";
   if (action === "auth.break_glass_used") return "warning";
   if (action.startsWith("auth.")) return "info";
   return "neutral";
@@ -129,7 +134,11 @@ export function AuditView() {
       ) : log.isError ? (
         <ListError error={log.error} onRetry={() => void log.refetch()} />
       ) : entries.length === 0 ? (
-        <EmptyState icon={ScrollText} title="No events" description="Nothing matches this filter yet." />
+        <EmptyState
+          icon={ScrollText}
+          title="No events"
+          description="Nothing matches this filter yet."
+        />
       ) : (
         <>
           <Table>
@@ -164,12 +173,18 @@ export function AuditView() {
                           {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
                         </Button>
                       </TableCell>
-                      <TableCell className="whitespace-nowrap text-13 text-text-muted">{formatDateTime(e.createdAt)}</TableCell>
+                      <TableCell className="whitespace-nowrap text-13 text-text-muted">
+                        {formatDateTime(e.createdAt)}
+                      </TableCell>
                       <TableCell>
                         <Badge tone={tone(e.action)}>{actionLabels[e.action] ?? e.action}</Badge>
                       </TableCell>
-                      <TableCell>{e.actor ? e.actor.name : <span className="text-text-muted">System</span>}</TableCell>
-                      <TableCell className="max-w-md truncate text-13 text-text-muted">{summary(e)}</TableCell>
+                      <TableCell>
+                        {e.actor ? e.actor.name : <span className="text-text-muted">System</span>}
+                      </TableCell>
+                      <TableCell className="max-w-md truncate text-13 text-text-muted">
+                        {summary(e)}
+                      </TableCell>
                     </TableRow>
                     {expanded ? (
                       <TableRow id={`audit-${e.id}`} className="hover:bg-transparent">
@@ -195,7 +210,12 @@ export function AuditView() {
                             <div className="sm:col-span-2 text-text-muted">
                               {e.entity}
                               {e.entityId ? <span className="font-mono"> {e.entityId}</span> : null}
-                              {e.ip ? <> · IP <span className="font-mono">{e.ip}</span></> : null}
+                              {e.ip ? (
+                                <>
+                                  {" "}
+                                  · IP <span className="font-mono">{e.ip}</span>
+                                </>
+                              ) : null}
                             </div>
                           </dl>
                         </TableCell>
@@ -208,7 +228,11 @@ export function AuditView() {
           </Table>
           {log.hasNextPage ? (
             <div className="mt-4 flex justify-center">
-              <Button variant="secondary" onClick={() => void log.fetchNextPage()} disabled={log.isFetchingNextPage}>
+              <Button
+                variant="secondary"
+                onClick={() => void log.fetchNextPage()}
+                disabled={log.isFetchingNextPage}
+              >
                 {log.isFetchingNextPage ? "Loading…" : "Load older events"}
               </Button>
             </div>

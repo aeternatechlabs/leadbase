@@ -28,7 +28,11 @@ export function BreakGlassForm() {
       if (res.twoFactorRedirect) setStep("code");
       else setError("This account can't sign in this way.");
     } catch (err) {
-      setError(err instanceof ApiError && err.status !== 0 ? "Email or password is incorrect." : "Can't reach Leadbase.");
+      setError(
+        err instanceof ApiError && err.status !== 0
+          ? "Email or password is incorrect."
+          : "Can't reach Leadbase.",
+      );
     } finally {
       setPending(false);
     }
@@ -44,7 +48,11 @@ export function BreakGlassForm() {
       await signedIn();
     } catch {
       setPending(false);
-      setError(useBackup ? "That backup code isn't valid." : "That code isn't valid. Check your authenticator app.");
+      setError(
+        useBackup
+          ? "That backup code isn't valid."
+          : "That code isn't valid. Check your authenticator app.",
+      );
     }
   }
 
@@ -52,7 +60,10 @@ export function BreakGlassForm() {
     <AuthCard
       title="Emergency admin access"
       footer={
-        <Link href="/login/" className="font-medium text-primary underline-offset-4 hover:underline">
+        <Link
+          href="/login/"
+          className="font-medium text-primary underline-offset-4 hover:underline"
+        >
           Back to Microsoft sign-in
         </Link>
       }
@@ -63,12 +74,22 @@ export function BreakGlassForm() {
       {error ? <InlineAlert className="mt-3">{error}</InlineAlert> : null}
 
       {step === "password" ? (
-        <form className="mt-6 flex flex-col gap-4" onSubmit={(e) => void onPassword(e)} noValidate={false}>
+        <form
+          className="mt-6 flex flex-col gap-4"
+          onSubmit={(e) => void onPassword(e)}
+          noValidate={false}
+        >
           <Field id="bg-email" label="Email">
             <Input id="bg-email" name="email" type="email" autoComplete="username" required />
           </Field>
           <Field id="bg-password" label="Password">
-            <Input id="bg-password" name="password" type="password" autoComplete="current-password" required />
+            <Input
+              id="bg-password"
+              name="password"
+              type="password"
+              autoComplete="current-password"
+              required
+            />
           </Field>
           <Button type="submit" size="lg" className="mt-2 w-full" disabled={pending}>
             {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}

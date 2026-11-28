@@ -30,7 +30,9 @@ async function inviteAs(adminAgent: Parameters<typeof post>[0], email: string, r
   const res = await post(adminAgent, "/api/invites", { email, roleId: role.id });
   expect(res.status).toBe(201);
   const mail = mailer.sent.at(-1);
-  const token = new URL(/https?:\/\/\S+\/invite\/\?token=\S+/.exec(mail?.text ?? "")?.[0] ?? "").searchParams.get("token");
+  const token = new URL(
+    /https?:\/\/\S+\/invite\/\?token=\S+/.exec(mail?.text ?? "")?.[0] ?? "",
+  ).searchParams.get("token");
   if (!token) throw new Error("invite token not found in email");
   return { token, inviteId: (res.body as { invite: { id: string } }).invite.id };
 }
@@ -89,11 +91,18 @@ describe("Microsoft sign-in", () => {
     expect((await agent.get("/api/me")).status).toBe(401);
     expect(await prisma.user.count({ where: { email: "stranger@aeternatechlabs.com" } })).toBe(0);
     const refused = await prisma.auditLog.findFirst({ where: { action: "auth.sign_in_refused" } });
-    expect(refused?.after).toMatchObject({ reason: "not_invited", email: "stranger@aeternatechlabs.com" });
+    expect(refused?.after).toMatchObject({
+      reason: "not_invited",
+      email: "stranger@aeternatechlabs.com",
+    });
   });
 
   it("refuses a non-company email domain even from the right tenant", async () => {
-    const { redirect } = await signInWithMicrosoft(app, idp, { email: "x@gmail.com", name: "X", tid: TENANT });
+    const { redirect } = await signInWithMicrosoft(app, idp, {
+      email: "x@gmail.com",
+      name: "X",
+      tid: TENANT,
+    });
     expect(redirect.searchParams.get("error")).toBe("domain_not_allowed");
   });
 
@@ -138,7 +147,12 @@ describe("invites", () => {
   it("invite links are single use", async () => {
     const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
     const { token } = await inviteAs(admin, "priya.k@aeternatechlabs.com", "Viewer");
-    await signInWithMicrosoft(app, idp, { email: "priya.k@aeternatechlabs.com", name: "P", tid: TENANT }, { inviteToken: token });
+    await signInWithMicrosoft(
+      app,
+      idp,
+      { email: "priya.k@aeternatechlabs.com", name: "P", tid: TENANT },
+      { inviteToken: token },
+    );
     const again = await post(request.agent(app), "/api/invites/accept", { token });
     expect(again.status).toBe(404);
   });
@@ -153,18 +167,27 @@ describe("invites", () => {
       { inviteToken: token },
     );
     expect(redirect.searchParams.get("error")).toBe("invite_email_mismatch");
-    expect(await prisma.user.count({ where: { email: "someone.else@aeternatechlabs.com" } })).toBe(0);
+    expect(await prisma.user.count({ where: { email: "someone.else@aeternatechlabs.com" } })).toBe(
+      0,
+    );
   });
 
   it("refuses expired and revoked invites", async () => {
     const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
     const a = await inviteAs(admin, "a.one@aeternatechlabs.com", "Viewer");
-    await prisma.invite.update({ where: { id: a.inviteId }, data: { expiresAt: new Date(Date.now() - 1000) } });
-    expect((await post(request.agent(app), "/api/invites/accept", { token: a.token })).status).toBe(404);
+    await prisma.invite.update({
+      where: { id: a.inviteId },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    expect((await post(request.agent(app), "/api/invites/accept", { token: a.token })).status).toBe(
+      404,
+    );
 
     const b = await inviteAs(admin, "b.two@aeternatechlabs.com", "Viewer");
     expect((await post(admin, `/api/invites/${b.inviteId}/revoke`)).status).toBe(200);
-    expect((await post(request.agent(app), "/api/invites/accept", { token: b.token })).status).toBe(404);
+    expect((await post(request.agent(app), "/api/invites/accept", { token: b.token })).status).toBe(
+      404,
+    );
   });
 
   it("only allows company addresses and needs users.manage", async () => {
@@ -181,17 +204,30 @@ describe("invites", () => {
       { email: "v.iewer@aeternatechlabs.com", name: "V", tid: TENANT },
       { inviteToken: token },
     );
-    const denied = await post(viewer, "/api/invites", { email: "z.z@aeternatechlabs.com", roleId: role.id });
+    const denied = await post(viewer, "/api/invites", {
+      email: "z.z@aeternatechlabs.com",
+      roleId: role.id,
+    });
     expect(denied.status).toBe(403);
     expect(denied.body.error.code).toBe("forbidden");
   });
 
   it("revokes the invite and reports an error when the email cannot be sent", async () => {
     const failing = { send: () => Promise.reject(new Error("graph down")) };
-    const brokenApp = createApp({ env, prisma, logger: silentLogger, mailer: failing, auth, rateLimits });
+    const brokenApp = createApp({
+      env,
+      prisma,
+      logger: silentLogger,
+      mailer: failing,
+      auth,
+      rateLimits,
+    });
     const { agent } = await signInWithMicrosoft(brokenApp, idp, ravi);
     const role = await prisma.role.findUniqueOrThrow({ where: { name: "Viewer" } });
-    const res = await post(agent, "/api/invites", { email: "n.ew@aeternatechlabs.com", roleId: role.id });
+    const res = await post(agent, "/api/invites", {
+      email: "n.ew@aeternatechlabs.com",
+      roleId: role.id,
+    });
     expect(res.status).toBe(503);
     expect((await prisma.invite.findFirstOrThrow()).revokedAt).not.toBeNull();
   });
@@ -210,7 +246,9 @@ describe("session rules", () => {
 
   it("ends sessions older than 7 days even if active", async () => {
     const { agent } = await signInWithMicrosoft(app, idp, ravi);
-    await prisma.session.updateMany({ data: { createdAt: new Date(Date.now() - 8 * 24 * 3600 * 1000) } });
+    await prisma.session.updateMany({
+      data: { createdAt: new Date(Date.now() - 8 * 24 * 3600 * 1000) },
+    });
     expect((await agent.get("/api/me")).status).toBe(401);
   });
 
@@ -238,7 +276,10 @@ describe("session rules", () => {
       .set("origin", APP)
       .send({ email: "n@aeternatechlabs.com", password: "x".repeat(20), name: "N" });
     expect(res.status).toBe(404);
-    const admin = await request(app).post("/api/auth/admin/create-user").set("origin", APP).send({});
+    const admin = await request(app)
+      .post("/api/auth/admin/create-user")
+      .set("origin", APP)
+      .send({});
     expect(admin.status).toBe(404);
   });
 });
@@ -256,7 +297,10 @@ describe("break-glass admin", () => {
   it("requires password then TOTP, audits the use and emails the other admins", async () => {
     const { otp } = await setup();
     const agent = request.agent(app);
-    const first = await agent.post("/api/auth/sign-in/email").set("origin", APP).send({ email, password });
+    const first = await agent
+      .post("/api/auth/sign-in/email")
+      .set("origin", APP)
+      .send({ email, password });
     expect(first.status).toBe(200);
     expect(first.body.twoFactorRedirect).toBe(true);
     expect((await agent.get("/api/me")).status).toBe(401);
@@ -281,7 +325,10 @@ describe("break-glass admin", () => {
     await setup();
     const agent = request.agent(app);
     await agent.post("/api/auth/sign-in/email").set("origin", APP).send({ email, password });
-    const res = await agent.post("/api/auth/two-factor/verify-totp").set("origin", APP).send({ code: "000000" });
+    const res = await agent
+      .post("/api/auth/two-factor/verify-totp")
+      .set("origin", APP)
+      .send({ code: "000000" });
     expect(res.status).toBe(401);
     expect((await agent.get("/api/me")).status).toBe(401);
   });
@@ -302,8 +349,8 @@ describe("break-glass admin", () => {
 
   it("only one break-glass account can exist", async () => {
     await setup();
-    await expect(setupBreakGlass(prisma, auth, { email: "other@aeternatechlabs.com", password })).rejects.toThrow(
-      /already exists/,
-    );
+    await expect(
+      setupBreakGlass(prisma, auth, { email: "other@aeternatechlabs.com", password }),
+    ).rejects.toThrow(/already exists/);
   });
 });
