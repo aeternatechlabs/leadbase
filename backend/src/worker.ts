@@ -1,17 +1,24 @@
 import { createPrismaClient } from "@leadbase/db";
 import { loadEnv } from "./config/env.js";
+import { integrationsFromEnv } from "./integrations/index.js";
 import { createLogger } from "./lib/logger.js";
+import { createMailer } from "./lib/mailer.js";
 import { startPgBoss, startWorkers } from "./lib/queue.js";
 import { createServices, jobHandlers } from "./services.js";
 
 // The leadbase-worker process (MASTER-PLAN §2, §6). It runs every pg-boss job: website form
-// intake, and the "callback due in 15 minutes" sweep, which pg-boss schedules every minute (§14).
+// intake, Meta webhooks (AI replies, media, statuses), and two sweeps pg-boss schedules every
+// minute: "callback due in 15 minutes" and handoff escalation (§11.2, §14).
 // In-app reminders stay here, not in n8n, because they must keep working if n8n is down (§4.1).
 
 const env = loadEnv();
 const logger = createLogger(env.LOG_LEVEL);
 const prisma = createPrismaClient(env.DATABASE_URL);
-const services = createServices(prisma);
+const services = createServices(prisma, {
+  integrations: integrationsFromEnv(env),
+  mailer: createMailer(env),
+  logger,
+});
 // Only the worker runs cron schedules; the API's pg-boss instance only sends.
 const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });
 await startWorkers(boss, jobHandlers(services), logger);

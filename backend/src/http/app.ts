@@ -26,6 +26,8 @@ import type { EventHub } from "../lib/events.js";
 import type { JobQueue } from "../lib/queue.js";
 import { crmRoutes } from "../modules/crm/routes.js";
 import { createServices, type Services } from "../services.js";
+import { integrationsFromEnv } from "../integrations/index.js";
+import { metaWebhookRoutes } from "../webhooks/meta.js";
 import { websiteFormRoutes } from "../webhooks/website-form.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
@@ -62,7 +64,9 @@ export function createApp(deps: AppDeps): Express {
   const auth = deps.auth ?? createAuth({ env, prisma, logger, mailer });
   const requireAuth = createRequireAuth({ auth, prisma });
   const invites = createInviteService({ env, prisma, mailer, logger });
-  const services = deps.services ?? createServices(prisma);
+  const services =
+    deps.services ??
+    createServices(prisma, { integrations: integrationsFromEnv(env), mailer, logger });
 
   const app = express();
   app.disable("x-powered-by");
@@ -99,6 +103,17 @@ export function createApp(deps: AppDeps): Express {
       secret: env.WEBSITE_FORM_SECRET,
       queue: deps.queue,
       limiter: limits.webhook,
+    }),
+  );
+
+  app.use(
+    metaWebhookRoutes({
+      prisma,
+      appSecret: env.META_APP_SECRET,
+      verifyToken: env.META_VERIFY_TOKEN,
+      queue: deps.queue,
+      limiter: limits.webhook,
+      logger,
     }),
   );
 

@@ -1,23 +1,60 @@
 import type { PrismaClient } from "@leadbase/db";
+import { noIntegrations, type Integrations } from "./integrations/index.js";
+import { createLogger, type Logger } from "./lib/logger.js";
+import type { Mailer } from "./lib/mailer.js";
 import { jobNames, type JobHandlers } from "./lib/queue.js";
 import { createActivityService } from "./modules/activity/service.js";
+import { createBudgetService } from "./modules/budget/service.js";
 import { createCompanyService } from "./modules/companies/service.js";
 import { createConsentService } from "./modules/consent/service.js";
 import { createContactService } from "./modules/contacts/service.js";
+import { createHandoffService } from "./modules/handoffs/service.js";
 import { createImportService } from "./modules/import/service.js";
+import { createKnowledgeService } from "./modules/knowledge/service.js";
 import { createLeadService } from "./modules/leads/service.js";
 import { createNotificationService } from "./modules/notifications/service.js";
 import { createSettingsService } from "./modules/settings/service.js";
+import { createTemplateService } from "./modules/templates/service.js";
 import { createViewService } from "./modules/views/service.js";
+import { createWhatsappService } from "./modules/whatsapp/service.js";
 import { createWebsiteFormProcessor } from "./webhooks/website-form.js";
 
+export type ServiceDeps = {
+  integrations?: Integrations;
+  mailer?: Mailer;
+  logger?: Logger;
+};
+
+const noMail: Mailer = { send: () => Promise.resolve() };
+
 /** Every CRM service, built once per process and shared by the API, the worker and tests. */
-export function createServices(prisma: PrismaClient) {
+export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
+  const integrations = deps.integrations ?? noIntegrations();
+  const logger = deps.logger ?? createLogger("silent");
   const settings = createSettingsService(prisma);
   const notifications = createNotificationService(prisma);
   const consent = createConsentService(prisma, settings);
   const contacts = createContactService(prisma, consent);
+  const budget = createBudgetService(prisma, { settings, notifications });
+  const knowledge = createKnowledgeService(prisma);
+  const handoffs = createHandoffService(prisma, {
+    settings,
+    notifications,
+    mailer: deps.mailer ?? noMail,
+  });
+  const whatsapp = createWhatsappService(prisma, {
+    settings,
+    consent,
+    budget,
+    knowledge,
+    handoffs,
+    logger,
+    meta: integrations.meta,
+    ai: integrations.ai,
+    store: integrations.store,
+  });
   return {
+    integrations,
     settings,
     notifications,
     consent,
@@ -28,6 +65,11 @@ export function createServices(prisma: PrismaClient) {
     views: createViewService(prisma),
     imports: createImportService(prisma, consent),
     processWebsiteForm: createWebsiteFormProcessor(prisma, { consent, notifications }),
+    budget,
+    knowledge,
+    handoffs,
+    whatsapp,
+    templates: createTemplateService(prisma, { meta: integrations.meta }),
   };
 }
 
@@ -38,6 +80,10 @@ export function jobHandlers(s: Services): JobHandlers {
     [jobNames.websiteForm]: s.processWebsiteForm,
     [jobNames.notifyDueTasks]: async () => {
       await s.activity.notifyDueTasks();
+    },
+    [jobNames.metaWebhook]: (data) => s.whatsapp.processEvent(data),
+    [jobNames.escalateHandoffs]: async () => {
+      await s.handoffs.escalateOverdue();
     },
   };
 }
