@@ -53,4 +53,64 @@ export const defaultCompliance: ComplianceSettings = {
   testNumbers: [],
 };
 
-export const settingKeys = { hours: "hours", compliance: "compliance" } as const;
+/** AI receptionist settings (MASTER-PLAN §11.2, §13). The model itself is GEMINI_MODEL in env. */
+export const aiSchema = z.object({
+  enabled: z.boolean(),
+  /** Below this the AI hands off instead of replying. */
+  confidenceThreshold: z.number().min(0).max(1),
+  /** Intents that always go to a person. */
+  handoffTopics: z.array(z.string().trim().min(1).max(40)).max(20),
+  tone: z.string().trim().max(300),
+  /** Minutes before an unaccepted handoff escalates to admins, during business hours. */
+  escalateAfterMinutes: z.number().int().min(5).max(240),
+  /** Recent messages sent to the model with each reply. */
+  historyMessages: z.number().int().min(2).max(40),
+});
+export type AiSettings = z.infer<typeof aiSchema>;
+
+export const defaultAi: AiSettings = {
+  enabled: true,
+  confidenceThreshold: 0.7,
+  handoffTopics: ["price", "negotiation", "complaint", "legal", "human_request"],
+  tone: "Warm, clear and professional. Short sentences. No emojis unless the customer uses them.",
+  escalateAfterMinutes: 30,
+  historyMessages: 12,
+};
+
+/** WhatsApp settings (§11.2, §13). */
+export const whatsappSchema = z.object({
+  optOutKeywords: z.array(z.string().trim().min(1).max(40)).min(1).max(30),
+  /** Sent after STOP, in English plus the customer's language when known. */
+  optOutConfirmation: z.string().trim().min(10).max(500),
+  /** Sent when a person is needed outside support hours. {start} becomes the opening time. */
+  outOfHoursReply: z.string().trim().min(10).max(500),
+  /** Sent when the AI hands off during support hours. */
+  handoffReply: z.string().trim().min(10).max(500),
+});
+export type WhatsappSettings = z.infer<typeof whatsappSchema>;
+
+export const defaultWhatsapp: WhatsappSettings = {
+  optOutKeywords: ["STOP", "UNSUBSCRIBE", "बंद करो", "रोको", "ನಿಲ್ಲಿಸಿ"],
+  optOutConfirmation:
+    "You won't get any more messages or calls from Aeterna Tech Labs. If you change your mind, email info@aeternatechlabs.com.",
+  outOfHoursReply:
+    "Thanks for your message. A member of our team will reply when we open at {start} IST.",
+  handoffReply: "Thanks. A member of our team will reply to you here shortly.",
+};
+
+/** Daily caps per paid provider (§4.1, §19). Gemini in USD, Meta in INR. */
+export const budgetsSchema = z.object({
+  geminiUsdPerDay: z.number().min(0).max(1000),
+  metaInrPerDay: z.number().min(0).max(100_000),
+});
+export type BudgetSettings = z.infer<typeof budgetsSchema>;
+
+export const defaultBudgets: BudgetSettings = { geminiUsdPerDay: 1, metaInrPerDay: 100 };
+
+export const settingKeys = {
+  hours: "hours",
+  compliance: "compliance",
+  ai: "ai",
+  whatsapp: "whatsapp",
+  budgets: "budgets",
+} as const;
