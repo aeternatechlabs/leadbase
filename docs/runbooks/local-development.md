@@ -32,6 +32,16 @@ Windows 11, PowerShell, Node 24, pnpm, PostgreSQL 17 installed natively (no Dock
 - `pnpm test` includes `backend/test/worker.test.ts`, which runs both jobs through real pg-boss instances: one that only queues, as the API does, and one that works, as the worker does.
 - The other tests and `pnpm test:e2e` run jobs inside the API process, so they need no worker.
 
+## Webhooks from Meta, Sarvam and Vobiz (dev tunnel)
+
+Until production (Phase 6), the Cloudflare named tunnel `leadbase-dev` exposes the local API at `https://dev-api.aeternatechlabs.com` → `http://localhost:4000`. Its config is `%USERPROFILE%\.cloudflared\leadbase-dev.yml` and its credentials are `%USERPROFILE%\.cloudflared\<tunnel-id>.json` (secret, outside the repo). Start it next to `pnpm dev`:
+
+```powershell
+& "C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --config "$env:USERPROFILE\.cloudflared\leadbase-dev.yml" run leadbase-dev
+```
+
+Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`. The tunnel only serves that one hostname; every other request gets a 404.
+
 ## Testing the website form locally
 
 `WEBSITE_FORM_SECRET` is in `backend/.env`. To send a signed test enquiry to a local API, sign `${timestamp}.${body}` with HMAC-SHA256 and send headers `x-leadbase-timestamp` and `x-leadbase-signature`. `tests/e2e/crm.spec.ts` (`sendWebsiteForm`) shows the exact request. The website side is in [docs/website-form](../website-form/README.md).
