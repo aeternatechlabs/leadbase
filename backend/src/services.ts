@@ -31,5 +31,10 @@ export function createServices(prisma: PrismaClient) {
 export type Services = ReturnType<typeof createServices>;
 
 export function jobHandlers(s: Services): JobHandlers {
-  return { [jobNames.websiteForm]: s.processWebsiteForm };
+  return {
+    [jobNames.websiteForm]: s.processWebsiteForm,
+    [jobNames.notifyDueTasks]: async () => {
+      await s.activity.notifyDueTasks();
+    },
+  };
 }
