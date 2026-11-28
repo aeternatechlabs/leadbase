@@ -2,9 +2,6 @@ import { z } from "zod";
 
 const MICROSOFT_AUTHORITY = "https://login.microsoftonline.com";
 
-const META_GRAPH_URL = "https://graph.facebook.com";
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com";
-
 const emailList = z
   .string()
   .optional()
@@ -58,18 +55,12 @@ export const envSchema = z
       .string()
       .regex(/^v\d+\.\d+$/)
       .default("v25.0"),
-    /** Development and tests only: points Meta Graph calls at a local fake. */
-    META_GRAPH_URL: z.url().default(META_GRAPH_URL),
     GEMINI_API_KEY: optional(z.string().min(20)),
     GEMINI_MODEL: z.string().min(1).default("gemini-3.1-flash-lite"),
-    /** Development and tests only: points Gemini calls at a local fake. */
-    GEMINI_API_URL: z.url().default(GEMINI_API_URL),
     R2_ACCOUNT_ID: optional(z.string().min(1)),
     R2_ACCESS_KEY_ID: optional(z.string().min(1)),
     R2_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     R2_BUCKET_FILES: z.string().min(1).default("leadbase-files"),
-    /** Development and tests only: points R2 at a local fake. */
-    R2_ENDPOINT: optional(z.url()),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;
@@ -84,23 +75,6 @@ export const envSchema = z
         code: "custom",
         path: ["MAIL_TRANSPORT"],
         message: "must be graph in production",
-      });
-    for (const [key, value, real] of [
-      ["META_GRAPH_URL", env.META_GRAPH_URL, META_GRAPH_URL],
-      ["GEMINI_API_URL", env.GEMINI_API_URL, GEMINI_API_URL],
-    ] as const) {
-      if (value !== real)
-        ctx.addIssue({
-          code: "custom",
-          path: [key],
-          message: "must be the real API in production",
-        });
-    }
-    if (env.R2_ENDPOINT)
-      ctx.addIssue({
-        code: "custom",
-        path: ["R2_ENDPOINT"],
-        message: "must be unset in production",
       });
     if (!env.APP_URL.startsWith("https://") || !env.API_URL.startsWith("https://"))
       ctx.addIssue({
