@@ -8,21 +8,32 @@ Windows 11, PowerShell, Node 24, pnpm, PostgreSQL 17 installed natively (no Dock
 2. `backend/.env` holds every secret (never committed). `backend/.env.example` lists the variables.
 3. Databases: role `leadbase` owns `leadbase_dev` (the app) and `leadbase_test` (tests, wiped on every run). The role needs `CREATEDB` for Prisma Migrate's shadow database.
 4. Apply migrations to the dev database: `pnpm --filter @leadbase/db migrate:deploy`
-5. Seed roles: `pnpm --filter @leadbase/db seed`
+5. Seed roles and the starting tags: `pnpm --filter @leadbase/db seed`
 6. Seed the first admins: see [Admin accounts](admin-accounts.md).
 
 ## Every day
 
-| Command          | What it does                                                             |
-| ---------------- | ------------------------------------------------------------------------ |
-| `pnpm dev`       | API on http://localhost:4000 and CRM on http://localhost:3000            |
-| `pnpm lint`      | ESLint in every package                                                  |
-| `pnpm typecheck` | TypeScript in every package                                              |
-| `pnpm test`      | Unit tests, plus API integration tests against `leadbase_test`           |
-| `pnpm build`     | Builds every package; the CRM is a static export in `frontend/out`       |
-| `pnpm test:e2e`  | Playwright and axe against the static CRM build. Run `pnpm build` first. |
+| Command                                      | What it does                                                                             |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `pnpm dev`                                   | API on http://localhost:4000 and CRM on http://localhost:3000                            |
+| `pnpm --filter @leadbase/backend dev:worker` | The job worker: website form intake and "task due" reminders. Run it next to `pnpm dev`. |
+| `pnpm lint`                                  | ESLint in every package                                                                  |
+| `pnpm typecheck`                             | TypeScript in every package                                                              |
+| `pnpm test`                                  | Unit tests, plus API integration tests against `leadbase_test`                           |
+| `pnpm build`                                 | Builds every package; the CRM is a static export in `frontend/out`                       |
+| `pnpm test:e2e`                              | Playwright and axe against the static CRM build. Run `pnpm build` first.                 |
 
 `pnpm dev` uses the real Microsoft app registration and the dev database. Tests and `pnpm test:e2e` never do: they use `leadbase_test`, a mock Microsoft identity provider on port 4455, and write email to `.outbox/` instead of sending it.
+
+## Background jobs and live updates
+
+- The API only queues jobs (pg-boss, schema `pgboss` in the same database). The worker runs them. Without the worker, website enquiries are stored in `webhook_events` but no lead appears until it starts; nothing is lost.
+- Live updates (`/api/events`) use PostgreSQL LISTEN/NOTIFY, so the API and the worker can be separate processes.
+- Tests and `pnpm test:e2e` run jobs inside the API process, so they need no worker.
+
+## Testing the website form locally
+
+`WEBSITE_FORM_SECRET` is in `backend/.env`. To send a signed test enquiry to a local API, sign `${timestamp}.${body}` with HMAC-SHA256 and send headers `x-leadbase-timestamp` and `x-leadbase-signature`. `tests/e2e/crm.spec.ts` (`sendWebsiteForm`) shows the exact request. The website side is in [docs/website-form](../website-form/README.md).
 
 ## Schema changes
 

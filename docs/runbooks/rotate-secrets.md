@@ -17,6 +17,15 @@ Rotating it signs everyone out and makes the break-glass TOTP secret and backup 
 2. Restart the API.
 3. Run the break-glass command again ([Admin accounts](admin-accounts.md)) and update the authenticator app.
 
+## `WEBSITE_FORM_SECRET`
+
+Shared by Leadbase and the website's server. It signs `/webhooks/website-form`.
+
+1. Generate 32 random bytes, base64url-encoded, straight into Leadbase's env file.
+2. Put the same value in the website host's `WEBSITE_FORM_SECRET` (Vercel → Project → Settings → Environment Variables). Copy it from server to server. Never paste it into chat.
+3. Restart the Leadbase API and redeploy the website. Until both have the new value, signatures fail and the post is rejected. The enquiry email still goes out, so no enquiry is lost, but those enquiries must be entered in Leadbase by hand.
+4. Send a test enquiry from the website and check it appears under Leads.
+
 ## Break-glass password
 
 Run the break-glass command again. It replaces the password, TOTP secret and backup codes, and ends the account's sessions.
