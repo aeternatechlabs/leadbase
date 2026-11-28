@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@leadbase/db";
 import { can, leadStages } from "@leadbase/shared";
-import { Router, type Request, type RequestHandler } from "express";
+import { Router, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
@@ -19,6 +19,7 @@ import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
 import {
   addPhoneSchema,
+  contactBulkSchema,
   contactQuerySchema,
   mergeSchema,
   recordConsentSchema,
@@ -42,6 +43,16 @@ function authOf(req: Request): AuthContext {
 }
 
 const id = (req: Request) => idParamSchema.parse(req.params).id;
+
+/** A CSV download (§12). The BOM makes Excel read it as UTF-8, so Indian names keep their script. */
+function sendCsv(res: Response, what: string, csv: string) {
+  const day = new Date().toISOString().slice(0, 10);
+  res
+    .set("content-type", "text/csv; charset=utf-8")
+    .set("content-disposition", `attachment; filename="leadbase-${what}-${day}.csv"`)
+    .set("cache-control", "no-store")
+    .send(`\uFEFF${csv}`);
+}
 
 /** The CRM API for Phase 2 (MASTER-PLAN §10, §12, §13, §14). Business rules live in the services. */
 export function crmRoutes({
@@ -81,6 +92,29 @@ export function crmRoutes({
     "/contacts",
     handler(async (req, res) => {
       res.json(await s.contacts.list(authOf(req), contactQuerySchema.parse(req.query)));
+    }),
+  );
+  // Before /contacts/:id, so "export" is never read as an id.
+  r.get(
+    "/contacts/export",
+    handler(async (req, res) => {
+      sendCsv(
+        res,
+        "contacts",
+        await s.contacts.exportCsv(
+          authOf(req),
+          contactQuerySchema.parse(req.query),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/contacts/bulk",
+    handler(async (req, res) => {
+      res.json(
+        await s.contacts.bulk(authOf(req), contactBulkSchema.parse(req.body), requestMeta(req)),
+      );
     }),
   );
   r.get(
@@ -205,17 +239,11 @@ export function crmRoutes({
   r.get(
     "/leads/export",
     handler(async (req, res) => {
-      const csv = await s.leads.exportCsv(
-        authOf(req),
-        leadQuerySchema.parse(req.query),
-        requestMeta(req),
+      sendCsv(
+        res,
+        "leads",
+        await s.leads.exportCsv(authOf(req), leadQuerySchema.parse(req.query), requestMeta(req)),
       );
-      const day = new Date().toISOString().slice(0, 10);
-      res
-        .set("content-type", "text/csv; charset=utf-8")
-        .set("content-disposition", `attachment; filename="leadbase-leads-${day}.csv"`)
-        .set("cache-control", "no-store")
-        .send(`\uFEFF${csv}`);
     }),
   );
   r.get(

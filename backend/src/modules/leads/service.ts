@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { can, leadStageLabels, serviceName, type LeadStage } from "@leadbase/shared";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { toCsv } from "../../lib/csv.js";
 import { publish } from "../../lib/events.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { assertInScope, inScope, ownerWhere, requireScope } from "../access/scope.js";
@@ -446,18 +447,9 @@ export function createLeadService(
           v.createdAt.toISOString(),
         ];
       });
-      return [header, ...lines].map((r) => r.map(csvCell).join(",")).join("\r\n");
+      return toCsv([header, ...lines]);
     },
   };
-}
-
-/**
- * One CSV cell. Quotes everything and neutralises spreadsheet formulas (CSV injection): a cell
- * that starts with = + - @ or a control character is prefixed with an apostrophe.
- */
-export function csvCell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 export type LeadService = ReturnType<typeof createLeadService>;

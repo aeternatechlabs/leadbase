@@ -1,11 +1,13 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
+import { can } from "@leadbase/shared";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { emailKey, toE164 } from "../../lib/phone.js";
-import { assertInScope, contactOwnerWhere, requireScope } from "../access/scope.js";
+import { assertInScope, contactOwnerWhere, inScope, requireScope } from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { ConsentService } from "../consent/service.js";
-import type { ContactQuery, UpdateContactInput } from "./schema.js";
+import type { ContactBulkInput, ContactQuery, UpdateContactInput } from "./schema.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -113,7 +115,14 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
     if (q.owner === "none") and.push({ ownerId: null });
     else if (q.owner) and.push({ ownerId: q.owner });
     if (q.client) and.push({ existingClient: q.client === "yes" });
+    if (q.company) and.push({ companyId: q.company });
     return { AND: and };
+  }
+
+  function orderBy(sort: ContactQuery["sort"]): Prisma.ContactOrderByWithRelationInput[] {
+    const desc = sort.startsWith("-");
+    const field = sort.replace("-", "") as "name" | "createdAt";
+    return [{ [field]: desc ? "desc" : "asc" }, { id: "asc" }];
   }
 
   return {
@@ -121,13 +130,11 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
 
     async list(auth: AuthContext, q: ContactQuery) {
       const filter = where(auth, q);
-      const desc = q.sort.startsWith("-");
-      const field = q.sort.replace("-", "") as "name" | "createdAt";
       const [rows, total] = await Promise.all([
         prisma.contact.findMany({
           where: filter,
           include: listInclude,
-          orderBy: [{ [field]: desc ? "desc" : "asc" }, { id: "asc" }],
+          orderBy: orderBy(q.sort),
           skip: (q.page - 1) * q.pageSize,
           take: q.pageSize,
         }),
@@ -460,6 +467,120 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
       ];
       items.sort((a, b) => b.at.getTime() - a.at.getTime());
       return items;
+    },
+
+    /**
+     * Bulk actions (§12). The permission is checked per contact in the caller's scope: a contact
+     * outside it is reported as skipped, never changed. One audit row per changed contact.
+     */
+    async bulk(auth: AuthContext, input: ContactBulkInput, meta: AuditMeta) {
+      const key = input.action === "assign" ? "contacts.assign" : "contacts.write";
+      const scope = requireScope(auth, key);
+      const rows = await prisma.contact.findMany({
+        where: { id: { in: input.ids }, mergedIntoId: null },
+        include: { owner: { select: { teamId: true } } },
+      });
+      const allowed = rows.filter((c) => inScope(auth, scope, c));
+      const skipped = input.ids.length - allowed.length;
+
+      if (input.action === "stop") {
+        // stopAll runs its own transaction and audit per contact (§3.2).
+        for (const c of allowed) await consent.stopAll(c.id, input.reason, meta);
+        return { updated: allowed.length, skipped };
+      }
+
+      await prisma.$transaction(async (tx) => {
+        if (input.action === "assign" && input.ownerId) {
+          const ok = await tx.user.count({
+            where: {
+              id: input.ownerId,
+              status: "active",
+              roleRef: { permissions: { some: { permission: "contacts.write" } } },
+            },
+          });
+          if (!ok) throw invalid("ownerId", "Choose an active colleague who can work contacts.");
+        }
+        if (input.action === "tag" && !(await tx.tag.findUnique({ where: { id: input.tagId } }))) {
+          throw invalid("tagId", "Tag not found.");
+        }
+        for (const c of allowed) {
+          if (input.action === "assign") {
+            if (c.ownerId === input.ownerId) continue;
+            await tx.contact.update({ where: { id: c.id }, data: { ownerId: input.ownerId } });
+            await writeAudit(tx, {
+              ...meta,
+              action: "contact.assigned",
+              entity: "contact",
+              entityId: c.id,
+              before: { ownerId: c.ownerId },
+              after: { ownerId: input.ownerId, bulk: true },
+            });
+          } else {
+            await tx.contactTag.upsert({
+              where: { contactId_tagId: { contactId: c.id, tagId: input.tagId } },
+              create: { contactId: c.id, tagId: input.tagId },
+              update: {},
+            });
+            await writeAudit(tx, {
+              ...meta,
+              action: "contact.tagged",
+              entity: "contact",
+              entityId: c.id,
+              after: { tagId: input.tagId, bulk: true },
+            });
+          }
+        }
+      });
+      return { updated: allowed.length, skipped };
+    },
+
+    /**
+     * CSV export (§12): needs data.export, covers only contacts in the caller's read scope, and is
+     * audited as a sensitive read with the filters and row count.
+     */
+    async exportCsv(auth: AuthContext, q: ContactQuery, meta: AuditMeta) {
+      if (!can(auth.permissions, "data.export"))
+        throw new AppError("forbidden", "You do not have permission to export data.");
+      const rows = await prisma.contact.findMany({
+        where: where(auth, q),
+        include: {
+          ...listInclude,
+          phones: { orderBy: [{ primary: "desc" }, { createdAt: "asc" }], select: { e164: true } },
+        },
+        orderBy: orderBy(q.sort),
+        take: 10_000,
+      });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "contact.exported",
+        entity: "contact",
+        after: { rows: rows.length, filters: { ...q, page: undefined, pageSize: undefined } },
+      });
+      const header = [
+        "Name",
+        "Email",
+        "Phones",
+        "Company",
+        "Owner",
+        "Existing client",
+        "Source",
+        "Tags",
+        "Created",
+      ];
+      return toCsv([
+        header,
+        ...rows.map((c) => [
+          c.name,
+          c.email ?? "",
+          c.phones.map((p) => p.e164).join("; "),
+          c.company?.name ?? "",
+          c.owner?.name ?? "",
+          c.existingClient ? "Yes" : "No",
+          c.source,
+          c.tags.map((t) => t.tag.name).join("; "),
+          c.createdAt.toISOString(),
+        ]),
+      ]);
     },
   };
 }

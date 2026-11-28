@@ -495,3 +495,93 @@ describe("saved views (§12)", () => {
     ).toEqual(["Website"]);
   });
 });
+
+describe("contacts: bulk actions and export (§12)", () => {
+  async function contactOf(leadId: string) {
+    return (await prisma.lead.findUniqueOrThrow({ where: { id: leadId } })).contactId;
+  }
+
+  it("bulk assign needs contacts.assign, skips contacts outside scope and audits each change", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    const m = await member(admin, "m.anager@aeternatechlabs.com", "Manager");
+    const ids: string[] = [];
+    for (const [i, name] of ["Asha", "Bala"].entries()) {
+      const res = await post(admin, "/api/leads", {
+        name,
+        phone: `987654321${i}`,
+        ownerId: null,
+        consent: consentSource,
+      });
+      ids.push(await contactOf(res.body.id as string));
+    }
+    expect(
+      (await post(a.agent, "/api/contacts/bulk", { action: "assign", ids, ownerId: a.id })).status,
+    ).toBe(403);
+    const res = await post(m.agent, "/api/contacts/bulk", {
+      action: "assign",
+      ids: [...ids, "missing-id"],
+      ownerId: a.id,
+    });
+    expect(res.body).toEqual({ updated: 2, skipped: 1 });
+    expect(await prisma.contact.count({ where: { ownerId: a.id } })).toBe(2);
+    const audits = await prisma.auditLog.findMany({ where: { action: "contact.assigned" } });
+    expect(audits).toHaveLength(2);
+    expect(audits[0]?.after).toMatchObject({ ownerId: a.id, bulk: true });
+  });
+
+  it("bulk tag and bulk stop change only contacts in the caller's own scope", async () => {
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    const mine = await post(a.agent, "/api/leads", {
+      name: "Mine",
+      phone: "9876543210",
+      consent: consentSource,
+    });
+    const theirs = await post(admin, "/api/leads", {
+      name: "Theirs",
+      phone: "9876543211",
+      ownerId: null,
+      consent: consentSource,
+    });
+    const ids = [
+      await contactOf(mine.body.id as string),
+      await contactOf(theirs.body.id as string),
+    ];
+    const tag = await prisma.tag.findFirstOrThrow({ where: { name: "priority" } });
+
+    const tagged = await post(a.agent, "/api/contacts/bulk", { action: "tag", ids, tagId: tag.id });
+    expect(tagged.body).toEqual({ updated: 1, skipped: 1 });
+    expect(await prisma.contactTag.count({ where: { tagId: tag.id } })).toBe(1);
+
+    const stopped = await post(a.agent, "/api/contacts/bulk", {
+      action: "stop",
+      ids,
+      reason: "Asked by email to stop",
+    });
+    expect(stopped.body).toEqual({ updated: 1, skipped: 1 });
+    expect(await services.consent.isSuppressed(prisma, { e164: "+919876543210" }, "call")).toBe(
+      true,
+    );
+    expect(await services.consent.isSuppressed(prisma, { e164: "+919876543211" }, "call")).toBe(
+      false,
+    );
+    expect(await prisma.auditLog.count({ where: { action: "contact.suppressed" } })).toBe(1);
+  });
+
+  it("export needs data.export, covers the caller's scope, escapes formulas and is audited", async () => {
+    await post(admin, "/api/leads", {
+      name: '=HYPERLINK("x")',
+      phone: "9876543210",
+      consent: consentSource,
+    });
+    const a = await member(admin, "a.one@aeternatechlabs.com", "Lead gen agent");
+    expect((await a.agent.get("/api/contacts/export")).status).toBe(403);
+    const res = await admin.get("/api/contacts/export?client=no");
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toContain("text/csv");
+    expect(res.headers["content-disposition"]).toMatch(/leadbase-contacts-.*\.csv/);
+    expect(res.text).toContain(`"'=HYPERLINK(""x"")"`);
+    expect(res.text).toContain("+919876543210");
+    const audit = await prisma.auditLog.findFirstOrThrow({ where: { action: "contact.exported" } });
+    expect(audit.after).toMatchObject({ rows: 1, filters: { client: "no" } });
+  });
+});

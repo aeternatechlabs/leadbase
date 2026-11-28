@@ -47,6 +47,7 @@ export const contactQuerySchema = z.object({
   tag: z.string().max(64).optional(),
   owner: z.string().max(64).optional(),
   client: z.enum(["yes", "no"]).optional(),
+  company: z.string().max(64).optional(),
   sort: z.enum(["name", "-name", "createdAt", "-createdAt"]).default("-createdAt"),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
@@ -62,5 +63,16 @@ export const recordConsentSchema = consentSourceSchema.extend({
 export const stopSchema = z.object({
   reason: z.string().trim().min(3, "Say why, for example: asked on the phone.").max(200),
 });
+
+const ids = z.array(z.string().min(1).max(64)).min(1).max(500);
+
+/** Bulk actions on contacts (§12). Each is permission-checked per contact and audited. */
+export const contactBulkSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("assign"), ids, ownerId: z.string().min(1).max(64).nullable() }),
+  z.object({ action: z.literal("tag"), ids, tagId: z.string().min(1).max(64) }),
+  // Stop on every channel (§3.2), for several people at once.
+  z.object({ action: z.literal("stop"), ids, reason: stopSchema.shape.reason }),
+]);
+export type ContactBulkInput = z.infer<typeof contactBulkSchema>;
 
 export const contactFields = { name, email, phone };
