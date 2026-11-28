@@ -1,5 +1,6 @@
 // Leadbase database schema (MASTER-PLAN §7). Phase 1: access, audit, settings and Better Auth.
 // Phase 2: people, pipeline, consent, saved views, notifications and webhook events.
+// Phase 3: WhatsApp conversations, templates, knowledge, AI runs, handoffs, files and budgets.
 // Every table has a cuid id, createdAt and updatedAt. Better Auth is configured with
 // generateId: false so these database defaults generate its ids too.
 
@@ -67,6 +68,12 @@ model User {
   notes         Note[]
   savedViews    SavedView[]
   notifications Notification[]
+
+  conversations     Conversation[]     @relation("ConversationAssignee")
+  messagesSent      Message[]          @relation("MessageSender")
+  handoffs          Handoff[]          @relation("HandoffAssignee")
+  knowledgeCreated  KnowledgeVersion[] @relation("KnowledgeCreatedBy")
+  knowledgeApproved KnowledgeVersion[] @relation("KnowledgeApprovedBy")
 
   @@index([roleId])
   @@index([teamId])
@@ -336,6 +343,7 @@ model Contact {
   notes          Note[]
   tasks          Task[]
   consents       Consent[]
+  conversations  Conversation[]
 
   @@index([emailKey])
   @@index([ownerId])
@@ -550,4 +558,217 @@ model Suppression {
   @@index([e164])
   @@index([emailKey])
   @@map("suppressions")
+}
+
+// ---------- Files ----------
+
+/// Objects in Cloudflare R2 (§2). WhatsApp media is copied here at once, because Meta links expire.
+model File {
+  id        String    @id @default(cuid())
+  bucket    String
+  key       String    @unique
+  mime      String
+  size      Int
+  sha256    String
+  /// "whatsapp_media" | "recording" | "import"
+  purpose   String
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  messages  Message[]
+
+  @@map("files")
+}
+
+// ---------- WhatsApp (§11.2) ----------
+
+/// One WhatsApp thread per customer number.
+model Conversation {
+  id              String             @id @default(cuid())
+  contactId       String
+  /// The customer's WhatsApp number, E.164
+  e164            String             @unique
+  /// The 24-hour customer service window (§3.3). Free-form sends are allowed only before this.
+  windowExpiresAt DateTime?
+  status          ConversationStatus @default(ai)
+  assigneeId      String?
+  /// Language of the customer's latest message, a key from @leadbase/shared languages
+  language        String             @default("en")
+  lastMessageAt   DateTime?
+  lastInboundAt   DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  contact         Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  assignee        User?              @relation("ConversationAssignee", fields: [assigneeId], references: [id])
+  messages        Message[]
+  handoffs        Handoff[]
+  aiRuns          AiRun[]
+
+  @@index([status, lastMessageAt])
+  @@index([assigneeId])
+  @@index([contactId])
+  @@map("conversations")
+}
+
+enum ConversationStatus {
+  ai
+  human
+  closed
+}
+
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  /// "in" | "out"
+  direction      String
+  /// "text" | "image" | "document" | "audio" | "video" | "sticker" | "template" | "other"
+  type           String
+  body           String?
+  mediaFileId    String?
+  /// Meta's message id (wamid). Unique, so a retried webhook never stores a message twice.
+  waMessageId    String?      @unique
+  /// "received" | "queued" | "sent" | "delivered" | "read" | "failed"
+  status         String
+  /// "customer" | "ai" | "user" | "system"
+  sentBy         String
+  sentById       String?
+  templateName   String?
+  templateLang   String?
+  error          String?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  mediaFile      File?        @relation(fields: [mediaFileId], references: [id])
+  sender         User?        @relation("MessageSender", fields: [sentById], references: [id])
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+/// Message templates (§3.3), one row per name and language.
+model Template {
+  id             String    @id @default(cuid())
+  name           String
+  /// Meta language code: en, hi, kn, ta, te
+  language       String
+  /// UTILITY | MARKETING | AUTHENTICATION, as Meta returns it
+  category       String
+  /// DRAFT (not submitted) | PENDING | APPROVED | REJECTED | PAUSED | DISABLED
+  status         String    @default("DRAFT")
+  body           String
+  footer         String?
+  /// Named variables in order, with sample values: [{name, example}]
+  variables      Json
+  metaTemplateId String?
+  rejectedReason String?
+  submittedAt    DateTime?
+  syncedAt       DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([name, language])
+  @@map("templates")
+}
+
+// ---------- AI (§11.2) ----------
+
+/// Versioned company knowledge: draft, then approved, then live. One version is live at a time.
+model KnowledgeVersion {
+  id           String          @id @default(cuid())
+  version      Int             @unique
+  content      String
+  status       KnowledgeStatus @default(draft)
+  note         String?
+  createdById  String?
+  approvedById String?
+  approvedAt   DateTime?
+  liveAt       DateTime?
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  createdBy    User?           @relation("KnowledgeCreatedBy", fields: [createdById], references: [id])
+  approvedBy   User?           @relation("KnowledgeApprovedBy", fields: [approvedById], references: [id])
+
+  @@index([status])
+  @@map("knowledge_versions")
+}
+
+enum KnowledgeStatus {
+  draft
+  approved
+  live
+  retired
+}
+
+/// One Gemini call with its cost and decision. "test" runs come from the knowledge test console.
+model AiRun {
+  id                 String        @id @default(cuid())
+  conversationId     String?
+  messageId          String?
+  knowledgeVersionId String?
+  model              String
+  inputTokens        Int           @default(0)
+  outputTokens       Int           @default(0)
+  cachedTokens       Int           @default(0)
+  costMicroUsd       Int           @default(0)
+  intent             String?
+  language           String?
+  confidence         Float?
+  /// "replied" | "handoff" | "budget_handoff" | "error" | "test"
+  decision           String
+  handoffReason      String?
+  error              String?
+  latencyMs          Int?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  conversation       Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([conversationId])
+  @@map("ai_runs")
+}
+
+model Handoff {
+  id             String        @id @default(cuid())
+  conversationId String
+  /// A key from @leadbase/shared handoffReasons
+  reason         String
+  detail         String?
+  assigneeId     String?
+  status         HandoffStatus @default(open)
+  acceptedAt     DateTime?
+  resolvedAt     DateTime?
+  escalatedAt    DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  conversation   Conversation  @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  assignee       User?         @relation("HandoffAssignee", fields: [assigneeId], references: [id])
+
+  @@index([status, createdAt])
+  @@index([conversationId])
+  @@map("handoffs")
+}
+
+enum HandoffStatus {
+  open
+  accepted
+  resolved
+}
+
+// ---------- Budgets (§4.1) ----------
+
+/// Daily spend per paid provider, in micro-units of its currency (Gemini micro-USD, Meta micro-INR).
+model BudgetLedger {
+  id         String    @id @default(cuid())
+  /// "gemini" | "meta" | "sarvam" | "vobiz" | "apify"
+  provider   String
+  /// The IST calendar day, YYYY-MM-DD
+  day        String
+  amount     BigInt    @default(0)
+  /// When the 80% and 100% alerts went out, so each is sent once a day
+  alert80At  DateTime?
+  alert100At DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@unique([provider, day])
+  @@map("budget_ledger")
 }
