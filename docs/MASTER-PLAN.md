@@ -83,7 +83,7 @@ These rules are enforced in code, not left to the team. The owner's lawyer revie
 - **Consent Register readiness.** Every enquiry choice is stored with its exact wording, wording version, time and source, so it can be registered in TRAI's Consent Register later if required.
 - **AI calls.** Every AI-initiated call is an A2P call (§2(ea)). Under Regulation 4 as amended on 18 Sep 2026, Aeterna must declare its A2P use and the CLI ranges to the originating access provider in advance, and the declaration is recorded on DLT. Undeclared A2P calls are treated as unsolicited commercial communication (UCC). AI calls go only to (a) contacts who chose "Phone call" on an enquiry, while their basis is valid, and (b) existing clients, about their own project. No promotional robocalls.
 - **AI calls to real customers stay disabled** (compliance setting "AI calls to real customers", off) until two things are done: the A2P declaration is made and confirmed in writing by Vobiz/Sarvam, and the Phase 9 lawyer and telco check answers whether enquiry consents must be registered in TRAI's Consent Register (§2(y) counts consent captured outside the register as explicit only once registered). Until then AI calls go only to test numbers listed in Settings.
-- **Team calls.** Human service calls to existing clients about their own project need no explicit consent (§2(bh)(i)). Any promotional content makes it a promotional call (§2(av)), which needs a 140-series number. Enquiry follow-ups need a valid basis. The dialer enforces bases from Phase 6.
+- **Team calls.** Human service calls to existing clients about their own project need no explicit consent (§2(bh)(i)). Any promotional content makes it a promotional call (§2(av)), which needs a 140-series number. Enquiry follow-ups need a valid basis. The dialer enforces bases from Phase 5.
 - **Team calls to real customers stay disabled** (compliance setting "Team calls to real customers", off, next to the AI-calls switch) until Vobiz confirms in writing which of its number series may be used for enquiry follow-ups and existing-client calls. Until then team calls go only to test numbers listed in Settings. WhatsApp is not affected.
 - **Cold leads** (Apify, purchased lists) stay blocked, and the CRM shows why. A 140-series number does not by itself authorise cold calling: promotional calls also need DND scrubbing or explicit consent. Vobiz 140 numbers need a Tata DLT entity, allow calls 9 AM–9 PM only, have no DND bypass, are outbound only, and carry a 30-channel minimum and a 12-month lock-in. Getting one: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. This is the company's decision (Phase 9 input).
 - **1601-series** numbers are not available to Aeterna Tech Labs. IT services is not an eligible sector, and eligible entities also need an annual turnover of ₹500 crore or more in at least one of the last three financial years (TRAI press release 164/2026).
@@ -183,7 +183,7 @@ The API at `api.` sets a host-only `__Host-` session cookie (Secure, HttpOnly, S
 - **Provider SDKs:** `@vobiz/sdk` for Vobiz. The official Google Gen AI SDK for Gemini. Plain HTTPS (fetch) for Meta, Sarvam, Apify and Microsoft Graph, unless an official SDK is clearly better. AWS S3 SDK for R2.
 - **Web:** Next.js 16 static export, Tailwind 4, shadcn/ui, TanStack Query and Table, `next/font` self-hosted fonts.
 - **Next.js 16 rule:** this version has breaking changes. Before writing Next.js code, read the guides in `node_modules/next/dist/docs/` and follow its deprecation notices.
-- **CI:** GitHub Actions on every PR: format, lint, typecheck, unit, integration (Postgres 17 service container) and build. No second run on `main` after the merge. Playwright e2e and axe run locally in each phase's done check, not in CI. Merges to `main` deploy (from Phase 3).
+- **CI:** GitHub Actions on every PR: format, lint, typecheck, unit, integration (Postgres 17 service container) and build. No second run on `main` after the merge. Playwright e2e and axe run locally in each phase's done check, not in CI. Merges to `main` deploy (from Phase 6).
 
 ---
 
@@ -375,7 +375,7 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 3. The lead is assigned round-robin, and the assignee is notified.
 4. The website keeps sending its existing enquiry and confirmation emails. If the post to the API fails, the enquiry email still goes out, so no lead is lost. The post is enabled only when `LEADBASE_FORM_URL` and `WEBSITE_FORM_SECRET` are set on the website's host.
 
-### 11.2 Inbound WhatsApp (Phase 4)
+### 11.2 Inbound WhatsApp (Phase 3)
 1. The webhook is verified, stored and queued.
 2. The job finds or creates the contact and conversation, and sets `windowExpiresAt` to now + 24 h.
 3. An opt-out keyword suppresses the contact on every channel, sends a confirmation and stops. Keywords: STOP, UNSUBSCRIBE, बंद करो, रोको, ನಿಲ್ಲಿಸಿ (editable).
@@ -386,7 +386,7 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 8. The AI never states prices. It explains that the team sends a written scope and quote after a discovery call.
 9. Media (images, documents, voice notes) is downloaded right away to R2, because Meta media links expire.
 
-### 11.3 AI calls (Phase 7)
+### 11.3 AI calls (Phase 4)
 1. A manager uploads a CSV/XLSX file or selects contacts from a filtered view.
 2. Validation rejects a row, with the reason shown, if: the number is invalid; it is suppressed; there is no valid consent (the contact has no `ai_call` consent whose relationship basis is still valid, §3.1); it is a prospect from scraping; it is outside the calling hours; the attempt limit is reached; or AI calls to real customers are still disabled (§3.1) and the number is not a listed test number.
 3. Accepted rows are sent as a Sarvam campaign with variables: name, service interest, language, lead ID.
@@ -394,9 +394,9 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 5. **Script:** the agent says it is the Aeterna Tech Labs automated assistant, gives the recording notice and the reason for the call, and checks it is a good time (if not, it takes a callback time). It asks up to four qualifying questions (what they want, business or institution, timeline, existing system). It offers a discovery call and records the preferred time. On price: "our team sends a written scope and quote after the discovery call". On not interested: it asks whether they want no further calls. If the person asks for a human during business hours, it transfers to the staff number; otherwise it offers a callback. It closes with a summary and a WhatsApp confirmation if WhatsApp consent exists. Maximum 5 minutes per call. Written in English, Hindi and Kannada.
 6. **Output variables:** outcome (booked, callback, not_interested, wrong_number, opted_out, transferred, voicemail), service_interest, timeline, preferred_time, language, summary.
 7. The **on-end hook** updates the call, lead and tasks. A job downloads the WAV recording and transcript through Sarvam's Analytics API to R2. "opted_out" suppresses the contact on every channel.
-8. AI calls are always recorded (Sarvam records every connected call). This is shown as locked in Settings.
+8. Sarvam records every connected AI call. The Settings switch "Store AI call recordings" controls whether Leadbase downloads, stores and shows those recordings. Transcripts and outcomes are stored either way.
 
-### 11.4 Team dialer and recording (Phase 6)
+### 11.4 Team dialer and recording (Phase 5)
 1. The agent clicks **Call** and picks a call type. The power queue only loads the next lead's details. It never dials automatically, so every call starts with the agent's click, which keeps team calls human-dialled rather than A2P (TCCCPR §2(ea)).
 2. The API checks: the number is not suppressed; team calls to real customers are enabled, or the number is a listed test number (§3.1); the contact has a valid relationship basis (§3.1); the right number series is used (cold leads stay blocked); the hours are allowed; the agent has permission for this record.
 3. The recording decision, in order:
@@ -444,7 +444,7 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 |---|---|
 | Users, roles, teams | Invite, assign roles, edit permissions with scope, deactivate, on-duty status |
 | Business hours | Support hours, outbound calling hours, holidays |
-| Calls and recording | Call types and their rules, Record all calls, recording notice in EN/HI/KN, retention (default 90 days), who can listen and download, AI calls shown as locked "always recorded" |
+| Calls and recording | Call types and their rules, Record all calls, recording notice in EN/HI/KN, retention (default 90 days), who can listen and download, "Store AI call recordings" (Sarvam records every connected AI call; the switch controls whether Leadbase stores and shows them, §11.3) |
 | Dialer | Agent mobiles, caller ID per number series, maximum attempts, time between attempts, time an agent gets after each call, inbound ring strategy |
 | AI | Model, tone, handoff topics, confidence threshold, daily caps |
 | WhatsApp | Templates and their approval status, opt-out keywords, out-of-hours reply |
@@ -459,7 +459,7 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 
 - **In-app, live over SSE:** handoff assigned, callback due in 15 minutes, lead assigned, booking made, call recording ready.
 - **Email from `no-reply@`:** invites, handoff escalation, daily summary, budget 80%/100%, integration failure, backup failure.
-- **n8n workflows** (Phase 5). Each calls a `/internal/jobs/*` endpoint:
+- **n8n workflows** (Phase 7). Each calls a `/internal/jobs/*` endpoint:
   - daily summary at 09:00
   - overdue task digest
   - handoff escalation sweep every 5 minutes
@@ -495,6 +495,7 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
   - Main user flows (a few Playwright specs per phase, from the phase done check), plus one axe check per page.
 - **Don't test:** simple presentational components, styling or layout, pass-through code, framework or provider behaviour (Next.js, Prisma, Express, SDKs), snapshots. No code-coverage percentage target. Prefer API-level tests over browser tests when both can check the same thing.
 - A phase is done only when lint, typecheck, all tests, the build and the phase's done check pass.
+- **Demo phases (3–5) speed rules:** unit/integration tests for consent, suppression, webhook signatures, the 24-hour window and handoff (plus the phase's own guards); at most 2 Playwright specs per phase; no mid-phase reviews.
 - No `any` without a comment explaining it. No unused code. Errors are typed and every API error returns a consistent shape `{error: {code, message}}`.
 - UI: every screen has loading, empty and error states, works by keyboard, and passes axe.
 
@@ -583,12 +584,14 @@ The CRM needs only `NEXT_PUBLIC_API_URL`.
 | Gemini 3.1 Flash-Lite | $0.25 / 1M input tokens, $1.50 / 1M output tokens. About $0.0015 per reply. Default cap $1/day. |
 | WhatsApp (India) | Messages from users free. Service replies: first 1,000/month free, then ₹0.115. Utility/authentication templates ₹0.115, marketing ₹0.8631. Default cap ₹100/day. |
 | Sarvam | ₹3.50/min agent + ₹0.20 per 30 s pulse. Number ₹59 per 30 days (keep at least ₹500 credit or the number is released). Unanswered calls are free. Default cap ₹500/day. |
-| Vobiz | Pay as you go, India rates by quote (Phase 6 input). Recording about $0.0012/min, storage free. |
+| Vobiz | Pay as you go, India rates by quote (Phase 5 input). Recording about $0.0012/min, storage free. |
 | Apify | Free ($5/month) → Starter $19/month |
 
 ---
 
 ## 20. Phases
+
+**Demo plan (decided 28 Nov 2026).** Phases 3–5 build a complete working demo for Monday 30 November 2026, running locally. Production deployment, n8n, sourcing/booking/reports and go-live (Phases 6–9) follow after the demo. Until Phase 6, a Cloudflare named tunnel `leadbase-dev` exposes the local API at `https://dev-api.aeternatechlabs.com` → `http://localhost:4000`, and the Meta, Sarvam and Vobiz webhooks point there. Keys live only in `backend/.env`. The real-customer switches stay off, so demo calls and messages go only to the team's own phones, listed as test numbers. Anything a demo phase leaves out is recorded in the "Deferred until after demo" list in §21 with the phase it belongs to.
 
 Each phase lists its **inputs** in the order Claude asks for them. "(.env)" means the owner writes the value into the env file; "(chat)" means a non-secret answer in chat. Claude gives exact click-by-click steps for every input.
 
@@ -644,8 +647,54 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 **Done check:** a signed test submission creates a contact, lead and consents and notifies the assignee → filters and saved views work and survive a reload → bulk assign and export are permission-checked and audited → Playwright and axe pass.
 
-### Phase 3: Production deployment and operations
-**Goal:** the CRM and API live at their domains, deployed by CI, backed up and monitored. n8n is installed (configured in Phase 5).
+### Phase 3: WhatsApp AI receptionist
+**Goal:** customers on WhatsApp get correct AI replies in their language, with handoff to the team. Runs locally behind the `leadbase-dev` tunnel for the demo.
+
+**Inputs:**
+1. Meta test setup, following Claude's steps: an app with the "Connect with customers through WhatsApp" use case; Phone number ID; WhatsApp Business Account ID; App secret; permanent system-user token (`business_management`, `whatsapp_business_messaging`, `whatsapp_business_management`). Values go in `backend/.env` (no server yet). (.env)
+2. Up to 5 tester WhatsApp numbers added and verified in the Meta dashboard. (chat: confirm)
+3. Gemini: API key from AI Studio on the paid tier, restricted to the Generative Language API, $20 budget alert. (.env)
+4. Webhook: Claude generates `META_VERIFY_TOKEN` into .env. Claude creates the `leadbase-dev` tunnel, its `dev-api` DNS record and a run command. The owner sets the callback URL `https://dev-api.aeternatechlabs.com/webhooks/meta` and the verify token in the Meta dashboard and subscribes to `messages`. (chat: confirm)
+5. Knowledge base approval: Claude drafts it from www.aeternatechlabs.com (all service pages and both product sites) and the owner approves or corrects it. Optional extras: typical timelines, client names allowed, support terms. (chat)
+6. Template approval: Claude drafts greeting, follow-up, booking confirmation and reminder templates in EN/HI/KN. The owner approves them before they're submitted to Meta. (chat)
+7. At least one on-duty user to receive handoffs during testing. (chat)
+
+**Deliverables:** Meta webhook with signature check and idempotency; contact and conversation creation; media to R2; three-pane inbox with live updates; 24-hour window enforcement; template management (create, submit, status sync, send with variables); opt-out keywords; Gemini integration with structured output, prompt-injection-safe system rules, cached knowledge, the price rule and AI disclosure; knowledge versioning and approval, plus a test console; handoff rules, round-robin assignment and 30-minute escalation; out-of-hours reply; budget ledger and caps; `ai_runs` logging.
+
+**Done check:** a tester's message in English, Hindi or Kannada gets a correct reply in the same language → a price question hands off to the on-duty user with an in-app alert → STOP suppresses the contact and confirms → a template sends and its status updates → a free-form send outside the 24-hour window is blocked in the UI and the API.
+
+### Phase 4: AI voice calls (Sarvam)
+**Goal:** AI callback campaigns with results, recordings and transcripts in the CRM. Runs locally; Sarvam hooks point at `https://dev-api.aeternatechlabs.com`.
+
+**Inputs:**
+1. Sarvam: KYC complete, credit of at least ₹500. `SARVAM_API_KEY`, `SARVAM_ORG_ID` and `SARVAM_WORKSPACE_ID` in `backend/.env`. (.env)
+2. **Vobiz written confirmation** (the same document as Phase 5 input 2), required before AI calls to real customers are enabled (§3.1): the number series for enquiry follow-ups and existing-client calls, whether CRM click-to-call counts as A2P under Regulation 4, the A2P declaration and CLI registration for AI calls, and the written price quote. Until it arrives, Phase 4 is built and tested on listed test numbers only. (chat)
+3. Staff transfer number for "speak to a person". (chat)
+4. Script approval: Claude drafts it from §11.3 in EN/HI/KN. (chat)
+5. Agent setup: the owner creates the agent in the Sarvam dashboard using Claude's field-by-field configuration (prompt, variables, output variables, hooks with `SARVAM_WEBHOOK_TOKEN`, language switching, transfer, 5-minute limit, rented number), chooses one of the 3 voices Claude shortlists, and gives the agent ID (`SARVAM_APP_ID` in .env). (.env + chat)
+6. One person available to answer test calls. (chat)
+
+**Deliverables:** call-list upload (CSV/XLSX) with the validation report; campaign creation through the Sarvam API; on-start and on-end hooks; outcome mapping to leads, tasks and suppression; recording and transcript fetch to R2; attempt limits and hours; the AI calls module; cost tracking and caps.
+
+**Done check:** a test campaign calls the tester → the outcome, summary, recording and transcript appear on the lead → "stop calling" suppresses the number on every channel → rejected rows show reasons → the cap stops campaigns at 100%.
+
+### Phase 5: Team dialer and call recording (Vobiz)
+**Goal:** click-to-call from the CRM, with configurable recording, and inbound calls. Runs locally; Vobiz callbacks point at `https://dev-api.aeternatechlabs.com`.
+
+**Inputs:**
+1. Vobiz account with KYC complete (company PAN, GST, certificate of incorporation, signatory Aadhaar). (chat: confirm)
+2. **Vobiz written confirmation**, required before team calls to real customers are enabled (§3.1). It must cover: which number series (91 or 92) may be used for enquiry follow-ups and existing-client calls; whether CRM click-to-call (the agent clicks, Vobiz dials) counts as an A2P call under Regulation 4; the A2P declaration and CLI registration for AI calls; and the written India price quote (per minute per leg, number rental, recording). (chat)
+3. One ordinary Vobiz India number. `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN` and `VOBIZ_CALLER_ID` in .env. (.env)
+4. Agents: name, office email, mobile number and role (they are invited through the CRM). (chat)
+5. Confirm or edit the default call types and recording rules (§11.4), the recording notice wording in EN/HI/KN, retention (default 90 days) and the inbound ring strategy. (chat)
+6. 140-series status: none yet / in progress / number available (then `VOBIZ_CALLER_ID_140`). (chat)
+
+**Deliverables:** Vobiz integration (`@vobiz/sdk`); click-to-call bridge with `answer_url` XML flow; recording decision engine; notice playback; mid-call start/stop segments; signed callback verification (V1 + V3, nonce replay cache); recording download to R2; playback through 5-minute presigned URLs after a permission check, with audit; dialer UI with power queue, live call panel and mandatory outcomes; inbound routing and missed-call tasks; number-series guard and calling hours; Calls & recordings module with every filter and view in §12; retention job; settings screens.
+
+**Done check:** an agent clicks Call → their mobile rings → the customer (a tester) sees the company number → recording follows each rule (Always / Never / Agent decides / Record all / Do not record) → the recording plays in the CRM within 5 minutes and the playback is audited → a cold prospect call is blocked with the reason shown → an inbound call rings the on-duty agents, and a missed one creates a task.
+
+### Phase 6: Production deployment and operations
+**Goal:** the CRM and API live at their domains, deployed by CI, backed up and monitored. n8n is installed (configured in Phase 7).
 
 **Inputs:**
 1. Lightsail: create `leadbase-backend` (Mumbai, Ubuntu 24.04, $24 plan), attach a static IP, firewall ports 22, 80, 443. Send the static IP. (chat)
@@ -667,29 +716,13 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 
 **Done check:** `https://app.aeternatechlabs.com` sign-in works with Microsoft in production → `/ready` is green → a backup lands in R2 and a restore test into a scratch database passes → merging to `main` deploys automatically → `https://n8n.aeternatechlabs.com` shows the n8n owner setup page.
 
-**After this phase, before Phase 5:** the owner creates the n8n owner account with 2FA, turns on Settings → Instance-level MCP, creates an n8n API key, and adds the n8n MCP server to Claude Code using the command given at the end of Phase 3.
+**After this phase, before Phase 7:** the owner creates the n8n owner account with 2FA, turns on Settings → Instance-level MCP, creates an n8n API key, and adds the n8n MCP server to Claude Code using the command given at the end of Phase 6.
 
-### Phase 4: WhatsApp AI receptionist
-**Goal:** customers on WhatsApp get correct AI replies in their language, with handoff to the team.
-
-**Inputs:**
-1. Meta test setup, following Claude's steps: an app with the "Connect with customers through WhatsApp" use case; Phone number ID; WhatsApp Business Account ID; App secret; permanent system-user token (`business_management`, `whatsapp_business_messaging`, `whatsapp_business_management`). Values go in .env (local and server). (.env)
-2. Up to 5 tester WhatsApp numbers added and verified in the Meta dashboard. (chat: confirm)
-3. Gemini: API key from AI Studio on the paid tier, restricted to the Generative Language API, $20 budget alert. (.env)
-4. Webhook: Claude generates `META_VERIFY_TOKEN` into .env. The owner sets the callback URL `https://api.aeternatechlabs.com/webhooks/meta` and the verify token in the Meta dashboard and subscribes to `messages`. (chat: confirm)
-5. Knowledge base approval: Claude drafts it from www.aeternatechlabs.com (all service pages and both product sites) and the owner approves or corrects it. Optional extras: typical timelines, client names allowed, support terms. (chat)
-6. Template approval: Claude drafts greeting, follow-up, booking confirmation and reminder templates in EN/HI/KN. The owner approves them before they're submitted to Meta. (chat)
-7. At least one on-duty user to receive handoffs during testing. (chat)
-
-**Deliverables:** Meta webhook with signature check and idempotency; contact and conversation creation; media to R2; three-pane inbox with live updates; 24-hour window enforcement; template management (create, submit, status sync, send with variables); opt-out keywords; Gemini integration with structured output, prompt-injection-safe system rules, cached knowledge, the price rule and AI disclosure; knowledge versioning and approval, plus a test console; handoff rules, round-robin assignment and 30-minute escalation; out-of-hours reply; budget ledger and caps; `ai_runs` logging.
-
-**Done check:** a tester's message in English, Hindi or Kannada gets a correct reply in the same language → a price question hands off to the on-duty user with an in-app alert → STOP suppresses the contact and confirms → a template sends and its status updates → a free-form send outside the 24-hour window is blocked in the UI and the API.
-
-### Phase 5: Automation with n8n
+### Phase 7: Automation with n8n
 **Goal:** scheduled jobs and alerts running from n8n.
 
 **Inputs:**
-1. n8n MCP tools are available in this chat (set up after Phase 3). If they are not, Claude stops and gives the setup steps. (chat: confirm)
+1. n8n MCP tools are available in this chat (set up after Phase 6). If they are not, Claude stops and gives the setup steps. (chat: confirm)
 2. n8n API key, as a fallback. (.env)
 3. Alert recipient emails. (chat)
 4. Claude generates `N8N_INTERNAL_TOKEN` into the server .env and stores it as an n8n credential. (no owner action)
@@ -697,36 +730,6 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 **Deliverables:** the `/internal/jobs/*` endpoints; every workflow in §14 built through the n8n MCP, validated and published; an error workflow; exported JSON in `n8n/workflows/`; a runbook entry.
 
 **Done check:** each workflow runs on schedule and when run manually → a forced failure sends an alert email → the exported JSON matches the live workflows.
-
-### Phase 6: Team dialer and call recording (Vobiz)
-**Goal:** click-to-call from the CRM, with configurable recording, and inbound calls.
-
-**Inputs:**
-1. Vobiz account with KYC complete (company PAN, GST, certificate of incorporation, signatory Aadhaar). (chat: confirm)
-2. **Vobiz written confirmation**, required before team calls to real customers are enabled (§3.1). It must cover: which number series (91 or 92) may be used for enquiry follow-ups and existing-client calls; whether CRM click-to-call (the agent clicks, Vobiz dials) counts as an A2P call under Regulation 4; the A2P declaration and CLI registration for AI calls; and the written India price quote (per minute per leg, number rental, recording). (chat)
-3. One ordinary Vobiz India number. `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN` and `VOBIZ_CALLER_ID` in .env. (.env)
-4. Agents: name, office email, mobile number and role (they are invited through the CRM). (chat)
-5. Confirm or edit the default call types and recording rules (§11.4), the recording notice wording in EN/HI/KN, retention (default 90 days) and the inbound ring strategy. (chat)
-6. 140-series status: none yet / in progress / number available (then `VOBIZ_CALLER_ID_140`). (chat)
-
-**Deliverables:** Vobiz integration (`@vobiz/sdk`); click-to-call bridge with `answer_url` XML flow; recording decision engine; notice playback; mid-call start/stop segments; signed callback verification (V1 + V3, nonce replay cache); recording download to R2; playback through 5-minute presigned URLs after a permission check, with audit; dialer UI with power queue, live call panel and mandatory outcomes; inbound routing and missed-call tasks; number-series guard and calling hours; Calls & recordings module with every filter and view in §12; retention job; settings screens.
-
-**Done check:** an agent clicks Call → their mobile rings → the customer (a tester) sees the company number → recording follows each rule (Always / Never / Agent decides / Record all / Do not record) → the recording plays in the CRM within 5 minutes and the playback is audited → a cold prospect call is blocked with the reason shown → an inbound call rings the on-duty agents, and a missed one creates a task.
-
-### Phase 7: AI voice calls (Sarvam)
-**Goal:** AI callback campaigns with results, recordings and transcripts in the CRM.
-
-**Inputs:**
-1. Sarvam: KYC complete, credit of at least ₹500. `SARVAM_API_KEY`, `SARVAM_ORG_ID` and `SARVAM_WORKSPACE_ID` in .env. (.env)
-2. **Vobiz written confirmation** (the same document as Phase 6 input 2), required before AI calls to real customers are enabled (§3.1): the number series for enquiry follow-ups and existing-client calls, whether CRM click-to-call counts as A2P under Regulation 4, the A2P declaration and CLI registration for AI calls, and the written price quote. Until it arrives, Phase 7 is built and tested on listed test numbers only. (chat)
-3. Staff transfer number for "speak to a person". (chat)
-4. Script approval: Claude drafts it from §11.3 in EN/HI/KN. (chat)
-5. Agent setup: the owner creates the agent in the Sarvam dashboard using Claude's field-by-field configuration (prompt, variables, output variables, hooks with `SARVAM_WEBHOOK_TOKEN`, language switching, transfer, 5-minute limit, rented number), chooses one of the 3 voices Claude shortlists, and gives the agent ID (`SARVAM_APP_ID` in .env). (.env + chat)
-6. One person available to answer test calls. (chat)
-
-**Deliverables:** call-list upload (CSV/XLSX) with the validation report; campaign creation through the Sarvam API; on-start and on-end hooks; outcome mapping to leads, tasks and suppression; recording and transcript fetch to R2; attempt limits and hours; the AI calls module; cost tracking and caps.
-
-**Done check:** a test campaign calls the tester → the outcome, summary, recording and transcript appear on the lead → "stop calling" suppresses the number on every channel → rejected rows show reasons → the cap stops campaigns at 100%.
 
 ### Phase 8: Lead sourcing, booking and reports
 **Goal:** the prospect pool from Apify, Outlook booking, and reports.
@@ -764,13 +767,21 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 |---|---|---|---|
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
-| 3. Production deployment | Not started | | |
-| 4. WhatsApp AI receptionist | Not started | | |
-| 5. n8n automation | Not started | | |
-| 6. Team dialer and recording | Not started | | |
-| 7. AI voice calls | Not started | | |
-| 8. Sourcing, booking, reports | Not started | | |
-| 9. Go-live | Not started | | |
+| 3. WhatsApp AI receptionist | In progress | | Demo, local, behind the `leadbase-dev` tunnel. |
+| 4. AI voice calls (Sarvam) | Not started | | Demo, local. |
+| 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
+| 6. Production deployment | After demo | | |
+| 7. n8n automation | After demo | | |
+| 8. Sourcing, booking, reports | After demo | | |
+| 9. Go-live | After demo | | |
+
+### Deferred until after demo
+
+Items a demo phase (3–5) left out, with the phase that delivers them. Nothing is skipped silently.
+
+| Item | From phase | Delivered in |
+|---|---|---|
+| (none yet) | | |
 
 ---
 
@@ -788,6 +799,8 @@ We are executing Phase N (NAME) exactly as defined in §20 of docs/MASTER-PLAN.m
 2. Stop and ask me for every input listed for Phase N, in the listed order, as one
    numbered list. For each input give the exact steps to get it and where it goes
    (chat, .env, GitHub, server). Never ask me to paste secrets into chat.
+   For Phases 3–5 (demo), keys go in backend/.env only and webhooks use the
+   leadbase-dev tunnel (§20).
    Do not write any code until I reply that the inputs are ready.
 3. When I reply, verify each input works (for example a test API call) without
    printing secret values. Tell me about any problem and wait for a fix.
@@ -806,11 +819,11 @@ wrong, stop and explain it with sources, and wait for my decision.
 |---|---|
 | 1 | `We are executing Phase 1 (Foundation and sign-in)` |
 | 2 | `We are executing Phase 2 (Core CRM)` |
-| 3 | `We are executing Phase 3 (Production deployment and operations)` |
-| 4 | `We are executing Phase 4 (WhatsApp AI receptionist)` |
-| 5 | `We are executing Phase 5 (Automation with n8n)` |
-| 6 | `We are executing Phase 6 (Team dialer and call recording)` |
-| 7 | `We are executing Phase 7 (AI voice calls)` |
+| 3 | `We are executing Phase 3 (WhatsApp AI receptionist)` |
+| 4 | `We are executing Phase 4 (AI voice calls)` |
+| 5 | `We are executing Phase 5 (Team dialer and call recording)` |
+| 6 | `We are executing Phase 6 (Production deployment and operations)` |
+| 7 | `We are executing Phase 7 (Automation with n8n)` |
 | 8 | `We are executing Phase 8 (Lead sourcing, booking and reports)` |
 | 9 | `We are executing Phase 9 (Go-live)` |
 
@@ -823,7 +836,7 @@ If a chat runs long or stops partway through a phase, open a new chat with: `Rea
 | Item | Needed by | Lead time |
 |---|---|---|
 | Meta business verification | Phase 9 | Days to weeks |
-| Vobiz account and KYC | Phase 6 | Days |
+| Vobiz account and KYC | Phase 5 | Days |
 | Tata DLT registration and 140-series (only if cold calling) | Phase 9 decision | 1–2 weeks |
 | Lawyer review | Phase 9 | Book early |
 | Microsoft 365 admin steps | Phase 1 | 20 minutes |
