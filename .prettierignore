@@ -1,0 +1,10 @@
+pnpm-lock.yaml
+**/node_modules
+**/.next
+**/out
+**/dist
+**/.turbo
+**/migrations
+playwright-report
+test-results
+docs/MASTER-PLAN.md
