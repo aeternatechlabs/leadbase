@@ -1,6 +1,7 @@
 // Leadbase database schema (MASTER-PLAN §7). Phase 1: access, audit, settings and Better Auth.
 // Phase 2: people, pipeline, consent, saved views, notifications and webhook events.
 // Phase 3: WhatsApp conversations, templates, knowledge, AI runs, handoffs, files and budgets.
+// Phase 4: AI call campaigns, call lists, members, calls, recordings and transcripts.
 // Every table has a cuid id, createdAt and updatedAt. Better Auth is configured with
 // generateId: false so these database defaults generate its ids too.
 
@@ -74,6 +75,7 @@ model User {
   handoffs          Handoff[]          @relation("HandoffAssignee")
   knowledgeCreated  KnowledgeVersion[] @relation("KnowledgeCreatedBy")
   knowledgeApproved KnowledgeVersion[] @relation("KnowledgeApprovedBy")
+  campaignsCreated  Campaign[]         @relation("CampaignCreatedBy")
 
   @@index([roleId])
   @@index([teamId])
@@ -316,27 +318,27 @@ model Company {
 }
 
 model Contact {
-  id             String         @id @default(cuid())
+  id             String           @id @default(cuid())
   name           String
   email          String?
   /// Lower-cased email, for duplicate detection (§10).
   emailKey       String?
   /// A key from @leadbase/shared languages
-  language       String         @default("en")
+  language       String           @default("en")
   /// Overrides every recording rule (§3.4).
-  doNotRecord    Boolean        @default(false)
+  doNotRecord    Boolean          @default(false)
   /// Existing relationship basis under TCCCPR §2(bb)(i). Set when a lead is Won (§10).
-  existingClient Boolean        @default(false)
+  existingClient Boolean          @default(false)
   ownerId        String?
   /// A key from @leadbase/shared leadSources
   source         String
   companyId      String?
   /// Set when this contact was merged into another; merged contacts are hidden from lists.
   mergedIntoId   String?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
-  owner          User?          @relation("ContactOwner", fields: [ownerId], references: [id])
-  company        Company?       @relation(fields: [companyId], references: [id])
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  owner          User?            @relation("ContactOwner", fields: [ownerId], references: [id])
+  company        Company?         @relation(fields: [companyId], references: [id])
   phones         ContactPhone[]
   tags           ContactTag[]
   leads          Lead[]
@@ -344,6 +346,8 @@ model Contact {
   tasks          Task[]
   consents       Consent[]
   conversations  Conversation[]
+  campaignRows   CampaignMember[]
+  calls          Call[]
 
   @@index([emailKey])
   @@index([ownerId])
@@ -419,6 +423,8 @@ model Lead {
   notes              Note[]
   tasks              Task[]
   consents           Consent[]
+  campaignRows       CampaignMember[]
+  calls              Call[]
 
   @@index([stage])
   @@index([ownerId])
@@ -564,17 +570,20 @@ model Suppression {
 
 /// Objects in Cloudflare R2 (§2). WhatsApp media is copied here at once, because Meta links expire.
 model File {
-  id        String    @id @default(cuid())
-  bucket    String
-  key       String    @unique
-  mime      String
-  size      Int
-  sha256    String
+  id          String           @id @default(cuid())
+  bucket      String
+  key         String           @unique
+  mime        String
+  size        Int
+  sha256      String
   /// "whatsapp_media" | "recording" | "import"
-  purpose   String
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  messages  Message[]
+  purpose     String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  messages    Message[]
+  callLists   CallList[]
+  recordings  CallRecording[]
+  transcripts CallTranscript[]
 
   @@map("files")
 }
@@ -751,6 +760,186 @@ enum HandoffStatus {
   open
   accepted
   resolved
+}
+
+// ---------- AI calls (§11.3) ----------
+
+/// An AI call campaign run through Sarvam. `testOnly` campaigns dial only listed test numbers.
+model Campaign {
+  id                 String           @id @default(cuid())
+  name               String
+  /// "ai_call" | "whatsapp_template"
+  kind               String           @default("ai_call")
+  /// "draft" | "launching" | "running" | "ended" | "cancelled" | "failed"
+  status             String           @default("draft")
+  /// Every row was a listed test number, so outbound hours did not apply (§3.1)
+  testOnly           Boolean          @default(false)
+  /// Sarvam's campaign id, once launched
+  providerCampaignId String?          @unique
+  /// Snapshot of what was sent to the provider (schedule, retries), for the record
+  settings           Json             @default("{}")
+  error              String?
+  createdById        String?
+  launchedAt         DateTime?
+  endedAt            DateTime?
+  createdAt          DateTime         @default(now())
+  updatedAt          DateTime         @updatedAt
+  createdBy          User?            @relation("CampaignCreatedBy", fields: [createdById], references: [id])
+  callList           CallList?
+  members            CampaignMember[]
+  calls              Call[]
+
+  @@index([status, createdAt])
+  @@map("campaigns")
+}
+
+/// The uploaded file or filtered view a campaign was built from, with its validation counts.
+model CallList {
+  id            String   @id @default(cuid())
+  campaignId    String   @unique
+  /// "upload" | "view"
+  source        String
+  fileId        String?
+  fileName      String?
+  rowCount      Int
+  acceptedCount Int
+  rejectedCount Int
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  campaign      Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  file          File?    @relation(fields: [fileId], references: [id])
+
+  @@map("call_lists")
+}
+
+/// One row of a call list. Rejected rows keep their reason so the report can show it (§11.3 step 2).
+model CampaignMember {
+  id              String    @id @default(cuid())
+  campaignId      String
+  /// 1-based row in the uploaded file, or position in the view
+  rowNumber       Int
+  contactId       String?
+  leadId          String?
+  /// The number as given, and normalised when valid
+  rawPhone        String
+  e164            String?
+  name            String
+  /// A key from @leadbase/shared languages
+  language        String    @default("en")
+  /// "accepted" | "rejected" | "queued" | "calling" | "retry_wait" | "done" | "failed"
+  status          String
+  /// A key from @leadbase/shared callRejectionReasons
+  rejectionReason String?
+  attempts        Int       @default(0)
+  lastAttemptAt   DateTime?
+  /// When Leadbase may place the next attempt (24 hours after the last, §3.1)
+  nextAttemptAt   DateTime?
+  outcome         String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  campaign        Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  contact         Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  calls           Call[]
+
+  @@index([campaignId, status])
+  @@index([e164])
+  @@index([status, nextAttemptAt])
+  @@map("campaign_members")
+}
+
+/// Every AI and (from Phase 5) human call (§7).
+model Call {
+  id                String          @id @default(cuid())
+  /// "ai" | "human"
+  channel           String
+  /// "outbound" | "inbound"
+  direction         String
+  callType          String?
+  agentId           String?
+  contactId         String?
+  leadId            String?
+  campaignId        String?
+  memberId          String?
+  /// "ordinary" | "140" (Phase 5)
+  numberSeries      String?
+  /// Sarvam attempt id. Unique, so a retried webhook never records a call twice.
+  providerCallId    String          @unique
+  /// Sarvam interaction id, for the recording and transcript; null when the call did not connect
+  interactionId     String?
+  e164              String
+  /// "connected" | "no_answer" | "busy" | "failed"
+  status            String
+  /// A key from @leadbase/shared aiCallOutcomes
+  outcome           String?
+  summary           String?
+  serviceInterest   String?
+  timeline          String?
+  preferredTime     String?
+  language          String?
+  /// Final agent variables, as Sarvam reported them
+  variables         Json?
+  failureReason     String?
+  startedAt         DateTime?
+  answeredAt        DateTime?
+  endedAt           DateTime?
+  durationSec       Int?
+  /// "record" | "skip": whether Leadbase stores the recording (§11.3 step 8)
+  recordingDecision String?
+  /// Estimated provider cost in micro-INR, recorded in the budget ledger
+  costMicroInr      Int             @default(0)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  contact           Contact?        @relation(fields: [contactId], references: [id], onDelete: SetNull)
+  lead              Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  campaign          Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  member            CampaignMember? @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  recordings        CallRecording[]
+  transcript        CallTranscript?
+
+  @@index([contactId, createdAt])
+  @@index([leadId])
+  @@index([campaignId])
+  @@index([createdAt])
+  @@map("calls")
+}
+
+model CallRecording {
+  id          String    @id @default(cuid())
+  callId      String
+  segmentNo   Int       @default(1)
+  fileId      String
+  durationSec Int?
+  keep        Boolean   @default(false)
+  /// Retention (§3.4); null while marked Keep
+  deleteAfter DateTime?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  call        Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
+  file        File      @relation(fields: [fileId], references: [id])
+
+  @@unique([callId, segmentNo])
+  @@index([deleteAfter])
+  @@map("call_recordings")
+}
+
+/// The transcript of a call, stored whether or not the recording is (§11.3 step 8).
+model CallTranscript {
+  id        String   @id @default(cuid())
+  callId    String   @unique
+  /// [{role: "agent" | "user", text}]
+  turns     Json
+  /// Plain text, for transcript search (§12)
+  text      String
+  /// Where it was fetched from: "webhook" | "analytics"
+  source    String
+  fileId    String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  call      Call     @relation(fields: [callId], references: [id], onDelete: Cascade)
+  file      File?    @relation(fields: [fileId], references: [id])
+
+  @@map("call_transcripts")
 }
 
 // ---------- Budgets (§4.1) ----------
