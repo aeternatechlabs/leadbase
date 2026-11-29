@@ -552,3 +552,32 @@ describe("provider errors reach the CRM (§16: provider failures)", () => {
     }
   });
 });
+
+describe("quick successive messages (§11.2 step 5)", () => {
+  it("answers the newest customer message, not an earlier one", async () => {
+    const lastTurns: string[] = [];
+    const spy = vi.spyOn(fakeAi, "generate").mockImplementation(({ turns }) => {
+      lastTurns.push(turns.at(-1)?.text ?? "");
+      return Promise.resolve({
+        reply: answer(),
+        usage: { inputTokens: 10, outputTokens: 10, cachedTokens: 0 },
+        model: "gemini-test",
+      });
+    });
+    try {
+      // Meta's timestamps are whole seconds, so both arrive in the same second as the first reply.
+      await deliver(inbound("Hi, do you build CRMs?"));
+      await deliver(inbound("How much does a CRM cost?"));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lastTurns).toHaveLength(2);
+    expect(lastTurns[0]).toContain("Hi, do you build CRMs?");
+    expect(lastTurns[1]).toContain("How much does a CRM cost?");
+    const order = await prisma.message.findMany({
+      orderBy: { createdAt: "asc" },
+      select: { direction: true, body: true },
+    });
+    expect(order.map((m) => m.direction)).toEqual(["in", "out", "in", "out"]);
+  });
+});

@@ -276,7 +276,8 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
           waMessageId: m.id,
           status: "received",
           sentBy: "customer",
-          createdAt: at,
+          // Stored at receive time, not Meta's timestamp: Meta's is whole seconds, so a customer
+          // message could sort before the AI reply it came after. The window still uses `at`.
         },
       });
 
@@ -397,13 +398,24 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       return;
     }
 
-    const recent = await prisma.message.findMany({
-      where: { conversationId, status: { not: "failed" } },
+    // The model must see the message it is answering last. Earlier context is every reply plus
+    // the customer messages stored before this one; later customer messages get their own job.
+    const trigger = await prisma.message.findUniqueOrThrow({
+      where: { id: messageId },
+      select: { direction: true, body: true, type: true, createdAt: true },
+    });
+    const earlier = await prisma.message.findMany({
+      where: {
+        conversationId,
+        id: { not: messageId },
+        status: { not: "failed" },
+        OR: [{ direction: "out" }, { direction: "in", createdAt: { lt: trigger.createdAt } }],
+      },
       orderBy: { createdAt: "desc" },
-      take: ai.historyMessages,
+      take: ai.historyMessages - 1,
       select: { direction: true, body: true, type: true },
     });
-    const turns = threadTurns(recent.reverse());
+    const turns = threadTurns([...earlier.reverse(), trigger]);
     if (!turns.length) return;
 
     const started = Date.now();
