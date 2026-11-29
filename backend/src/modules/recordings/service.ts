@@ -210,12 +210,17 @@ export function createRecordingService(
   return {
     async list(auth: AuthContext, q: CallQuery, now = new Date()) {
       const where = filters(auth, q, now);
-      const [field, dir] = q.sort.startsWith("-") ? [q.sort.slice(1), "desc"] : [q.sort, "asc"];
+      const field = q.sort.replace(/^-/, "");
+      const dir: "asc" | "desc" = q.sort.startsWith("-") ? "desc" : "asc";
       const [rows, total, rules] = await Promise.all([
         prisma.call.findMany({
           where,
           include,
-          orderBy: [{ [field]: { sort: dir, nulls: "last" } }, { createdAt: "desc" }],
+          // Duration is null on calls that never connected; createdAt is never null.
+          orderBy:
+            field === "durationSec"
+              ? [{ durationSec: { sort: dir, nulls: "last" } }, { createdAt: "desc" }]
+              : [{ createdAt: dir }],
           skip: (q.page - 1) * q.pageSize,
           take: q.pageSize,
         }),
