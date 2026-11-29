@@ -151,5 +151,6 @@ export const notificationKinds = [
   "handoff_escalated",
   "budget_alert",
   "ai_call_result",
+  "call_result",
 ] as const;
 export type NotificationKind = (typeof notificationKinds)[number];
