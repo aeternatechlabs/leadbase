@@ -2,6 +2,7 @@
 // Phase 2: people, pipeline, consent, saved views, notifications and webhook events.
 // Phase 3: WhatsApp conversations, templates, knowledge, AI runs, handoffs, files and budgets.
 // Phase 4: AI call campaigns, call lists, members, calls, recordings and transcripts.
+// Phase 5: team call types, team-call fields on calls, and recording segments.
 // Every table has a cuid id, createdAt and updatedAt. Better Auth is configured with
 // generateId: false so these database defaults generate its ids too.
 
@@ -76,6 +77,7 @@ model User {
   knowledgeCreated  KnowledgeVersion[] @relation("KnowledgeCreatedBy")
   knowledgeApproved KnowledgeVersion[] @relation("KnowledgeApprovedBy")
   campaignsCreated  Campaign[]         @relation("CampaignCreatedBy")
+  calls             Call[]             @relation("CallAgent")
 
   @@index([roleId])
   @@index([teamId])
@@ -259,6 +261,19 @@ model WebhookEvent {
 
   @@index([provider, status])
   @@map("webhook_events")
+}
+
+/// Vobiz V3 signature nonces seen in the last 5 minutes (§4.3). A replayed nonce is refused.
+/// In the database so the check holds across API processes; old rows are swept by the worker.
+model WebhookNonce {
+  id        String   @id @default(cuid())
+  /// "vobiz:<nonce>"
+  key       String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([createdAt])
+  @@map("webhook_nonces")
 }
 
 enum WebhookEventStatus {
@@ -850,6 +865,25 @@ model CampaignMember {
   @@map("campaign_members")
 }
 
+/// Team call types and their recording rule (§11.4). Admins add, rename and remove them; the
+/// one with key "inbound" is the rule for inbound calls and cannot be removed.
+model CallType {
+  id            String   @id @default(cuid())
+  name          String   @unique
+  /// "inbound" for the inbound rule; null for the rest
+  key           String?  @unique
+  /// "always" | "never" | "agent"
+  recordingRule String
+  /// For "agent": whether recording starts on
+  defaultOn     Boolean  @default(false)
+  sortOrder     Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  calls         Call[]
+
+  @@map("call_types")
+}
+
 /// Every AI and (from Phase 5) human call (§7).
 model Call {
   id                String          @id @default(cuid())
@@ -857,7 +891,9 @@ model Call {
   channel           String
   /// "outbound" | "inbound"
   direction         String
+  /// The call type's name when the call was placed, kept if the type is renamed or removed
   callType          String?
+  callTypeId        String?
   agentId           String?
   contactId         String?
   leadId            String?
@@ -865,8 +901,22 @@ model Call {
   memberId          String?
   /// "ordinary" | "140" (Phase 5)
   numberSeries      String?
-  /// Sarvam attempt id. Unique, so a retried webhook never records a call twice.
+  /// Sarvam attempt id, or the Vobiz call UUID of the first leg (the agent's for outbound, the
+  /// caller's for inbound). Unique, so a retried webhook never records a call twice.
   providerCallId    String          @unique
+  /// Team calls: the Vobiz UUID of the bridged leg (the customer's outbound, the agent's inbound)
+  bridgedLegId      String?
+  /// Team calls: whether a recording segment is running now
+  recordingOn       Boolean         @default(false)
+  /// Team calls: Record/Stop is allowed ("Agent decides" types only, §11.4 step 5)
+  recordingControl  Boolean         @default(false)
+  /// The agent's notes from the live call panel
+  notes             String?
+  outcomeById       String?
+  outcomeAt         DateTime?
+  /// Set when a manager marks the call reviewed (§12 "Unreviewed lead calls")
+  reviewedAt        DateTime?
+  reviewedById      String?
   /// Sarvam interaction id, for the recording and transcript; null when the call did not connect
   interactionId     String?
   e164              String
@@ -899,6 +949,8 @@ model Call {
   lead              Lead?           @relation(fields: [leadId], references: [id], onDelete: SetNull)
   campaign          Campaign?       @relation(fields: [campaignId], references: [id], onDelete: SetNull)
   member            CampaignMember? @relation(fields: [memberId], references: [id], onDelete: SetNull)
+  callTypeRef       CallType?       @relation(fields: [callTypeId], references: [id], onDelete: SetNull)
+  agent             User?           @relation("CallAgent", fields: [agentId], references: [id])
   recordings        CallRecording[]
   transcript        CallTranscript?
 
@@ -907,25 +959,40 @@ model Call {
   @@index([campaignId])
   @@index([createdAt])
   @@index([mediaStatus])
+  @@index([agentId, createdAt])
   @@map("calls")
 }
 
+/// One recording segment. Team calls get one per Record/Stop (§11.4 step 5); AI calls have one.
 model CallRecording {
-  id          String    @id @default(cuid())
-  callId      String
-  segmentNo   Int       @default(1)
-  fileId      String
-  durationSec Int?
-  keep        Boolean   @default(false)
+  id                  String    @id @default(cuid())
+  callId              String
+  segmentNo           Int       @default(1)
+  /// Null until the audio is stored, and again after it is deleted
+  fileId              String?
+  durationSec         Int?
+  /// "recording" | "pending" (waiting to download) | "stored" | "failed" | "deleted"
+  status              String    @default("stored")
+  /// Vobiz recording id and file URL, for the download and for deleting Vobiz's copy
+  providerRecordingId String?   @unique
+  providerUrl         String?
+  /// Vobiz's copy is deleted once the file is in R2, so only R2 holds it (§3.4)
+  providerDeleted     Boolean   @default(false)
+  downloadAttempts    Int       @default(0)
+  keep                Boolean   @default(false)
   /// Retention (§3.4); null while marked Keep
-  deleteAfter DateTime?
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  call        Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
-  file        File      @relation(fields: [fileId], references: [id])
+  deleteAfter         DateTime?
+  deletedAt           DateTime?
+  /// "retention" | "admin"
+  deletedReason       String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  call                Call      @relation(fields: [callId], references: [id], onDelete: Cascade)
+  file                File?     @relation(fields: [fileId], references: [id])
 
   @@unique([callId, segmentNo])
   @@index([deleteAfter])
+  @@index([status])
   @@map("call_recordings")
 }
 
