@@ -118,9 +118,13 @@ export type WhatsappSettings = {
   handoffReply: string;
 };
 
-export type BudgetSettings = { geminiUsdPerDay: number; metaInrPerDay: number };
+export type BudgetSettings = {
+  geminiUsdPerDay: number;
+  metaInrPerDay: number;
+  sarvamInrPerDay: number;
+};
 export type BudgetToday = Record<
-  "gemini" | "meta",
+  "gemini" | "meta" | "sarvam",
   { spent: number; cap: number; currency: string }
 >;
 

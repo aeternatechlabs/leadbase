@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/app-shell";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
+import { callApi, useAiCallSettings, type AiCallSettings } from "@/lib/ai-calls-api";
 import { ApiError } from "@/lib/api";
 import {
   waApi,
@@ -246,7 +247,7 @@ function WhatsappForm({ initial }: { initial: WhatsappSettings }) {
 function BudgetForm({ initial, today }: { initial: BudgetSettings; today: BudgetToday }) {
   const [b, setB] = useState(initial);
   const save = useSave();
-  const pct = (p: "gemini" | "meta") =>
+  const pct = (p: "gemini" | "meta" | "sarvam") =>
     today[p].cap ? Math.round((today[p].spent / today[p].cap) * 100) : 0;
   return (
     <form
@@ -295,6 +296,22 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
               aria-describedby="b-meta-hint"
             />
           </Field>
+          <Field
+            id="b-sarvam"
+            label="Sarvam AI calls (₹ per day)"
+            hint={`Today: ₹${today.sarvam.spent.toFixed(2)} (${pct("sarvam")}%)`}
+          >
+            <Input
+              id="b-sarvam"
+              type="number"
+              step={50}
+              min={0}
+              value={b.sarvamInrPerDay}
+              onChange={(e) => setB({ ...b, sarvamInrPerDay: Number(e.target.value) })}
+              className="w-32"
+              aria-describedby="b-sarvam-hint"
+            />
+          </Field>
         </div>
         <div>
           <Button type="submit" disabled={save.pending}>
@@ -307,28 +324,110 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
   );
 }
 
+/** AI calls (§11.3, §13): whether recordings are stored, the transfer number, attempts, retention. */
+function AiCallsForm({ initial }: { initial: AiCallSettings }) {
+  const [s, setS] = useState(initial);
+  const [transfer, setTransfer] = useState(initial.transferNumber ?? "");
+  const save = useSave();
+  return (
+    <form
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        const transferNumber = transfer.replace(/[\s-]/g, "") || null;
+        void save.run(
+          () => callApi.setSettings({ ...s, transferNumber }),
+          "AI call settings saved",
+        );
+      }}
+      noValidate
+    >
+      <Card title="AI calls">
+        {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
+        <div className="flex items-start gap-3">
+          <Checkbox
+            id="calls-store"
+            checked={s.storeRecordings}
+            onCheckedChange={(v) => setS({ ...s, storeRecordings: v === true })}
+          />
+          <div>
+            <Label htmlFor="calls-store">Store AI call recordings</Label>
+            <p className="text-13 text-text-muted">
+              Sarvam records every connected AI call. When this is on, Leadbase copies the recording
+              and shows it on the lead. Transcripts and outcomes are stored either way.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-4">
+          <Field
+            id="calls-transfer"
+            label="Transfer number"
+            hint='Who takes "speak to a person" in support hours. Empty turns transfers off.'
+          >
+            <Input
+              id="calls-transfer"
+              inputMode="tel"
+              placeholder="+91…"
+              value={transfer}
+              onChange={(e) => setTransfer(e.target.value)}
+              className="w-48 font-mono"
+              aria-describedby="calls-transfer-hint"
+            />
+          </Field>
+          <Field id="calls-retention" label="Keep recordings (days)" hint="Default 90.">
+            <Input
+              id="calls-retention"
+              type="number"
+              min={1}
+              max={730}
+              value={s.retentionDays}
+              onChange={(e) => setS({ ...s, retentionDays: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="calls-retention-hint"
+            />
+          </Field>
+        </div>
+        <p className="text-13 text-text-muted">
+          Each number gets at most {s.maxAttempts} attempts per campaign, at least{" "}
+          {s.hoursBetweenAttempts} hours apart (TRAI rule). Real customers are called only in the
+          outbound hours; listed test numbers at any time.
+        </p>
+        <div>
+          <Button type="submit" disabled={save.pending}>
+            {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+            Save AI call settings
+          </Button>
+        </div>
+      </Card>
+    </form>
+  );
+}
+
 export function AiSettingsView() {
   const ai = useQuery({ queryKey: waKeys.ai, queryFn: waApi.getAi });
   const wa = useQuery({ queryKey: waKeys.whatsapp, queryFn: waApi.getWhatsapp });
   const budgets = useQuery({ queryKey: waKeys.budgets, queryFn: waApi.getBudgets });
-  const failed = [ai, wa, budgets].find((q) => q.isError);
+  const calls = useAiCallSettings();
+  const failed = [ai, wa, budgets, calls].find((q) => q.isError);
   return (
     <>
       <PageHeader
-        title="AI and WhatsApp"
-        description="How the WhatsApp assistant behaves, its automatic replies and its daily budgets."
+        title="AI, WhatsApp and calls"
+        description="How the WhatsApp assistant and the AI caller behave, and their daily budgets."
       />
       {failed ? (
         <ListError
           error={failed.error}
-          onRetry={() => void Promise.all([ai.refetch(), wa.refetch(), budgets.refetch()])}
+          onRetry={() =>
+            void Promise.all([ai.refetch(), wa.refetch(), budgets.refetch(), calls.refetch()])
+          }
         />
-      ) : !ai.data || !wa.data || !budgets.data ? (
+      ) : !ai.data || !wa.data || !budgets.data || !calls.data ? (
         <ListSkeleton label="Loading settings" rows={6} />
       ) : (
         <div className="flex max-w-3xl flex-col gap-6">
           <AiForm initial={ai.data.ai} model={ai.data.model} />
           <WhatsappForm initial={wa.data.whatsapp} />
+          <AiCallsForm initial={calls.data.aiCalls} />
           <BudgetForm initial={budgets.data.budgets} today={budgets.data.today} />
         </div>
       )}
