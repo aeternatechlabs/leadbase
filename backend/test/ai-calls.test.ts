@@ -74,8 +74,10 @@ const integrations: Integrations = {
   meta: null,
   ai: null,
   sarvam: fakeSarvam,
+  vobiz: null,
+  tts: null,
   store,
-  configured: { meta: false, gemini: false, sarvam: true, r2: true },
+  configured: { meta: false, gemini: false, sarvam: true, r2: true, vobiz: false },
 };
 const services = createServices(prisma, { integrations, mailer, logger: silentLogger });
 const queue = createInlineQueue(() => jobHandlers(services), silentLogger);
@@ -572,8 +574,8 @@ describe("recordings and transcripts (§11.3 steps 7–8)", () => {
       include: { recordings: { include: { file: true } }, transcript: true },
     });
     expect(done.mediaStatus).toBe("done");
-    expect(done.recordings[0]?.file.key).toMatch(/^recordings\/ai\//);
-    expect(store.objects.has(done.recordings[0]?.file.key ?? "")).toBe(true);
+    expect(done.recordings[0]?.file?.key).toMatch(/^recordings\/ai\//);
+    expect(store.objects.has(done.recordings[0]?.file?.key ?? "")).toBe(true);
     expect(done.transcript?.source).toBe("analytics");
 
     const play = await admin.get(`/api/calls/${call.id}/recording`);

@@ -126,8 +126,11 @@ export const aiCallsSchema = z.object({
   maxAttempts: z.number().int().min(1).max(2),
   /** At least 24 hours between attempts (§3.1). */
   hoursBetweenAttempts: z.number().int().min(24).max(168),
-  /** Retention for stored recordings (§3.4), default 90 days. */
-  retentionDays: z.number().int().min(1).max(730),
+  /**
+   * Retention moved to the recording settings in Phase 5, one value for AI and team calls (§13).
+   * Kept optional so settings saved in Phase 4 still parse.
+   */
+  retentionDays: z.number().int().min(1).max(730).optional(),
 });
 export type AiCallSettings = z.infer<typeof aiCallsSchema>;
 
@@ -136,7 +139,55 @@ export const defaultAiCalls: AiCallSettings = {
   transferNumber: null,
   maxAttempts: 2,
   hoursBetweenAttempts: 24,
+};
+
+/** Call recording (MASTER-PLAN §3.4, §11.4, §13). Call types and their rules are a table. */
+export const recordingSchema = z.object({
+  /** Records every team call, except contacts marked "Do not record" (§11.4 step 3). */
+  recordAll: z.boolean(),
+  /** What the customer hears when recording starts, per language (§3.4). */
+  notice: z.object({
+    en: z.string().trim().min(10).max(300),
+    hi: z.string().trim().min(10).max(300),
+    kn: z.string().trim().min(10).max(300),
+  }),
+  /** Recordings are deleted after this many days unless marked Keep (§3.4). AI and team calls. */
+  retentionDays: z.number().int().min(1).max(730),
+});
+export type RecordingSettings = z.infer<typeof recordingSchema>;
+
+/** Notice wording approved by the owner on 29 Nov 2026; native-speaker review in Phase 9. */
+export const defaultRecording: RecordingSettings = {
+  recordAll: false,
+  notice: {
+    en: "This call is recorded for quality and our records.",
+    hi: "यह कॉल गुणवत्ता और हमारे रिकॉर्ड के लिए रिकॉर्ड की जा रही है।",
+    kn: "ಈ ಕರೆಯನ್ನು ಗುಣಮಟ್ಟ ಮತ್ತು ನಮ್ಮ ದಾಖಲೆಗಳಿಗಾಗಿ ರೆಕಾರ್ಡ್ ಮಾಡಲಾಗುತ್ತಿದೆ.",
+  },
   retentionDays: 90,
+};
+
+/** The team dialer (§3.1, §11.4, §13). Agent mobiles live on each user. */
+export const dialerSchema = z.object({
+  /** Unanswered attempts to one number before it must wait (§3.1: no more than 2). */
+  maxAttempts: z.number().int().min(1).max(2),
+  /** At least 24 hours between unanswered attempts (§3.1). */
+  hoursBetweenAttempts: z.number().int().min(24).max(168),
+  /** Seconds an agent gets after each call before the queue offers the next lead. */
+  wrapUpSeconds: z.number().int().min(0).max(600),
+  /** How inbound calls ring the on-duty agents (§11.4 step 8). */
+  inboundRing: z.enum(["simultaneous", "in_order"]),
+  /** Seconds each phone rings before it counts as not answered. */
+  ringSeconds: z.number().int().min(10).max(60),
+});
+export type DialerSettings = z.infer<typeof dialerSchema>;
+
+export const defaultDialer: DialerSettings = {
+  maxAttempts: 2,
+  hoursBetweenAttempts: 24,
+  wrapUpSeconds: 30,
+  inboundRing: "simultaneous",
+  ringSeconds: 30,
 };
 
 export const settingKeys = {
@@ -146,4 +197,6 @@ export const settingKeys = {
   whatsapp: "whatsapp",
   budgets: "budgets",
   aiCalls: "ai_calls",
+  recording: "recording",
+  dialer: "dialer",
 } as const;

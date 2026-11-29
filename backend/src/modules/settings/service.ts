@@ -6,6 +6,10 @@ import {
   aiSchema,
   budgetsSchema,
   defaultAiCalls,
+  defaultDialer,
+  defaultRecording,
+  dialerSchema,
+  recordingSchema,
   complianceSchema,
   defaultAi,
   defaultBudgets,
@@ -18,6 +22,8 @@ import {
   type AiCallSettings,
   type AiSettings,
   type BudgetSettings,
+  type DialerSettings,
+  type RecordingSettings,
   type ComplianceSettings,
   type HoursSettings,
   type WhatsappSettings,
@@ -65,6 +71,10 @@ export function createSettingsService(prisma: PrismaClient) {
       read(db, settingKeys.budgets, budgetsSchema, defaultBudgets),
     aiCalls: (db: Db = prisma): Promise<AiCallSettings> =>
       read(db, settingKeys.aiCalls, aiCallsSchema, defaultAiCalls),
+    recording: (db: Db = prisma): Promise<RecordingSettings> =>
+      read(db, settingKeys.recording, recordingSchema, defaultRecording),
+    dialer: (db: Db = prisma): Promise<DialerSettings> =>
+      read(db, settingKeys.dialer, dialerSchema, defaultDialer),
 
     async setHours(input: HoursSettings, meta: AuditMeta) {
       return write(settingKeys.hours, input, meta, await this.hours());
@@ -83,6 +93,12 @@ export function createSettingsService(prisma: PrismaClient) {
     },
     async setAiCalls(input: AiCallSettings, meta: AuditMeta) {
       return write(settingKeys.aiCalls, input, meta, await this.aiCalls());
+    },
+    async setRecording(input: RecordingSettings, meta: AuditMeta) {
+      return write(settingKeys.recording, input, meta, await this.recording());
+    },
+    async setDialer(input: DialerSettings, meta: AuditMeta) {
+      return write(settingKeys.dialer, input, meta, await this.dialer());
     },
   };
 }
