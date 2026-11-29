@@ -16,7 +16,7 @@ const emailList = z
 const optional = <T extends z.ZodType>(schema: T) =>
   z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
 
-/** Phase 1–3 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
+/** Phase 1–4 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -61,6 +61,21 @@ export const envSchema = z
     R2_ACCESS_KEY_ID: optional(z.string().min(1)),
     R2_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     R2_BUCKET_FILES: z.string().min(1).default("leadbase-files"),
+    // Phase 4: Sarvam Voice Agents (§11.3). Optional like Phase 3's keys.
+    SARVAM_API_KEY: optional(z.string().min(20)),
+    SARVAM_ORG_ID: optional(z.string().min(1)),
+    SARVAM_WORKSPACE_ID: optional(z.string().min(1)),
+    /** The agent ID and its committed version that campaigns run. */
+    SARVAM_APP_ID: optional(z.string().min(1)),
+    SARVAM_APP_VERSION: optional(z.coerce.number().int().positive()),
+    /** The rented number's telephony connection, and the number in E.164. */
+    SARVAM_CONNECTION_ID: optional(z.string().min(1)),
+    SARVAM_AGENT_NUMBER: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    /** Secret path segment of /webhooks/sarvam/{token}/… (§4.3). */
+    SARVAM_WEBHOOK_TOKEN: optional(z.string().min(32)),
+    /** The stored webhook config campaigns send results to, and its HMAC signing secret. */
+    SARVAM_WEBHOOK_ID: optional(z.string().min(1)),
+    SARVAM_WEBHOOK_SECRET: optional(z.string().min(16)),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;

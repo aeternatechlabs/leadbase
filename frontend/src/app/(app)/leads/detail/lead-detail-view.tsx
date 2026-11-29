@@ -27,6 +27,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ContactTasks, NoteForm, TaskForm, Timeline } from "@/components/activity";
+import { LeadCalls } from "@/components/ai-calls";
 import { PageHeader } from "@/components/app-shell";
 import { ConsentBadges, StageBadge } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -47,12 +48,14 @@ import {
 } from "@/lib/format";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
+  // aria-labelledby takes a space-separated list, so the id must not contain spaces.
+  const headingId = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
     <section
-      aria-labelledby={`sec-${title}`}
+      aria-labelledby={headingId}
       className="rounded-card border border-border bg-surface p-5"
     >
-      <h2 id={`sec-${title}`} className="mb-3 text-base font-semibold text-text">
+      <h2 id={headingId} className="mb-3 text-base font-semibold text-text">
         {title}
       </h2>
       {children}
@@ -388,6 +391,9 @@ export function LeadDetailView() {
           ) : null}
           <Section title="Notes">
             <NoteForm contactId={l.contact.id} leadId={l.id} />
+          </Section>
+          <Section title="AI calls">
+            <LeadCalls leadId={l.id} />
           </Section>
           <Section title="Timeline">
             <Timeline contactId={l.contact.id} />

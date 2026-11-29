@@ -4,6 +4,7 @@ import { createLogger, type Logger } from "./lib/logger.js";
 import type { Mailer } from "./lib/mailer.js";
 import { jobNames, type JobHandlers } from "./lib/queue.js";
 import { createActivityService } from "./modules/activity/service.js";
+import { createAiCallService } from "./modules/ai-calls/service.js";
 import { createBudgetService } from "./modules/budget/service.js";
 import { createCompanyService } from "./modules/companies/service.js";
 import { createConsentService } from "./modules/consent/service.js";
@@ -70,6 +71,15 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     handoffs,
     whatsapp,
     templates: createTemplateService(prisma, { meta: integrations.meta }),
+    aiCalls: createAiCallService(prisma, {
+      settings,
+      consent,
+      budget,
+      notifications,
+      sarvam: integrations.sarvam,
+      store: integrations.store,
+      logger,
+    }),
   };
 }
 
@@ -84,6 +94,14 @@ export function jobHandlers(s: Services): JobHandlers {
     [jobNames.metaWebhook]: (data) => s.whatsapp.processEvent(data),
     [jobNames.escalateHandoffs]: async () => {
       await s.handoffs.escalateOverdue();
+    },
+    [jobNames.sarvamWebhook]: async (data) => {
+      await s.aiCalls.processEvent(data);
+    },
+    [jobNames.aiCallSweep]: async () => {
+      await s.aiCalls.sweepRetries();
+      if (!s.integrations.sarvam) return;
+      for (const c of await s.aiCalls.pendingMedia()) await s.aiCalls.fetchMedia(c.id);
     },
   };
 }

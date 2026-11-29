@@ -10,6 +10,7 @@ import {
   House,
   KanbanSquare,
   MessageSquare,
+  PhoneCall,
   PlugZap,
   Scale,
   ScrollText,
@@ -35,6 +36,7 @@ export const navSections: NavSection[] = [
       { href: "/companies/", label: "Companies", icon: Building2, permission: "contacts.read" },
       { href: "/tasks/", label: "Tasks", icon: CalendarCheck },
       { href: "/import/", label: "Import", icon: Upload, permission: "leads.write" },
+      { href: "/ai-calls/", label: "AI calls", icon: PhoneCall, permission: "ai_calls.manage" },
     ],
   },
   {
@@ -65,7 +67,7 @@ export const navSections: NavSection[] = [
       },
       {
         href: "/settings/ai/",
-        label: "AI and WhatsApp",
+        label: "AI settings",
         icon: Bot,
         permission: "integrations.manage",
       },

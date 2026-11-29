@@ -14,6 +14,13 @@ export const jobNames = {
   metaWebhook: "meta.webhook",
   /** Handoffs not picked up in time go to admins (§11.2). Scheduled every minute by the worker. */
   escalateHandoffs: "handoffs.escalate",
+  /** One stored Sarvam attempt result (§11.3 step 7). */
+  sarvamWebhook: "sarvam.webhook",
+  /**
+   * AI call second attempts 24 h later, recordings and transcripts still to fetch, and campaigns
+   * past their end (§3.1, §11.3). Scheduled every minute by the worker.
+   */
+  aiCallSweep: "ai-calls.sweep",
 } as const;
 export type JobName = (typeof jobNames)[keyof typeof jobNames];
 export type JobData = {
@@ -21,6 +28,8 @@ export type JobData = {
   [jobNames.notifyDueTasks]: Record<string, never>;
   [jobNames.metaWebhook]: { eventId: string };
   [jobNames.escalateHandoffs]: Record<string, never>;
+  [jobNames.sarvamWebhook]: { eventId: string };
+  [jobNames.aiCallSweep]: Record<string, never>;
 };
 export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
 
@@ -90,6 +99,7 @@ export async function startWorkers(
   }
   await boss.schedule(jobNames.notifyDueTasks, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.escalateHandoffs, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.aiCallSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
 }
 
 /** Runs handlers in the same process after the current request. For tests and the e2e server. */

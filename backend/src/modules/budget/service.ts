@@ -6,7 +6,15 @@ import { budgetState, istDay } from "../whatsapp/rules.js";
 type Db = PrismaClient | Prisma.TransactionClient;
 
 /** Providers with a daily cap in this phase. Amounts are micro-units of the provider's currency. */
-export type BudgetProvider = "gemini" | "meta";
+export type BudgetProvider = "gemini" | "meta" | "sarvam";
+
+const providers: { id: BudgetProvider; label: string; currency: string; link: string }[] = [
+  { id: "gemini", label: "Gemini (AI replies)", currency: "USD", link: "/settings/ai/" },
+  { id: "meta", label: "WhatsApp messages", currency: "INR", link: "/settings/ai/" },
+  { id: "sarvam", label: "Sarvam (AI calls)", currency: "INR", link: "/ai-calls/" },
+];
+const info = (p: BudgetProvider) =>
+  providers.find((x) => x.id === p) ?? { id: p, label: p, currency: "INR", link: "/settings/ai/" };
 
 const MICRO = 1_000_000;
 
@@ -20,7 +28,13 @@ export function createBudgetService(
 ) {
   async function capMicro(db: Db, provider: BudgetProvider): Promise<number> {
     const b = await deps.settings.budgets(db);
-    return Math.round((provider === "gemini" ? b.geminiUsdPerDay : b.metaInrPerDay) * MICRO);
+    const perDay =
+      provider === "gemini"
+        ? b.geminiUsdPerDay
+        : provider === "meta"
+          ? b.metaInrPerDay
+          : b.sarvamInrPerDay;
+    return Math.round(perDay * MICRO);
   }
 
   async function spentMicro(db: Db, provider: BudgetProvider, now: Date): Promise<number> {
@@ -30,7 +44,7 @@ export function createBudgetService(
     return Number(row?.amount ?? 0n);
   }
 
-  async function alertAdmins(db: Db, title: string, body: string) {
+  async function alertAdmins(db: Db, title: string, body: string, link: string) {
     const admins = await db.user.findMany({
       where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
       select: { id: true },
@@ -41,7 +55,7 @@ export function createBudgetService(
         kind: "budget_alert",
         title,
         body,
-        link: "/settings/ai/",
+        link,
       });
     }
   }
@@ -67,7 +81,7 @@ export function createBudgetService(
       });
       const cap = await capMicro(db, provider);
       const state = budgetState(Number(row.amount), cap);
-      const label = provider === "gemini" ? "Gemini (AI replies)" : "WhatsApp messages";
+      const { label, link } = info(provider);
       if (state === "exhausted" && !row.alert100At) {
         const claimed = await db.budgetLedger.updateMany({
           where: { id: row.id, alert100At: null },
@@ -77,7 +91,8 @@ export function createBudgetService(
           await alertAdmins(
             db,
             `${label}: daily budget used up`,
-            "Automated use has stopped for today. People can still reply by hand.",
+            "Automated use has stopped for today. People can still act by hand.",
+            link,
           );
       } else if (state === "warn" && !row.alert80At) {
         const claimed = await db.budgetLedger.updateMany({
@@ -85,19 +100,24 @@ export function createBudgetService(
           data: { alert80At: now },
         });
         if (claimed.count)
-          await alertAdmins(db, `${label}: 80% of today's budget used`, "Check usage in Settings.");
+          await alertAdmins(
+            db,
+            `${label}: 80% of today's budget used`,
+            "Check usage in Settings.",
+            link,
+          );
       }
     },
 
     /** Today's spend and cap per provider, in whole currency units, for the settings screen. */
     async today(now = new Date()) {
-      const out: Record<BudgetProvider, { spent: number; cap: number; currency: string }> = {
-        gemini: { spent: 0, cap: 0, currency: "USD" },
-        meta: { spent: 0, cap: 0, currency: "INR" },
-      };
-      for (const p of ["gemini", "meta"] as const) {
-        out[p].spent = (await spentMicro(prisma, p, now)) / MICRO;
-        out[p].cap = (await capMicro(prisma, p)) / MICRO;
+      const out = {} as Record<BudgetProvider, { spent: number; cap: number; currency: string }>;
+      for (const p of providers) {
+        out[p.id] = {
+          spent: (await spentMicro(prisma, p.id, now)) / MICRO,
+          cap: (await capMicro(prisma, p.id)) / MICRO,
+          currency: p.currency,
+        };
       }
       return out;
     },
@@ -111,3 +131,17 @@ export function templateCostMicroInr(category: string): number {
   if (category === "MARKETING") return 863_100;
   return 115_000;
 }
+
+/**
+ * Sarvam's cost for one call in micro-INR (§19): ₹3.50 per agent minute plus ₹0.20 per 30-second
+ * telephony pulse. Unanswered calls are free. Sarvam bills by the minute and pulse, so both round up.
+ */
+export function sarvamCallCostMicroInr(durationSec: number | null): number {
+  if (!durationSec || durationSec <= 0) return 0;
+  const minutes = Math.ceil(durationSec / 60);
+  const pulses = Math.ceil(durationSec / 30);
+  return minutes * 3_500_000 + pulses * 200_000;
+}
+
+/** A campaign reserves this much per accepted row before launch, so the cap holds (§4.1). */
+export const SARVAM_MAX_CALL_MICRO_INR = sarvamCallCostMicroInr(5 * 60);

@@ -33,11 +33,11 @@ export class AppError extends Error {
 export const notFound = (what: string) => new AppError("not_found", `${what} not found`);
 
 /**
- * A call to Meta or Gemini failed. Their errors carry an HTTP status, which the generic handler
- * below would turn into "Malformed request." without logging, so callers wrap them: a 503 with
- * the provider's own reason, so the CRM shows why and the log records it.
+ * A call to Meta, Gemini or Sarvam failed. Their errors carry an HTTP status, which the generic
+ * handler below would turn into "Malformed request." without logging, so callers wrap them: a 503
+ * with the provider's own reason, so the CRM shows why and the log records it.
  */
-export function providerError(provider: "Meta" | "Gemini", err: unknown): AppError {
+export function providerError(provider: "Meta" | "Gemini" | "Sarvam", err: unknown): AppError {
   if (err instanceof AppError) return err;
   const e = err as { message?: unknown; code?: unknown } | null;
   const message = typeof e?.message === "string" ? e.message.slice(0, 300) : "no details";

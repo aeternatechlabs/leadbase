@@ -33,6 +33,7 @@
     "pg-boss": "12.40.0",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
+    "read-excel-file": "9.3.20",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -44,6 +45,7 @@
     "@types/pg": "8.23.1",
     "@types/supertest": "7.2.1",
     "eslint": "9.39.5",
+    "fflate": "0.8.3",
     "jose": "6.2.3",
     "supertest": "7.3.2",
     "tsx": "4.23.15",

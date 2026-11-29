@@ -2,6 +2,7 @@ import type { AiModel, AiReply } from "../src/integrations/gemini.js";
 import type { Integrations } from "../src/integrations/index.js";
 import type { MetaClient } from "../src/integrations/meta.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
+import type { SarvamClient } from "../src/integrations/sarvam.js";
 
 /**
  * Offline stand-ins for Meta and Gemini, for the Playwright server. The fake model answers from
@@ -56,11 +57,23 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
       });
     },
   };
+  // Sarvam accepts every campaign and never dials; the specs post its signed results themselves.
+  const sarvam: SarvamClient = {
+    appId: "agent-e2e",
+    createCampaign: () => Promise.resolve({ campaignId: `sv-e2e-${++n}`, status: "scheduled" }),
+    streamCohort: () => Promise.resolve({ cohortId: `coh-e2e-${++n}`, status: "processing" }),
+    cancelCampaign: () => Promise.resolve(),
+    getCampaignStatus: () => Promise.resolve("active"),
+    getRecording: () => Promise.resolve(Buffer.from("RIFF")),
+    getTranscript: () => Promise.resolve([]),
+    health: () => Promise.resolve({ campaigns: 0 }),
+  };
   return {
     meta,
     ai,
+    sarvam,
     store: createMemoryStore("leadbase-files"),
-    configured: { meta: true, gemini: true, r2: true },
+    configured: { meta: true, gemini: true, sarvam: true, r2: true },
     sent,
   };
 }

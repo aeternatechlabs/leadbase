@@ -350,6 +350,8 @@ test("tasks: built-in views, filters and a saved view; bulk complete and export 
   const dialog = page.getByRole("dialog", { name: "Save this view" });
   await dialog.getByLabel("Name").fill(viewName);
   await dialog.getByRole("button", { name: "Save view" }).click();
+  // The dialog closes only after the view is stored; reloading earlier can beat the request.
+  await expect(dialog).toBeHidden();
   await page.reload();
   await expect(page).toHaveURL(/type=meeting/);
   await expect(page.getByRole("button", { name: viewName })).toBeVisible();

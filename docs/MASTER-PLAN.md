@@ -88,6 +88,7 @@ These rules are enforced in code, not left to the team. The owner's lawyer revie
 - **Cold leads** (Apify, purchased lists) stay blocked, and the CRM shows why. A 140-series number does not by itself authorise cold calling: promotional calls also need DND scrubbing or explicit consent. Vobiz 140 numbers need a Tata DLT entity, allow calls 9 AM–9 PM only, have no DND bypass, are outbound only, and carry a 30-channel minimum and a 12-month lock-in. Getting one: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. This is the company's decision (Phase 9 input).
 - **1601-series** numbers are not available to Aeterna Tech Labs. IT services is not an eligible sector, and eligible entities also need an annual turnover of ₹500 crore or more in at least one of the last three financial years (TRAI press release 164/2026).
 - No more than 2 attempts per number per campaign, at least 24 hours apart. Calls only within the outbound hours.
+- Listed test numbers (the team's own phones) are exempt from the outbound hours, so test calls can be made on any day (owner decision, 29 Nov 2026). Real customers stay limited to the outbound hours, and every other check still applies to test numbers.
 
 ### 3.2 Privacy (DPDP Act 2023, main obligations from 13 May 2027)
 - Every consent is stored with its channel, purpose, exact wording, wording version, source and time.
@@ -768,7 +769,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
 | 3. WhatsApp AI receptionist | Done (one live check pending) | 2026-11-29 | Demo, local, behind the `leadbase-dev` tunnel. Passed live on 29 Nov with +91 96762 23939: AI replies in English, Hindi and Kannada; a price question handed off to the on-duty user with an in-app alert; a reply from the CRM; STOP suppressed all 4 channels and confirmed. Checks pass: lint, typecheck, 188 unit/integration tests, build, 30 Playwright specs including axe. Pending: the live template send and status update, once Meta approves a template (deferred list). |
-| 4. AI voice calls (Sarvam) | Not started | | Demo, local. |
+| 4. AI voice calls (Sarvam) | Done (live call pending) | 2026-11-29 | Demo, local, branch `phase-4-sarvam`. Built: call-list upload (CSV/XLSX) and lead selection with a per-row validation report; Sarvam campaigns through the API with the signed stored webhook config; on-start and on-end hooks; outcome mapping to lead, note, tasks and suppression; recording and transcript fetch to R2 under "Store AI call recordings"; 2 attempts 24 h apart placed by Leadbase; outbound hours (listed test numbers exempt, §3.1); Sarvam daily cap (₹500). Checks pass: lint, typecheck, 233 unit/integration tests, build, 31 Playwright specs including axe. Verified live on 29 Nov: Sarvam accepted the campaigns, agent v2, variables and signed webhook, and its signed results were recorded. Pending: a connected call. Every outbound call from this Sarvam account, including Sarvam's own dashboard test, rings 2–4 s and ends as no_answer with no reason, so the cause is on Sarvam's side (deferred list). Input 2 (Vobiz written confirmation) is pending, so "AI calls to real customers" stays off and only listed test numbers are called. |
 | 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
 | 6. Production deployment | After demo | | |
 | 7. n8n automation | After demo | | |
@@ -787,6 +788,14 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Live template send and status update, once Meta approves a template (covered by integration tests; all 20 submitted 29 Nov, pending review) | 3 | 3, when Meta approves |
 | Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language | 3 | 9 |
 | Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te): keep them (₹0.8631 per send) or reword them for Utility (₹0.115) | 3 | 9 |
+| Vobiz written confirmation (Phase 4 input 2): A2P declaration, CLI registration, number series and price quote. Until it arrives, "AI calls to real customers" stays off | 4 | 5 (same document as Phase 5 input 2) |
+| Live connected AI call to +91 96762 23939: outcome, summary, recording and transcript on the lead, and "stop calling" suppression. Blocked by Sarvam: calls ring 2–4 s and end as no_answer with no reason (attempts `01a226e4-68c8-77fc-a39c-8f4b3000b1a7`, `01a226e9-0a45-72e5-8b71-bda8d685e1b0`), also from Sarvam's own dashboard; raised with Sarvam support by the owner | 4 | 4, when Sarvam fixes the account or number |
+| Live transfer test ("speak to a person"), which needs a second phone as the transfer number | 4 | 4, when the staff number is given |
+| Nightly deletion of AI call recordings after the retention period (each recording stores `deleteAfter`; nothing deletes it yet) | 4 | 7 (n8n retention clean-up, §14) |
+| Keep / delete controls and the Calls & recordings list with every filter and view in §12 (AI calls show on the lead and the AI calls page) | 4 | 5 |
+| Checking Sarvam's cohort result: a row Sarvam rejects never reports back, so it stays "Queued" until the campaign ends after 3 days | 4 | 4 (fix branch before go-live) |
+| Sarvam budget 80% / 100% alert emails (in-app alerts work) | 4 | 7 (n8n budget check, §14) |
+| Native-speaker review of the Hindi and Kannada call script and voices | 4 | 9 |
 
 ---
 

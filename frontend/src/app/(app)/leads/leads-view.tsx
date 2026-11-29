@@ -54,6 +54,7 @@ import {
   Columns3,
   Download,
   KanbanSquare,
+  PhoneCall,
   Rows3,
   Search,
 } from "lucide-react";
@@ -64,6 +65,7 @@ import { PageHeader } from "@/components/app-shell";
 import { FilterMenu, SavedViews, StageBadge, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
+import { callApi } from "@/lib/ai-calls-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { crmApi, useAgents, useLeadCounts, useLeads, useTags, type LeadRow } from "@/lib/crm-api";
@@ -398,6 +400,24 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const tags = useTags();
   const qc = useQueryClient();
   const canAssign = me ? can(me.permissions, "leads.assign") : false;
+  const canAiCall = me ? can(me.permissions, "ai_calls.manage") : false;
+  const router = useRouter();
+  const [calling, setCalling] = useState(false);
+
+  /** Checks the selected leads as an AI call list and opens its report (§11.3 step 1). */
+  async function aiCall() {
+    setCalling(true);
+    try {
+      const name = `Leads ${new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}`;
+      const res = await callApi.prepareFromLeads(name, ids);
+      onDone();
+      router.push(`/ai-calls/?id=${res.campaign.id}`);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setCalling(false);
+    }
+  }
 
   async function run(body: Parameters<typeof crmApi.bulk>[0], label: string) {
     try {
@@ -488,6 +508,12 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
+      {canAiCall ? (
+        <Button variant="secondary" size="sm" onClick={() => void aiCall()} disabled={calling}>
+          <PhoneCall aria-hidden />
+          AI call
+        </Button>
+      ) : null}
       <Button variant="ghost" size="sm" onClick={onDone} className="ml-auto">
         Clear selection
       </Button>

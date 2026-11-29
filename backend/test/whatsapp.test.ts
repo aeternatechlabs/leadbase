@@ -75,8 +75,9 @@ const store = createMemoryStore("leadbase-files");
 const integrations: Integrations = {
   meta: fakeMeta,
   ai: fakeAi,
+  sarvam: null,
   store,
-  configured: { meta: true, gemini: true, r2: true },
+  configured: { meta: true, gemini: true, sarvam: false, r2: true },
 };
 const services = createServices(prisma, { integrations, mailer, logger: silentLogger });
 const queue = createInlineQueue(() => jobHandlers(services), silentLogger);

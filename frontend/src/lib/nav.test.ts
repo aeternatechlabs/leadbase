@@ -16,6 +16,7 @@ describe("visibleNav", () => {
       "Companies",
       "Tasks",
       "Import",
+      "AI calls",
       "Templates",
       "Knowledge base",
       "Users",
@@ -24,13 +25,13 @@ describe("visibleNav", () => {
       "Hours",
       "Tags",
       "Compliance",
-      "AI and WhatsApp",
+      "AI settings",
       "Integrations",
       "Audit log",
     ]);
   });
 
-  it("shows managers templates and knowledge but no admin pages", () => {
+  it("shows managers AI calls, templates and knowledge but no admin pages", () => {
     expect(labels(defaultRolePermissions.Manager)).toEqual([
       "Home",
       "Inbox",
@@ -39,6 +40,7 @@ describe("visibleNav", () => {
       "Companies",
       "Tasks",
       "Import",
+      "AI calls",
       "Templates",
       "Knowledge base",
     ]);

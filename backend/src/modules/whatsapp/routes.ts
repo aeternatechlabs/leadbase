@@ -563,7 +563,9 @@ export function whatsappRoutes({
     "/integrations/:name/test",
     requirePermission("integrations.manage"),
     handler(async (req, res) => {
-      const name = z.object({ name: z.enum(["meta", "gemini", "r2"]) }).parse(req.params).name;
+      const name = z
+        .object({ name: z.enum(["meta", "gemini", "sarvam", "r2"]) })
+        .parse(req.params).name;
       const started = Date.now();
       try {
         let detail = "";
@@ -579,6 +581,10 @@ export function whatsappRoutes({
             turns: [{ role: "user", text: "ping" }],
           });
           detail = out.model;
+        } else if (name === "sarvam") {
+          if (!s.integrations.sarvam) throw new Error("Not configured");
+          const h = await s.integrations.sarvam.health();
+          detail = `agent ${s.integrations.sarvam.appId}, ${String(h.campaigns)} campaigns in the workspace`;
         } else {
           const key = `_leadbase-check/${Date.now()}.txt`;
           await s.integrations.store.put(key, Buffer.from("ok"), "text/plain");

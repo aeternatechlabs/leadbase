@@ -42,7 +42,7 @@ Until production (Phase 6), the Cloudflare named tunnel `leadbase-dev` exposes t
 & "C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --config "$env:USERPROFILE\.cloudflared\leadbase-dev.yml" run leadbase-dev
 ```
 
-Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`. The tunnel only serves that one hostname; every other request gets a 404.
+Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`; Sarvam's hooks are `/webhooks/sarvam/<token>/on-start` and `/on-end`. The tunnel only serves that one hostname; every other request gets a 404.
 
 ## WhatsApp (Phase 3)
 
@@ -53,6 +53,17 @@ Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`. The tunne
 5. Settings → Integrations → Test checks Meta, Gemini and R2 without showing any key.
 
 Offline, `pnpm test` and `pnpm test:e2e` use fake Meta and Gemini clients (`backend/test/fake-integrations.ts`) and never send a real message.
+
+## AI calls with Sarvam (Phase 4)
+
+1. Keys are in `backend/.env` (see `.env.example`). `SARVAM_API_KEY` must be a Voice Agents key from apps.sarvam.ai → Settings → API Key; the developer key from indus.sarvam.ai gets HTTP 401 "Invalid API key format".
+2. The agent (`SARVAM_APP_ID`, version `SARVAM_APP_VERSION`) has the input variables `member_id`, `lead_id`, `name`, `service_interest`, `language`, `whatsapp_consent`, `transfer_allowed`; the output variables `outcome`, `service_interest`, `timeline`, `preferred_time`, `language`, `summary`; and one API tool `leadbase_on_start` that runs **on_start**: POST `https://dev-api.aeternatechlabs.com/webhooks/sarvam/<SARVAM_WEBHOOK_TOKEN>/on-start` with `{"member_id", "lead_id", "interaction_id"}`, saving `name`, `whatsapp_consent` and `transfer_allowed` from the reply. After every change, commit the agent and update `SARVAM_APP_VERSION`.
+3. Call results come from a stored webhook config (`SARVAM_WEBHOOK_ID`) pointing at `…/webhooks/sarvam/<token>/on-end`. Sarvam signs each with `Sarvam-Signature` (HMAC-SHA256 of `<Sarvam-Timestamp>.<raw body>` with `SARVAM_WEBHOOK_SECRET`). The config was created through the API on 29 Nov 2026; the secret is shown only once, so if it is lost, create a new config and replace both lines.
+4. Run the API, the **worker** and the tunnel. The worker processes call results, places second attempts 24 hours later and fetches recordings and transcripts to R2 every minute.
+5. While "AI calls to real customers" is off (Settings → Compliance), only listed test numbers are called. Test numbers ring at any time; real customers only in the outbound hours.
+6. Start campaigns from Leadbase (AI calls page, or select leads → AI call). Never from Sarvam's dashboard, which skips the consent, suppression and hours checks.
+
+Offline, `pnpm test` and `pnpm test:e2e` use a fake Sarvam client and never place a call.
 
 ## Testing the website form locally
 

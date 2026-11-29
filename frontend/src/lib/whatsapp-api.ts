@@ -118,9 +118,13 @@ export type WhatsappSettings = {
   handoffReply: string;
 };
 
-export type BudgetSettings = { geminiUsdPerDay: number; metaInrPerDay: number };
+export type BudgetSettings = {
+  geminiUsdPerDay: number;
+  metaInrPerDay: number;
+  sarvamInrPerDay: number;
+};
 export type BudgetToday = Record<
-  "gemini" | "meta",
+  "gemini" | "meta" | "sarvam",
   { spent: number; cap: number; currency: string }
 >;
 
@@ -231,8 +235,10 @@ export const waApi = {
   getBudgets: () => api<{ budgets: BudgetSettings; today: BudgetToday }>("/api/settings/budgets"),
   setBudgets: (b: BudgetSettings) => api("/api/settings/budgets", { method: "PUT", body: b }),
   integrations: () =>
-    api<{ configured: { meta: boolean; gemini: boolean; r2: boolean } }>("/api/integrations"),
-  testIntegration: (name: "meta" | "gemini" | "r2") =>
+    api<{ configured: { meta: boolean; gemini: boolean; sarvam: boolean; r2: boolean } }>(
+      "/api/integrations",
+    ),
+  testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2") =>
     api<{ ok: boolean; detail: string; ms: number }>(`/api/integrations/${name}/test`, {
       method: "POST",
     }),
