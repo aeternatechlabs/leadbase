@@ -7,7 +7,12 @@ import {
   type CallRejectionReason,
 } from "@leadbase/shared";
 import type { ObjectStore } from "../../integrations/r2.js";
-import type { SarvamAttempt, SarvamClient, SarvamCohortUser } from "../../integrations/sarvam.js";
+import {
+  SARVAM_FINISHED_STATUSES,
+  type SarvamAttempt,
+  type SarvamClient,
+  type SarvamCohortUser,
+} from "../../integrations/sarvam.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { AppError, notFound, providerError } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
@@ -304,6 +309,18 @@ export function createAiCallService(
       );
   }
 
+  /** Ends a campaign in Leadbase: no row waits for a call or a retry any more. */
+  async function closeCampaign(campaignId: string, status: "ended" | "cancelled") {
+    await prisma.campaignMember.updateMany({
+      where: { campaignId, status: { in: ["accepted", "queued", "retry_wait"] } },
+      data: { status: "done", nextAttemptAt: null },
+    });
+    await prisma.campaign.updateMany({
+      where: { id: campaignId, status: { notIn: ["ended", "cancelled"] } },
+      data: { status, endedAt: new Date() },
+    });
+  }
+
   async function dial(campaignId: string, memberIds: string[], cohortName: string, now: Date) {
     const sarvam = requireSarvam();
     const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
@@ -546,26 +563,25 @@ export function createAiCallService(
       if (["ended", "cancelled"].includes(c.status))
         throw new AppError("conflict", "This campaign has already finished.");
       if (c.providerCampaignId) {
-        await requireSarvam()
-          .cancelCampaign(c.providerCampaignId)
-          .catch((err: unknown) => {
-            throw providerError("Sarvam", err);
-          });
+        const sarvam = requireSarvam();
+        try {
+          // Sarvam refuses any action on a finished campaign (HTTP 422), for example one
+          // cancelled in its dashboard. Then there is nothing left to stop there.
+          const remote = await sarvam.getCampaignStatus(c.providerCampaignId);
+          if (!SARVAM_FINISHED_STATUSES.includes(remote))
+            await sarvam.cancelCampaign(c.providerCampaignId);
+        } catch (err) {
+          throw providerError("Sarvam", err);
+        }
       }
-      await prisma.campaignMember.updateMany({
-        where: { campaignId, status: { in: ["accepted", "queued", "retry_wait"] } },
-        data: { status: "done", nextAttemptAt: null },
-      });
+      await closeCampaign(campaignId, "cancelled");
       await writeAudit(prisma, {
         ...meta,
         action: "ai_campaign.cancelled",
         entity: "campaign",
         entityId: campaignId,
       });
-      return prisma.campaign.update({
-        where: { id: campaignId },
-        data: { status: "cancelled", endedAt: new Date() },
-      });
+      return prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
     },
 
     async list() {
@@ -803,6 +819,21 @@ export function createAiCallService(
         byCampaign.set(m.campaignId, [...(byCampaign.get(m.campaignId) ?? []), m]);
       const ctx = await checkContext(now);
       for (const [campaignId, members] of byCampaign) {
+        // A campaign stopped in Sarvam's dashboard refuses new rows; close it here to match.
+        const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+        if (campaign.providerCampaignId && deps.sarvam) {
+          let remote: string;
+          try {
+            remote = await deps.sarvam.getCampaignStatus(campaign.providerCampaignId);
+          } catch (err) {
+            logger.warn({ err, campaignId }, "sarvam campaign status unavailable; retry waits");
+            continue;
+          }
+          if (SARVAM_FINISHED_STATUSES.includes(remote)) {
+            await closeCampaign(campaignId, remote === "cancelled" ? "cancelled" : "ended");
+            continue;
+          }
+        }
         const ready: string[] = [];
         for (const m of members) {
           const reason = await check(

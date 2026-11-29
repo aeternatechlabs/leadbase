@@ -42,6 +42,9 @@ type Cohort = { campaignId: string; name: string; users: SarvamCohortUser[] };
 const created: { name: string; schedule: SarvamSchedule; metadata: Record<string, string> }[] = [];
 const cohorts: Cohort[] = [];
 let recordingBytes: Buffer | null = Buffer.from("RIFF-wav-bytes");
+/** The campaign status the fake Sarvam reports. */
+let remoteStatus = "active";
+const cancelled: string[] = [];
 const fakeSarvam: SarvamClient = {
   appId: "agent-test",
   createCampaign(input) {
@@ -52,7 +55,11 @@ const fakeSarvam: SarvamClient = {
     cohorts.push({ campaignId, name, users });
     return Promise.resolve({ cohortId: `coh-${String(cohorts.length)}`, status: "processing" });
   },
-  cancelCampaign: () => Promise.resolve(),
+  cancelCampaign(campaignId) {
+    cancelled.push(campaignId);
+    return Promise.resolve();
+  },
+  getCampaignStatus: () => Promise.resolve(remoteStatus),
   getRecording: () => Promise.resolve(recordingBytes),
   getTranscript: () =>
     Promise.resolve([
@@ -230,6 +237,8 @@ beforeEach(async () => {
   cohorts.length = 0;
   store.objects.clear();
   recordingBytes = Buffer.from("RIFF-wav-bytes");
+  remoteStatus = "active";
+  cancelled.length = 0;
   await setCompliance({});
   await seedAdmins(prisma, ["arun.s@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
   admin = (
@@ -373,6 +382,52 @@ describe("launch (§11.3 step 3)", () => {
     const c = await prepare(csv(`Arun,${TESTER},`), SUNDAY_11);
     await services.budget.record("sarvam", 490_000_000, SUNDAY_11);
     await expect(services.aiCalls.launch(c.id, meta, SUNDAY_11)).rejects.toThrow(/could cost/);
+  });
+});
+
+describe("cancelling (§11.3)", () => {
+  it("cancels at Sarvam and closes every open row, so no retry is placed", async () => {
+    const { campaignId, member } = await launchedTesterCampaign();
+    await services.aiCalls.cancel(campaignId, meta);
+    expect(cancelled).toEqual(["sv-1"]);
+    const c = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+    expect(c.status).toBe("cancelled");
+    const m = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
+    expect(m).toMatchObject({ status: "done", nextAttemptAt: null });
+  });
+
+  it("closes a campaign already cancelled in Sarvam's dashboard without asking Sarvam again", async () => {
+    const { campaignId } = await launchedTesterCampaign();
+    remoteStatus = "cancelled";
+    await services.aiCalls.cancel(campaignId, meta);
+    expect(cancelled).toEqual([]);
+    expect((await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } })).status).toBe(
+      "cancelled",
+    );
+  });
+
+  it("does not place a due retry when Sarvam has finished the campaign", async () => {
+    const { campaignId, member } = await launchedTesterCampaign();
+    await deliver(
+      attempt(member.id, {
+        connectivity_status: "no_answer",
+        duration: null,
+        interaction_id: null,
+        output_agent_variables: null,
+        interaction_transcript: null,
+      }),
+    );
+    remoteStatus = "cancelled";
+    const waiting = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
+    await services.aiCalls.sweepRetries(
+      new Date((waiting.nextAttemptAt ?? new Date()).getTime() + 1),
+    );
+    expect(cohorts).toHaveLength(1);
+    expect((await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } })).status).toBe(
+      "cancelled",
+    );
+    const m = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
+    expect(m).toMatchObject({ status: "done", nextAttemptAt: null });
   });
 });
 

@@ -63,6 +63,7 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     createCampaign: () => Promise.resolve({ campaignId: `sv-e2e-${++n}`, status: "scheduled" }),
     streamCohort: () => Promise.resolve({ cohortId: `coh-e2e-${++n}`, status: "processing" }),
     cancelCampaign: () => Promise.resolve(),
+    getCampaignStatus: () => Promise.resolve("active"),
     getRecording: () => Promise.resolve(Buffer.from("RIFF")),
     getTranscript: () => Promise.resolve([]),
     health: () => Promise.resolve({ campaigns: 0 }),

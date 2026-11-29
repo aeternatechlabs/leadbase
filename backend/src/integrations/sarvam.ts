@@ -16,6 +16,9 @@ export const SARVAM_MAX_SKEW_SEC = 5 * 60;
  * leaving a minute for clock differences and request time.
  */
 export const SARVAM_MIN_START_LEAD_SEC = 120;
+
+/** Campaign statuses after which Sarvam allows no action, not even cancel (HTTP 422). */
+export const SARVAM_FINISHED_STATUSES = ["ended", "cancelled"];
 export const SARVAM_START_LEAD_SEC = 180;
 
 /**
@@ -116,6 +119,8 @@ export type SarvamClient = {
     users: SarvamCohortUser[],
   ): Promise<{ cohortId: string; status: string }>;
   cancelCampaign(campaignId: string): Promise<void>;
+  /** The campaign's status at Sarvam: scheduled, active, paused, ended or cancelled. */
+  getCampaignStatus(campaignId: string): Promise<string>;
   getRecording(interactionId: string): Promise<Buffer | null>;
   getTranscript(interactionId: string): Promise<SarvamTranscriptMessage[]>;
   /** Cheap authenticated read, for Settings → Integrations "Test". */
@@ -217,6 +222,13 @@ export function createSarvamClient(
         `${BASE}/scheduling/v1/${scoped}/campaigns/${encodeURIComponent(campaignId)}/status`,
         { method: "PUT", body: JSON.stringify({ action: "cancel" }) },
       );
+    },
+
+    async getCampaignStatus(campaignId) {
+      const out = await json<{ status: string }>(
+        `${BASE}/scheduling/v1/${scoped}/campaigns/${encodeURIComponent(campaignId)}`,
+      );
+      return out.status;
     },
 
     async getRecording(interactionId) {
