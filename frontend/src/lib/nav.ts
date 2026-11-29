@@ -1,11 +1,16 @@
 import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
 import {
+  BookOpenText,
+  Bot,
   Building2,
   CalendarCheck,
   Clock,
   Contact,
+  FileText,
   House,
   KanbanSquare,
+  MessageSquare,
+  PlugZap,
   Scale,
   ScrollText,
   ShieldCheck,
@@ -24,11 +29,24 @@ export const navSections: NavSection[] = [
   {
     items: [
       { href: "/home/", label: "Home", icon: House },
+      { href: "/inbox/", label: "Inbox", icon: MessageSquare, permission: "inbox.read" },
       { href: "/leads/", label: "Leads", icon: KanbanSquare, permission: "leads.read" },
       { href: "/contacts/", label: "Contacts", icon: Contact, permission: "contacts.read" },
       { href: "/companies/", label: "Companies", icon: Building2, permission: "contacts.read" },
       { href: "/tasks/", label: "Tasks", icon: CalendarCheck },
       { href: "/import/", label: "Import", icon: Upload, permission: "leads.write" },
+    ],
+  },
+  {
+    label: "WhatsApp",
+    items: [
+      { href: "/templates/", label: "Templates", icon: FileText, permission: "templates.manage" },
+      {
+        href: "/knowledge/",
+        label: "Knowledge base",
+        icon: BookOpenText,
+        permission: "knowledge.edit",
+      },
     ],
   },
   {
@@ -44,6 +62,18 @@ export const navSections: NavSection[] = [
         label: "Compliance",
         icon: Scale,
         permission: "compliance.manage",
+      },
+      {
+        href: "/settings/ai/",
+        label: "AI and WhatsApp",
+        icon: Bot,
+        permission: "integrations.manage",
+      },
+      {
+        href: "/settings/integrations/",
+        label: "Integrations",
+        icon: PlugZap,
+        permission: "integrations.manage",
       },
       { href: "/audit/", label: "Audit log", icon: ScrollText, permission: "audit.read" },
     ],

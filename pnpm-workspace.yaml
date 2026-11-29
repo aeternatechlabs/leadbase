@@ -9,6 +9,8 @@ allowBuilds:
   esbuild: true
   sharp: true
   unrs-resolver: true
+  # Pulled in by @google/genai. Its postinstall only prints a version-scheme warning.
+  protobufjs: false
 
 minimumReleaseAgeExclude:
   - eslint-config-prettier@10.1.9

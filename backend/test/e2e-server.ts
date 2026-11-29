@@ -8,7 +8,12 @@ import { createInlineQueue } from "../src/lib/queue.js";
 import { seedDefaultTags } from "../src/modules/views/service.js";
 import { createServices, jobHandlers } from "../src/services.js";
 import { createOutboxMailer } from "../src/lib/mailer.js";
+import { createKnowledgeService } from "../src/modules/knowledge/service.js";
+import { knowledgeV1 } from "../src/modules/knowledge/seed-data.js";
+import { createTemplateService } from "../src/modules/templates/service.js";
+import { approvedTemplates } from "../src/modules/templates/seed-data.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
+import { fakeIntegrations } from "./fake-integrations.js";
 import migrateTestDatabase from "./global-setup.js";
 import { resetDatabase, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp } from "./mock-idp.js";
@@ -19,7 +24,13 @@ import { startMockIdp } from "./mock-idp.js";
  * Microsoft credentials or the development database.
  */
 const outbox = fileURLToPath(new URL("../../.outbox/e2e", import.meta.url));
-const env = testEnv({ MAIL_OUTBOX_DIR: outbox });
+// Test-only Meta secrets: the Playwright specs sign webhooks with them. Real keys are never used.
+const E2E_META_APP_SECRET = "e2e-meta-app-secret-0123456789";
+const env = testEnv({
+  MAIL_OUTBOX_DIR: outbox,
+  META_APP_SECRET: E2E_META_APP_SECRET,
+  META_VERIFY_TOKEN: "e2e-meta-verify-token-0123456789abcdef",
+});
 
 migrateTestDatabase();
 const prisma = testPrisma();
@@ -32,9 +43,12 @@ await seedAdmins(
 );
 
 await seedDefaultTags(prisma);
+await createKnowledgeService(prisma).seedIfEmpty(knowledgeV1);
+await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
 
 const logger = createLogger("warn");
-const services = createServices(prisma);
+// Meta and Gemini are offline fakes, so the specs never send real messages or spend money.
+const services = createServices(prisma, { integrations: fakeIntegrations(), logger });
 // Jobs run in this process right after the request, so a signed form shows up at once.
 const queue = createInlineQueue(() => jobHandlers(services), logger);
 const events = createEventHub(env.DATABASE_URL, logger);

@@ -12,7 +12,7 @@ const CHANNEL = "leadbase_events";
 
 export type LiveEvent = {
   userId: string;
-  type: "notification" | "lead.changed" | "task.changed";
+  type: "notification" | "lead.changed" | "task.changed" | "conversation.changed";
   data?: Record<string, string | number | boolean | null>;
 };
 

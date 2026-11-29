@@ -21,6 +21,12 @@
     "test": {
       "dependsOn": ["^build"],
       "cache": false
+    },
+    "@leadbase/db#lint": {
+      "dependsOn": ["^build", "build"]
+    },
+    "@leadbase/db#typecheck": {
+      "dependsOn": ["^build", "build"]
     }
   }
 }

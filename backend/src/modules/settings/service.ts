@@ -2,13 +2,22 @@ import type { Prisma, PrismaClient } from "@leadbase/db";
 import type { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import {
+  aiSchema,
+  budgetsSchema,
   complianceSchema,
+  defaultAi,
+  defaultBudgets,
   defaultCompliance,
   defaultHours,
+  defaultWhatsapp,
   hoursSchema,
   settingKeys,
+  whatsappSchema,
+  type AiSettings,
+  type BudgetSettings,
   type ComplianceSettings,
   type HoursSettings,
+  type WhatsappSettings,
 } from "./schema.js";
 
 type Db = PrismaClient | Prisma.TransactionClient;
@@ -46,12 +55,26 @@ export function createSettingsService(prisma: PrismaClient) {
       read(db, settingKeys.hours, hoursSchema, defaultHours),
     compliance: (db: Db = prisma): Promise<ComplianceSettings> =>
       read(db, settingKeys.compliance, complianceSchema, defaultCompliance),
+    ai: (db: Db = prisma): Promise<AiSettings> => read(db, settingKeys.ai, aiSchema, defaultAi),
+    whatsapp: (db: Db = prisma): Promise<WhatsappSettings> =>
+      read(db, settingKeys.whatsapp, whatsappSchema, defaultWhatsapp),
+    budgets: (db: Db = prisma): Promise<BudgetSettings> =>
+      read(db, settingKeys.budgets, budgetsSchema, defaultBudgets),
 
     async setHours(input: HoursSettings, meta: AuditMeta) {
       return write(settingKeys.hours, input, meta, await this.hours());
     },
     async setCompliance(input: ComplianceSettings, meta: AuditMeta) {
       return write(settingKeys.compliance, input, meta, await this.compliance());
+    },
+    async setAi(input: AiSettings, meta: AuditMeta) {
+      return write(settingKeys.ai, input, meta, await this.ai());
+    },
+    async setWhatsapp(input: WhatsappSettings, meta: AuditMeta) {
+      return write(settingKeys.whatsapp, input, meta, await this.whatsapp());
+    },
+    async setBudgets(input: BudgetSettings, meta: AuditMeta) {
+      return write(settingKeys.budgets, input, meta, await this.budgets());
     },
   };
 }

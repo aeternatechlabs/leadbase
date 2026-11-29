@@ -6,9 +6,14 @@ import { loadEnv } from "./config/env.js";
 import { createLogger } from "./lib/logger.js";
 import { createMailer } from "./lib/mailer.js";
 import { createAuth } from "./modules/auth/auth.js";
+import { createKnowledgeService } from "./modules/knowledge/service.js";
+import { knowledgeV1 } from "./modules/knowledge/seed-data.js";
+import { createTemplateService } from "./modules/templates/service.js";
+import { approvedTemplates } from "./modules/templates/seed-data.js";
 import { seedAdmins, setupBreakGlass } from "./modules/users/bootstrap.js";
 
 const usage = `Usage:
+  pnpm --filter @leadbase/backend cli seed-whatsapp
   pnpm --filter @leadbase/backend cli seed-admins <email> [email...]
   pnpm --filter @leadbase/backend cli break-glass <email>`;
 
@@ -30,7 +35,7 @@ function askHidden(question: string): Promise<string> {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || args.length === 0) {
+  if (!command || (args.length === 0 && command !== "seed-whatsapp")) {
     console.log(usage);
     process.exitCode = 1;
     return;
@@ -38,6 +43,13 @@ async function main() {
   const env = loadEnv();
   const prisma = createPrismaClient(env.DATABASE_URL);
   try {
+    if (command === "seed-whatsapp") {
+      const kb = await createKnowledgeService(prisma).seedIfEmpty(knowledgeV1);
+      console.log(kb ? "Knowledge v1 seeded as live." : "Knowledge already exists; left as is.");
+      const n = await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
+      console.log(`Templates: ${n} new drafts (${approvedTemplates.length - n} already present).`);
+      return;
+    }
     if (command === "seed-admins") {
       for (const r of await seedAdmins(prisma, args, env.ALLOWED_EMAIL_DOMAIN)) {
         console.log(`${r.status}: ${r.email} (Admin)`);

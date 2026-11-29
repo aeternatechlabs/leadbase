@@ -12,7 +12,11 @@ const emailList = z
       .filter(Boolean),
   );
 
-/** Phase 1 and 2 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
+/** An optional value where an empty `KEY=` line in .env counts as unset. */
+const optional = <T extends z.ZodType>(schema: T) =>
+  z.preprocess((v) => (v === "" ? undefined : v), schema.optional());
+
+/** Phase 1–3 variables. Later phases add theirs here; everything else in .env.example is optional for now. */
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -40,6 +44,23 @@ export const envSchema = z
     LOG_LEVEL: z
       .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
       .default("info"),
+    // Phase 3. Optional so the API starts without them; each integration reports "not configured"
+    // until its keys are set (Settings → Integrations, §13).
+    META_APP_SECRET: optional(z.string().min(16)),
+    META_VERIFY_TOKEN: optional(z.string().min(32)),
+    META_ACCESS_TOKEN: optional(z.string().min(20)),
+    META_PHONE_NUMBER_ID: optional(z.string().regex(/^\d+$/)),
+    META_WABA_ID: optional(z.string().regex(/^\d+$/)),
+    META_GRAPH_VERSION: z
+      .string()
+      .regex(/^v\d+\.\d+$/)
+      .default("v25.0"),
+    GEMINI_API_KEY: optional(z.string().min(20)),
+    GEMINI_MODEL: z.string().min(1).default("gemini-3.1-flash-lite"),
+    R2_ACCOUNT_ID: optional(z.string().min(1)),
+    R2_ACCESS_KEY_ID: optional(z.string().min(1)),
+    R2_SECRET_ACCESS_KEY: optional(z.string().min(1)),
+    R2_BUCKET_FILES: z.string().min(1).default("leadbase-files"),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;

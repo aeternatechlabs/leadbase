@@ -34,6 +34,9 @@ export function useLiveUpdates(enabled: boolean) {
     source.addEventListener("notification", onNotification);
     source.addEventListener("lead.changed", onLead);
     source.addEventListener("task.changed", onTask);
+    // The inbox list and the open thread refetch; the CRM never trusts event data for content.
+    const onConversation = () => void qc.invalidateQueries({ queryKey: ["inbox"] });
+    source.addEventListener("conversation.changed", onConversation);
     return () => {
       source.close();
     };
