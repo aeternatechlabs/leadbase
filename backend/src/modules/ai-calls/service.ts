@@ -61,6 +61,8 @@ type Candidate = {
   language: string;
   contactId: string | null;
   leadId: string | null;
+  /** When this row was last dialled in its campaign; the 24-hour gap runs dial to dial (§3.1). */
+  lastAttemptAt?: Date | null;
 };
 
 export function createAiCallService(
@@ -215,7 +217,7 @@ export function createAiCallService(
         prospect,
         consents,
         attempts,
-        lastAttemptAt: last?.createdAt ?? null,
+        lastAttemptAt: c.lastAttemptAt ?? last?.createdAt ?? null,
         withinOutboundHours: ctx.withinHours,
       },
       ctx.now,
@@ -737,7 +739,12 @@ export function createAiCallService(
         }
         const retryAt =
           result.retryable && member.campaign.endsAt
-            ? nextAttemptAt(member.attempts, now, member.campaign.endsAt, rules)
+            ? nextAttemptAt(
+                member.attempts,
+                member.lastAttemptAt ?? now,
+                member.campaign.endsAt,
+                rules,
+              )
             : null;
         await tx.campaignMember.update({
           where: { id: member.id },
@@ -808,6 +815,7 @@ export function createAiCallService(
               language: m.language,
               contactId: m.contactId,
               leadId: m.leadId,
+              lastAttemptAt: m.lastAttemptAt,
             },
             new Set(),
             { ...ctx, campaignId },
