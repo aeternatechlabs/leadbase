@@ -11,6 +11,14 @@ const BASE = "https://apps.sarvam.ai/api";
 export const SARVAM_MAX_SKEW_SEC = 5 * 60;
 
 /**
+ * Sarvam refuses a campaign whose start_timestamp is less than 120 s ahead (HTTP 422, seen live
+ * on 29 Nov 2026; the dashboard's "Now" also starts about two minutes later). We ask for 180 s,
+ * leaving a minute for clock differences and request time.
+ */
+export const SARVAM_MIN_START_LEAD_SEC = 120;
+export const SARVAM_START_LEAD_SEC = 180;
+
+/**
  * Sarvam-Signature check: "sha256=<hex>" of HMAC-SHA256("<Sarvam-Timestamp>.<raw body>") with the
  * webhook config's signing secret, and a timestamp within 5 minutes.
  */
@@ -91,10 +99,13 @@ export type SarvamTranscriptMessage = {
 
 export type SarvamClient = {
   readonly appId: string;
+  /**
+   * Creates a campaign that starts SARVAM_START_LEAD_SEC after the request, by the real clock.
+   * Rows streamed in before then are dialled once it starts.
+   */
   createCampaign(input: {
     name: string;
     description: string;
-    start: Date;
     end: Date;
     schedule: SarvamSchedule;
     metadata: Record<string, string>;
@@ -125,6 +136,7 @@ export type SarvamConfig = {
 export function createSarvamClient(
   cfg: SarvamConfig,
   fetchImpl: typeof fetch = fetch,
+  clock: () => number = Date.now,
 ): SarvamClient {
   const scoped = `orgs/${encodeURIComponent(cfg.orgId)}/workspaces/${encodeURIComponent(cfg.workspaceId)}`;
   const analytics = `${BASE}/analytics/v1/${encodeURIComponent(cfg.orgId)}/${encodeURIComponent(cfg.workspaceId)}/${encodeURIComponent(cfg.appId)}`;
@@ -150,10 +162,14 @@ export function createSarvamClient(
     appId: cfg.appId,
 
     async createCampaign(input) {
+      // Taken here, just before the request, so checks that ran earlier don't eat the margin.
+      const start = new Date(clock() + SARVAM_START_LEAD_SEC * 1000);
+      if (input.end.getTime() <= start.getTime())
+        throw new Error("The campaign must end after it starts.");
       const body = {
         name: input.name,
         description: input.description.slice(0, 150),
-        start_timestamp: input.start.toISOString(),
+        start_timestamp: start.toISOString(),
         end_timestamp: input.end.toISOString(),
         allowed_schedule: input.schedule,
         app_config: {
@@ -242,5 +258,7 @@ function describe(status: number, text: string): string {
   } catch {
     // Not JSON; keep the text.
   }
+  // Sarvam prefixes validation messages with an empty field path (": start_timestamp must…").
+  detail = detail.replace(/^[\s:]+/, "");
   return `HTTP ${String(status)}: ${detail || "no details"}`;
 }

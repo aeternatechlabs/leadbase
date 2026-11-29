@@ -491,7 +491,6 @@ export function createAiCallService(
           provider = await sarvam.createCampaign({
             name: `leadbase-${campaignId}`,
             description: "Leadbase AI callback campaign",
-            start: new Date(now.getTime() + 60_000),
             end: endsAt,
             schedule,
             metadata: { campaignId },
