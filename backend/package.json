@@ -17,10 +17,12 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1179.0",
+    "@aws-sdk/s3-request-presigner": "3.1179.0",
     "@better-auth/utils": "0.5.1",
     "@google/genai": "3.6.1",
     "@leadbase/db": "workspace:*",
     "@leadbase/shared": "workspace:*",
+    "@vobiz/sdk": "github:vobiz-ai/Vobiz-Node-SDK#a32dde85a249636bedac43649f7b81a169af6873",
     "better-auth": "1.7.28",
     "cookie-parser": "1.4.7",
     "cors": "2.8.6",
