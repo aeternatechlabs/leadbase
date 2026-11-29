@@ -769,7 +769,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
 | 3. WhatsApp AI receptionist | Done (one live check pending) | 2026-11-29 | Demo, local, behind the `leadbase-dev` tunnel. Passed live on 29 Nov with +91 96762 23939: AI replies in English, Hindi and Kannada; a price question handed off to the on-duty user with an in-app alert; a reply from the CRM; STOP suppressed all 4 channels and confirmed. Checks pass: lint, typecheck, 188 unit/integration tests, build, 30 Playwright specs including axe. Pending: the live template send and status update, once Meta approves a template (deferred list). |
-| 4. AI voice calls (Sarvam) | Not started | | Demo, local. |
+| 4. AI voice calls (Sarvam) | Built, done check pending | | Demo, local, branch `phase-4-sarvam`. Built: call-list upload (CSV/XLSX) and lead selection with a per-row validation report; Sarvam campaigns through the API with the signed stored webhook config; on-start and on-end hooks; outcome mapping to lead, note, tasks and suppression; recording and transcript fetch to R2 under "Store AI call recordings"; 2 attempts 24 h apart placed by Leadbase; outbound hours (listed test numbers exempt, §3.1); Sarvam daily cap (₹500). Checks pass: lint, typecheck, 226 unit/integration tests (188 before), build. Pending: Playwright and axe run, and the live call to +91 96762 23939. Input 2 (Vobiz written confirmation) is pending, so "AI calls to real customers" stays off and only listed test numbers are called. |
 | 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
 | 6. Production deployment | After demo | | |
 | 7. n8n automation | After demo | | |
@@ -788,6 +788,13 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Live template send and status update, once Meta approves a template (covered by integration tests; all 20 submitted 29 Nov, pending review) | 3 | 3, when Meta approves |
 | Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language | 3 | 9 |
 | Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te): keep them (₹0.8631 per send) or reword them for Utility (₹0.115) | 3 | 9 |
+| Vobiz written confirmation (Phase 4 input 2): A2P declaration, CLI registration, number series and price quote. Until it arrives, "AI calls to real customers" stays off | 4 | 5 (same document as Phase 5 input 2) |
+| Live transfer test ("speak to a person"), which needs a second phone as the transfer number | 4 | 4, when the staff number is given |
+| Nightly deletion of AI call recordings after the retention period (each recording stores `deleteAfter`; nothing deletes it yet) | 4 | 7 (n8n retention clean-up, §14) |
+| Keep / delete controls and the Calls & recordings list with every filter and view in §12 (AI calls show on the lead and the AI calls page) | 4 | 5 |
+| Checking Sarvam's cohort result: a row Sarvam rejects never reports back, so it stays "Queued" until the campaign ends after 3 days | 4 | 4 (fix branch before go-live) |
+| Sarvam budget 80% / 100% alert emails (in-app alerts work) | 4 | 7 (n8n budget check, §14) |
+| Native-speaker review of the Hindi and Kannada call script and voices | 4 | 9 |
 
 ---
 
