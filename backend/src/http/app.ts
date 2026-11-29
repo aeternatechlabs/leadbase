@@ -32,6 +32,8 @@ import { metaWebhookRoutes } from "../webhooks/meta.js";
 import { sarvamWebhookRoutes } from "../webhooks/sarvam.js";
 import { aiCallRoutes } from "../modules/ai-calls/routes.js";
 import { websiteFormRoutes } from "../webhooks/website-form.js";
+import { vobizWebhookRoutes } from "../webhooks/vobiz.js";
+import { dialerRoutes } from "../modules/dialer/routes.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
 import { createRateLimiters, defaultRateLimits, type RateLimits } from "./rate-limit.js";
@@ -69,7 +71,12 @@ export function createApp(deps: AppDeps): Express {
   const invites = createInviteService({ env, prisma, mailer, logger });
   const services =
     deps.services ??
-    createServices(prisma, { integrations: integrationsFromEnv(env), mailer, logger });
+    createServices(prisma, {
+      integrations: integrationsFromEnv(env),
+      mailer,
+      logger,
+      webhookBaseUrl: env.WEBHOOK_BASE_URL,
+    });
 
   const app = express();
   app.disable("x-powered-by");
@@ -132,6 +139,19 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
+  app.use(
+    vobizWebhookRoutes({
+      prisma,
+      dialer: services.dialer,
+      notice: services.notice,
+      authToken: env.VOBIZ_AUTH_TOKEN,
+      publicBase: env.WEBHOOK_BASE_URL,
+      queue: deps.queue,
+      limiter: limits.webhook,
+      logger,
+    }),
+  );
+
   // Better Auth parses its own body and checks Origin on state-changing requests.
   app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
 
@@ -153,6 +173,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", crmRoutes({ prisma, services, requireAuth, events: deps.events }));
   app.use("/api", whatsappRoutes({ prisma, services, requireAuth }));
   app.use("/api", aiCallRoutes({ prisma, services, requireAuth }));
+  app.use("/api", dialerRoutes({ prisma, services, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
