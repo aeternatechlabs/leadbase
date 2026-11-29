@@ -48,12 +48,14 @@ import {
 } from "@/lib/format";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {
+  // aria-labelledby takes a space-separated list, so the id must not contain spaces.
+  const headingId = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
     <section
-      aria-labelledby={`sec-${title}`}
+      aria-labelledby={headingId}
       className="rounded-card border border-border bg-surface p-5"
     >
-      <h2 id={`sec-${title}`} className="mb-3 text-base font-semibold text-text">
+      <h2 id={headingId} className="mb-3 text-base font-semibold text-text">
         {title}
       </h2>
       {children}
