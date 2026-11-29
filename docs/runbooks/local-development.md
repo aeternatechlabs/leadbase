@@ -42,6 +42,16 @@ Until production (Phase 6), the Cloudflare named tunnel `leadbase-dev` exposes t
 
 Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`. The tunnel only serves that one hostname; every other request gets a 404.
 
+## WhatsApp (Phase 3)
+
+1. Once per database: `pnpm --filter @leadbase/backend cli seed-whatsapp` loads knowledge v1 (live) and the 20 approved templates (drafts). It never overwrites existing rows.
+2. Run the API, the worker and the tunnel together. The worker runs the AI replies, so without it messages are stored but nobody answers.
+3. Meta webhook: WhatsApp → Configuration → callback `https://dev-api.aeternatechlabs.com/webhooks/meta`, verify token = `META_VERIFY_TOKEN` from `backend/.env`, subscribe to `messages`, `message_template_status_update` and `template_category_update`.
+4. Templates → "Submit 20 to Meta". Meta decides within about 24 hours; status updates by webhook, or press "Check status".
+5. Settings → Integrations → Test checks Meta, Gemini and R2 without showing any key.
+
+Offline, `pnpm test` and `pnpm test:e2e` use fake Meta and Gemini clients (`backend/test/fake-integrations.ts`) and never send a real message.
+
 ## Testing the website form locally
 
 `WEBSITE_FORM_SECRET` is in `backend/.env`. To send a signed test enquiry to a local API, sign `${timestamp}.${body}` with HMAC-SHA256 and send headers `x-leadbase-timestamp` and `x-leadbase-signature`. `tests/e2e/crm.spec.ts` (`sendWebsiteForm`) shows the exact request. The website side is in [docs/website-form](../website-form/README.md).

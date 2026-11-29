@@ -767,7 +767,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 |---|---|---|---|
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
-| 3. WhatsApp AI receptionist | In progress | | Demo, local, behind the `leadbase-dev` tunnel. |
+| 3. WhatsApp AI receptionist | Built, live check pending | | Demo, local, behind the `leadbase-dev` tunnel. Offline checks pass (lint, typecheck, 184 unit/integration tests, build, 30 Playwright incl. axe). Live done check waits for a permanent Meta system-user token. |
 | 4. AI voice calls (Sarvam) | Not started | | Demo, local. |
 | 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
 | 6. Production deployment | After demo | | |
@@ -781,7 +781,9 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 
 | Item | From phase | Delivered in |
 |---|---|---|
-| (none yet) | | |
+| Template create and edit screen (the API supports both; the CRM lists, submits and syncs only) | 3 | 3 (fix branch before go-live) |
+| Hourly template status sync on a schedule (status arrives by Meta webhook and the "Check status" button) | 3 | 7 (n8n, §14) |
+| Budget 80% / 100% alert emails (in-app alerts work) | 3 | 7 (n8n budget check, §14) |
 
 ---
 
