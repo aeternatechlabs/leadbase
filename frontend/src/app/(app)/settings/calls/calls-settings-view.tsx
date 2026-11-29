@@ -1,0 +1,588 @@
+"use client";
+
+import { recordingRuleLabels, recordingRules, type RecordingRule } from "@leadbase/shared";
+import {
+  Button,
+  Checkbox,
+  Field,
+  Input,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  toast,
+} from "@leadbase/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { Loader2, Trash2 } from "lucide-react";
+import { useState, type FormEvent, type ReactNode } from "react";
+import { PageHeader } from "@/components/app-shell";
+import { InlineAlert } from "@/components/inline-alert";
+import { ListError, ListSkeleton } from "@/components/list-states";
+import { toastError, useUsers, type User } from "@/lib/admin-api";
+import { ApiError } from "@/lib/api";
+import {
+  callsApi,
+  callsKeys,
+  useCallTypes,
+  useDialerSettings,
+  useRecordingSettings,
+  type CallType,
+  type DialerSettings,
+  type RecordingSettings,
+} from "@/lib/calls-api";
+import { formatPhone } from "@/lib/format";
+
+// Settings → Calls and dialer (MASTER-PLAN §13): call types and their recording rules, Record
+// all calls, the recording notice in EN/HI/KN, retention, agent mobiles, and the dialer.
+
+function Card({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
+      <legend className="px-1 text-base font-semibold text-text">{title}</legend>
+      {children}
+    </fieldset>
+  );
+}
+
+function useSave() {
+  const qc = useQueryClient();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string>();
+  async function run(fn: () => Promise<unknown>, done: string) {
+    setPending(true);
+    try {
+      await fn();
+      setError(undefined);
+      await Promise.all(
+        [["call-types"], ["settings"], ["dialer"], ["users"]].map((k) =>
+          qc.invalidateQueries({ queryKey: k }),
+        ),
+      );
+      toast.success(done);
+      return true;
+    } catch (err) {
+      if (err instanceof ApiError && err.code === "validation_failed") {
+        const first = err.details ? Object.values(err.details)[0]?.[0] : undefined;
+        setError(first ?? err.message);
+      } else toastError(err);
+      return false;
+    } finally {
+      setPending(false);
+    }
+  }
+  return { pending, error, run };
+}
+
+function RuleSelect({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: RecordingRule;
+  onChange: (v: RecordingRule) => void;
+}) {
+  return (
+    <Select value={value} onValueChange={(v) => onChange(v as RecordingRule)}>
+      <SelectTrigger id={id} className="h-8 w-40" aria-label="Recording rule">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {recordingRules.map((r) => (
+          <SelectItem key={r} value={r}>
+            {recordingRuleLabels[r]}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function TypeRow({ type }: { type: CallType }) {
+  const [t, setT] = useState(type);
+  const save = useSave();
+  const dirty =
+    t.name !== type.name ||
+    t.recordingRule !== type.recordingRule ||
+    t.defaultOn !== type.defaultOn;
+  return (
+    <TableRow>
+      <TableCell>
+        <label htmlFor={`ct-name-${type.id}`} className="sr-only">
+          Name
+        </label>
+        <Input
+          id={`ct-name-${type.id}`}
+          value={t.name}
+          onChange={(e) => setT({ ...t, name: e.target.value })}
+          className="h-8 w-48"
+        />
+        {type.key === "inbound" ? (
+          <p className="mt-1 text-xs text-text-muted">The rule for inbound calls</p>
+        ) : null}
+      </TableCell>
+      <TableCell>
+        <RuleSelect
+          id={`ct-rule-${type.id}`}
+          value={t.recordingRule}
+          onChange={(v) => setT({ ...t, recordingRule: v })}
+        />
+      </TableCell>
+      <TableCell>
+        {t.recordingRule === "agent" ? (
+          <label className="flex items-center gap-2 text-13">
+            <Checkbox
+              checked={t.defaultOn}
+              onCheckedChange={(v) => setT({ ...t, defaultOn: v === true })}
+            />
+            Starts on
+          </label>
+        ) : (
+          <span className="text-13 text-text-muted">—</span>
+        )}
+      </TableCell>
+      <TableCell className="text-right">
+        <div className="flex justify-end gap-2">
+          {dirty ? (
+            <Button
+              size="sm"
+              disabled={save.pending}
+              onClick={() =>
+                void save.run(
+                  () =>
+                    callsApi.updateType(type.id, {
+                      name: t.name.trim(),
+                      recordingRule: t.recordingRule,
+                      defaultOn:
+                        t.recordingRule === "agent" ? t.defaultOn : t.recordingRule === "always",
+                    }),
+                  "Call type saved",
+                )
+              }
+            >
+              Save
+            </Button>
+          ) : null}
+          {type.key !== "inbound" ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label={`Remove ${type.name}`}
+              onClick={() => void save.run(() => callsApi.deleteType(type.id), "Call type removed")}
+            >
+              <Trash2 aria-hidden />
+            </Button>
+          ) : null}
+        </div>
+        {save.error ? <p className="text-13 text-danger">{save.error}</p> : null}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function CallTypes({ types }: { types: CallType[] }) {
+  const [name, setName] = useState("");
+  const [rule, setRule] = useState<RecordingRule>("agent");
+  const [defaultOn, setDefaultOn] = useState(false);
+  const save = useSave();
+  return (
+    <Card title="Call types and recording rules">
+      <p className="text-13 text-text-muted">
+        Agents pick a call type when they click Call. A contact marked “Do not record” is never
+        recorded, whatever the rule. “Agent decides” lets the agent start and stop recording during
+        the call; each start makes a separate recording.
+      </p>
+      <Table>
+        <TableCaption>Call types</TableCaption>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead>Name</TableHead>
+            <TableHead>Recording</TableHead>
+            <TableHead>Default</TableHead>
+            <TableHead className="text-right">
+              <span className="sr-only">Actions</span>
+            </TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {types.map((t) => (
+            <TypeRow key={`${t.id}:${t.name}:${t.recordingRule}:${String(t.defaultOn)}`} type={t} />
+          ))}
+        </TableBody>
+      </Table>
+      <form
+        className="flex flex-wrap items-end gap-3"
+        onSubmit={(e: FormEvent) => {
+          e.preventDefault();
+          void save
+            .run(
+              () =>
+                callsApi.createType({
+                  name: name.trim(),
+                  recordingRule: rule,
+                  defaultOn: rule === "agent" ? defaultOn : rule === "always",
+                }),
+              "Call type added",
+            )
+            .then((ok) => {
+              if (ok) setName("");
+            });
+        }}
+      >
+        <Field id="ct-new" label="New call type">
+          <Input
+            id="ct-new"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="h-8 w-48"
+          />
+        </Field>
+        <RuleSelect id="ct-new-rule" value={rule} onChange={setRule} />
+        {rule === "agent" ? (
+          <label className="flex h-8 items-center gap-2 text-13">
+            <Checkbox checked={defaultOn} onCheckedChange={(v) => setDefaultOn(v === true)} />
+            Starts on
+          </label>
+        ) : null}
+        <Button type="submit" size="sm" disabled={save.pending || !name.trim()}>
+          Add
+        </Button>
+      </form>
+      {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
+    </Card>
+  );
+}
+
+function RecordingForm({ initial }: { initial: RecordingSettings }) {
+  const [r, setR] = useState(initial);
+  const save = useSave();
+  const langs = [
+    { key: "en", label: "English" },
+    { key: "hi", label: "Hindi" },
+    { key: "kn", label: "Kannada" },
+  ] as const;
+  return (
+    <form
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        void save.run(async () => {
+          const res = await callsApi.setRecordingSettings(r);
+          const failed = Object.entries(res.clips)
+            .filter(([, ok]) => !ok)
+            .map(([k]) => k);
+          if (failed.length)
+            toast(
+              `Notice audio for ${failed.join(", ")} not generated; those calls use the Vobiz voice.`,
+            );
+        }, "Recording settings saved");
+      }}
+      noValidate
+    >
+      <Card title="Recording">
+        {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
+        <div className="flex items-start gap-3">
+          <Checkbox
+            id="rec-all"
+            checked={r.recordAll}
+            onCheckedChange={(v) => setR({ ...r, recordAll: v === true })}
+          />
+          <div>
+            <Label htmlFor="rec-all">Record all calls</Label>
+            <p className="text-13 text-text-muted">
+              Overrides every call type’s rule, except contacts marked “Do not record”.
+            </p>
+          </div>
+        </div>
+        <p className="text-13 text-text-muted">
+          The customer hears this notice in their language whenever recording starts. Hindi and
+          Kannada are spoken by Sarvam; English is used for other languages.
+        </p>
+        {langs.map((l) => (
+          <Field key={l.key} id={`notice-${l.key}`} label={`Notice (${l.label})`}>
+            <textarea
+              id={`notice-${l.key}`}
+              lang={l.key}
+              value={r.notice[l.key]}
+              onChange={(e) => setR({ ...r, notice: { ...r.notice, [l.key]: e.target.value } })}
+              rows={2}
+              maxLength={300}
+              className="w-full rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
+            />
+          </Field>
+        ))}
+        <Field
+          id="rec-retention"
+          label="Keep recordings (days)"
+          hint="Team and AI call recordings are deleted after this unless marked Keep. Default 90."
+        >
+          <Input
+            id="rec-retention"
+            type="number"
+            min={1}
+            max={730}
+            value={r.retentionDays}
+            onChange={(e) => setR({ ...r, retentionDays: Number(e.target.value) })}
+            className="w-28"
+            aria-describedby="rec-retention-hint"
+          />
+        </Field>
+        <div>
+          <Button type="submit" disabled={save.pending}>
+            {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+            Save recording settings
+          </Button>
+        </div>
+      </Card>
+    </form>
+  );
+}
+
+function MobileRow({ user }: { user: User }) {
+  const [mobile, setMobile] = useState(user.mobileE164 ?? "");
+  const save = useSave();
+  const id = `mobile-${user.id}`;
+  return (
+    <TableRow>
+      <TableCell>
+        <span className="font-medium text-text">{user.name}</span>
+        <span className="block text-xs text-text-muted">{user.role.name}</span>
+      </TableCell>
+      <TableCell>
+        <label htmlFor={id} className="sr-only">
+          Mobile for {user.name}
+        </label>
+        <Input
+          id={id}
+          inputMode="tel"
+          placeholder="+91…"
+          value={mobile}
+          onChange={(e) => setMobile(e.target.value)}
+          className="h-8 w-48 font-mono"
+        />
+        {save.error ? <p className="text-13 text-danger">{save.error}</p> : null}
+      </TableCell>
+      <TableCell>{user.onDuty ? "On duty" : "Off duty"}</TableCell>
+      <TableCell className="text-right">
+        {mobile.replace(/[\s-]/g, "") !== (user.mobileE164 ?? "") ? (
+          <Button
+            size="sm"
+            disabled={save.pending}
+            onClick={() =>
+              void save.run(
+                () => callsApi.setMobile(user.id, mobile.replace(/[\s-]/g, "") || null),
+                "Mobile saved",
+              )
+            }
+          >
+            Save
+          </Button>
+        ) : null}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function DialerForm({
+  initial,
+  vobiz,
+  callerId,
+  has140,
+}: {
+  initial: DialerSettings;
+  vobiz: boolean;
+  callerId: string | null;
+  has140: boolean;
+}) {
+  const [d, setD] = useState(initial);
+  const save = useSave();
+  const inbound = useSave();
+  const users = useUsers();
+  const agents = (users.data?.users ?? []).filter((u) => u.status === "active" && !u.isBreakGlass);
+  return (
+    <form
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        void save.run(() => callsApi.setDialerSettings(d), "Dialer settings saved");
+      }}
+      noValidate
+    >
+      <Card title="Dialer">
+        {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
+        <dl className="grid gap-1 text-13">
+          <div>
+            <dt className="inline text-text-muted">Vobiz: </dt>
+            <dd className="inline">{vobiz ? "Connected" : "Not connected"}</dd>
+          </div>
+          <div>
+            <dt className="inline text-text-muted">Caller ID (enquiries and clients): </dt>
+            <dd className="inline font-mono">{callerId ? formatPhone(callerId) : "Not set"}</dd>
+          </div>
+          <div>
+            <dt className="inline text-text-muted">140-series (cold leads): </dt>
+            <dd className="inline">{has140 ? "Set" : "None. Cold leads stay blocked."}</dd>
+          </div>
+        </dl>
+        <div>
+          <h3 className="mb-2 text-sm font-medium text-text">Agent mobiles</h3>
+          <p className="mb-2 text-13 text-text-muted">
+            The agent’s mobile rings first on every call they place, and on-duty agents ring for
+            inbound calls.
+          </p>
+          {users.isPending ? (
+            <ListSkeleton label="Loading users" rows={2} />
+          ) : (
+            <Table>
+              <TableCaption>Agent mobiles</TableCaption>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>User</TableHead>
+                  <TableHead>Mobile</TableHead>
+                  <TableHead>Duty</TableHead>
+                  <TableHead className="text-right">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {agents.map((u) => (
+                  <MobileRow key={`${u.id}:${u.mobileE164 ?? ""}`} user={u} />
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </div>
+        <div className="flex flex-wrap gap-4">
+          <Field
+            id="d-attempts"
+            label="Unanswered attempts per number"
+            hint="Within the gap below. TRAI: at most 2."
+          >
+            <Input
+              id="d-attempts"
+              type="number"
+              min={1}
+              max={2}
+              value={d.maxAttempts}
+              onChange={(e) => setD({ ...d, maxAttempts: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="d-attempts-hint"
+            />
+          </Field>
+          <Field id="d-gap" label="Hours between attempts" hint="At least 24.">
+            <Input
+              id="d-gap"
+              type="number"
+              min={24}
+              max={168}
+              value={d.hoursBetweenAttempts}
+              onChange={(e) => setD({ ...d, hoursBetweenAttempts: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="d-gap-hint"
+            />
+          </Field>
+          <Field id="d-wrap" label="Wrap-up time (seconds)" hint="After each call.">
+            <Input
+              id="d-wrap"
+              type="number"
+              min={0}
+              max={600}
+              value={d.wrapUpSeconds}
+              onChange={(e) => setD({ ...d, wrapUpSeconds: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="d-wrap-hint"
+            />
+          </Field>
+          <Field id="d-ring" label="Ring time (seconds)" hint="Per phone.">
+            <Input
+              id="d-ring"
+              type="number"
+              min={10}
+              max={60}
+              value={d.ringSeconds}
+              onChange={(e) => setD({ ...d, ringSeconds: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="d-ring-hint"
+            />
+          </Field>
+          <Field id="d-inbound" label="Inbound ring">
+            <Select
+              value={d.inboundRing}
+              onValueChange={(v) => setD({ ...d, inboundRing: v as DialerSettings["inboundRing"] })}
+            >
+              <SelectTrigger id="d-inbound" className="w-56">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="simultaneous">All on-duty agents at once</SelectItem>
+                <SelectItem value="in_order">One agent at a time, in order</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" disabled={save.pending}>
+            {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+            Save dialer settings
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={inbound.pending || !vobiz}
+            onClick={() =>
+              void inbound.run(
+                () => callsApi.configureInbound(),
+                "Inbound calls now reach Leadbase",
+              )
+            }
+          >
+            Connect inbound calls
+          </Button>
+        </div>
+        {inbound.error ? <InlineAlert>{inbound.error}</InlineAlert> : null}
+      </Card>
+    </form>
+  );
+}
+
+export function CallSettingsView() {
+  const types = useCallTypes();
+  const recording = useRecordingSettings();
+  const dialer = useDialerSettings();
+  const failed = [types, recording, dialer].find((q) => q.isError);
+  const qc = useQueryClient();
+  return (
+    <>
+      <PageHeader
+        title="Calls and dialer"
+        description="Call types, recording rules and notice, retention, agent mobiles and the dialer."
+      />
+      {failed ? (
+        <ListError
+          error={failed.error}
+          onRetry={() => void qc.invalidateQueries({ queryKey: callsKeys.types })}
+        />
+      ) : !types.data || !recording.data || !dialer.data ? (
+        <ListSkeleton label="Loading call settings" rows={6} />
+      ) : (
+        <div className="flex max-w-4xl flex-col gap-6">
+          <CallTypes types={types.data.callTypes} />
+          <RecordingForm initial={recording.data.recording} />
+          <DialerForm
+            initial={dialer.data.dialer}
+            vobiz={dialer.data.vobiz}
+            callerId={dialer.data.callerId}
+            has140={dialer.data.has140}
+          />
+        </div>
+      )}
+    </>
+  );
+}
