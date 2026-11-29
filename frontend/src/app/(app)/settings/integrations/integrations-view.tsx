@@ -21,9 +21,14 @@ const providers = [
     what: "Writes the AI receptionist's replies (paid tier).",
   },
   {
+    key: "sarvam",
+    name: "Sarvam Voice Agents",
+    what: "Places AI callback calls and returns outcomes, recordings and transcripts.",
+  },
+  {
     key: "r2",
     name: "Cloudflare R2",
-    what: "Stores WhatsApp media in the private leadbase-files bucket.",
+    what: "Stores WhatsApp media, call recordings and transcripts in the private leadbase-files bucket.",
   },
 ] as const;
 
