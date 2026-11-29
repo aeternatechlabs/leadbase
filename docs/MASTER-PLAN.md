@@ -88,6 +88,7 @@ These rules are enforced in code, not left to the team. The owner's lawyer revie
 - **Cold leads** (Apify, purchased lists) stay blocked, and the CRM shows why. A 140-series number does not by itself authorise cold calling: promotional calls also need DND scrubbing or explicit consent. Vobiz 140 numbers need a Tata DLT entity, allow calls 9 AM–9 PM only, have no DND bypass, are outbound only, and carry a 30-channel minimum and a 12-month lock-in. Getting one: Tata DLT principal-entity registration (about 24 working hours), signed LOI, GST, certificate of incorporation, signatory KYC. This is the company's decision (Phase 9 input).
 - **1601-series** numbers are not available to Aeterna Tech Labs. IT services is not an eligible sector, and eligible entities also need an annual turnover of ₹500 crore or more in at least one of the last three financial years (TRAI press release 164/2026).
 - No more than 2 attempts per number per campaign, at least 24 hours apart. Calls only within the outbound hours.
+- Listed test numbers (the team's own phones) are exempt from the outbound hours, so test calls can be made on any day (owner decision, 29 Nov 2026). Real customers stay limited to the outbound hours, and every other check still applies to test numbers.
 
 ### 3.2 Privacy (DPDP Act 2023, main obligations from 13 May 2027)
 - Every consent is stored with its channel, purpose, exact wording, wording version, source and time.
