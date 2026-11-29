@@ -24,6 +24,7 @@ export type CallType = {
 
 export type LiveCall = {
   id: string;
+  providerCallId: string;
   direction: "outbound" | "inbound";
   status: TeamCallStatus;
   callType: string | null;

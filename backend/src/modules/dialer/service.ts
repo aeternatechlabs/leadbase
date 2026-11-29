@@ -507,6 +507,8 @@ export function createDialerService(
         throw notFound("Call");
       return {
         id: call.id,
+        /** The Vobiz call UUID, for support with Vobiz */
+        providerCallId: call.providerCallId,
         direction: call.direction,
         status: call.status as TeamCallStatus,
         callType: call.callType,

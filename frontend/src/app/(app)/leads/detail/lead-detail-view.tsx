@@ -397,7 +397,7 @@ export function LeadDetailView() {
           <Section title="Notes">
             <NoteForm contactId={l.contact.id} leadId={l.id} />
           </Section>
-          <Section title="Calls">
+          <Section title="AI calls">
             <LeadCalls leadId={l.id} />
           </Section>
           <Section title="Timeline">
