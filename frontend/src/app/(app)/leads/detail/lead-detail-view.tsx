@@ -27,6 +27,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ContactTasks, NoteForm, TaskForm, Timeline } from "@/components/activity";
+import { LeadCalls } from "@/components/ai-calls";
 import { PageHeader } from "@/components/app-shell";
 import { ConsentBadges, StageBadge } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -388,6 +389,9 @@ export function LeadDetailView() {
           ) : null}
           <Section title="Notes">
             <NoteForm contactId={l.contact.id} leadId={l.id} />
+          </Section>
+          <Section title="AI calls">
+            <LeadCalls leadId={l.id} />
           </Section>
           <Section title="Timeline">
             <Timeline contactId={l.contact.id} />
