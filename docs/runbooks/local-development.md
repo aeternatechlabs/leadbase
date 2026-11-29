@@ -13,15 +13,17 @@ Windows 11, PowerShell, Node 24, pnpm, PostgreSQL 17 installed natively (no Dock
 
 ## Every day
 
-| Command                                      | What it does                                                                             |
-| -------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `pnpm dev`                                   | API on http://localhost:4000 and CRM on http://localhost:3000                            |
-| `pnpm --filter @leadbase/backend dev:worker` | The job worker: website form intake and "task due" reminders. Run it next to `pnpm dev`. |
-| `pnpm lint`                                  | ESLint in every package                                                                  |
-| `pnpm typecheck`                             | TypeScript in every package                                                              |
-| `pnpm test`                                  | Unit tests, plus API integration tests against `leadbase_test`                           |
-| `pnpm build`                                 | Builds every package; the CRM is a static export in `frontend/out`                       |
-| `pnpm test:e2e`                              | Playwright and axe against the static CRM build. Run `pnpm build` first.                 |
+| Command                                      | What it does                                                                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm dev`                                   | API on http://localhost:4000 and CRM on http://localhost:3000                                                                                                       |
+| `pnpm --filter @leadbase/backend dev:worker` | The job worker: website form intake, Meta webhooks (AI replies, media, statuses), "task due" reminders and the handoff escalation sweep. Run it next to `pnpm dev`. |
+| `pnpm lint`                                  | ESLint in every package                                                                                                                                             |
+| `pnpm typecheck`                             | TypeScript in every package                                                                                                                                         |
+| `pnpm test`                                  | Unit tests, plus API integration tests against `leadbase_test`                                                                                                      |
+| `pnpm build`                                 | Builds every package; the CRM is a static export in `frontend/out`                                                                                                  |
+| `pnpm test:e2e`                              | Playwright and axe against the static CRM build. Run `pnpm build` first.                                                                                            |
+
+The API and the worker read `backend/.env` once, at start. After changing a key, stop both and start them again; check that nothing old still holds port 4000 (`Get-NetTCPConnection -LocalPort 4000 -State Listen`).
 
 `pnpm dev` uses the real Microsoft app registration and the dev database. Tests and `pnpm test:e2e` never do: they use `leadbase_test`, a mock Microsoft identity provider on port 4455, and write email to `.outbox/` instead of sending it.
 

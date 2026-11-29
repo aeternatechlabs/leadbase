@@ -767,7 +767,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 |---|---|---|---|
 | 1. Foundation and sign-in | Done | 2026-11-28 | Merged to `main` (PRs #1–#11), confirmed by the owner. |
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
-| 3. WhatsApp AI receptionist | Built, live check pending | | Demo, local, behind the `leadbase-dev` tunnel. Offline checks pass (lint, typecheck, 184 unit/integration tests, build, 30 Playwright incl. axe). Live done check waits for a permanent Meta system-user token. |
+| 3. WhatsApp AI receptionist | Done (one live check pending) | 2026-11-29 | Demo, local, behind the `leadbase-dev` tunnel. Passed live on 29 Nov with +91 96762 23939: AI replies in English, Hindi and Kannada; a price question handed off to the on-duty user with an in-app alert; a reply from the CRM; STOP suppressed all 4 channels and confirmed. Checks pass: lint, typecheck, 188 unit/integration tests, build, 30 Playwright specs including axe. Pending: the live template send and status update, once Meta approves a template (deferred list). |
 | 4. AI voice calls (Sarvam) | Not started | | Demo, local. |
 | 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
 | 6. Production deployment | After demo | | |
@@ -784,6 +784,9 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Template create and edit screen (the API supports both; the CRM lists, submits and syncs only) | 3 | 3 (fix branch before go-live) |
 | Hourly template status sync on a schedule (status arrives by Meta webhook and the "Check status" button) | 3 | 7 (n8n, §14) |
 | Budget 80% / 100% alert emails (in-app alerts work) | 3 | 7 (n8n budget check, §14) |
+| Live template send and status update, once Meta approves a template (covered by integration tests; all 20 submitted 29 Nov, pending review) | 3 | 3, when Meta approves |
+| Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language | 3 | 9 |
+| Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te): keep them (₹0.8631 per send) or reword them for Utility (₹0.115) | 3 | 9 |
 
 ---
 
