@@ -781,6 +781,8 @@ model Campaign {
   error              String?
   createdById        String?
   launchedAt         DateTime?
+  /// Sarvam stops dialling at this time; the sweep then ends the campaign
+  endsAt             DateTime?
   endedAt            DateTime?
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
@@ -826,7 +828,7 @@ model CampaignMember {
   name            String
   /// A key from @leadbase/shared languages
   language        String    @default("en")
-  /// "accepted" | "rejected" | "queued" | "calling" | "retry_wait" | "done" | "failed"
+  /// "accepted" | "rejected" | "queued" | "retry_wait" | "done" | "failed"
   status          String
   /// A key from @leadbase/shared callRejectionReasons
   rejectionReason String?
@@ -886,6 +888,9 @@ model Call {
   durationSec       Int?
   /// "record" | "skip": whether Leadbase stores the recording (§11.3 step 8)
   recordingDecision String?
+  /// Fetching the recording and transcript from Sarvam: "pending" | "done" | "failed"
+  mediaStatus       String?
+  mediaAttempts     Int             @default(0)
   /// Estimated provider cost in micro-INR, recorded in the budget ledger
   costMicroInr      Int             @default(0)
   createdAt         DateTime        @default(now())
@@ -901,6 +906,7 @@ model Call {
   @@index([leadId])
   @@index([campaignId])
   @@index([createdAt])
+  @@index([mediaStatus])
   @@map("calls")
 }
 
