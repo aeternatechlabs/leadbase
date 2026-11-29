@@ -171,7 +171,11 @@ function CampaignView({ id }: { id: string }) {
       if (kind === "launch") await callApi.launch(c.id);
       else await callApi.cancel(c.id);
       await qc.invalidateQueries({ queryKey: ["ai-calls"] });
-      toast.success(kind === "launch" ? "Campaign launched" : "Campaign cancelled");
+      toast.success(
+        kind === "launch"
+          ? "Campaign launched. The first call rings in about 3 minutes."
+          : "Campaign cancelled",
+      );
     } catch (err) {
       toastError(err);
       await qc.invalidateQueries({ queryKey: callKeys.campaign(c.id) });
@@ -204,6 +208,13 @@ function CampaignView({ id }: { id: string }) {
         </div>
       </div>
       {c.error ? <InlineAlert>{c.error}</InlineAlert> : null}
+      {c.status === "running" && c.calls.length === 0 && c.launchedAt ? (
+        <InlineAlert tone="info">
+          Launched {formatDateTime(c.launchedAt)}. Sarvam starts a campaign about 3 minutes after it
+          is created, so the first call rings shortly after that. Results appear here as each call
+          ends.
+        </InlineAlert>
+      ) : null}
       <p className="text-sm text-text" role="status">
         {c.callList?.rowCount ?? c.members.length} rows: {accepted} can be called,{" "}
         {c.members.length - accepted} rejected.
