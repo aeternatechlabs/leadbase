@@ -3,11 +3,11 @@
 import { Badge, EmptyState } from "@leadbase/ui";
 import { PhoneCall } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { CallButton, LiveCallPanel } from "@/components/calls";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { useCurrentCall, useQueue, type QueueLead } from "@/lib/calls-api";
+import { useCurrentCall, useDialerSettings, useQueue, type QueueLead } from "@/lib/calls-api";
 import { dueLabel, formatPhone, servicesLabel, stageLabel } from "@/lib/format";
 
 // The dialer (MASTER-PLAN §10, §11.4): the live call panel and the power queue. The queue only
@@ -59,8 +59,22 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
 export function DialerView() {
   const current = useCurrentCall();
   const queue = useQueue();
+  const dialer = useDialerSettings();
   const [index, setIndex] = useState(0);
-  const busy = Boolean(current.data?.call);
+  // Wrap-up (§13 Dialer): after each call the agent gets a pause before the next lead is offered.
+  const callId = current.data?.call?.id ?? null;
+  const [lastCall, setLastCall] = useState<string | null>(null);
+  const [wrapLeft, setWrapLeft] = useState(0);
+  if (callId !== lastCall) {
+    if (lastCall && !callId) setWrapLeft(dialer.data?.dialer.wrapUpSeconds ?? 0);
+    setLastCall(callId);
+  }
+  useEffect(() => {
+    if (wrapLeft <= 0) return;
+    const t = setTimeout(() => setWrapLeft((s) => Math.max(0, s - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [wrapLeft]);
+  const busy = Boolean(current.data?.call) || wrapLeft > 0;
   const leads = queue.data?.leads ?? [];
   const callable = leads.filter((l) => !l.block);
   const blocked = leads.filter((l) => l.block);
@@ -74,6 +88,18 @@ export function DialerView() {
       />
       <div className="flex flex-col gap-5">
         <LiveCallPanel />
+        {wrapLeft > 0 && !current.data?.call ? (
+          <p role="status" className="flex items-center gap-3 text-sm text-text-muted">
+            Wrap-up: the next lead in {String(wrapLeft)} s.
+            <button
+              type="button"
+              className="text-13 text-primary hover:underline"
+              onClick={() => setWrapLeft(0)}
+            >
+              Skip wrap-up
+            </button>
+          </p>
+        ) : null}
         {queue.isPending ? (
           <ListSkeleton label="Loading the queue" rows={3} />
         ) : queue.isError ? (
