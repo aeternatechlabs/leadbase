@@ -30,6 +30,9 @@ const env = testEnv({
   MAIL_OUTBOX_DIR: outbox,
   META_APP_SECRET: E2E_META_APP_SECRET,
   META_VERIFY_TOKEN: "e2e-meta-verify-token-0123456789abcdef",
+  // Test-only Sarvam hook token and signing secret, used by tests/e2e/ai-calls.spec.ts.
+  SARVAM_WEBHOOK_TOKEN: "e2e-sarvam-webhook-token-0123456789abcdef",
+  SARVAM_WEBHOOK_SECRET: "whsec_e2e_sarvam_signing_secret_0123",
 });
 
 migrateTestDatabase();
