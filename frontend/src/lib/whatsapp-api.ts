@@ -235,10 +235,10 @@ export const waApi = {
   getBudgets: () => api<{ budgets: BudgetSettings; today: BudgetToday }>("/api/settings/budgets"),
   setBudgets: (b: BudgetSettings) => api("/api/settings/budgets", { method: "PUT", body: b }),
   integrations: () =>
-    api<{ configured: { meta: boolean; gemini: boolean; sarvam: boolean; r2: boolean } }>(
-      "/api/integrations",
-    ),
-  testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2") =>
+    api<{
+      configured: { meta: boolean; gemini: boolean; sarvam: boolean; r2: boolean; vobiz: boolean };
+    }>("/api/integrations"),
+  testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2" | "vobiz") =>
     api<{ ok: boolean; detail: string; ms: number }>(`/api/integrations/${name}/test`, {
       method: "POST",
     }),
