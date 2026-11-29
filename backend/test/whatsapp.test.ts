@@ -1,10 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import type { AiModel, AiReply } from "../src/integrations/gemini.js";
 import type { Integrations } from "../src/integrations/index.js";
-import type { MetaClient, MetaWebhook } from "../src/integrations/meta.js";
+import { MetaApiError, type MetaClient, type MetaWebhook } from "../src/integrations/meta.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
 import { createInlineQueue } from "../src/lib/queue.js";
 import { createAuth } from "../src/modules/auth/auth.js";
@@ -511,5 +511,44 @@ describe("late delivery outside the window (§3.3)", () => {
       where: { direction: "out", status: { not: "failed" } },
     });
     expect(out).toBeNull();
+  });
+});
+
+describe("provider errors reach the CRM (§16: provider failures)", () => {
+  it("shows Meta's reason when a submit is refused, and keeps the template a draft", async () => {
+    await services.templates.seed(approvedTemplates);
+    const t = await prisma.template.findFirstOrThrow({
+      where: { name: "enquiry_follow_up", language: "en" },
+    });
+    const spy = vi
+      .spyOn(fakeMeta, "createTemplate")
+      .mockRejectedValue(new MetaApiError(400, 100, "Invalid parameter"));
+    try {
+      const res = await post(admin, `/api/templates/${t.id}/submit`);
+      expect(res.status).toBe(503);
+      expect((res.body as { error: { message: string } }).error.message).toBe(
+        "Meta refused the request: Invalid parameter (code 100)",
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const after = await prisma.template.findUniqueOrThrow({ where: { id: t.id } });
+    expect(after.status).toBe("DRAFT");
+    expect(after.metaTemplateId).toBeNull();
+  });
+
+  it("shows Meta's reason when Check status fails", async () => {
+    const spy = vi
+      .spyOn(fakeMeta, "listTemplates")
+      .mockRejectedValue(new MetaApiError(401, 190, "Error validating access token"));
+    try {
+      const res = await post(admin, "/api/templates/sync");
+      expect(res.status).toBe(503);
+      expect((res.body as { error: { message: string } }).error.message).toBe(
+        "Meta refused the request: Error validating access token (code 190)",
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

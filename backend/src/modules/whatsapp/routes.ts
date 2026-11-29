@@ -5,7 +5,7 @@ import { z } from "zod";
 import { systemPrompt } from "../ai/prompt.js";
 import { costMicroUsd } from "../../integrations/gemini.js";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
-import { AppError, notFound } from "../../lib/errors.js";
+import { AppError, notFound, providerError } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
 import type { Services } from "../../services.js";
 import { requireScope } from "../access/scope.js";
@@ -461,15 +461,19 @@ export function whatsappRoutes({
       if (!version) throw new AppError("conflict", "There is no live knowledge yet.");
       const ai = await s.settings.ai();
       const started = Date.now();
-      const result = await model.generate({
-        system: systemPrompt(version.content, ai),
-        turns: [
-          {
-            role: "user",
-            text: `<customer_message>\n${input.message.replace(/<\/?customer_message>/gi, "")}\n</customer_message>`,
-          },
-        ],
-      });
+      const result = await model
+        .generate({
+          system: systemPrompt(version.content, ai),
+          turns: [
+            {
+              role: "user",
+              text: `<customer_message>\n${input.message.replace(/<\/?customer_message>/gi, "")}\n</customer_message>`,
+            },
+          ],
+        })
+        .catch((err: unknown) => {
+          throw providerError("Gemini", err);
+        });
       const cost = costMicroUsd(result.usage);
       await s.budget.record("gemini", cost);
       let decision = decideHandoff(result.reply, ai);

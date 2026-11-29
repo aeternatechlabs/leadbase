@@ -3,7 +3,7 @@ import { templateLanguageSchema } from "@leadbase/shared";
 import { z } from "zod";
 import type { MetaClient } from "../../integrations/meta.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
-import { AppError, notFound } from "../../lib/errors.js";
+import { AppError, notFound, providerError } from "../../lib/errors.js";
 import { templateProblems, templateVariables } from "../whatsapp/rules.js";
 
 // Template management (MASTER-PLAN §3.3, §20 Phase 3): create, submit to Meta, sync status, and
@@ -111,28 +111,32 @@ export function createTemplateService(prisma: PrismaClient, deps: { meta: MetaCl
       if (!editable.has(row.status))
         throw new AppError("conflict", "This template is already with Meta.");
       const variables = row.variables as { name: string; example: string }[];
-      const res = await deps.meta.createTemplate({
-        name: row.name,
-        language: row.language,
-        category: row.category,
-        components: [
-          {
-            type: "BODY",
-            text: row.body,
-            ...(variables.length
-              ? {
-                  example: {
-                    body_text_named_params: variables.map((v) => ({
-                      param_name: v.name,
-                      example: v.example,
-                    })),
-                  },
-                }
-              : {}),
-          },
-          ...(row.footer ? [{ type: "FOOTER" as const, text: row.footer }] : []),
-        ],
-      });
+      const res = await deps.meta
+        .createTemplate({
+          name: row.name,
+          language: row.language,
+          category: row.category,
+          components: [
+            {
+              type: "BODY",
+              text: row.body,
+              ...(variables.length
+                ? {
+                    example: {
+                      body_text_named_params: variables.map((v) => ({
+                        param_name: v.name,
+                        example: v.example,
+                      })),
+                    },
+                  }
+                : {}),
+            },
+            ...(row.footer ? [{ type: "FOOTER" as const, text: row.footer }] : []),
+          ],
+        })
+        .catch((err: unknown) => {
+          throw providerError("Meta", err);
+        });
       return prisma.$transaction(async (tx) => {
         const updated = await tx.template.update({
           where: { id },
@@ -161,7 +165,9 @@ export function createTemplateService(prisma: PrismaClient, deps: { meta: MetaCl
      */
     async sync() {
       if (!deps.meta) throw new AppError("service_unavailable", "WhatsApp is not connected.");
-      const remote = await deps.meta.listTemplates();
+      const remote = await deps.meta.listTemplates().catch((err: unknown) => {
+        throw providerError("Meta", err);
+      });
       let updated = 0;
       for (const t of remote) {
         const where = { name_language: { name: t.name, language: t.language } };
