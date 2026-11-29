@@ -72,8 +72,10 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     meta,
     ai,
     sarvam,
+    vobiz: null,
+    tts: null,
     store: createMemoryStore("leadbase-files"),
-    configured: { meta: true, gemini: true, sarvam: true, r2: true },
+    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: false },
     sent,
   };
 }
