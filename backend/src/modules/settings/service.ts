@@ -2,8 +2,10 @@ import type { Prisma, PrismaClient } from "@leadbase/db";
 import type { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import {
+  aiCallsSchema,
   aiSchema,
   budgetsSchema,
+  defaultAiCalls,
   complianceSchema,
   defaultAi,
   defaultBudgets,
@@ -13,6 +15,7 @@ import {
   hoursSchema,
   settingKeys,
   whatsappSchema,
+  type AiCallSettings,
   type AiSettings,
   type BudgetSettings,
   type ComplianceSettings,
@@ -60,6 +63,8 @@ export function createSettingsService(prisma: PrismaClient) {
       read(db, settingKeys.whatsapp, whatsappSchema, defaultWhatsapp),
     budgets: (db: Db = prisma): Promise<BudgetSettings> =>
       read(db, settingKeys.budgets, budgetsSchema, defaultBudgets),
+    aiCalls: (db: Db = prisma): Promise<AiCallSettings> =>
+      read(db, settingKeys.aiCalls, aiCallsSchema, defaultAiCalls),
 
     async setHours(input: HoursSettings, meta: AuditMeta) {
       return write(settingKeys.hours, input, meta, await this.hours());
@@ -75,6 +80,9 @@ export function createSettingsService(prisma: PrismaClient) {
     },
     async setBudgets(input: BudgetSettings, meta: AuditMeta) {
       return write(settingKeys.budgets, input, meta, await this.budgets());
+    },
+    async setAiCalls(input: AiCallSettings, meta: AuditMeta) {
+      return write(settingKeys.aiCalls, input, meta, await this.aiCalls());
     },
   };
 }

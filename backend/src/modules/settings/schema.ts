@@ -98,14 +98,46 @@ export const defaultWhatsapp: WhatsappSettings = {
   handoffReply: "Thanks. A member of our team will reply to you here shortly.",
 };
 
-/** Daily caps per paid provider (§4.1, §19). Gemini in USD, Meta in INR. */
+/** Daily caps per paid provider (§4.1, §19). Gemini in USD, Meta and Sarvam in INR. */
 export const budgetsSchema = z.object({
   geminiUsdPerDay: z.number().min(0).max(1000),
   metaInrPerDay: z.number().min(0).max(100_000),
+  /** Added in Phase 4; settings saved before then get the default. */
+  sarvamInrPerDay: z.number().min(0).max(100_000).default(500),
 });
 export type BudgetSettings = z.infer<typeof budgetsSchema>;
 
-export const defaultBudgets: BudgetSettings = { geminiUsdPerDay: 1, metaInrPerDay: 100 };
+export const defaultBudgets: BudgetSettings = {
+  geminiUsdPerDay: 1,
+  metaInrPerDay: 100,
+  sarvamInrPerDay: 500,
+};
+
+/** AI call settings (MASTER-PLAN §3.1, §11.3, §13). */
+export const aiCallsSchema = z.object({
+  /** Sarvam records every connected AI call; this decides whether Leadbase stores and shows it (§11.3 step 8). */
+  storeRecordings: z.boolean(),
+  /** "Speak to a person" during support hours (§11.3 step 5). Empty turns transfers off. */
+  transferNumber: z
+    .string()
+    .regex(/^\+[1-9]\d{7,14}$/)
+    .nullable(),
+  /** No more than 2 attempts per number per campaign (§3.1). */
+  maxAttempts: z.number().int().min(1).max(2),
+  /** At least 24 hours between attempts (§3.1). */
+  hoursBetweenAttempts: z.number().int().min(24).max(168),
+  /** Retention for stored recordings (§3.4), default 90 days. */
+  retentionDays: z.number().int().min(1).max(730),
+});
+export type AiCallSettings = z.infer<typeof aiCallsSchema>;
+
+export const defaultAiCalls: AiCallSettings = {
+  storeRecordings: true,
+  transferNumber: null,
+  maxAttempts: 2,
+  hoursBetweenAttempts: 24,
+  retentionDays: 90,
+};
 
 export const settingKeys = {
   hours: "hours",
@@ -113,4 +145,5 @@ export const settingKeys = {
   ai: "ai",
   whatsapp: "whatsapp",
   budgets: "budgets",
+  aiCalls: "ai_calls",
 } as const;
