@@ -29,6 +29,8 @@ import { whatsappRoutes } from "../modules/whatsapp/routes.js";
 import { createServices, type Services } from "../services.js";
 import { integrationsFromEnv } from "../integrations/index.js";
 import { metaWebhookRoutes } from "../webhooks/meta.js";
+import { sarvamWebhookRoutes } from "../webhooks/sarvam.js";
+import { aiCallRoutes } from "../modules/ai-calls/routes.js";
 import { websiteFormRoutes } from "../webhooks/website-form.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
@@ -118,12 +120,26 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
+  app.use(
+    sarvamWebhookRoutes({
+      prisma,
+      aiCalls: services.aiCalls,
+      token: env.SARVAM_WEBHOOK_TOKEN,
+      signingSecret: env.SARVAM_WEBHOOK_SECRET,
+      queue: deps.queue,
+      limiter: limits.webhook,
+      logger,
+    }),
+  );
+
   // Better Auth parses its own body and checks Origin on state-changing requests.
   app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
 
   app.use("/api", limits.api);
   // CSV import sends the file's text (up to 2,000 rows); everything else stays small.
   app.use("/api/import", express.json({ limit: "1mb" }));
+  // A call list of up to 1,000 rows, as CSV text or base64 XLSX.
+  app.use("/api/ai-calls/campaigns", express.json({ limit: "3mb" }));
   app.use(express.json({ limit: "100kb" }));
   app.get("/api/csrf", csrf.issue);
   app.use("/api", csrf.verify);
@@ -136,6 +152,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", auditRoutes({ prisma, requireAuth }));
   app.use("/api", crmRoutes({ prisma, services, requireAuth, events: deps.events }));
   app.use("/api", whatsappRoutes({ prisma, services, requireAuth }));
+  app.use("/api", aiCallRoutes({ prisma, services, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
