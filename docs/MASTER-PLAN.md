@@ -464,7 +464,7 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
   - daily summary at 09:00
   - overdue task digest
   - handoff escalation sweep every 5 minutes
-  - retention clean-up nightly (recordings and media)
+  - retention clean-up nightly (WhatsApp media; call recordings are deleted by the worker's nightly pg-boss job from Phase 5, owner decision 29 Nov 2026)
   - budget check hourly
   - integration health check every 15 minutes
   - backup verification each morning
@@ -556,6 +556,8 @@ VOBIZ_AUTH_ID=
 VOBIZ_AUTH_TOKEN=
 VOBIZ_CALLER_ID=          # ordinary DID
 VOBIZ_CALLER_ID_140=      # empty until a 140-series number exists
+WEBHOOK_BASE_URL=         # public base Vobiz calls back (dev tunnel until Phase 6), added in Phase 5
+SARVAM_TTS_API_KEY=       # Sarvam Model API key for the recording notice audio (EN/HI/KN), added in Phase 5
 # Apify
 APIFY_TOKEN=
 # Cloudflare R2
@@ -770,7 +772,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | 2. Core CRM | Done | 2026-11-28 | Merged to `main` (PR #13), confirmed by the owner. Website patch in `docs/website-form/` not yet applied to the website repo. |
 | 3. WhatsApp AI receptionist | Done (one live check pending) | 2026-11-29 | Merged to `main` (PR #15). Demo, local, behind the `leadbase-dev` tunnel. Passed live on 29 Nov with +91 96762 23939: AI replies in English, Hindi and Kannada; a price question handed off to the on-duty user with an in-app alert; a reply from the CRM; STOP suppressed all 4 channels and confirmed. Checks pass: lint, typecheck, 188 unit/integration tests, build, 30 Playwright specs including axe. Pending: the live template send and status update, once Meta approves a template (deferred list). |
 | 4. AI voice calls (Sarvam) | Done (live call pending) | 2026-11-29 | Merged to `main` (PR #16). Demo, local. Built: call-list upload (CSV/XLSX) and lead selection with a per-row validation report; Sarvam campaigns through the API with the signed stored webhook config; on-start and on-end hooks; outcome mapping to lead, note, tasks and suppression; recording and transcript fetch to R2 under "Store AI call recordings"; 2 attempts 24 h apart placed by Leadbase; outbound hours (listed test numbers exempt, §3.1); Sarvam daily cap (₹500). Checks pass: lint, typecheck, 233 unit/integration tests, build, 31 Playwright specs including axe. Verified live on 29 Nov: Sarvam accepted the campaigns, agent v2, variables and signed webhook, and its signed results were recorded. Pending: a connected call. Every outbound call from this Sarvam account, including Sarvam's own dashboard test, rings 2–4 s and ends as no_answer with no reason, so the cause is on Sarvam's side (deferred list). Input 2 (Vobiz written confirmation) is pending, so "AI calls to real customers" stays off and only listed test numbers are called. |
-| 5. Team dialer and recording (Vobiz) | Not started | | Demo, local. |
+| 5. Team dialer and recording (Vobiz) | Built (live call pending) | 2026-11-29 | Branch `phase-5-vobiz`. Demo, local. Built: click-to-call through Vobiz (`@vobiz/sdk`): the agent's mobile rings first, then the customer from `+918064264631`; every check on the server at the click (suppression, relationship basis, real-customers switch with test numbers, number series with cold leads blocked and the reason shown, outbound hours with test numbers exempt, 2 unanswered attempts per 24 h, `dialer.use` and record scope); recording decision (Do not record → Record all → Always / Never / Agent decides); notice in EN/HI/KN generated with Sarvam text-to-speech and stored in R2, Vobiz voice as fallback; Record/Stop segments; signed callbacks (V1 + V3, nonce replay cache in the database); segment download to R2, then Vobiz's copy deleted; 5-minute presigned playback and download after a permission check, audited; mandatory outcomes (Callback task, Do not contact suppresses); inbound ringing (simultaneous or in order) and missed-call tasks; power queue with wrap-up; Calls & recordings list for team and AI calls with every §12 filter, the 4 built-in views, saved views, column picker and audited CSV export; Keep, early delete (admin) and nightly retention in the worker for team and AI recordings; Settings → Calls and dialer. Checks pass: format, lint, typecheck, 284 unit/integration tests (backend 258), build, 33 Playwright specs including axe. Verified live on 29 Nov: Vobiz keys and number (`is_verified: true`, balance ₹25), the three notice clips built by Sarvam and served from R2, and signed and replayed callbacks through the `leadbase-dev` tunnel (200 and 401). Pending: a live call between +91 96762 23939 (agent) and +91 96269 40318 (tester), and inbound once the Vobiz account is off trial (deferred list). Input 2 (Vobiz written confirmation) is pending, so "Team calls to real customers" stays off. Input 6: no 140-series number, so cold leads stay blocked. |
 | 6. Production deployment | After demo | | |
 | 7. n8n automation | After demo | | |
 | 8. Sourcing, booking, reports | After demo | | |
@@ -788,14 +790,19 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Live template send and status update, once Meta approves a template (covered by integration tests; all 20 submitted 29 Nov, pending review) | 3 | 3, when Meta approves |
 | Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language | 3 | 9 |
 | Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te): keep them (₹0.8631 per send) or reword them for Utility (₹0.115) | 3 | 9 |
-| Vobiz written confirmation (Phase 4 input 2): A2P declaration, CLI registration, number series and price quote. Until it arrives, "AI calls to real customers" stays off | 4 | 5 (same document as Phase 5 input 2) |
+| Vobiz written confirmation (Phase 4 and Phase 5 input 2): number series for enquiry follow-ups and existing clients (and whether `+918064264631` qualifies), whether CRM click-to-call is A2P under Regulation 4, the A2P declaration and CLI registration for AI calls, and the price quote. Email drafted 29 Nov for the owner to send. Until it arrives, "AI calls to real customers" and "Team calls to real customers" stay off | 4, 5 | 9 (or earlier, when Vobiz replies) |
 | Live connected AI call to +91 96762 23939: outcome, summary, recording and transcript on the lead, and "stop calling" suppression. Blocked by Sarvam: calls ring 2–4 s and end as no_answer with no reason (attempts `01a226e4-68c8-77fc-a39c-8f4b3000b1a7`, `01a226e9-0a45-72e5-8b71-bda8d685e1b0`), also from Sarvam's own dashboard; raised with Sarvam support by the owner | 4 | 4, when Sarvam fixes the account or number |
 | Live transfer test ("speak to a person"), which needs a second phone as the transfer number | 4 | 4, when the staff number is given |
-| Nightly deletion of AI call recordings after the retention period (each recording stores `deleteAfter`; nothing deletes it yet) | 4 | 7 (n8n retention clean-up, §14) |
-| Keep / delete controls and the Calls & recordings list with every filter and view in §12 (AI calls show on the lead and the AI calls page) | 4 | 5 |
+| Nightly deletion of AI call recordings after the retention period | 4 | Done in 5: the worker's nightly pg-boss job (02:30 IST) deletes team and AI recordings unless marked Keep |
+| Keep / delete controls and the Calls & recordings list with every filter and view in §12 | 4 | Done in 5 |
 | Checking Sarvam's cohort result: a row Sarvam rejects never reports back, so it stays "Queued" until the campaign ends after 3 days | 4 | 4 (fix branch before go-live) |
 | Sarvam budget 80% / 100% alert emails (in-app alerts work) | 4 | 7 (n8n budget check, §14) |
 | Native-speaker review of the Hindi and Kannada call script and voices | 4 | 9 |
+| Live team call (Phase 5 done check): agent +91 96762 23939 clicks Call, their mobile rings, the tester +91 96269 40318 sees `+918064264631`, recording follows each rule (Always, Never, Agent decides, Record all, Do not record), and the recording plays in the CRM within 5 minutes with the playback audited. Built and verified against recorded, signed Vobiz payloads; needs both phones answered at the same time and Vobiz balance (₹25 on 29 Nov) | 5 | 5, when both phones are ready |
+| Live inbound call and missed-call task. Vobiz trial numbers are outbound only ("Why is inbound calling blocked on trial?"); after the recharge, press "Connect inbound calls" in Settings → Calls and dialer | 5 | 5, after the Vobiz recharge |
+| Native-speaker review of the Hindi and Kannada recording notice and its Sarvam audio | 5 | 9 |
+| Vobiz recharge (balance ₹25 on 29 Nov; each team call bills two legs plus recording) | 5 | 5, owner |
+| WhatsApp media retention clean-up | 3 | 7 (n8n retention clean-up, §14) |
 
 ---
 
