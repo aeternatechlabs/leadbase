@@ -266,7 +266,7 @@ function CampaignView({ id }: { id: string }) {
                       </span>
                     ) : null}
                   </TableCell>
-                  <TableCell className="max-w-md text-13">
+                  <TableCell className="min-w-64 max-w-md whitespace-normal text-13">
                     {m.rejectionReason ? (
                       <span className="text-danger">{callRejectionLabels[m.rejectionReason]}</span>
                     ) : call?.outcome ? (

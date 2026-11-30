@@ -12,6 +12,8 @@ import {
   Badge,
   Button,
   cn,
+  Dialog,
+  DialogTitle,
   EmptyState,
   Input,
   Select,
@@ -19,6 +21,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SheetContent,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -28,6 +31,7 @@ import {
   CheckCheck,
   CircleAlert,
   Clock,
+  Contact,
   FileText,
   Hand,
   Lock,
@@ -428,6 +432,7 @@ function Thread({
   const qc = useQueryClient();
   const { data, isPending, isError, error, refetch } = useConversation(id);
   const [templateOpen, setTemplateOpen] = useState(false);
+  const [contactOpen, setContactOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const end = useRef<HTMLLIElement>(null);
   const { data: me } = useMe();
@@ -507,37 +512,49 @@ function Thread({
               {windowLabel(c.windowExpiresAt, now)}
             </Badge>
           </div>
-          {canReply ? (
-            <div className="flex flex-wrap gap-2">
-              {c.status !== "human" ? (
-                <Button size="sm" variant="secondary" onClick={() => void setStatus("human")}>
-                  <UserRound aria-hidden />
-                  Take over
-                </Button>
-              ) : (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => void setStatus("ai")}
-                  disabled={c.suppressed}
-                >
-                  <Bot aria-hidden />
-                  Hand back to AI
-                </Button>
-              )}
-              {c.status !== "closed" ? (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => void setStatus("closed")}
-                  aria-keyshortcuts="e"
-                >
-                  <X aria-hidden />
-                  Close
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
+          <div className="flex flex-wrap gap-2">
+            {/* Below xl the contact panel doesn't fit beside the thread, so it opens on demand. */}
+            <Button
+              size="sm"
+              variant="secondary"
+              className="xl:hidden"
+              onClick={() => setContactOpen(true)}
+            >
+              <Contact aria-hidden />
+              Contact
+            </Button>
+            {canReply ? (
+              <>
+                {c.status !== "human" ? (
+                  <Button size="sm" variant="secondary" onClick={() => void setStatus("human")}>
+                    <UserRound aria-hidden />
+                    Take over
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => void setStatus("ai")}
+                    disabled={c.suppressed}
+                  >
+                    <Bot aria-hidden />
+                    Hand back to AI
+                  </Button>
+                )}
+                {c.status !== "closed" ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void setStatus("closed")}
+                    aria-keyshortcuts="e"
+                  >
+                    <X aria-hidden />
+                    Close
+                  </Button>
+                ) : null}
+              </>
+            ) : null}
+          </div>
         </header>
         {h ? (
           <div
@@ -570,9 +587,15 @@ function Thread({
         </ol>
         <Composer detail={data} canReply={canReply} onTemplate={() => setTemplateOpen(true)} />
       </section>
-      <div className="hidden w-72 shrink-0 overflow-y-auto border-l border-border xl:block">
+      <div className="hidden w-80 shrink-0 overflow-y-auto border-l border-border xl:block">
         <ContactPanel detail={data} canAssign={canAssign} />
       </div>
+      <Dialog open={contactOpen} onOpenChange={setContactOpen}>
+        <SheetContent side="right" aria-describedby={undefined} className="overflow-y-auto">
+          <DialogTitle className="sr-only">Contact details</DialogTitle>
+          <ContactPanel detail={data} canAssign={canAssign} />
+        </SheetContent>
+      </Dialog>
       <TemplateDialog
         open={templateOpen}
         onOpenChange={setTemplateOpen}
@@ -620,10 +643,10 @@ export function InboxView() {
   });
 
   return (
-    <div className="-mx-4 -my-6 flex h-[calc(100vh-4rem)] border-t border-border bg-surface md:-mx-8 md:-my-8">
+    <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 bg-surface">
       <div
         className={cn(
-          "flex w-full shrink-0 flex-col border-r border-border md:w-80",
+          "flex w-full shrink-0 flex-col border-r border-border md:w-80 lg:w-96",
           selected && "hidden md:flex",
         )}
       >
@@ -667,6 +690,7 @@ export function InboxView() {
           ) : rows.length === 0 ? (
             <div className="p-3">
               <EmptyState
+                className="border-0"
                 icon={MessageSquare}
                 title="No conversations"
                 description={
@@ -700,6 +724,7 @@ export function InboxView() {
         ) : (
           <div className="flex flex-1 items-center justify-center p-6">
             <EmptyState
+              className="border-0"
               icon={MessageSquare}
               title="Choose a conversation"
               description="Use j and k to move through the list."

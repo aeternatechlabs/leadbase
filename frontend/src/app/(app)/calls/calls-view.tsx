@@ -616,6 +616,7 @@ export function CallsView() {
                     <TableRow className="hover:bg-transparent">
                       <TableCell
                         colSpan={2 + columns.filter((col) => cols.isVisible(col.id)).length}
+                        className="whitespace-normal"
                       >
                         <Player call={c} />
                       </TableCell>

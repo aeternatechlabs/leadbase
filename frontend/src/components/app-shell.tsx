@@ -537,9 +537,19 @@ export function AppShell({ children }: { children: ReactNode }) {
       </Dialog>
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar me={me.data} onMenu={() => setMenuOpen(true)} />
-        <main id="main" className="flex min-w-0 flex-1 flex-col px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-          {isSettingsPath(pathname) ? (
-            <div className="mx-auto flex w-full max-w-7xl gap-10">
+        <main
+          id="main"
+          className={cn(
+            "flex min-w-0 flex-1 flex-col",
+            // The inbox is a full-height workspace with its own panes, so it gets no page padding.
+            !isActive(pathname, "/inbox/") && "px-4 py-6 sm:px-6 lg:px-8 lg:py-8",
+          )}
+        >
+          {isActive(pathname, "/inbox/") ? (
+            children
+          ) : isSettingsPath(pathname) ? (
+            // Below lg the settings menu is a button above the page, so the two stack.
+            <div className="mx-auto flex w-full max-w-7xl flex-col lg:flex-row lg:gap-10">
               <SettingsNav me={me.data} />
               <div className="min-w-0 flex-1">{children}</div>
             </div>

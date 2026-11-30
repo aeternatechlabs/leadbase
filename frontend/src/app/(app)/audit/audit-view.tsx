@@ -225,7 +225,7 @@ export function AuditView() {
                     {expanded ? (
                       <TableRow id={`audit-${e.id}`} className="hover:bg-transparent">
                         <TableCell />
-                        <TableCell colSpan={4}>
+                        <TableCell colSpan={4} className="whitespace-normal">
                           <dl className="grid gap-3 py-2 text-13 sm:grid-cols-2">
                             <div>
                               <dt className="font-medium text-text">Before</dt>
