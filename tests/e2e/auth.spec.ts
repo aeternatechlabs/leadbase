@@ -17,7 +17,13 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   await signInAsAdmin(page);
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Ravi");
 
-  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Users" }).click();
+  // Admin pages live in the Settings area, which opens on Users for admins.
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Settings" })
+    .click();
+  await expect(page.getByRole("navigation", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1, name: "Users" })).toBeVisible();
   await page.getByRole("button", { name: "Invite colleague" }).click();
   const dialog = page.getByRole("dialog", { name: "Invite a colleague" });
   const email = uniqueEmail("priya");
@@ -45,8 +51,9 @@ test("admin invites a colleague, who signs in and sees only what their role allo
 
   const nav = colleague.getByRole("navigation", { name: "Main" });
   await expect(nav.getByRole("link", { name: "Home" })).toBeVisible();
-  await expect(nav.getByRole("link", { name: "Users" })).toHaveCount(0);
-  await expect(nav.getByRole("link", { name: "Audit log" })).toHaveCount(0);
+  // A lead gen agent has no settings permission, so the Settings area isn't offered at all.
+  await expect(nav.getByRole("link", { name: "Settings" })).toHaveCount(0);
+  await expect(nav.getByRole("link", { name: "Dialer" })).toBeVisible();
 
   await colleague.goto("/settings/users/");
   await expect(colleague.getByText("You don't have access to this page")).toBeVisible();

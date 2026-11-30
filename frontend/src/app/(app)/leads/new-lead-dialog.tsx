@@ -22,8 +22,8 @@ import {
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus } from "lucide-react";
-import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState, type FormEvent } from "react";
 import { ConsentSourceFields } from "@/components/crm";
 import { InlineAlert } from "@/components/inline-alert";
 import { toastError } from "@/lib/admin-api";
@@ -45,7 +45,22 @@ export function NewLeadDialog() {
   const agents = useAgents();
   const qc = useQueryClient();
   const router = useRouter();
-  const [open, setOpen] = useState(false);
+  const params = useSearchParams();
+  // The top bar's New menu links to /leads/?new=1; the dialog opens and the flag is removed. This
+  // also works when Leads is already open, because the flag changes without a remount.
+  const asked = params.get("new") === "1";
+  const [open, setOpen] = useState(asked);
+  const [seenAsk, setSeenAsk] = useState(asked);
+  if (asked !== seenAsk) {
+    setSeenAsk(asked);
+    if (asked) setOpen(true);
+  }
+  useEffect(() => {
+    if (params.get("new") !== "1") return;
+    const rest = new URLSearchParams(params.toString());
+    rest.delete("new");
+    router.replace(rest.size ? `/leads/?${rest.toString()}` : "/leads/", { scroll: false });
+  }, [params, router]);
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
   const [picked, setPicked] = useState<string[]>([]);

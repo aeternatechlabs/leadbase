@@ -53,6 +53,7 @@ import {
   ChevronRight,
   Columns3,
   Download,
+  FileUp,
   KanbanSquare,
   PhoneCall,
   Rows3,
@@ -546,6 +547,7 @@ export function LeadsView() {
   const listQuery = useMemo(() => {
     const p = new URLSearchParams(url.query);
     p.delete("view");
+    p.delete("new");
     return p.toString();
   }, [url.query]);
   const leads = useLeads(view === "table" ? listQuery : "");
@@ -616,6 +618,14 @@ export function LeadsView() {
               <Button variant="secondary" onClick={() => void onExport()}>
                 <Download aria-hidden />
                 Export CSV
+              </Button>
+            ) : null}
+            {canWrite ? (
+              <Button asChild variant="secondary">
+                <Link href="/import/">
+                  <FileUp aria-hidden />
+                  Import CSV
+                </Link>
               </Button>
             ) : null}
             {canWrite ? <NewLeadDialog /> : null}

@@ -7,19 +7,18 @@ import {
   Clock,
   Contact,
   FileText,
+  Headphones,
   House,
   KanbanSquare,
   MessageSquare,
-  Headphones,
   Phone,
   PhoneCall,
-  Settings2,
   PlugZap,
   Scale,
   ScrollText,
+  Settings2,
   ShieldCheck,
   Tags,
-  Upload,
   Users,
   UsersRound,
   type LucideIcon,
@@ -28,19 +27,37 @@ import {
 export type NavItem = { href: string; label: string; icon: LucideIcon; permission?: PermissionKey };
 export type NavSection = { label?: string; items: NavItem[] };
 
-/** Sidebar navigation. Modules from later phases are added here as they ship. */
+/**
+ * Sidebar navigation, grouped by the work it supports. Admin pages live in the Settings area
+ * (settingsSections), reached from the Settings link at the foot of the sidebar. Import is an
+ * action on Leads and Contacts and in the New menu, not a module of its own.
+ */
 export const navSections: NavSection[] = [
   {
     items: [
       { href: "/home/", label: "Home", icon: House },
       { href: "/inbox/", label: "Inbox", icon: MessageSquare, permission: "inbox.read" },
+    ],
+  },
+  {
+    label: "Sales",
+    items: [
       { href: "/leads/", label: "Leads", icon: KanbanSquare, permission: "leads.read" },
       { href: "/contacts/", label: "Contacts", icon: Contact, permission: "contacts.read" },
       { href: "/companies/", label: "Companies", icon: Building2, permission: "contacts.read" },
       { href: "/tasks/", label: "Tasks", icon: CalendarCheck },
-      { href: "/import/", label: "Import", icon: Upload, permission: "leads.write" },
+    ],
+  },
+  {
+    label: "Calling",
+    items: [
       { href: "/dialer/", label: "Dialer", icon: Phone, permission: "dialer.use" },
-      { href: "/calls/", label: "Calls", icon: Headphones, permission: "calls.read" },
+      {
+        href: "/calls/",
+        label: "Calls and recordings",
+        icon: Headphones,
+        permission: "calls.read",
+      },
       { href: "/ai-calls/", label: "AI calls", icon: PhoneCall, permission: "ai_calls.manage" },
     ],
   },
@@ -56,19 +73,27 @@ export const navSections: NavSection[] = [
       },
     ],
   },
+];
+
+/** The Settings area (MASTER-PLAN §13), shown in its own side menu. */
+export const settingsSections: NavSection[] = [
   {
-    label: "Admin",
+    label: "People and access",
     items: [
       { href: "/settings/users/", label: "Users", icon: Users, permission: "users.manage" },
       { href: "/settings/roles/", label: "Roles", icon: ShieldCheck, permission: "users.manage" },
       { href: "/settings/teams/", label: "Teams", icon: UsersRound, permission: "users.manage" },
-      { href: "/settings/hours/", label: "Hours", icon: Clock, permission: "users.manage" },
       { href: "/settings/tags/", label: "Tags", icon: Tags, permission: "users.manage" },
+    ],
+  },
+  {
+    label: "Operations",
+    items: [
       {
-        href: "/settings/compliance/",
-        label: "Compliance",
-        icon: Scale,
-        permission: "compliance.manage",
+        href: "/settings/hours/",
+        label: "Business hours",
+        icon: Clock,
+        permission: "users.manage",
       },
       {
         href: "/settings/calls/",
@@ -76,19 +101,30 @@ export const navSections: NavSection[] = [
         icon: Settings2,
         permission: "recording_policy.manage",
       },
+      { href: "/settings/ai/", label: "AI settings", icon: Bot, permission: "integrations.manage" },
+    ],
+  },
+  {
+    label: "Compliance and security",
+    items: [
       {
-        href: "/settings/ai/",
-        label: "AI settings",
-        icon: Bot,
-        permission: "integrations.manage",
+        href: "/settings/compliance/",
+        label: "Compliance",
+        icon: Scale,
+        permission: "compliance.manage",
       },
+      { href: "/audit/", label: "Audit log", icon: ScrollText, permission: "audit.read" },
+    ],
+  },
+  {
+    label: "Connections",
+    items: [
       {
         href: "/settings/integrations/",
         label: "Integrations",
         icon: PlugZap,
         permission: "integrations.manage",
       },
-      { href: "/audit/", label: "Audit log", icon: ScrollText, permission: "audit.read" },
     ],
   },
 ];
@@ -101,6 +137,16 @@ export function visibleNav(
   return sections
     .map((s) => ({ ...s, items: s.items.filter((i) => !i.permission || can(perms, i.permission)) }))
     .filter((s) => s.items.length > 0);
+}
+
+/** Where the sidebar's Settings link goes: the first settings page this user may open, if any. */
+export function settingsHome(perms: PermissionMap): string | null {
+  return visibleNav(perms, settingsSections)[0]?.items[0]?.href ?? null;
+}
+
+/** True on any page of the Settings area, so the Settings link shows as current there. */
+export function isSettingsPath(pathname: string): boolean {
+  return settingsSections.some((s) => s.items.some((i) => isActive(pathname, i.href)));
 }
 
 export function isActive(pathname: string, href: string): boolean {
