@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useState, type ChangeEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ConsentSourceFields } from "@/components/crm";
+import { FileDrop } from "@/components/file-drop";
 import { InlineAlert } from "@/components/inline-alert";
 import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
@@ -97,14 +98,14 @@ export function ImportView() {
             <label htmlFor="import-file" className="text-13 font-medium text-text">
               CSV file
             </label>
-            <input
+            <FileDrop
               id="import-file"
-              type="file"
               accept=".csv,text/csv"
               onChange={(e) => void onFile(e)}
-              aria-invalid={error.file ? true : undefined}
-              aria-describedby={error.file ? "import-file-error" : "import-file-hint"}
-              className="text-sm file:mr-3 file:rounded-input file:border file:border-border-control file:bg-surface file:px-3 file:py-1.5 file:text-sm file:text-text hover:file:bg-subtle"
+              fileName={file?.name}
+              hint="CSV, up to 2,000 rows"
+              invalid={Boolean(error.file)}
+              describedBy={error.file ? "import-file-error" : "import-file-hint"}
             />
             {error.file ? (
               <p id="import-file-error" role="alert" className="text-13 text-danger">

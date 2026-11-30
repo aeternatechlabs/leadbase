@@ -21,7 +21,7 @@ import {
   TableRow,
   toast,
 } from "@leadbase/ui";
-import { Contact, Download, Search } from "lucide-react";
+import { Contact, Download, FileUp, Search } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -78,6 +78,8 @@ export function ContactsView() {
   const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const canBulk = me ? can(me.permissions, "contacts.write") : false;
+  // Import creates leads with their contacts, so it needs the same permission as the Import page.
+  const canImport = me ? can(me.permissions, "leads.write") : false;
   const rows = contacts.data?.contacts ?? [];
   const allIds = rows.map((c) => c.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
@@ -105,11 +107,23 @@ export function ContactsView() {
         title="Contacts"
         description="Everyone who has enquired, with their phones, consent and history."
         actions={
-          canExport ? (
-            <Button variant="secondary" onClick={() => void onExport()}>
-              <Download aria-hidden />
-              Export CSV
-            </Button>
+          canExport || canImport ? (
+            <>
+              {canExport ? (
+                <Button variant="secondary" onClick={() => void onExport()}>
+                  <Download aria-hidden />
+                  Export CSV
+                </Button>
+              ) : null}
+              {canImport ? (
+                <Button asChild variant="secondary">
+                  <Link href="/import/">
+                    <FileUp aria-hidden />
+                    Import CSV
+                  </Link>
+                </Button>
+              ) : null}
+            </>
           ) : undefined
         }
       />

@@ -28,6 +28,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState, type ChangeEvent, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FileDrop } from "@/components/file-drop";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -124,14 +125,14 @@ function NewCampaign({ onPrepared }: { onPrepared: (c: CampaignDetail) => void }
         <label htmlFor="call-list" className="text-13 font-medium text-text">
           Call list
         </label>
-        <input
+        <FileDrop
           id="call-list"
-          type="file"
           accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
           onChange={onFile}
-          aria-invalid={error.file ? true : undefined}
-          aria-describedby={error.file ? "call-list-error" : "call-list-hint"}
-          className="text-sm file:mr-3 file:rounded-input file:border file:border-border-control file:bg-surface file:px-3 file:py-1.5 file:text-sm file:text-text hover:file:bg-subtle"
+          fileName={file?.name}
+          hint="CSV or XLSX, up to 1,000 rows"
+          invalid={Boolean(error.file)}
+          describedBy={error.file ? "call-list-error" : "call-list-hint"}
         />
         {error.file ? (
           <p id="call-list-error" role="alert" className="text-13 text-danger">

@@ -64,7 +64,7 @@ function Dashboard({ me }: { me: Me }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Due today" value={h.dueToday.length} href="/tasks/?due=today" />
         <Stat label="Overdue tasks" value={h.overdue} href="/tasks/?due=overdue" tone="danger" />
         {canLeads ? (
