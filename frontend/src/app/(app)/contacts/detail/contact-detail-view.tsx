@@ -14,6 +14,7 @@ import {
   SelectTrigger,
   SelectValue,
   toast,
+  cn,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Contact, Plus } from "lucide-react";
@@ -35,14 +36,19 @@ function Section({
   title,
   actions,
   children,
+  className,
 }: {
   title: string;
   actions?: ReactNode;
   children: ReactNode;
+  className?: string;
 }) {
   const id = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
-    <section aria-labelledby={id} className="rounded-card border border-border bg-surface p-5">
+    <section
+      aria-labelledby={id}
+      className={cn("min-w-0 rounded-card border border-border bg-surface p-5", className)}
+    >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 id={id} className="text-base font-semibold text-text">
           {title}
@@ -356,15 +362,17 @@ export function ContactDetailView() {
       <div className="mb-5">
         <Duplicates contact={c} />
       </div>
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <div className="flex flex-col gap-5">
+      {/* Below lg the two columns dissolve into one list: how to reach them first, then details. */}
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+        <div className="contents lg:flex lg:flex-col lg:gap-5">
           {canWrite ? (
-            <Section title="Profile">
+            <Section title="Profile" className="order-5 lg:order-none">
               <ProfileForm key={c.id} contact={c} />
             </Section>
           ) : null}
           <Section
             title="Consent"
+            className="order-2 lg:order-none"
             actions={
               canWrite ? (
                 <>
@@ -384,19 +392,21 @@ export function ContactDetailView() {
               <ConsentRecords contactId={c.id} />
             </div>
           </Section>
-          <Section title="Notes">{canWrite ? <NoteForm contactId={c.id} /> : null}</Section>
-          <Section title="Timeline">
+          <Section title="Notes" className="order-6 lg:order-none">
+            {canWrite ? <NoteForm contactId={c.id} /> : null}
+          </Section>
+          <Section title="Timeline" className="order-8 lg:order-none">
             <Timeline contactId={c.id} />
           </Section>
         </div>
-        <div className="flex flex-col gap-5">
-          <Section title="Phones">
+        <div className="contents lg:flex lg:flex-col lg:gap-5">
+          <Section title="Phones" className="order-1 lg:order-none">
             <Phones contact={c} canWrite={canWrite} />
           </Section>
-          <Section title="Settings">
+          <Section title="Settings" className="order-7 lg:order-none">
             <Flags contact={c} />
           </Section>
-          <Section title="Leads">
+          <Section title="Leads" className="order-3 lg:order-none">
             {c.leads.length ? (
               <ul className="flex flex-col gap-2">
                 {c.leads.map((l) => (
@@ -418,7 +428,7 @@ export function ContactDetailView() {
               <p className="text-13 text-text-muted">No leads.</p>
             )}
           </Section>
-          <Section title="Tasks">
+          <Section title="Tasks" className="order-4 lg:order-none">
             <div className="flex flex-col gap-4">
               <ContactTasks contactId={c.id} />
               {canWrite ? <TaskForm contactId={c.id} /> : null}

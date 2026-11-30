@@ -34,7 +34,14 @@ import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FilterMenu, SavedViews, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
+import {
+  ColumnPicker,
+  ListToolbar,
+  Pager,
+  countSet,
+  useHiddenColumns,
+  useSelection,
+} from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -263,122 +270,141 @@ export function TasksView() {
         className="mb-4"
       />
 
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        <form role="search" onSubmit={onSearch}>
-          <label htmlFor="tasks-search" className="sr-only">
-            Search tasks
-          </label>
-          <div className="relative">
-            <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-            <Input
-              id="tasks-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Task or contact…"
-              className="h-8 w-52 pl-8"
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="tasks-search" className="sr-only">
+              Search tasks
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="tasks-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Task or contact…"
+                className="h-8 w-full pl-8 sm:w-52"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            <FilterMenu
+              label="Type"
+              options={typeOptions}
+              selected={url.list("type")}
+              onChange={(v) => url.set({ type: v })}
             />
-          </div>
-        </form>
-        <FilterMenu
-          label="Type"
-          options={typeOptions}
-          selected={url.list("type")}
-          onChange={(v) => url.set({ type: v })}
-        />
-        <Select value={status} onValueChange={(v) => url.set({ status: v === "open" ? null : v })}>
-          <SelectTrigger className="h-8 w-32" aria-label="Status">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="open">Open</SelectItem>
-            <SelectItem value="done">Done</SelectItem>
-            <SelectItem value="all">Open and done</SelectItem>
-          </SelectContent>
-        </Select>
-        <Select
-          value={url.get("due") || "any"}
-          onValueChange={(v) => url.set({ due: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-36" aria-label="Due">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Any due date</SelectItem>
-            <SelectItem value="overdue">Overdue</SelectItem>
-            <SelectItem value="today">Due today</SelectItem>
-            <SelectItem value="upcoming">After today</SelectItem>
-          </SelectContent>
-        </Select>
-        <Field id="tasks-due-from" label="Due from">
-          <Input
-            id="tasks-due-from"
-            type="date"
-            value={url.get("dueFrom")}
-            onChange={(e) => url.set({ dueFrom: e.target.value || null })}
-            className="h-8 w-40"
-          />
-        </Field>
-        <Field id="tasks-due-to" label="Due to">
-          <Input
-            id="tasks-due-to"
-            type="date"
-            value={url.get("dueTo")}
-            onChange={(e) => url.set({ dueTo: e.target.value || null })}
-            className="h-8 w-40"
-          />
-        </Field>
-        {isManager ? (
-          <Select
-            value={assignee}
-            onValueChange={(v) => url.set({ assignee: v === "me" ? null : v })}
-          >
-            <SelectTrigger className="h-8 w-44" aria-label="Assignee">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="me">Assigned to me</SelectItem>
-              <SelectItem value="any">Anyone</SelectItem>
-              {agents.data?.agents
-                .filter((a) => a.id !== me?.user.id)
-                .map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name}
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        <Select
-          value={url.get("sort") || (status === "done" ? "-completedAt" : "dueAt")}
-          onValueChange={(v) => url.set({ sort: v })}
-        >
-          <SelectTrigger className="h-8 w-44" aria-label="Sort">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="dueAt">Due soonest first</SelectItem>
-            <SelectItem value="-dueAt">Due latest first</SelectItem>
-            <SelectItem value="-completedAt">Recently completed</SelectItem>
-            <SelectItem value="-createdAt">Newest first</SelectItem>
-            <SelectItem value="title">Title A–Z</SelectItem>
-          </SelectContent>
-        </Select>
-        <SavedViews
-          module="tasks"
-          query={current}
-          onApply={url.replaceAll}
-          builtIn={builtInViews.map((v) => ({ name: v.name, query: v.query }))}
-        />
-        {view === "custom" ? (
-          <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
-            Clear filters
-          </Button>
-        ) : null}
-        <div className="ml-auto">
-          <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
-        </div>
-      </div>
+            <Select
+              value={status}
+              onValueChange={(v) => url.set({ status: v === "open" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-36" aria-label="Status">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="open">Open</SelectItem>
+                <SelectItem value="done">Done</SelectItem>
+                <SelectItem value="all">Open and done</SelectItem>
+              </SelectContent>
+            </Select>
+            <Select
+              value={url.get("due") || "any"}
+              onValueChange={(v) => url.set({ due: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-36" aria-label="Due">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any due date</SelectItem>
+                <SelectItem value="overdue">Overdue</SelectItem>
+                <SelectItem value="today">Due today</SelectItem>
+                <SelectItem value="upcoming">After today</SelectItem>
+              </SelectContent>
+            </Select>
+          </>
+        }
+        more={
+          <>
+            <Field id="tasks-due-from" label="Due from">
+              <Input
+                id="tasks-due-from"
+                type="date"
+                value={url.get("dueFrom")}
+                onChange={(e) => url.set({ dueFrom: e.target.value || null })}
+                className="h-8 w-40"
+              />
+            </Field>
+            <Field id="tasks-due-to" label="Due to">
+              <Input
+                id="tasks-due-to"
+                type="date"
+                value={url.get("dueTo")}
+                onChange={(e) => url.set({ dueTo: e.target.value || null })}
+                className="h-8 w-40"
+              />
+            </Field>
+            {isManager ? (
+              <Select
+                value={assignee}
+                onValueChange={(v) => url.set({ assignee: v === "me" ? null : v })}
+              >
+                <SelectTrigger className="h-8 w-44" aria-label="Assignee">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="me">Assigned to me</SelectItem>
+                  <SelectItem value="any">Anyone</SelectItem>
+                  {agents.data?.agents
+                    .filter((a) => a.id !== me?.user.id)
+                    .map((a) => (
+                      <SelectItem key={a.id} value={a.id}>
+                        {a.name}
+                      </SelectItem>
+                    ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+          </>
+        }
+        moreCount={countSet(url, ["dueFrom", "dueTo", "assignee"])}
+        filterCount={countSet(url, ["type", "status", "due", "dueFrom", "dueTo", "assignee"])}
+        clear={
+          view === "custom" ? (
+            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            <Select
+              value={url.get("sort") || (status === "done" ? "-completedAt" : "dueAt")}
+              onValueChange={(v) => url.set({ sort: v })}
+            >
+              <SelectTrigger className="h-8 w-44" aria-label="Sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="dueAt">Due soonest first</SelectItem>
+                <SelectItem value="-dueAt">Due latest first</SelectItem>
+                <SelectItem value="-completedAt">Recently completed</SelectItem>
+                <SelectItem value="-createdAt">Newest first</SelectItem>
+                <SelectItem value="title">Title A–Z</SelectItem>
+              </SelectContent>
+            </Select>
+            <SavedViews
+              module="tasks"
+              query={current}
+              onApply={url.replaceAll}
+              builtIn={builtInViews.map((v) => ({ name: v.name, query: v.query }))}
+            />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+          </>
+        }
+      />
 
       {tasks.isPending ? (
         <ListSkeleton label="Loading tasks" rows={6} />
@@ -403,14 +429,14 @@ export function TasksView() {
             <TableCaption>Tasks</TableCaption>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-10">
+                <TableHead pin="select">
                   <Checkbox
                     aria-label="Select all tasks on this page"
                     checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
                     onCheckedChange={(v) => selection.setAll(allIds, v === true)}
                   />
                 </TableHead>
-                <TableHead>Task</TableHead>
+                <TableHead pin="afterSelect">Task</TableHead>
                 {columns
                   .filter((c) => cols.isVisible(c.id))
                   .map((c) => (
@@ -427,7 +453,7 @@ export function TasksView() {
                 const done = t.status === "done";
                 return (
                   <TableRow key={t.id}>
-                    <TableCell>
+                    <TableCell pin="select">
                       <Checkbox
                         data-row-link
                         aria-label={`Select ${t.title}`}
@@ -435,10 +461,11 @@ export function TasksView() {
                         onCheckedChange={(v) => selection.toggle(t.id, v === true)}
                       />
                     </TableCell>
-                    <TableCell>
+                    <TableCell pin="afterSelect">
                       <span
+                        title={t.title}
                         className={cn(
-                          "font-medium",
+                          "inline-block max-w-48 truncate align-middle font-medium sm:max-w-64",
                           done ? "text-text-muted line-through" : "text-text",
                         )}
                       >

@@ -1,16 +1,13 @@
 "use client";
 
 import { can, leadStageLabels } from "@leadbase/shared";
-import { Button, Checkbox, Label, cn, toast } from "@leadbase/ui";
-import { useQueryClient } from "@tanstack/react-query";
+import { Button, cn } from "@leadbase/ui";
 import { ArrowRight, CalendarCheck, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { toastError } from "@/lib/admin-api";
-import { meQueryKey, useMe, type Me } from "@/lib/auth";
-import { crmApi, useHome } from "@/lib/crm-api";
+import { useMe, type Me } from "@/lib/auth";
+import { useHome } from "@/lib/crm-api";
 import { dueLabel } from "@/lib/format";
 
 function greeting(date = new Date()): string {
@@ -24,40 +21,6 @@ function greeting(date = new Date()): string {
   if (hour < 12) return "Good morning";
   if (hour < 17) return "Good afternoon";
   return "Good evening";
-}
-
-/** On duty decides who gets new leads round-robin (MASTER-PLAN §10). */
-function DutySwitch({ me }: { me: Me }) {
-  const qc = useQueryClient();
-  const [pending, setPending] = useState(false);
-
-  async function toggle(onDuty: boolean) {
-    setPending(true);
-    try {
-      await crmApi.setDuty(onDuty);
-      await qc.invalidateQueries({ queryKey: meQueryKey });
-      toast.success(onDuty ? "You're on duty. New leads can come to you." : "You're off duty.");
-    } catch (err) {
-      toastError(err);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <div className="flex items-center gap-2 rounded-input border border-border bg-surface px-3 py-2">
-      <Checkbox
-        id="on-duty"
-        checked={me.user.onDuty}
-        disabled={pending}
-        onCheckedChange={(v) => void toggle(v === true)}
-      />
-      <Label htmlFor="on-duty">On duty</Label>
-      <span className="text-13 text-text-muted">
-        {me.user.onDuty ? "· receiving new leads" : "· not receiving new leads"}
-      </span>
-    </div>
-  );
 }
 
 function Stat({
@@ -101,7 +64,7 @@ function Dashboard({ me }: { me: Me }) {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Due today" value={h.dueToday.length} href="/tasks/?due=today" />
         <Stat label="Overdue tasks" value={h.overdue} href="/tasks/?due=overdue" tone="danger" />
         {canLeads ? (
@@ -210,7 +173,6 @@ export function HomeView() {
       <PageHeader
         title={`${greeting()}, ${firstName}`}
         description={`Signed in as ${me.user.role.name}.`}
-        actions={worksLeads && !me.user.isBreakGlass ? <DutySwitch me={me} /> : undefined}
       />
 
       {isAdmin ? (

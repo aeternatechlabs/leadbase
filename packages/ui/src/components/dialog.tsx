@@ -35,6 +35,46 @@ export function DialogContent({
   );
 }
 
+/**
+ * A panel that slides over the page from one side: the mobile menu, filters on small screens and
+ * side panels. It is a modal dialog, so focus stays inside and Escape closes it.
+ */
+export function SheetContent({
+  className,
+  children,
+  side = "left",
+  closeLabel = "Close",
+  ...props
+}: ComponentProps<typeof DialogPrimitive.Content> & {
+  side?: "left" | "right" | "bottom";
+  closeLabel?: string;
+}) {
+  return (
+    <DialogPrimitive.Portal>
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-text/30 data-[state=open]:animate-fade-in" />
+      <DialogPrimitive.Content
+        data-slot="sheet-content"
+        className={cn(
+          "fixed z-50 flex flex-col border-border bg-surface shadow-lg outline-none data-[state=open]:animate-fade-in",
+          side === "left" && "inset-y-0 left-0 h-dvh w-[min(18rem,calc(100%-3rem))] border-r",
+          side === "right" && "inset-y-0 right-0 h-dvh w-[min(24rem,calc(100%-3rem))] border-l",
+          side === "bottom" && "inset-x-0 bottom-0 max-h-[85dvh] rounded-t-card border-t",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+        <DialogPrimitive.Close
+          className="absolute right-3 top-3 rounded-md p-1.5 text-text-muted transition-colors hover:bg-subtle hover:text-text"
+          aria-label={closeLabel}
+        >
+          <X aria-hidden className="size-4" />
+        </DialogPrimitive.Close>
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  );
+}
+
 export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
   return <div className={cn("flex flex-col gap-1 pr-8", className)} {...props} />;
 }

@@ -114,8 +114,10 @@ export function TaskForm({ contactId, leadId }: { contactId: string; leadId?: st
   }
 
   return (
-    <form onSubmit={(e) => void onSubmit(e)} noValidate className="flex flex-col gap-3">
-      <div className="grid gap-3 sm:grid-cols-[10rem_1fr]">
+    // A container query, not a screen one: the form sits in a narrow side column on lead pages,
+    // where type and task side by side cut the task field off.
+    <form onSubmit={(e) => void onSubmit(e)} noValidate className="@container flex flex-col gap-3">
+      <div className="grid gap-3 @md:grid-cols-[10rem_1fr]">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="task-type">Type</Label>
           <Select value={type} onValueChange={(v) => setType(v as TaskType)}>

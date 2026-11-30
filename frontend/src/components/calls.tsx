@@ -148,7 +148,10 @@ export function CallButton({
         ) : null}
       </div>
       {block ? (
-        <p role="status" className="flex items-start gap-1.5 text-13 text-danger">
+        <p
+          role="status"
+          className="flex items-start gap-2 rounded-input border border-danger/25 bg-danger-tint px-3 py-2 text-13 text-danger"
+        >
           <Ban aria-hidden className="mt-0.5 size-4 shrink-0" />
           {block}
         </p>

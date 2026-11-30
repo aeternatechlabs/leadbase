@@ -19,6 +19,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  cn,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -48,13 +49,21 @@ import {
   toLocalInput,
 } from "@/lib/format";
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+function Section({
+  title,
+  children,
+  className,
+}: {
+  title: string;
+  children: ReactNode;
+  className?: string;
+}) {
   // aria-labelledby takes a space-separated list, so the id must not contain spaces.
   const headingId = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
     <section
       aria-labelledby={headingId}
-      className="rounded-card border border-border bg-surface p-5"
+      className={cn("min-w-0 rounded-card border border-border bg-surface p-5", className)}
     >
       <h2 id={headingId} className="mb-3 text-base font-semibold text-text">
         {title}
@@ -149,6 +158,10 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
     lead.valueEstimatePaise === null ? "" : String(lead.valueEstimatePaise / 100),
   );
   const [picked, setPicked] = useState<string[]>(lead.serviceInterest);
+  // Save appears only once a field differs from what is stored.
+  const nextChanged = next !== toLocalInput(lead.nextActionAt);
+  const valueChanged =
+    value !== (lead.valueEstimatePaise === null ? "" : String(lead.valueEstimatePaise / 100));
   const canWrite = me ? can(me.permissions, "leads.write") : false;
   const canAssign = me ? can(me.permissions, "leads.assign") : false;
 
@@ -251,9 +264,11 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
                   onChange={(e) => setNext(e.target.value)}
                 />
               </Field>
-              <Button type="submit" variant="secondary" size="sm" className="mb-0.5">
-                Save
-              </Button>
+              {nextChanged ? (
+                <Button type="submit" size="sm" className="mb-0.5">
+                  Save
+                </Button>
+              ) : null}
             </form>
             <form
               className="flex items-end gap-2"
@@ -278,9 +293,11 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
                   onChange={(e) => setValue(e.target.value)}
                 />
               </Field>
-              <Button type="submit" variant="secondary" size="sm" className="mb-0.5">
-                Save
-              </Button>
+              {valueChanged ? (
+                <Button type="submit" size="sm" className="mb-0.5">
+                  Save
+                </Button>
+              ) : null}
             </form>
           </>
         ) : (
@@ -380,32 +397,36 @@ export function LeadDetailView() {
           </Button>
         }
       />
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <div className="flex flex-col gap-5">
-          <LiveCallPanel />
-          <Section title="Call">
+      {/* Below lg the two columns dissolve into one list, ordered by what an agent needs first:
+          call, who they are, the lead, then tasks. */}
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+        <div className="contents lg:flex lg:flex-col lg:gap-5">
+          <div className="order-1 empty:hidden lg:order-none">
+            <LiveCallPanel />
+          </div>
+          <Section title="Call" className="order-2 lg:order-none">
             <CallButton contactId={l.contact.id} leadId={l.id} />
           </Section>
-          <Section title="Lead">
+          <Section title="Lead" className="order-4 lg:order-none">
             <LeadFields key={l.updatedAt} lead={l} />
           </Section>
           {l.message ? (
-            <Section title="Their message">
+            <Section title="Their message" className="order-5 lg:order-none">
               <p className="whitespace-pre-line text-sm text-text">{l.message}</p>
             </Section>
           ) : null}
-          <Section title="Notes">
+          <Section title="Notes" className="order-7 lg:order-none">
             <NoteForm contactId={l.contact.id} leadId={l.id} />
           </Section>
-          <Section title="AI calls">
+          <Section title="AI calls" className="order-8 lg:order-none">
             <LeadCalls leadId={l.id} />
           </Section>
-          <Section title="Timeline">
+          <Section title="Timeline" className="order-9 lg:order-none">
             <Timeline contactId={l.contact.id} />
           </Section>
         </div>
-        <div className="flex flex-col gap-5">
-          <Section title="Contact">
+        <div className="contents lg:flex lg:flex-col lg:gap-5">
+          <Section title="Contact" className="order-3 lg:order-none">
             <dl className="flex flex-col gap-3">
               <Detail label="Phone">
                 {l.contact.phone ? (
@@ -457,13 +478,13 @@ export function LeadDetailView() {
               <p className="text-13 text-text-muted">Loading…</p>
             )}
           </Section>
-          <Section title="Tasks">
+          <Section title="Tasks" className="order-6 lg:order-none">
             <div className="flex flex-col gap-4">
               <ContactTasks contactId={l.contact.id} />
               <TaskForm contactId={l.contact.id} leadId={l.id} />
             </div>
           </Section>
-          <Section title="Stage history">
+          <Section title="Stage history" className="order-10 lg:order-none">
             <ol className="flex flex-col gap-2">
               {l.stageHistory
                 .slice()

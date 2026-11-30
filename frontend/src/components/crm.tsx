@@ -397,7 +397,10 @@ export function ViewSwitch<T extends string>({
     <div
       role="group"
       aria-label={label}
-      className={cn("inline-flex rounded-input border border-border bg-subtle p-0.5", className)}
+      className={cn(
+        "inline-flex max-w-full overflow-x-auto rounded-input border border-border bg-subtle p-0.5 [scrollbar-width:none]",
+        className,
+      )}
     >
       {options.map((o) => {
         const active = o.value === value;
@@ -409,7 +412,7 @@ export function ViewSwitch<T extends string>({
             aria-pressed={active}
             onClick={() => onChange(o.value)}
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-13 font-medium transition-colors duration-150",
+              "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-13 font-medium transition-colors duration-150",
               active
                 ? "bg-surface text-text shadow-[0_0_0_1px_var(--lb-border)]"
                 : "text-text-muted hover:text-text",

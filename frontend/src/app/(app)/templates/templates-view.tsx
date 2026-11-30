@@ -158,7 +158,7 @@ export function TemplatesView() {
                   <TableCell className="font-mono text-13">{t.name}</TableCell>
                   <TableCell>{languageLabels[t.language as Language] ?? t.language}</TableCell>
                   <TableCell className="text-13">{t.category.toLowerCase()}</TableCell>
-                  <TableCell>
+                  <TableCell className="min-w-40 whitespace-normal">
                     <StatusBadge status={t.status} />
                     {t.rejectedReason ? (
                       <p className="mt-1 text-xs text-danger">{t.rejectedReason}</p>
@@ -169,7 +169,7 @@ export function TemplatesView() {
                       </p>
                     ) : null}
                   </TableCell>
-                  <TableCell className="max-w-md text-13 text-text-muted">
+                  <TableCell className="min-w-72 max-w-md whitespace-normal text-13 text-text-muted">
                     <p className="line-clamp-3">{t.body}</p>
                   </TableCell>
                   <TableCell>

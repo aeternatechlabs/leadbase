@@ -103,6 +103,11 @@
   ::after {
     border-color: var(--lb-border);
   }
+  /* Browsers size a fieldset to its widest content by default, which pushed settings forms wider
+     than a phone screen. Let it shrink like any other block. */
+  fieldset {
+    min-inline-size: 0;
+  }
   :focus-visible {
     outline: 2px solid var(--lb-primary);
     outline-offset: 2px;

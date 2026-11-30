@@ -21,7 +21,7 @@ import {
   TableRow,
   toast,
 } from "@leadbase/ui";
-import { Contact, Download, Search } from "lucide-react";
+import { Contact, Download, FileUp, Search } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -29,7 +29,9 @@ import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListToolbar,
   Pager,
+  countSet,
   PeopleBulkBar,
   useHiddenColumns,
   useSelection,
@@ -76,6 +78,8 @@ export function ContactsView() {
   const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const canBulk = me ? can(me.permissions, "contacts.write") : false;
+  // Import creates leads with their contacts, so it needs the same permission as the Import page.
+  const canImport = me ? can(me.permissions, "leads.write") : false;
   const rows = contacts.data?.contacts ?? [];
   const allIds = rows.map((c) => c.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
@@ -103,103 +107,126 @@ export function ContactsView() {
         title="Contacts"
         description="Everyone who has enquired, with their phones, consent and history."
         actions={
-          canExport ? (
-            <Button variant="secondary" onClick={() => void onExport()}>
-              <Download aria-hidden />
-              Export CSV
-            </Button>
+          canExport || canImport ? (
+            <>
+              {canExport ? (
+                <Button variant="secondary" onClick={() => void onExport()}>
+                  <Download aria-hidden />
+                  Export CSV
+                </Button>
+              ) : null}
+              {canImport ? (
+                <Button asChild variant="secondary">
+                  <Link href="/import/">
+                    <FileUp aria-hidden />
+                    Import CSV
+                  </Link>
+                </Button>
+              ) : null}
+            </>
           ) : undefined
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <form role="search" onSubmit={onSearch}>
-          <label htmlFor="contacts-search" className="sr-only">
-            Search contacts
-          </label>
-          <div className="relative">
-            <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-            <Input
-              id="contacts-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Name, phone, email…"
-              className="h-8 w-56 pl-8"
-            />
-          </div>
-        </form>
-        <Select
-          value={url.get("owner") || "any"}
-          onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-40" aria-label="Owner">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Any owner</SelectItem>
-            <SelectItem value="none">Unassigned</SelectItem>
-            {agents.data?.agents.map((a) => (
-              <SelectItem key={a.id} value={a.id}>
-                {a.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select
-          value={url.get("client") || "any"}
-          onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-44" aria-label="Existing client">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Clients and prospects</SelectItem>
-            <SelectItem value="yes">Existing clients</SelectItem>
-            <SelectItem value="no">Not yet clients</SelectItem>
-          </SelectContent>
-        </Select>
-        {tags.data?.tags.length ? (
-          <Select
-            value={url.get("tag") || "any"}
-            onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
-          >
-            <SelectTrigger className="h-8 w-36" aria-label="Tag">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any tag</SelectItem>
-              {tags.data.tags.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        <Select
-          value={url.get("sort") || "-createdAt"}
-          onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-40" aria-label="Sort">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="-createdAt">Newest first</SelectItem>
-            <SelectItem value="createdAt">Oldest first</SelectItem>
-            <SelectItem value="name">Name A–Z</SelectItem>
-            <SelectItem value="-name">Name Z–A</SelectItem>
-          </SelectContent>
-        </Select>
-        <SavedViews module="contacts" query={url.query} onApply={url.replaceAll} />
-        {filtered ? (
-          <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
-            Clear filters
-          </Button>
-        ) : null}
-        <div className="ml-auto">
-          <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
-        </div>
-      </div>
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="contacts-search" className="sr-only">
+              Search contacts
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="contacts-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name, phone, email…"
+                className="h-8 w-full pl-8 sm:w-56"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            <Select
+              value={url.get("owner") || "any"}
+              onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-40" aria-label="Owner">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any owner</SelectItem>
+                <SelectItem value="none">Unassigned</SelectItem>
+                {agents.data?.agents.map((a) => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={url.get("client") || "any"}
+              onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-44" aria-label="Existing client">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Clients and prospects</SelectItem>
+                <SelectItem value="yes">Existing clients</SelectItem>
+                <SelectItem value="no">Not yet clients</SelectItem>
+              </SelectContent>
+            </Select>
+            {tags.data?.tags.length ? (
+              <Select
+                value={url.get("tag") || "any"}
+                onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
+              >
+                <SelectTrigger className="h-8 w-36" aria-label="Tag">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any tag</SelectItem>
+                  {tags.data.tags.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+          </>
+        }
+        filterCount={countSet(url, ["owner", "client", "tag"])}
+        clear={
+          filtered ? (
+            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            <Select
+              value={url.get("sort") || "-createdAt"}
+              onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-40" aria-label="Sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="-createdAt">Newest first</SelectItem>
+                <SelectItem value="createdAt">Oldest first</SelectItem>
+                <SelectItem value="name">Name A–Z</SelectItem>
+                <SelectItem value="-name">Name Z–A</SelectItem>
+              </SelectContent>
+            </Select>
+            <SavedViews module="contacts" query={url.query} onApply={url.replaceAll} />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+          </>
+        }
+      />
 
       {contacts.isPending ? (
         <ListSkeleton label="Loading contacts" rows={6} />
@@ -230,7 +257,7 @@ export function ContactsView() {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 {canBulk ? (
-                  <TableHead className="w-10">
+                  <TableHead pin="select">
                     <Checkbox
                       aria-label="Select all contacts on this page"
                       checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
@@ -238,7 +265,7 @@ export function ContactsView() {
                     />
                   </TableHead>
                 ) : null}
-                <TableHead>Name</TableHead>
+                <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
                 {columns
                   .filter((c) => cols.isVisible(c.id))
                   .map((c) => (
@@ -250,7 +277,7 @@ export function ContactsView() {
               {rows.map((c) => (
                 <TableRow key={c.id}>
                   {canBulk ? (
-                    <TableCell>
+                    <TableCell pin="select">
                       <Checkbox
                         aria-label={`Select ${c.name}`}
                         checked={selection.has(c.id)}
@@ -258,11 +285,12 @@ export function ContactsView() {
                       />
                     </TableCell>
                   ) : null}
-                  <TableCell>
+                  <TableCell pin={canBulk ? "afterSelect" : "lead"}>
                     <Link
                       href={`/contacts/detail/?id=${c.id}`}
                       data-row-link
-                      className="font-medium text-text hover:text-primary hover:underline"
+                      title={c.name}
+                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
                     >
                       {c.name}
                     </Link>

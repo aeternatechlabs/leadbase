@@ -1,13 +1,22 @@
 import { defaultRolePermissions } from "@leadbase/shared";
 import { describe, expect, it } from "vitest";
 import { signInErrorMessage } from "./auth-errors";
-import { isActive, visibleNav } from "./nav";
+import {
+  isActive,
+  isSettingsPath,
+  settingsHome,
+  settingsSections,
+  visibleNav,
+  type NavSection,
+} from "./nav";
 
-const labels = (perms: Parameters<typeof visibleNav>[0]) =>
-  visibleNav(perms).flatMap((s) => s.items.map((i) => i.label));
+const labels = (perms: Parameters<typeof visibleNav>[0], sections?: NavSection[]) =>
+  visibleNav(perms, sections).flatMap((s) => s.items.map((i) => i.label));
 
 describe("visibleNav", () => {
-  it("shows the CRM and admin pages to admins", () => {
+  it("groups the CRM modules for admins and keeps admin pages out of the main menu", () => {
+    const sections = visibleNav(defaultRolePermissions.Admin);
+    expect(sections.map((s) => s.label)).toEqual([undefined, "Sales", "Calling", "WhatsApp"]);
     expect(labels(defaultRolePermissions.Admin)).toEqual([
       "Home",
       "Inbox",
@@ -15,26 +24,31 @@ describe("visibleNav", () => {
       "Contacts",
       "Companies",
       "Tasks",
-      "Import",
       "Dialer",
-      "Calls",
+      "Calls and recordings",
       "AI calls",
       "Templates",
       "Knowledge base",
-      "Users",
-      "Roles",
-      "Teams",
-      "Hours",
-      "Tags",
-      "Compliance",
-      "Calls and dialer",
-      "AI settings",
-      "Integrations",
-      "Audit log",
     ]);
   });
 
-  it("shows managers the dialer, calls, AI calls, templates and knowledge but no admin pages", () => {
+  it("shows admins every settings page, grouped, starting at Users", () => {
+    expect(labels(defaultRolePermissions.Admin, settingsSections)).toEqual([
+      "Users",
+      "Roles",
+      "Teams",
+      "Tags",
+      "Business hours",
+      "Calls and dialer",
+      "AI settings",
+      "Compliance",
+      "Audit log",
+      "Integrations",
+    ]);
+    expect(settingsHome(defaultRolePermissions.Admin)).toBe("/settings/users/");
+  });
+
+  it("shows managers the dialer, calls, AI calls, templates and knowledge but no settings", () => {
     expect(labels(defaultRolePermissions.Manager)).toEqual([
       "Home",
       "Inbox",
@@ -42,31 +56,36 @@ describe("visibleNav", () => {
       "Contacts",
       "Companies",
       "Tasks",
-      "Import",
       "Dialer",
-      "Calls",
+      "Calls and recordings",
       "AI calls",
       "Templates",
       "Knowledge base",
     ]);
+    expect(settingsHome(defaultRolePermissions.Manager)).toBeNull();
   });
 
-  it("hides admin pages and the empty Admin and WhatsApp sections from agents", () => {
-    for (const role of ["Manager", "Lead gen agent", "Support agent"] as const) {
-      expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "Admin")).toBe(false);
-    }
+  it("hides empty sections and Settings from agents", () => {
+    const base = ["Home", "Inbox", "Leads", "Contacts", "Companies", "Tasks"];
     // Lead gen agents use the dialer and see their own calls (§8.2); support agents do neither.
-    const base = ["Home", "Inbox", "Leads", "Contacts", "Companies", "Tasks", "Import"];
-    expect(labels(defaultRolePermissions["Lead gen agent"])).toEqual([...base, "Dialer", "Calls"]);
+    expect(labels(defaultRolePermissions["Lead gen agent"])).toEqual([
+      ...base,
+      "Dialer",
+      "Calls and recordings",
+    ]);
     expect(labels(defaultRolePermissions["Support agent"])).toEqual(base);
+    expect(
+      visibleNav(defaultRolePermissions["Support agent"]).some((s) => s.label === "Calling"),
+    ).toBe(false);
     for (const role of ["Lead gen agent", "Support agent"] as const) {
       expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "WhatsApp")).toBe(
         false,
       );
+      expect(settingsHome(defaultRolePermissions[role])).toBeNull();
     }
   });
 
-  it("shows a viewer the read-only pages, without Import", () => {
+  it("shows a viewer the read-only pages", () => {
     expect(labels(defaultRolePermissions.Viewer)).toEqual([
       "Home",
       "Leads",
@@ -74,6 +93,15 @@ describe("visibleNav", () => {
       "Companies",
       "Tasks",
     ]);
+  });
+});
+
+describe("isSettingsPath", () => {
+  it("is true across the Settings area, including the audit log, and false elsewhere", () => {
+    expect(isSettingsPath("/settings/roles/")).toBe(true);
+    expect(isSettingsPath("/audit/")).toBe(true);
+    expect(isSettingsPath("/leads/")).toBe(false);
+    expect(isSettingsPath("/calls/")).toBe(false);
   });
 });
 
