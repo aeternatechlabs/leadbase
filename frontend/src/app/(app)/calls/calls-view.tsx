@@ -564,7 +564,7 @@ export function CallsView() {
             <TableCaption>Calls</TableCaption>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead>When</TableHead>
+                <TableHead pin="lead">When</TableHead>
                 <TableHead>Contact</TableHead>
                 {columns
                   .filter((c) => cols.isVisible(c.id))
@@ -577,7 +577,7 @@ export function CallsView() {
               {rows.map((c) => (
                 <Fragment key={c.id}>
                   <TableRow>
-                    <TableCell className="whitespace-nowrap">
+                    <TableCell pin="lead">
                       <button
                         type="button"
                         data-row-link

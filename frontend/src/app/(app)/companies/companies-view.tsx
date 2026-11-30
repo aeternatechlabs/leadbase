@@ -244,7 +244,7 @@ export function CompaniesView() {
             <TableHeader>
               <TableRow className="hover:bg-transparent">
                 {canBulk ? (
-                  <TableHead className="w-10">
+                  <TableHead pin="select">
                     <Checkbox
                       aria-label="Select all companies on this page"
                       checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
@@ -252,7 +252,7 @@ export function CompaniesView() {
                     />
                   </TableHead>
                 ) : null}
-                <TableHead>Name</TableHead>
+                <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
                 {columns
                   .filter((c) => cols.isVisible(c.id))
                   .map((c) => (
@@ -264,7 +264,7 @@ export function CompaniesView() {
               {rows.map((c) => (
                 <TableRow key={c.id}>
                   {canBulk ? (
-                    <TableCell>
+                    <TableCell pin="select">
                       <Checkbox
                         aria-label={`Select ${c.name}`}
                         checked={selection.has(c.id)}
@@ -272,11 +272,12 @@ export function CompaniesView() {
                       />
                     </TableCell>
                   ) : null}
-                  <TableCell>
+                  <TableCell pin={canBulk ? "afterSelect" : "lead"}>
                     <Link
                       href={`/companies/detail/?id=${c.id}`}
                       data-row-link
-                      className="font-medium text-text hover:text-primary hover:underline"
+                      title={c.name}
+                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
                     >
                       {c.name}
                     </Link>

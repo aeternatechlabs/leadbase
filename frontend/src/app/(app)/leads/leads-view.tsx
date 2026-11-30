@@ -34,6 +34,7 @@ import {
   TableRow,
   cn,
   toast,
+  type TablePin,
 } from "@leadbase/ui";
 import {
   columnVisibilityFeature,
@@ -111,6 +112,11 @@ function leadCountLabel(n: number): string {
 const stageOptions = leadStages.map((s) => ({ value: s, label: leadStageLabels[s] }));
 const sourceOptions = leadSources.map((s) => ({ value: s, label: leadSourceLabels[s] }));
 const serviceOptions = services.map((s) => ({ value: s.slug, label: s.name }));
+
+/** The checkbox and name stay pinned while the table scrolls sideways. */
+function leadPin(id: string): TablePin | undefined {
+  return id === "select" ? "select" : id === "name" ? "afterSelect" : undefined;
+}
 
 function SortHeader({
   label,
@@ -194,7 +200,8 @@ function LeadsTable({
             <Link
               href={`/leads/detail/?id=${row.original.id}`}
               data-row-link
-              className="font-medium text-text hover:text-primary hover:underline"
+              title={row.original.contact.name}
+              className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
             >
               {row.original.contact.name}
             </Link>
@@ -272,7 +279,7 @@ function LeadsTable({
         {table.getHeaderGroups().map((group) => (
           <TableRow key={group.id} className="hover:bg-transparent">
             {group.headers.map((header) => (
-              <TableHead key={header.id} className={header.column.id === "select" ? "w-10" : ""}>
+              <TableHead key={header.id} pin={leadPin(header.column.id)}>
                 {header.isPlaceholder ? null : <table.FlexRender header={header} />}
               </TableHead>
             ))}
@@ -283,7 +290,7 @@ function LeadsTable({
         {table.getRowModel().rows.map((row) => (
           <TableRow key={row.id} data-state={row.getIsSelected() ? "selected" : undefined}>
             {row.getVisibleCells().map((cell) => (
-              <TableCell key={cell.id}>
+              <TableCell key={cell.id} pin={leadPin(cell.column.id)}>
                 <table.FlexRender cell={cell} />
               </TableCell>
             ))}

@@ -429,14 +429,14 @@ export function TasksView() {
             <TableCaption>Tasks</TableCaption>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-10">
+                <TableHead pin="select">
                   <Checkbox
                     aria-label="Select all tasks on this page"
                     checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
                     onCheckedChange={(v) => selection.setAll(allIds, v === true)}
                   />
                 </TableHead>
-                <TableHead>Task</TableHead>
+                <TableHead pin="afterSelect">Task</TableHead>
                 {columns
                   .filter((c) => cols.isVisible(c.id))
                   .map((c) => (
@@ -453,7 +453,7 @@ export function TasksView() {
                 const done = t.status === "done";
                 return (
                   <TableRow key={t.id}>
-                    <TableCell>
+                    <TableCell pin="select">
                       <Checkbox
                         data-row-link
                         aria-label={`Select ${t.title}`}
@@ -461,10 +461,11 @@ export function TasksView() {
                         onCheckedChange={(v) => selection.toggle(t.id, v === true)}
                       />
                     </TableCell>
-                    <TableCell>
+                    <TableCell pin="afterSelect">
                       <span
+                        title={t.title}
                         className={cn(
-                          "font-medium",
+                          "inline-block max-w-48 truncate align-middle font-medium sm:max-w-64",
                           done ? "text-text-muted line-through" : "text-text",
                         )}
                       >
