@@ -28,7 +28,9 @@ import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListToolbar,
   Pager,
+  countSet,
   PeopleBulkBar,
   useHiddenColumns,
   useSelection,
@@ -112,95 +114,106 @@ export function CompaniesView() {
           ) : undefined
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <form role="search" onSubmit={onSearch}>
-          <label htmlFor="companies-search" className="sr-only">
-            Search companies
-          </label>
-          <div className="relative">
-            <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-            <Input
-              id="companies-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Name or website…"
-              className="h-8 w-56 pl-8"
-            />
-          </div>
-        </form>
-        <Select
-          value={url.get("owner") || "any"}
-          onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-44" aria-label="Contact owner">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Any contact owner</SelectItem>
-            <SelectItem value="none">Unassigned contacts</SelectItem>
-            {agents.data?.agents.map((a) => (
-              <SelectItem key={a.id} value={a.id}>
-                {a.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select
-          value={url.get("client") || "any"}
-          onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-48" aria-label="Existing client">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Clients and prospects</SelectItem>
-            <SelectItem value="yes">Has an existing client</SelectItem>
-            <SelectItem value="no">Has a prospect</SelectItem>
-          </SelectContent>
-        </Select>
-        {tags.data?.tags.length ? (
-          <Select
-            value={url.get("tag") || "any"}
-            onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
-          >
-            <SelectTrigger className="h-8 w-40" aria-label="Contact tag">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any contact tag</SelectItem>
-              {tags.data.tags.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        <Select
-          value={url.get("sort") || "name"}
-          onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-40" aria-label="Sort">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="name">Name A–Z</SelectItem>
-            <SelectItem value="-name">Name Z–A</SelectItem>
-            <SelectItem value="-createdAt">Newest first</SelectItem>
-            <SelectItem value="createdAt">Oldest first</SelectItem>
-          </SelectContent>
-        </Select>
-        <SavedViews module="companies" query={url.query} onApply={url.replaceAll} />
-        {filtered ? (
-          <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
-            Clear filters
-          </Button>
-        ) : null}
-        <div className="ml-auto">
-          <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
-        </div>
-      </div>
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="companies-search" className="sr-only">
+              Search companies
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="companies-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name or website…"
+                className="h-8 w-full pl-8 sm:w-56"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            <Select
+              value={url.get("owner") || "any"}
+              onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-44" aria-label="Contact owner">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any contact owner</SelectItem>
+                <SelectItem value="none">Unassigned contacts</SelectItem>
+                {agents.data?.agents.map((a) => (
+                  <SelectItem key={a.id} value={a.id}>
+                    {a.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Select
+              value={url.get("client") || "any"}
+              onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-48" aria-label="Existing client">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Clients and prospects</SelectItem>
+                <SelectItem value="yes">Has an existing client</SelectItem>
+                <SelectItem value="no">Has a prospect</SelectItem>
+              </SelectContent>
+            </Select>
+            {tags.data?.tags.length ? (
+              <Select
+                value={url.get("tag") || "any"}
+                onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
+              >
+                <SelectTrigger className="h-8 w-40" aria-label="Contact tag">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any contact tag</SelectItem>
+                  {tags.data.tags.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+          </>
+        }
+        filterCount={countSet(url, ["owner", "client", "tag"])}
+        clear={
+          filtered ? (
+            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            <Select
+              value={url.get("sort") || "name"}
+              onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-40" aria-label="Sort">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="name">Name A–Z</SelectItem>
+                <SelectItem value="-name">Name Z–A</SelectItem>
+                <SelectItem value="-createdAt">Newest first</SelectItem>
+                <SelectItem value="createdAt">Oldest first</SelectItem>
+              </SelectContent>
+            </Select>
+            <SavedViews module="companies" query={url.query} onApply={url.replaceAll} />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+          </>
+        }
+      />
 
       {companies.isPending ? (
         <ListSkeleton label="Loading companies" rows={6} />

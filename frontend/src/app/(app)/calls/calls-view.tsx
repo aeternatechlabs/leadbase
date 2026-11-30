@@ -42,7 +42,13 @@ import { PageHeader } from "@/components/app-shell";
 import { DeleteRecordingDialog, formatDuration } from "@/components/calls";
 import { FilterMenu, SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { ColumnPicker, Pager, useHiddenColumns } from "@/components/list-tools";
+import {
+  ColumnPicker,
+  ListToolbar,
+  Pager,
+  countSet,
+  useHiddenColumns,
+} from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { useCampaigns } from "@/lib/ai-calls-api";
 import { API_URL } from "@/lib/api";
@@ -52,6 +58,20 @@ import { useAgents, useTags } from "@/lib/crm-api";
 import { formatDate, formatDateTime, formatPhone } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
 import { useUrlState } from "@/lib/url-state";
+
+/** Filters shown in the bar; the rest sit behind More filters. Sort is not counted as a filter. */
+const mainKeys = ["from", "to", "channel", "outcome"] as const;
+const moreKeys = [
+  "direction",
+  "callType",
+  "agent",
+  "campaign",
+  "stage",
+  "minDuration",
+  "recorded",
+  "language",
+  "tag",
+] as const;
 
 // Calls and recordings (MASTER-PLAN §10, §12): every AI and team call with the §12 filters,
 // built-in views, saved views and CSV export, all in the URL. The player plays a 5-minute link
@@ -372,136 +392,157 @@ export function CallsView() {
           ) : undefined
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <form role="search" onSubmit={onSearch}>
-          <label htmlFor="calls-search" className="sr-only">
-            Search transcripts
-          </label>
-          <div className="relative">
-            <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-            <Input
-              id="calls-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search transcripts…"
-              className="h-8 w-56 pl-8"
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="calls-search" className="sr-only">
+              Search transcripts
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="calls-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search transcripts…"
+                className="h-8 w-full pl-8 sm:w-56"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            <label className="flex items-center gap-1.5 text-13 text-text-muted">
+              From
+              <Input
+                type="date"
+                aria-label="From date"
+                value={url.get("from")}
+                onChange={(e) => url.set({ from: e.target.value || null })}
+                className="h-8 w-36"
+              />
+            </label>
+            <label className="flex items-center gap-1.5 text-13 text-text-muted">
+              To
+              <Input
+                type="date"
+                aria-label="To date"
+                value={url.get("to")}
+                onChange={(e) => url.set({ to: e.target.value || null })}
+                className="h-8 w-36"
+              />
+            </label>
+            {pick(
+              "channel",
+              "Channel",
+              [
+                { value: "human", label: "Team" },
+                { value: "ai", label: "AI" },
+              ],
+              "w-36",
+            )}
+            <FilterMenu
+              label="Outcome"
+              options={outcomeOptions}
+              selected={url.list("outcome")}
+              onChange={(v) => url.set({ outcome: v })}
             />
-          </div>
-        </form>
-        <SavedViews module="calls" query={url.query} onApply={url.replaceAll} builtIn={builtIn} />
-        <label className="flex items-center gap-1 text-13 text-text-muted">
-          From
-          <Input
-            type="date"
-            aria-label="From date"
-            value={url.get("from")}
-            onChange={(e) => url.set({ from: e.target.value || null })}
-            className="h-8 w-36"
-          />
-        </label>
-        <label className="flex items-center gap-1 text-13 text-text-muted">
-          To
-          <Input
-            type="date"
-            aria-label="To date"
-            value={url.get("to")}
-            onChange={(e) => url.set({ to: e.target.value || null })}
-            className="h-8 w-36"
-          />
-        </label>
-        {pick(
-          "channel",
-          "Channel",
-          [
-            { value: "human", label: "Team" },
-            { value: "ai", label: "AI" },
-          ],
-          "w-36",
-        )}
-        {pick(
-          "direction",
-          "Direction",
-          [
-            { value: "outbound", label: "Outbound" },
-            { value: "inbound", label: "Inbound" },
-          ],
-          "w-36",
-        )}
-        {pick(
-          "callType",
-          "Call type",
-          (types.data?.callTypes ?? []).map((t) => ({ value: t.name, label: t.name })),
-        )}
-        {pick(
-          "agent",
-          "Agent",
-          (agents.data?.agents ?? []).map((a) => ({ value: a.id, label: a.name })),
-        )}
-        {canCampaigns
-          ? pick(
-              "campaign",
-              "Campaign",
-              (campaigns.data?.campaigns ?? []).map((c) => ({ value: c.id, label: c.name })),
-            )
-          : null}
-        <FilterMenu
-          label="Outcome"
-          options={outcomeOptions}
-          selected={url.list("outcome")}
-          onChange={(v) => url.set({ outcome: v })}
-        />
-        <FilterMenu
-          label="Lead stage"
-          options={leadStages.map((s) => ({ value: s, label: leadStageLabels[s] }))}
-          selected={url.list("stage")}
-          onChange={(v) => url.set({ stage: v })}
-        />
-        {pick("minDuration", "Duration", [
-          { value: "60", label: "Over 1 minute" },
-          { value: "300", label: "Over 5 minutes" },
-          { value: "900", label: "Over 15 minutes" },
-        ])}
-        {pick(
-          "recorded",
-          "Recording",
-          [
-            { value: "yes", label: "Recorded" },
-            { value: "no", label: "Not recorded" },
-          ],
-          "w-36",
-        )}
-        {pick(
-          "language",
-          "Language",
-          (["en", "hi", "kn", "ta", "te"] as Language[]).map((l) => ({
-            value: l,
-            label: languageLabels[l],
-          })),
-          "w-36",
-        )}
-        {tags.data?.tags.length
-          ? pick(
-              "tag",
-              "Tag",
-              tags.data.tags.map((t) => ({ value: t.id, label: t.name })),
-              "w-32",
-            )
-          : null}
-        {pick("sort", "Sort", [
-          { value: "createdAt", label: "Oldest first" },
-          { value: "-durationSec", label: "Longest first" },
-          { value: "durationSec", label: "Shortest first" },
-        ])}
-        {filtered ? (
-          <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
-            Clear filters
-          </Button>
-        ) : null}
-        <div className="ml-auto">
-          <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
-        </div>
-      </div>
+          </>
+        }
+        more={
+          <>
+            {pick(
+              "direction",
+              "Direction",
+              [
+                { value: "outbound", label: "Outbound" },
+                { value: "inbound", label: "Inbound" },
+              ],
+              "w-36",
+            )}
+            {pick(
+              "callType",
+              "Call type",
+              (types.data?.callTypes ?? []).map((t) => ({ value: t.name, label: t.name })),
+            )}
+            {pick(
+              "agent",
+              "Agent",
+              (agents.data?.agents ?? []).map((a) => ({ value: a.id, label: a.name })),
+            )}
+            {canCampaigns
+              ? pick(
+                  "campaign",
+                  "Campaign",
+                  (campaigns.data?.campaigns ?? []).map((c) => ({ value: c.id, label: c.name })),
+                )
+              : null}
+            <FilterMenu
+              label="Lead stage"
+              options={leadStages.map((s) => ({ value: s, label: leadStageLabels[s] }))}
+              selected={url.list("stage")}
+              onChange={(v) => url.set({ stage: v })}
+            />
+            {pick("minDuration", "Duration", [
+              { value: "60", label: "Over 1 minute" },
+              { value: "300", label: "Over 5 minutes" },
+              { value: "900", label: "Over 15 minutes" },
+            ])}
+            {pick(
+              "recorded",
+              "Recording",
+              [
+                { value: "yes", label: "Recorded" },
+                { value: "no", label: "Not recorded" },
+              ],
+              "w-36",
+            )}
+            {pick(
+              "language",
+              "Language",
+              (["en", "hi", "kn", "ta", "te"] as Language[]).map((l) => ({
+                value: l,
+                label: languageLabels[l],
+              })),
+              "w-36",
+            )}
+            {tags.data?.tags.length
+              ? pick(
+                  "tag",
+                  "Tag",
+                  tags.data.tags.map((t) => ({ value: t.id, label: t.name })),
+                  "w-32",
+                )
+              : null}
+            {pick("sort", "Sort", [
+              { value: "createdAt", label: "Oldest first" },
+              { value: "-durationSec", label: "Longest first" },
+              { value: "durationSec", label: "Shortest first" },
+            ])}
+          </>
+        }
+        moreCount={countSet(url, moreKeys)}
+        filterCount={countSet(url, [...mainKeys, ...moreKeys])}
+        clear={
+          filtered ? (
+            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            <SavedViews
+              module="calls"
+              query={url.query}
+              onApply={url.replaceAll}
+              builtIn={builtIn}
+            />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+          </>
+        }
+      />
 
       {log.isPending ? (
         <ListSkeleton label="Loading calls" rows={6} />

@@ -65,6 +65,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FilterMenu, SavedViews, StageBadge, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
+import { ListToolbar, countSet } from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { callApi } from "@/lib/ai-calls-api";
 import { API_URL } from "@/lib/api";
@@ -101,6 +102,11 @@ const boardStages: LeadStage[] = [
   "won",
   "lost",
 ];
+
+/** "1 lead" or "12 leads" in your view. */
+function leadCountLabel(n: number): string {
+  return `${n} ${n === 1 ? "lead" : "leads"} in your view`;
+}
 
 const stageOptions = leadStages.map((s) => ({ value: s, label: leadStageLabels[s] }));
 const sourceOptions = leadSources.map((s) => ({ value: s, label: leadSourceLabels[s] }));
@@ -609,7 +615,7 @@ export function LeadsView() {
         title="Leads"
         description={
           counts.data
-            ? `${Object.values(counts.data.counts).reduce((a, b) => a + (b ?? 0), 0)} leads in your view`
+            ? leadCountLabel(Object.values(counts.data.counts).reduce((a, b) => a + (b ?? 0), 0))
             : "Every enquiry, from first contact to won or lost."
         }
         actions={
@@ -633,126 +639,142 @@ export function LeadsView() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <form role="search" onSubmit={onSearch} className="flex items-center gap-2">
-          <label htmlFor="leads-search" className="sr-only">
-            Search leads
-          </label>
-          <div className="relative">
-            <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-            <Input
-              id="leads-search"
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Name, phone, email…"
-              className="h-8 w-56 pl-8"
-            />
-          </div>
-        </form>
-        {view === "table" ? (
-          <FilterMenu
-            label="Stage"
-            options={stageOptions}
-            selected={url.list("stage")}
-            onChange={(v) => url.set({ stage: v })}
-          />
-        ) : null}
-        <Select
-          value={url.get("owner") || "any"}
-          onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
-        >
-          <SelectTrigger className="h-8 w-40" aria-label="Owner">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="any">Any owner</SelectItem>
-            {ownerOptions.map((o) => (
-              <SelectItem key={o.value} value={o.value}>
-                {o.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <FilterMenu
-          label="Source"
-          options={sourceOptions}
-          selected={url.list("source")}
-          onChange={(v) => url.set({ source: v })}
-        />
-        <FilterMenu
-          label="Service"
-          options={serviceOptions}
-          selected={url.list("service")}
-          onChange={(v) => url.set({ service: v })}
-        />
-        {tags.data?.tags.length ? (
-          <Select
-            value={url.get("tag") || "any"}
-            onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
-          >
-            <SelectTrigger className="h-8 w-36" aria-label="Tag">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any tag</SelectItem>
-              {tags.data.tags.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
-        <SavedViews
-          module="leads"
-          query={listQuery}
-          onApply={(q) =>
-            url.replaceAll(view === "board" ? (q ? `${q}&view=board` : "view=board") : q)
-          }
-        />
-        {filtered ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => url.replaceAll(view === "board" ? "view=board" : "")}
-          >
-            Clear filters
-          </Button>
-        ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          {view === "table" ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="secondary" size="sm">
-                  <Columns3 aria-hidden />
-                  Columns
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {optionalColumns.map((c) => (
-                  <DropdownMenuCheckboxItem
-                    key={c.id}
-                    checked={visibility[c.id] !== false}
-                    onCheckedChange={(on) => toggleColumn(c.id, on === true)}
-                  >
-                    {c.label}
-                  </DropdownMenuCheckboxItem>
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="leads-search" className="sr-only">
+              Search leads
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="leads-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name, phone, email…"
+                className="h-8 w-full pl-8 sm:w-56"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            {view === "table" ? (
+              <FilterMenu
+                label="Stage"
+                options={stageOptions}
+                selected={url.list("stage")}
+                onChange={(v) => url.set({ stage: v })}
+              />
+            ) : null}
+            <Select
+              value={url.get("owner") || "any"}
+              onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-40" aria-label="Owner">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any owner</SelectItem>
+                {ownerOptions.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>
+                    {o.label}
+                  </SelectItem>
                 ))}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-          <ViewSwitch
-            label="Show leads as"
-            value={view}
-            options={[
-              { value: "table", label: "Table", icon: Rows3 },
-              { value: "board", label: "Board", icon: KanbanSquare },
-            ]}
-            onChange={(v) => url.set({ view: v === "board" ? "board" : null, page: null })}
-          />
-        </div>
-      </div>
+              </SelectContent>
+            </Select>
+            <FilterMenu
+              label="Source"
+              options={sourceOptions}
+              selected={url.list("source")}
+              onChange={(v) => url.set({ source: v })}
+            />
+          </>
+        }
+        more={
+          <>
+            <FilterMenu
+              label="Service"
+              options={serviceOptions}
+              selected={url.list("service")}
+              onChange={(v) => url.set({ service: v })}
+            />
+            {tags.data?.tags.length ? (
+              <Select
+                value={url.get("tag") || "any"}
+                onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
+              >
+                <SelectTrigger className="h-8 w-36" aria-label="Tag">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="any">Any tag</SelectItem>
+                  {tags.data.tags.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            ) : null}
+          </>
+        }
+        moreCount={countSet(url, ["service", "tag"])}
+        filterCount={countSet(url, ["stage", "owner", "source", "service", "tag"])}
+        clear={
+          filtered ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => url.replaceAll(view === "board" ? "view=board" : "")}
+            >
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            <SavedViews
+              module="leads"
+              query={listQuery}
+              onApply={(q) =>
+                url.replaceAll(view === "board" ? (q ? `${q}&view=board` : "view=board") : q)
+              }
+            />
+            {view === "table" ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary" size="sm">
+                    <Columns3 aria-hidden />
+                    Columns
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {optionalColumns.map((c) => (
+                    <DropdownMenuCheckboxItem
+                      key={c.id}
+                      checked={visibility[c.id] !== false}
+                      onCheckedChange={(on) => toggleColumn(c.id, on === true)}
+                    >
+                      {c.label}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
+            <ViewSwitch
+              label="Show leads as"
+              value={view}
+              options={[
+                { value: "table", label: "Table", icon: Rows3 },
+                { value: "board", label: "Board", icon: KanbanSquare },
+              ]}
+              onChange={(v) => url.set({ view: v === "board" ? "board" : null, page: null })}
+            />
+          </>
+        }
+      />
 
       {view === "board" ? (
         <LeadsBoard query={listQuery} />

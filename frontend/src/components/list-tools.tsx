@@ -20,8 +20,16 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Ban, ChevronDown, ChevronLeft, ChevronRight, Columns3, Loader2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import {
+  Ban,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Columns3,
+  Loader2,
+  SlidersHorizontal,
+} from "lucide-react";
+import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { crmApi, useAgents, useTags } from "@/lib/crm-api";
@@ -251,6 +259,105 @@ export function PeopleBulkBar({
           </form>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+/** How many of these URL filters are set, for the counts on the Filters buttons. */
+export function countSet(url: { get: (key: string) => string }, keys: readonly string[]): number {
+  return keys.filter((k) => url.get(k)).length;
+}
+
+/**
+ * The filter bar above every list (§12): search, the main filters inline, and the rest behind
+ * "More filters" so the bar stays one row. On phones the main filters join them behind one
+ * "Filters" button. The panel starts open when one of its filters is already set, so a filter
+ * restored from the URL or a saved view is always visible.
+ */
+export function ListToolbar({
+  search,
+  filters,
+  more,
+  moreCount = 0,
+  filterCount = 0,
+  clear,
+  end,
+}: {
+  search: ReactNode;
+  filters?: ReactNode;
+  more?: ReactNode;
+  /** Active filters inside the More filters panel. */
+  moreCount?: number;
+  /** All active filters, shown on the phone-size Filters button. */
+  filterCount?: number;
+  clear?: ReactNode;
+  end?: ReactNode;
+}) {
+  const panelId = useId();
+  const [open, setOpen] = useState(moreCount > 0);
+  const hasPanel = !!filters || !!more;
+  return (
+    <div className="mb-4 flex flex-col gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+        {/* Search and filters wrap inside their own group; views and columns stay top-right. */}
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1 sm:flex-none">{search}</div>
+          {filters ? (
+            <div
+              id={`${panelId}-main`}
+              // On wide screens the box disappears (contents) so each filter wraps on its own
+              // beside the search; below lg the filters are a block that the Filters button opens.
+              className={cn(
+                open ? "flex w-full flex-wrap items-center gap-2" : "hidden",
+                "lg:contents",
+              )}
+            >
+              {filters}
+            </div>
+          ) : null}
+          {hasPanel ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-expanded={open}
+              aria-controls={filters ? `${panelId}-main ${panelId}` : panelId}
+              onClick={() => setOpen((o) => !o)}
+              className={cn("order-1", !more && "lg:hidden")}
+            >
+              <SlidersHorizontal aria-hidden />
+              <span className="lg:hidden">Filters</span>
+              <span className="hidden lg:inline">More filters</span>
+              {filterCount > 0 ? (
+                <span className="rounded-full bg-primary-tint px-1.5 text-xs text-primary lg:hidden">
+                  {filterCount}
+                </span>
+              ) : null}
+              {moreCount > 0 ? (
+                <span className="hidden rounded-full bg-primary-tint px-1.5 text-xs text-primary lg:inline">
+                  {moreCount}
+                </span>
+              ) : null}
+            </Button>
+          ) : null}
+          {clear ? <div className="order-2">{clear}</div> : null}
+        </div>
+        {end ? (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{end}</div>
+        ) : null}
+      </div>
+      {more && open ? (
+        <div
+          id={panelId}
+          role="group"
+          aria-label="More filters"
+          className="flex flex-wrap items-end gap-2 rounded-card border border-border bg-surface p-3"
+        >
+          {more}
+        </div>
+      ) : (
+        // Keeps aria-controls pointing at an element while the panel is closed.
+        <div id={panelId} hidden />
+      )}
     </div>
   );
 }
