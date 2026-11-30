@@ -42,7 +42,7 @@ Until production (Phase 6), the Cloudflare named tunnel `leadbase-dev` exposes t
 & "C:\Program Files (x86)\cloudflared\cloudflared.exe" tunnel --config "$env:USERPROFILE\.cloudflared\leadbase-dev.yml" run leadbase-dev
 ```
 
-Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`; Sarvam's hooks are `/webhooks/sarvam/<token>/on-start` and `/on-end`. The tunnel only serves that one hostname; every other request gets a 404.
+Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`; Sarvam's hooks are `/webhooks/sarvam/<token>/on-start` and `/on-end`; Vobiz calls back `/webhooks/vobiz/{answer,hangup,status,recording,notice}`. The tunnel only serves that one hostname; every other request gets a 404.
 
 ## WhatsApp (Phase 3)
 
@@ -64,6 +64,18 @@ Offline, `pnpm test` and `pnpm test:e2e` use fake Meta and Gemini clients (`back
 6. Start campaigns from Leadbase (AI calls page, or select leads → AI call). Never from Sarvam's dashboard, which skips the consent, suppression and hours checks.
 
 Offline, `pnpm test` and `pnpm test:e2e` use a fake Sarvam client and never place a call.
+
+## Team dialer with Vobiz (Phase 5)
+
+1. Keys are in `backend/.env`: `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_CALLER_ID` (the ordinary DID, `+918064264631`), `WEBHOOK_BASE_URL=https://dev-api.aeternatechlabs.com` and `SARVAM_TTS_API_KEY` (a Model API key from indus.sarvam.ai, not the Voice Agents key). `VOBIZ_CALLER_ID_140` stays empty until a 140-series number exists.
+2. The auth token also signs every Vobiz callback. Leadbase checks `X-Vobiz-Signature` (V1, over the parameters) and `X-Vobiz-Signature-V3` with its nonce, over `WEBHOOK_BASE_URL` plus the path, and refuses a nonce seen in the last 5 minutes.
+3. Run the API, the **worker** and the tunnel. The worker processes hangup and recording callbacks, downloads each recording to R2 (then deletes Vobiz's copy) and runs recording retention nightly at 02:30 IST.
+4. Settings → Calls and dialer: set each agent's mobile, the call types and their recording rules, Record all calls, the notice in EN/HI/KN and retention. Saving the notice builds the three audio clips with Sarvam text-to-speech and stores them in R2. If a clip can't be built, the call uses Vobiz's own voice (Kannada falls back to English), so a recorded call always plays a notice.
+5. A call: Lead page → Call. The agent's mobile rings first; when they answer, Vobiz dials the customer from the company number and plays the notice when recording is on.
+6. Inbound: once the Vobiz account is off trial, press **Connect inbound calls** in Settings → Calls and dialer. It creates the Vobiz application and attaches the number. Trial numbers are outbound only.
+7. While "Team calls to real customers" is off (Settings → Compliance), only listed test numbers can be called. Test numbers ring at any hour; real customers only in the outbound hours.
+
+Offline, `pnpm test` and `pnpm test:e2e` use a fake Vobiz client and never place a call.
 
 ## Testing the website form locally
 

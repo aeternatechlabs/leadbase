@@ -886,7 +886,7 @@ export function createAiCallService(
         include: { transcript: true, recordings: true },
       });
       if (!call?.interactionId || call.mediaStatus === "done") return;
-      const rules = await settings.aiCalls();
+      const [rules, recording] = await Promise.all([settings.aiCalls(), settings.recording()]);
       try {
         const month = call.createdAt.toISOString().slice(0, 7);
         if (
@@ -915,7 +915,7 @@ export function createAiCallService(
               callId: call.id,
               fileId: file.id,
               durationSec: call.durationSec,
-              deleteAfter: new Date(Date.now() + rules.retentionDays * DAY_MS),
+              deleteAfter: new Date(Date.now() + recording.retentionDays * DAY_MS),
             },
           });
         }
@@ -988,7 +988,7 @@ export function createAiCallService(
         orderBy: { segmentNo: "asc" },
         include: { file: true },
       });
-      if (!rec) throw notFound("Recording");
+      if (!rec?.file || rec.status !== "stored") throw notFound("Recording");
       return { file: rec.file, bytes: await deps.store.get(rec.file.key) };
     },
   };

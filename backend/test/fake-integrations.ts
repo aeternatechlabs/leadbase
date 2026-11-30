@@ -3,6 +3,7 @@ import type { Integrations } from "../src/integrations/index.js";
 import type { MetaClient } from "../src/integrations/meta.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
 import type { SarvamClient } from "../src/integrations/sarvam.js";
+import type { VobizClient } from "../src/integrations/vobiz.js";
 
 /**
  * Offline stand-ins for Meta and Gemini, for the Playwright server. The fake model answers from
@@ -68,12 +69,36 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     getTranscript: () => Promise.resolve([]),
     health: () => Promise.resolve({ campaigns: 0 }),
   };
+  // Vobiz accepts every call and never rings a phone; the specs post its signed callbacks.
+  const vobiz: VobizClient = {
+    callerId: "+918064264631",
+    callerId140: null,
+    makeCall: () => Promise.resolve({ callUuid: `vobiz-e2e-${String(++n)}` }),
+    hangup: () => Promise.resolve(),
+    // The spec knows the call UUID, so it can post this segment's signed recording callback.
+    startRecording: (callUuid) =>
+      Promise.resolve({ recordingId: `rec-${callUuid}`, url: "https://media.vobiz.test/r.mp3" }),
+    stopRecording: () => Promise.resolve(),
+    play: () => Promise.resolve(),
+    speak: () => Promise.resolve(),
+    downloadRecording: () =>
+      Promise.resolve({
+        bytes: Buffer.from([0xff, 0xe3, 0x18, 0xc4]),
+        mime: "audio/mpeg",
+        ext: "mp3",
+      }),
+    deleteRecording: () => Promise.resolve(),
+    balance: () => Promise.resolve({ available: 25, currency: "INR" }),
+    configureInbound: () => Promise.resolve({ appId: "app-e2e" }),
+  };
   return {
     meta,
     ai,
     sarvam,
+    vobiz,
+    tts: null,
     store: createMemoryStore("leadbase-files"),
-    configured: { meta: true, gemini: true, sarvam: true, r2: true },
+    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true },
     sent,
   };
 }

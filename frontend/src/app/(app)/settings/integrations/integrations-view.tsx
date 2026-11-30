@@ -26,6 +26,11 @@ const providers = [
     what: "Places AI callback calls and returns outcomes, recordings and transcripts.",
   },
   {
+    key: "vobiz",
+    name: "Vobiz",
+    what: "Team dialer: rings the agent, then the customer from the company number, and records calls.",
+  },
+  {
     key: "r2",
     name: "Cloudflare R2",
     what: "Stores WhatsApp media, call recordings and transcripts in the private leadbase-files bucket.",

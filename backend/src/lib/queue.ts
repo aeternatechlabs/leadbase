@@ -21,6 +21,18 @@ export const jobNames = {
    * past their end (§3.1, §11.3). Scheduled every minute by the worker.
    */
   aiCallSweep: "ai-calls.sweep",
+  /** One stored Vobiz callback: hangup, recording or Dial event (§11.4 step 6). */
+  vobizWebhook: "vobiz.webhook",
+  /**
+   * Team call recordings still to download, Vobiz copies still to delete, calls that never
+   * reported a hangup, and expired webhook nonces (§4.3, §11.4). Every minute.
+   */
+  dialerSweep: "dialer.sweep",
+  /**
+   * Deletes AI and team call recordings past their retention date unless marked Keep (§3.4).
+   * Nightly at 02:30 IST, like the Phase 2 due-task sweep it runs on a pg-boss schedule.
+   */
+  recordingRetention: "recordings.retention",
 } as const;
 export type JobName = (typeof jobNames)[keyof typeof jobNames];
 export type JobData = {
@@ -30,11 +42,16 @@ export type JobData = {
   [jobNames.escalateHandoffs]: Record<string, never>;
   [jobNames.sarvamWebhook]: { eventId: string };
   [jobNames.aiCallSweep]: Record<string, never>;
+  [jobNames.vobizWebhook]: { eventId: string };
+  [jobNames.dialerSweep]: Record<string, never>;
+  [jobNames.recordingRetention]: Record<string, never>;
 };
 export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
 
 /** pg-boss cron runs at minute resolution; every minute keeps a reminder within 1 minute of due-15. */
 export const DUE_SWEEP_CRON = "* * * * *";
+/** Recording retention runs once a night, outside working hours (§3.4). */
+export const RETENTION_CRON = "30 2 * * *";
 
 export type JobQueue = {
   send<K extends JobName>(name: K, data: JobData[K]): Promise<void>;
@@ -100,6 +117,8 @@ export async function startWorkers(
   await boss.schedule(jobNames.notifyDueTasks, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.escalateHandoffs, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.aiCallSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.dialerSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.recordingRetention, RETENTION_CRON, {}, { tz: "Asia/Kolkata" });
 }
 
 /** Runs handlers in the same process after the current request. For tests and the e2e server. */

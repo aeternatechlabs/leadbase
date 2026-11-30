@@ -8,7 +8,8 @@ import { createServices, jobHandlers } from "./services.js";
 
 // The leadbase-worker process (MASTER-PLAN §2, §6). It runs every pg-boss job: website form
 // intake, Meta webhooks (AI replies, media, statuses), and two sweeps pg-boss schedules every
-// minute: "callback due in 15 minutes" and handoff escalation (§11.2, §14).
+// minute: "callback due in 15 minutes" and handoff escalation (§11.2, §14). Phase 5 adds Vobiz
+// callbacks, the dialer sweep (recording downloads) and nightly recording retention (§3.4).
 // In-app reminders stay here, not in n8n, because they must keep working if n8n is down (§4.1).
 
 const env = loadEnv();
@@ -18,6 +19,7 @@ const services = createServices(prisma, {
   integrations: integrationsFromEnv(env),
   mailer: createMailer(env),
   logger,
+  webhookBaseUrl: env.WEBHOOK_BASE_URL,
 });
 // Only the worker runs cron schedules; the API's pg-boss instance only sends.
 const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });

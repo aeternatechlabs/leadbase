@@ -9,6 +9,9 @@ allowBuilds:
   esbuild: true
   sharp: true
   unrs-resolver: true
+  # The Vobiz SDK is published only on GitHub (MASTER-PLAN §5). Pinned to one commit; its only
+  # script is `tsc`, which builds dist/ on install. No runtime dependencies.
+  "@vobiz/sdk@https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873": true
   # Pulled in by @google/genai. Its postinstall only prints a version-scheme warning.
   protobufjs: false
 

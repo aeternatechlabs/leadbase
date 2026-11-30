@@ -9,6 +9,9 @@ import { createBudgetService } from "./modules/budget/service.js";
 import { createCompanyService } from "./modules/companies/service.js";
 import { createConsentService } from "./modules/consent/service.js";
 import { createContactService } from "./modules/contacts/service.js";
+import { createNoticeService } from "./modules/dialer/notice.js";
+import { createDialerService, type WebhookPaths } from "./modules/dialer/service.js";
+import { createRecordingService } from "./modules/recordings/service.js";
 import { createHandoffService } from "./modules/handoffs/service.js";
 import { createImportService } from "./modules/import/service.js";
 import { createKnowledgeService } from "./modules/knowledge/service.js";
@@ -24,7 +27,22 @@ export type ServiceDeps = {
   integrations?: Integrations;
   mailer?: Mailer;
   logger?: Logger;
+  /** WEBHOOK_BASE_URL: the public base Vobiz calls back. Without it no team call is placed. */
+  webhookBaseUrl?: string;
 };
+
+/** The Vobiz callback URLs under the public base (§4.3). */
+export function vobizUrls(base: string | undefined): WebhookPaths | null {
+  if (!base) return null;
+  const b = base.replace(/\/$/, "");
+  return {
+    answer: `${b}/webhooks/vobiz/answer`,
+    hangup: `${b}/webhooks/vobiz/hangup`,
+    status: `${b}/webhooks/vobiz/status`,
+    recording: `${b}/webhooks/vobiz/recording`,
+    notice: `${b}/webhooks/vobiz/notice`,
+  };
+}
 
 const noMail: Mailer = { send: () => Promise.resolve() };
 
@@ -54,8 +72,26 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     ai: integrations.ai,
     store: integrations.store,
   });
+  const notice = createNoticeService({
+    settings,
+    store: integrations.store,
+    tts: integrations.tts,
+    logger,
+  });
   return {
     integrations,
+    notice,
+    dialer: createDialerService(prisma, {
+      settings,
+      consent,
+      notifications,
+      notice,
+      vobiz: integrations.vobiz,
+      store: integrations.store,
+      logger,
+      urls: vobizUrls(deps.webhookBaseUrl),
+    }),
+    recordings: createRecordingService(prisma, { settings, store: integrations.store, logger }),
     settings,
     notifications,
     consent,
@@ -102,6 +138,13 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.aiCalls.sweepRetries();
       if (!s.integrations.sarvam) return;
       for (const c of await s.aiCalls.pendingMedia()) await s.aiCalls.fetchMedia(c.id);
+    },
+    [jobNames.vobizWebhook]: (data) => s.dialer.processEvent(data),
+    [jobNames.dialerSweep]: async () => {
+      await s.dialer.sweep();
+    },
+    [jobNames.recordingRetention]: async () => {
+      await s.recordings.applyRetention();
     },
   };
 }

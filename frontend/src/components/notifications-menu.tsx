@@ -41,7 +41,10 @@ export function NotificationsMenu() {
           variant="ghost"
           size="icon"
           className="relative"
-          aria-label={unread ? `Notifications, ${unread} unread` : "Notifications"}
+          // The name includes the badge's own text ("9+"), so what is read matches what is shown.
+          aria-label={
+            unread ? `Notifications, ${unread > 9 ? "9+" : String(unread)} unread` : "Notifications"
+          }
         >
           <Bell aria-hidden />
           {unread ? (

@@ -120,6 +120,8 @@ export function aiCallRoutes({
         s.settings.aiCalls(),
         prisma.call.findMany({
           where: {
+            // Team calls are in Calls and recordings; this list is the lead's AI calls (§11.3).
+            channel: "ai",
             ...(q.leadId ? { leadId: q.leadId } : {}),
             ...(q.contactId ? { contactId: q.contactId } : {}),
             contact: contactOwnerWhere(auth, scope),
@@ -128,7 +130,12 @@ export function aiCallRoutes({
           take: 100,
           include: {
             transcript: { select: { turns: true } },
-            recordings: { select: { id: true, durationSec: true }, take: 1 },
+            // A recording deleted by retention or an admin is no longer playable (§3.4).
+            recordings: {
+              where: { status: "stored" },
+              select: { id: true, durationSec: true },
+              take: 1,
+            },
             campaign: { select: { id: true, name: true } },
           },
         }),

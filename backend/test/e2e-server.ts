@@ -6,6 +6,7 @@ import { createEventHub } from "../src/lib/events.js";
 import { createLogger } from "../src/lib/logger.js";
 import { createInlineQueue } from "../src/lib/queue.js";
 import { seedDefaultTags } from "../src/modules/views/service.js";
+import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { createServices, jobHandlers } from "../src/services.js";
 import { createOutboxMailer } from "../src/lib/mailer.js";
 import { createKnowledgeService } from "../src/modules/knowledge/service.js";
@@ -33,6 +34,9 @@ const env = testEnv({
   // Test-only Sarvam hook token and signing secret, used by tests/e2e/ai-calls.spec.ts.
   SARVAM_WEBHOOK_TOKEN: "e2e-sarvam-webhook-token-0123456789abcdef",
   SARVAM_WEBHOOK_SECRET: "whsec_e2e_sarvam_signing_secret_0123",
+  // Test-only Vobiz signing token and public base, used by tests/e2e/dialer.spec.ts.
+  VOBIZ_AUTH_TOKEN: "e2e-vobiz-auth-token-0123456789abcdef",
+  WEBHOOK_BASE_URL: "https://dev-api.e2e.example",
 });
 
 migrateTestDatabase();
@@ -46,12 +50,31 @@ await seedAdmins(
 );
 
 await seedDefaultTags(prisma);
+await seedCallTypes(prisma);
+// One scraped prospect, as Phase 8's Apify import will create them, so the dialer spec can show
+// that a cold lead is blocked with its reason (§3.1). No API creates Apify contacts before Phase 8.
+const owner = await prisma.user.findUniqueOrThrow({
+  where: { email: "ravi.m@aeternatechlabs.com" },
+});
+await prisma.contact.create({
+  data: {
+    name: "Scraped Prospect Co",
+    source: "apify",
+    ownerId: owner.id,
+    phones: { create: { e164: "+919800000001", primary: true } },
+    leads: { create: { source: "apify", ownerId: owner.id, serviceInterest: [] } },
+  },
+});
 await createKnowledgeService(prisma).seedIfEmpty(knowledgeV1);
 await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
 
 const logger = createLogger("warn");
 // Meta and Gemini are offline fakes, so the specs never send real messages or spend money.
-const services = createServices(prisma, { integrations: fakeIntegrations(), logger });
+const services = createServices(prisma, {
+  integrations: fakeIntegrations(),
+  logger,
+  webhookBaseUrl: env.WEBHOOK_BASE_URL,
+});
 // Jobs run in this process right after the request, so a signed form shows up at once.
 const queue = createInlineQueue(() => jobHandlers(services), logger);
 const events = createEventHub(env.DATABASE_URL, logger);

@@ -76,6 +76,17 @@ export const envSchema = z
     /** The stored webhook config campaigns send results to, and its HMAC signing secret. */
     SARVAM_WEBHOOK_ID: optional(z.string().min(1)),
     SARVAM_WEBHOOK_SECRET: optional(z.string().min(16)),
+    // Phase 5: Vobiz team dialer (§11.4). The auth token also signs every Vobiz callback (§4.3).
+    VOBIZ_AUTH_ID: optional(z.string().min(4)),
+    VOBIZ_AUTH_TOKEN: optional(z.string().min(16)),
+    /** The ordinary DID: caller ID for enquiry follow-ups and existing clients (§3.1). */
+    VOBIZ_CALLER_ID: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    /** Empty until a 140-series number exists; cold leads stay blocked without it (§3.1). */
+    VOBIZ_CALLER_ID_140: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    /** Public HTTPS base of /webhooks/* that Vobiz calls back (the leadbase-dev tunnel locally). */
+    WEBHOOK_BASE_URL: optional(z.url()),
+    /** Sarvam Model API key (indus.sarvam.ai), for the recording notice clips in EN/HI/KN (§3.4). */
+    SARVAM_TTS_API_KEY: optional(z.string().min(16)),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;

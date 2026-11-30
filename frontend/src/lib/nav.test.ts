@@ -16,6 +16,8 @@ describe("visibleNav", () => {
       "Companies",
       "Tasks",
       "Import",
+      "Dialer",
+      "Calls",
       "AI calls",
       "Templates",
       "Knowledge base",
@@ -25,13 +27,14 @@ describe("visibleNav", () => {
       "Hours",
       "Tags",
       "Compliance",
+      "Calls and dialer",
       "AI settings",
       "Integrations",
       "Audit log",
     ]);
   });
 
-  it("shows managers AI calls, templates and knowledge but no admin pages", () => {
+  it("shows managers the dialer, calls, AI calls, templates and knowledge but no admin pages", () => {
     expect(labels(defaultRolePermissions.Manager)).toEqual([
       "Home",
       "Inbox",
@@ -40,6 +43,8 @@ describe("visibleNav", () => {
       "Companies",
       "Tasks",
       "Import",
+      "Dialer",
+      "Calls",
       "AI calls",
       "Templates",
       "Knowledge base",
@@ -50,16 +55,11 @@ describe("visibleNav", () => {
     for (const role of ["Manager", "Lead gen agent", "Support agent"] as const) {
       expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "Admin")).toBe(false);
     }
+    // Lead gen agents use the dialer and see their own calls (§8.2); support agents do neither.
+    const base = ["Home", "Inbox", "Leads", "Contacts", "Companies", "Tasks", "Import"];
+    expect(labels(defaultRolePermissions["Lead gen agent"])).toEqual([...base, "Dialer", "Calls"]);
+    expect(labels(defaultRolePermissions["Support agent"])).toEqual(base);
     for (const role of ["Lead gen agent", "Support agent"] as const) {
-      expect(labels(defaultRolePermissions[role])).toEqual([
-        "Home",
-        "Inbox",
-        "Leads",
-        "Contacts",
-        "Companies",
-        "Tasks",
-        "Import",
-      ]);
       expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "WhatsApp")).toBe(
         false,
       );

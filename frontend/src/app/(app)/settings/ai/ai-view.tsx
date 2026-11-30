@@ -324,7 +324,7 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
   );
 }
 
-/** AI calls (§11.3, §13): whether recordings are stored, the transfer number, attempts, retention. */
+/** AI calls (§11.3, §13): whether recordings are stored, the transfer number and attempts. Retention is in Calls and dialer. */
 function AiCallsForm({ initial }: { initial: AiCallSettings }) {
   const [s, setS] = useState(initial);
   const [transfer, setTransfer] = useState(initial.transferNumber ?? "");
@@ -371,18 +371,6 @@ function AiCallsForm({ initial }: { initial: AiCallSettings }) {
               onChange={(e) => setTransfer(e.target.value)}
               className="w-48 font-mono"
               aria-describedby="calls-transfer-hint"
-            />
-          </Field>
-          <Field id="calls-retention" label="Keep recordings (days)" hint="Default 90.">
-            <Input
-              id="calls-retention"
-              type="number"
-              min={1}
-              max={730}
-              value={s.retentionDays}
-              onChange={(e) => setS({ ...s, retentionDays: Number(e.target.value) })}
-              className="w-28"
-              aria-describedby="calls-retention-hint"
             />
           </Field>
         </div>

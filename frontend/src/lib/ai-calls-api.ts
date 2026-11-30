@@ -98,7 +98,6 @@ export type AiCallSettings = {
   transferNumber: string | null;
   maxAttempts: number;
   hoursBetweenAttempts: number;
-  retentionDays: number;
 };
 
 export type SarvamBudget = { spent: number; cap: number; currency: string };

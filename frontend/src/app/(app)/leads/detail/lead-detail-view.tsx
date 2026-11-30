@@ -28,6 +28,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ContactTasks, NoteForm, TaskForm, Timeline } from "@/components/activity";
 import { LeadCalls } from "@/components/ai-calls";
+import { CallButton, LiveCallPanel } from "@/components/calls";
 import { PageHeader } from "@/components/app-shell";
 import { ConsentBadges, StageBadge } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -381,6 +382,10 @@ export function LeadDetailView() {
       />
       <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div className="flex flex-col gap-5">
+          <LiveCallPanel />
+          <Section title="Call">
+            <CallButton contactId={l.contact.id} leadId={l.id} />
+          </Section>
           <Section title="Lead">
             <LeadFields key={l.updatedAt} lead={l} />
           </Section>

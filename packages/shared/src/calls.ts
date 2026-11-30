@@ -1,0 +1,121 @@
+import { z } from "zod";
+
+// Team dialer and call recording constants shared by the API and the CRM (MASTER-PLAN §3.1,
+// §3.4, §11.4, §12).
+
+/** A call type's recording rule (§11.4 step 3). */
+export const recordingRules = ["always", "never", "agent"] as const;
+export type RecordingRule = (typeof recordingRules)[number];
+export const recordingRuleSchema = z.enum(recordingRules);
+export const recordingRuleLabels: Record<RecordingRule, string> = {
+  always: "Always",
+  never: "Never",
+  agent: "Agent decides",
+};
+
+/** Outcomes an agent must choose before the next call (§11.4 step 7). */
+export const teamCallOutcomes = [
+  "interested",
+  "not_interested",
+  "callback",
+  "booked",
+  "no_answer",
+  "busy",
+  "wrong_number",
+  "do_not_contact",
+] as const;
+export type TeamCallOutcome = (typeof teamCallOutcomes)[number];
+export const teamCallOutcomeSchema = z.enum(teamCallOutcomes);
+export const teamCallOutcomeLabels: Record<TeamCallOutcome, string> = {
+  interested: "Interested",
+  not_interested: "Not interested",
+  callback: "Callback",
+  booked: "Booked",
+  no_answer: "No answer",
+  busy: "Busy",
+  wrong_number: "Wrong number",
+  do_not_contact: "Do not contact",
+};
+
+/** Why a team call cannot be placed (§11.4 step 2), shown to the agent before they click Call. */
+export const teamCallBlocks = [
+  "invalid_number",
+  "suppressed",
+  "cold_lead",
+  "no_basis",
+  "outside_hours",
+  "attempt_limit",
+  "real_customers_disabled",
+  "no_agent_mobile",
+  "vobiz_not_configured",
+] as const;
+export type TeamCallBlock = (typeof teamCallBlocks)[number];
+export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
+  invalid_number: "The phone number is not valid.",
+  suppressed: "This number has asked us to stop. It cannot be called.",
+  cold_lead:
+    "Cold lead (scraped or purchased list). Calls stay blocked: they need a 140-series number and DND scrubbing or explicit consent, and Aeterna has no 140-series number yet.",
+  no_basis:
+    "No valid relationship basis: the contact has not chosen a phone call on an enquiry (or it has expired) and is not an existing client.",
+  outside_hours: "Outside the outbound calling hours (Monday–Saturday 10:00–19:00 IST).",
+  attempt_limit: "The attempt limit for this number is reached. Try again later.",
+  real_customers_disabled:
+    "Team calls to real customers are off until Vobiz confirms the number series in writing. Only listed test numbers can be called.",
+  no_agent_mobile:
+    "Your mobile number is not set. An admin adds it in Settings → Calls and dialer.",
+  vobiz_not_configured: "Vobiz is not connected on this server.",
+};
+
+/** Where a team call is in its life, for the live call panel (§11.4 steps 4–6). */
+export const teamCallStatuses = [
+  "dialing_agent",
+  "dialing_customer",
+  "connected",
+  "completed",
+  "agent_no_answer",
+  "no_answer",
+  "busy",
+  "failed",
+  "ringing_agents",
+  "missed",
+] as const;
+export type TeamCallStatus = (typeof teamCallStatuses)[number];
+export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
+  dialing_agent: "Ringing your phone",
+  dialing_customer: "Ringing the customer",
+  connected: "Connected",
+  completed: "Ended",
+  agent_no_answer: "You did not answer",
+  no_answer: "No answer",
+  busy: "Busy",
+  failed: "Did not connect",
+  ringing_agents: "Ringing agents",
+  missed: "Missed",
+};
+
+/** Statuses that mean the call is still live. */
+export const liveTeamCallStatuses: readonly TeamCallStatus[] = [
+  "dialing_agent",
+  "dialing_customer",
+  "connected",
+  "ringing_agents",
+];
+
+/** Recording notice languages (§3.4, §13): set per language in Settings. */
+export const noticeLanguages = ["en", "hi", "kn"] as const;
+export type NoticeLanguage = (typeof noticeLanguages)[number];
+
+/** Built-in views of the Calls and recordings list (§12). */
+export const callViews = [
+  "mine_today",
+  "unreviewed_lead_calls",
+  "failed_ai",
+  "over_5_min",
+] as const;
+export type CallView = (typeof callViews)[number];
+export const callViewLabels: Record<CallView, string> = {
+  mine_today: "My calls today",
+  unreviewed_lead_calls: "Unreviewed lead calls",
+  failed_ai: "Failed AI calls",
+  over_5_min: "Calls over 5 minutes",
+};

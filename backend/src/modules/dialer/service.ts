@@ -1,0 +1,1187 @@
+import { createHash } from "node:crypto";
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import {
+  liveTeamCallStatuses,
+  teamCallBlockLabels,
+  teamCallOutcomeLabels,
+  type RecordingRule,
+  type TeamCallBlock,
+  type TeamCallOutcome,
+  type TeamCallStatus,
+} from "@leadbase/shared";
+import type { ObjectStore } from "../../integrations/r2.js";
+import type { VobizClient } from "../../integrations/vobiz.js";
+import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { AppError, notFound } from "../../lib/errors.js";
+import type { Logger } from "../../lib/logger.js";
+import { toE164 } from "../../lib/phone.js";
+import { inScope, requireScope } from "../access/scope.js";
+import { isWithinOutboundHours } from "../ai-calls/rules.js";
+import { pickAssignee } from "../assignment/service.js";
+import type { AuthContext } from "../auth/types.js";
+import type { ConsentService } from "../consent/service.js";
+import { leadLink } from "../leads/service.js";
+import type { NotificationService } from "../notifications/service.js";
+import type { SettingsService } from "../settings/service.js";
+import type { NoticeService } from "./notice.js";
+import {
+  callBlock,
+  dialStatus,
+  hasCallBasis,
+  noticeLanguage,
+  numberSeries,
+  recordingPlan,
+  teamAttemptAllowed,
+  xmlEscape,
+  type RecordingPlan,
+} from "./rules.js";
+
+// The team dialer (MASTER-PLAN §11.4). Outbound: the agent clicks Call, the API checks every
+// rule, Vobiz rings the agent's mobile (A-leg) and, when they answer, our answer XML dials the
+// customer (B-leg) with the company caller ID, playing the recording notice to the customer
+// first when recording is on. Each Record/Stop is one segment through the Vobiz Record API.
+// Inbound: our answer XML plays the notice and rings the on-duty agents. Signed callbacks are
+// stored and processed in a job (§4.1); segments are downloaded to R2.
+
+type Tx = Prisma.TransactionClient;
+type Db = PrismaClient | Tx;
+
+export const VOBIZ_PROVIDER = "vobiz";
+const DAY_MS = 24 * 60 * 60 * 1000;
+const DOWNLOAD_MAX_ATTEMPTS = 6;
+/** A connected team call ends after 1 hour (§11.4); the panel shows the timer. */
+const CALL_TIME_LIMIT_SEC = 60 * 60;
+/** A call that never reports its hangup is closed after this, so the agent is not stuck. */
+const STALE_CALL_MS = 2 * 60 * 60 * 1000;
+
+/** The params of one Vobiz callback, already signature-checked. */
+export type VobizParams = Record<string, string>;
+
+export type WebhookPaths = {
+  answer: string;
+  hangup: string;
+  status: string;
+  recording: string;
+  notice: string;
+};
+
+const startsOn = (reason: string | null) =>
+  reason === "record_all" || reason === "always" || reason === "agent_on";
+
+export function createDialerService(
+  prisma: PrismaClient,
+  deps: {
+    settings: SettingsService;
+    consent: ConsentService;
+    notifications: NotificationService;
+    notice: NoticeService;
+    vobiz: VobizClient | null;
+    store: ObjectStore;
+    logger: Logger;
+    /** Public URLs Vobiz calls back, built from WEBHOOK_BASE_URL. Null when it is not set. */
+    urls: WebhookPaths | null;
+  },
+) {
+  const { settings, consent, notifications, notice, logger } = deps;
+
+  function requireVobiz(): { vobiz: VobizClient; urls: WebhookPaths } {
+    if (!deps.vobiz || !deps.urls)
+      throw new AppError("service_unavailable", teamCallBlockLabels.vobiz_not_configured);
+    return { vobiz: deps.vobiz, urls: deps.urls };
+  }
+
+  async function contactFor(auth: AuthContext, contactId: string) {
+    const contact = await prisma.contact.findFirst({
+      where: { id: contactId, mergedIntoId: null },
+      include: {
+        owner: { select: { teamId: true } },
+        phones: { orderBy: [{ primary: "desc" }, { createdAt: "asc" }] },
+        leads: {
+          where: { stage: { notIn: ["won", "lost", "do_not_contact"] } },
+          orderBy: { createdAt: "desc" },
+          take: 1,
+          select: { id: true, stage: true, source: true },
+        },
+      },
+    });
+    if (!contact) throw notFound("Contact");
+    // "The agent has permission for this record" (§11.4 step 2): the contact is in their scope.
+    const scope = requireScope(auth, "contacts.read");
+    if (!inScope(auth, scope, contact)) throw notFound("Contact");
+    return contact;
+  }
+
+  type LoadedContact = Awaited<ReturnType<typeof contactFor>>;
+
+  /** Every fact §11.4 step 2 checks, for one contact and number, now. */
+  async function facts(
+    contact: LoadedContact,
+    e164: string | null,
+    agentMobile: string | null,
+    now: Date,
+  ) {
+    const [compliance, hours, dialer, consents, lastInbound, unanswered, suppressed] =
+      await Promise.all([
+        settings.compliance(),
+        settings.hours(),
+        settings.dialer(),
+        prisma.consent.findMany({
+          where: { contactId: contact.id, channel: "call" },
+          select: {
+            id: true,
+            channel: true,
+            purpose: true,
+            basis: true,
+            expiresAt: true,
+            withdrawnAt: true,
+          },
+        }),
+        e164
+          ? prisma.call.findFirst({
+              where: { channel: "human", direction: "inbound", e164 },
+              orderBy: { createdAt: "desc" },
+              select: { createdAt: true },
+            })
+          : Promise.resolve(null),
+        e164
+          ? prisma.call.findMany({
+              where: {
+                channel: "human",
+                direction: "outbound",
+                e164,
+                status: { in: ["no_answer", "busy"] },
+                createdAt: { gt: new Date(now.getTime() - 7 * DAY_MS) },
+              },
+              select: { createdAt: true },
+            })
+          : Promise.resolve([]),
+        e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
+      ]);
+    const coldLead = contact.source === "apify" || contact.leads.some((l) => l.source === "apify");
+    const block = callBlock({
+      e164,
+      suppressed,
+      coldLead,
+      hasBasis: hasCallBasis(
+        {
+          existingClient: contact.existingClient,
+          consents,
+          lastInboundCallAt: lastInbound?.createdAt ?? null,
+          enquiryDays: compliance.enquiryDays,
+        },
+        now,
+      ),
+      isTestNumber: e164 ? compliance.testNumbers.includes(e164) : false,
+      realCustomersEnabled: compliance.teamCallsToCustomers,
+      withinOutboundHours: isWithinOutboundHours(hours, now),
+      attemptAllowed: teamAttemptAllowed(
+        unanswered.map((u) => u.createdAt),
+        now,
+        dialer,
+      ),
+      agentHasMobile: Boolean(agentMobile),
+      vobizConfigured: Boolean(deps.vobiz && deps.urls),
+    });
+    return { block, series: numberSeries({ coldLead }).series, coldLead };
+  }
+
+  async function planFor(
+    db: Db,
+    contact: { doNotRecord: boolean } | null,
+    type: { recordingRule: string; defaultOn: boolean },
+  ): Promise<RecordingPlan> {
+    const rec = await settings.recording(db);
+    return recordingPlan({
+      doNotRecord: contact?.doNotRecord ?? false,
+      recordAll: rec.recordAll,
+      rule: type.recordingRule as RecordingRule,
+      defaultOn: type.defaultOn,
+    });
+  }
+
+  /** A call this agent has finished talking on but not given an outcome (§11.4 step 7). */
+  async function awaitingOutcome(agentId: string) {
+    return prisma.call.findFirst({
+      where: {
+        channel: "human",
+        agentId,
+        outcome: null,
+        answeredAt: { not: null },
+        endedAt: { not: null },
+      },
+      orderBy: { createdAt: "desc" },
+      select: { id: true },
+    });
+  }
+
+  async function liveCallOf(agentId: string) {
+    return prisma.call.findFirst({
+      where: {
+        channel: "human",
+        agentId,
+        endedAt: null,
+        status: { in: [...liveTeamCallStatuses] },
+        createdAt: { gt: new Date(Date.now() - STALE_CALL_MS) },
+      },
+      select: { id: true },
+    });
+  }
+
+  async function startSegment(callId: string, legUuid: string) {
+    const { vobiz, urls } = requireVobiz();
+    const rec = await vobiz.startRecording(legUuid, urls.recording);
+    await prisma.$transaction(async (tx) => {
+      const count = await tx.callRecording.count({ where: { callId } });
+      await tx.callRecording.create({
+        data: {
+          callId,
+          segmentNo: count + 1,
+          status: "recording",
+          providerRecordingId: rec.recordingId,
+          providerUrl: rec.url || null,
+        },
+      });
+      await tx.call.update({ where: { id: callId }, data: { recordingOn: true } });
+    });
+  }
+
+  /** The lead's stage moves on after a conversation, as a person would move it. */
+  async function advanceLead(
+    tx: Tx,
+    leadId: string,
+    to: "contacted" | "discovery_booked",
+    by: string | null,
+  ) {
+    const lead = await tx.lead.findUnique({ where: { id: leadId }, select: { stage: true } });
+    if (!lead) return;
+    const order = ["new", "contacted", "qualified", "discovery_booked"];
+    const at = order.indexOf(lead.stage);
+    if (at === -1 || at >= order.indexOf(to)) return;
+    await tx.lead.update({ where: { id: leadId }, data: { stage: to } });
+    await tx.leadStageHistory.create({
+      data: { leadId, fromStage: lead.stage, toStage: to, changedById: by },
+    });
+  }
+
+  /** Who gets a missed call's callback task: the owner, the next on-duty agent, else an admin. */
+  async function callbackAssignee(tx: Tx, ownerId: string | null) {
+    if (ownerId) return ownerId;
+    const next = await pickAssignee(tx, { permission: "dialer.use", pool: "dialer" });
+    if (next) return next;
+    const admin = await tx.user.findFirst({
+      where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+      orderBy: { createdAt: "asc" },
+      select: { id: true },
+    });
+    return admin?.id ?? null;
+  }
+
+  /** Finds or creates the caller as a contact with an inbound-call lead (§10 sources). */
+  async function inboundContact(tx: Tx, e164: string) {
+    const phone = await tx.contactPhone.findFirst({
+      where: { e164, contact: { mergedIntoId: null } },
+      orderBy: [{ primary: "desc" }, { createdAt: "desc" }],
+      include: {
+        contact: {
+          select: {
+            id: true,
+            ownerId: true,
+            doNotRecord: true,
+            language: true,
+            leads: {
+              where: { stage: { notIn: ["won", "lost", "do_not_contact"] } },
+              orderBy: { createdAt: "desc" },
+              take: 1,
+              select: { id: true, ownerId: true },
+            },
+          },
+        },
+      },
+    });
+    if (phone)
+      return { ...phone.contact, leadId: phone.contact.leads[0]?.id ?? null, created: false };
+    const ownerId = await pickAssignee(tx);
+    const contact = await tx.contact.create({
+      data: {
+        name: `Caller ${e164}`,
+        source: "inbound_call",
+        ownerId,
+        phones: { create: { e164, primary: true, label: "mobile" } },
+        leads: {
+          create: {
+            source: "inbound_call",
+            ownerId,
+            serviceInterest: [],
+            stageHistory: { create: { toStage: "new" } },
+          },
+        },
+      },
+      include: { leads: { select: { id: true, ownerId: true } } },
+    });
+    return {
+      id: contact.id,
+      ownerId,
+      doNotRecord: false,
+      language: contact.language,
+      leadId: contact.leads[0]?.id ?? null,
+      created: true,
+    };
+  }
+
+  async function onDutyMobiles(): Promise<{ id: string; mobile: string }[]> {
+    const users = await prisma.user.findMany({
+      where: {
+        status: "active",
+        onDuty: true,
+        isBreakGlass: false,
+        mobileE164: { not: null },
+        roleRef: { permissions: { some: { permission: "dialer.use" } } },
+      },
+      orderBy: { name: "asc" },
+      select: { id: true, mobileE164: true },
+    });
+    return users.flatMap((u) => (u.mobileE164 ? [{ id: u.id, mobile: u.mobileE164 }] : []));
+  }
+
+  const dialXml = (
+    callerId: string,
+    numbers: string[],
+    ringSec: number,
+    action: string,
+    status: string,
+    noticeUrl: string | null,
+  ) =>
+    `<Dial callerId="${xmlEscape(callerId)}" timeout="${String(ringSec)}" timeLimit="${String(CALL_TIME_LIMIT_SEC)}" callbackUrl="${xmlEscape(status)}" action="${xmlEscape(action)}" redirect="true"${noticeUrl ? ` confirmSound="${xmlEscape(noticeUrl)}"` : ""}>${numbers.map((n) => `<Number>${xmlEscape(n)}</Number>`).join("")}</Dial>`;
+
+  const response = (inner: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`;
+
+  const service = {
+    /** What the agent sees before clicking Call: the block reason, if any, and the series. */
+    async check(
+      auth: AuthContext,
+      input: { contactId: string; phoneId?: string },
+      now = new Date(),
+    ) {
+      const contact = await contactFor(auth, input.contactId);
+      const phone = input.phoneId
+        ? contact.phones.find((p) => p.id === input.phoneId)
+        : contact.phones[0];
+      const agent = await prisma.user.findUnique({
+        where: { id: auth.user.id },
+        select: { mobileE164: true },
+      });
+      const f = await facts(contact, phone?.e164 ?? null, agent?.mobileE164 ?? null, now);
+      return {
+        block: f.block,
+        reason: f.block ? teamCallBlockLabels[f.block] : null,
+        series: f.series,
+        e164: phone?.e164 ?? null,
+        doNotRecord: contact.doNotRecord,
+      };
+    },
+
+    /**
+     * Places a team call (§11.4 steps 1–4). Every check runs again here, on the server, at the
+     * moment of the click. The agent's own phone rings first.
+     */
+    async place(
+      auth: AuthContext,
+      input: { contactId: string; phoneId?: string; leadId?: string; callTypeId: string },
+      meta: AuditMeta,
+      now = new Date(),
+    ) {
+      const pending = await awaitingOutcome(auth.user.id);
+      if (pending)
+        throw new AppError(
+          "conflict",
+          "Choose an outcome for your last call before the next one.",
+          {
+            callId: pending.id,
+          },
+        );
+      if (await liveCallOf(auth.user.id))
+        throw new AppError("conflict", "You are already on a call.");
+      const contact = await contactFor(auth, input.contactId);
+      const phone = input.phoneId
+        ? contact.phones.find((p) => p.id === input.phoneId)
+        : contact.phones[0];
+      const type = await prisma.callType.findUnique({ where: { id: input.callTypeId } });
+      if (!type || type.key === "inbound") throw notFound("Call type");
+      const agent = await prisma.user.findUniqueOrThrow({
+        where: { id: auth.user.id },
+        select: { mobileE164: true },
+      });
+      const f = await facts(contact, phone?.e164 ?? null, agent.mobileE164, now);
+      if (f.block) throw new AppError("conflict", teamCallBlockLabels[f.block], { block: f.block });
+      const { vobiz, urls } = requireVobiz();
+      const e164 = phone?.e164 ?? "";
+      const mobile = agent.mobileE164 ?? "";
+      const leadId =
+        input.leadId &&
+        (await prisma.lead.count({ where: { id: input.leadId, contactId: contact.id } }))
+          ? input.leadId
+          : (contact.leads[0]?.id ?? null);
+      const plan = await planFor(prisma, contact, type);
+
+      const call = await prisma.call.create({
+        data: {
+          channel: "human",
+          direction: "outbound",
+          callType: type.name,
+          callTypeId: type.id,
+          agentId: auth.user.id,
+          contactId: contact.id,
+          leadId,
+          numberSeries: f.series,
+          // Replaced by the Vobiz call UUID below; unique, so it is a fresh placeholder.
+          providerCallId: `pending:${createHash("sha256").update(`${auth.user.id}:${now.toISOString()}:${Math.random()}`).digest("hex").slice(0, 32)}`,
+          e164,
+          status: "dialing_agent" satisfies TeamCallStatus,
+          language: contact.language,
+          recordingDecision: plan.reason,
+          recordingControl: plan.control,
+          startedAt: now,
+        },
+      });
+      try {
+        const res = await vobiz.makeCall({
+          to: mobile,
+          answerUrl: urls.answer,
+          hangupUrl: urls.hangup,
+          ringTimeoutSec: (await settings.dialer()).ringSeconds,
+          timeLimitSec: CALL_TIME_LIMIT_SEC + 120,
+        });
+        await prisma.call.update({
+          where: { id: call.id },
+          data: { providerCallId: res.callUuid },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message.slice(0, 200) : "Vobiz refused the call";
+        await prisma.call.update({
+          where: { id: call.id },
+          data: { status: "failed", failureReason: message, endedAt: new Date() },
+        });
+        throw new AppError("service_unavailable", `Vobiz refused the call: ${message}`);
+      }
+      await writeAudit(prisma, {
+        ...meta,
+        action: "call.placed",
+        entity: "call",
+        entityId: call.id,
+        after: {
+          contactId: contact.id,
+          callType: type.name,
+          series: f.series,
+          recording: plan.reason,
+        },
+      });
+      return this.get(auth, call.id);
+    },
+
+    /** One team call for the live panel, if the user may see it. */
+    async get(auth: AuthContext, callId: string) {
+      const call = await prisma.call.findUnique({
+        where: { id: callId },
+        include: {
+          contact: {
+            select: {
+              id: true,
+              name: true,
+              ownerId: true,
+              doNotRecord: true,
+              owner: { select: { teamId: true } },
+            },
+          },
+          lead: { select: { id: true, stage: true } },
+          recordings: {
+            orderBy: { segmentNo: "asc" },
+            select: { id: true, segmentNo: true, status: true, durationSec: true },
+          },
+        },
+      });
+      if (!call) throw notFound("Call");
+      const scope = requireScope(auth, "calls.read");
+      const mine = call.agentId === auth.user.id;
+      if (!mine && !(call.contact && inScope(auth, scope, call.contact)) && scope !== "all")
+        throw notFound("Call");
+      return {
+        id: call.id,
+        /** The Vobiz call UUID, for support with Vobiz */
+        providerCallId: call.providerCallId,
+        direction: call.direction,
+        status: call.status as TeamCallStatus,
+        callType: call.callType,
+        e164: call.e164,
+        contact: call.contact ? { id: call.contact.id, name: call.contact.name } : null,
+        lead: call.lead,
+        startedAt: call.startedAt,
+        answeredAt: call.answeredAt,
+        endedAt: call.endedAt,
+        durationSec: call.durationSec,
+        recordingOn: call.recordingOn,
+        recordingDecision: call.recordingDecision,
+        recordingControl: call.recordingControl,
+        outcome: call.outcome,
+        notes: call.notes,
+        failureReason: call.failureReason,
+        segments: call.recordings,
+        needsOutcome: call.outcome === null && call.answeredAt !== null && call.endedAt !== null,
+      };
+    },
+
+    /** The agent's live call, or the last one still waiting for an outcome (dialer reload). */
+    async current(auth: AuthContext) {
+      const live = (await liveCallOf(auth.user.id)) ?? (await awaitingOutcome(auth.user.id));
+      return live ? this.get(auth, live.id) : null;
+    },
+
+    /** Record / Stop on "Agent decides" call types (§11.4 step 5). Each start is a new segment. */
+    async setRecording(auth: AuthContext, callId: string, on: boolean, meta: AuditMeta) {
+      const call = await prisma.call.findUnique({
+        where: { id: callId },
+        include: { contact: { select: { doNotRecord: true, language: true } } },
+      });
+      if (!call || call.agentId !== auth.user.id) throw notFound("Call");
+      if (!call.recordingControl || call.contact?.doNotRecord)
+        throw new AppError("forbidden", "Recording on this call follows its call type's rule.");
+      if (call.status !== "connected" || call.endedAt)
+        throw new AppError("conflict", "Recording can only change while the call is connected.");
+      const { vobiz } = requireVobiz();
+      if (on === call.recordingOn) return this.get(auth, callId);
+      if (on) {
+        // The customer hears the notice whenever recording starts (§3.4).
+        const p = await notice.playback(noticeLanguage(call.contact?.language));
+        if (p.kind === "play") await vobiz.play(call.providerCallId, p.url, "bleg");
+        else await vobiz.speak(call.providerCallId, p.text, p.language, "bleg");
+        await startSegment(call.id, call.providerCallId);
+      } else {
+        await vobiz.stopRecording(call.providerCallId);
+        await prisma.call.update({ where: { id: call.id }, data: { recordingOn: false } });
+      }
+      await writeAudit(prisma, {
+        ...meta,
+        action: on ? "recording.started" : "recording.stopped",
+        entity: "call",
+        entityId: call.id,
+      });
+      return this.get(auth, callId);
+    },
+
+    async hangup(auth: AuthContext, callId: string, meta: AuditMeta) {
+      const call = await prisma.call.findUnique({ where: { id: callId } });
+      if (!call || call.agentId !== auth.user.id) throw notFound("Call");
+      if (call.endedAt) return this.get(auth, callId);
+      const { vobiz } = requireVobiz();
+      if (!call.providerCallId.startsWith("pending:")) await vobiz.hangup(call.providerCallId);
+      await writeAudit(prisma, {
+        ...meta,
+        action: "call.hung_up",
+        entity: "call",
+        entityId: callId,
+      });
+      return this.get(auth, callId);
+    },
+
+    async saveNotes(auth: AuthContext, callId: string, notes: string) {
+      const call = await prisma.call.findUnique({ where: { id: callId } });
+      if (!call || call.agentId !== auth.user.id) throw notFound("Call");
+      await prisma.call.update({ where: { id: callId }, data: { notes } });
+      return this.get(auth, callId);
+    },
+
+    /**
+     * The mandatory outcome (§11.4 step 7). Callback creates a task; Do not contact suppresses
+     * the contact on every channel (§3.2); Booked moves the lead to Discovery booked.
+     */
+    async setOutcome(
+      auth: AuthContext,
+      callId: string,
+      input: { outcome: TeamCallOutcome; notes?: string; callbackAt?: Date },
+      meta: AuditMeta,
+    ) {
+      const call = await prisma.call.findUnique({
+        where: { id: callId },
+        include: {
+          lead: { select: { id: true, ownerId: true } },
+          contact: { select: { name: true } },
+        },
+      });
+      if (!call || call.agentId !== auth.user.id || call.channel !== "human")
+        throw notFound("Call");
+      if (!call.endedAt) throw new AppError("conflict", "Choose the outcome after the call ends.");
+      const label = teamCallOutcomeLabels[input.outcome];
+      await prisma.$transaction(async (tx) => {
+        await tx.call.update({
+          where: { id: callId },
+          data: {
+            outcome: input.outcome,
+            notes: input.notes ?? call.notes,
+            outcomeById: auth.user.id,
+            outcomeAt: new Date(),
+          },
+        });
+        if (call.contactId) {
+          const body = [`${call.direction === "inbound" ? "Inbound" : "Team"} call: ${label}.`];
+          const notes = input.notes ?? call.notes;
+          if (notes) body.push(notes);
+          await tx.note.create({
+            data: {
+              contactId: call.contactId,
+              leadId: call.leadId,
+              authorId: auth.user.id,
+              body: body.join(" ").slice(0, 4000),
+            },
+          });
+        }
+        if (call.leadId && call.answeredAt && input.outcome !== "wrong_number")
+          await advanceLead(
+            tx,
+            call.leadId,
+            input.outcome === "booked" ? "discovery_booked" : "contacted",
+            auth.user.id,
+          );
+        if (input.outcome === "callback" && call.contactId) {
+          const dueAt = input.callbackAt ?? new Date(Date.now() + DAY_MS);
+          await tx.task.create({
+            data: {
+              type: "callback",
+              title: `Call back ${call.contact?.name ?? call.e164}`.slice(0, 200),
+              dueAt,
+              assigneeId: auth.user.id,
+              contactId: call.contactId,
+              leadId: call.leadId,
+              createdById: auth.user.id,
+            },
+          });
+          if (call.leadId)
+            await tx.lead.update({ where: { id: call.leadId }, data: { nextActionAt: dueAt } });
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: "call.outcome",
+          entity: "call",
+          entityId: callId,
+          after: { outcome: input.outcome, callbackAt: input.callbackAt ?? null },
+        });
+      });
+      if (input.outcome === "do_not_contact" && call.contactId)
+        await consent.stopAll(call.contactId, "Asked us on a call not to contact them", meta);
+      return this.get(auth, callId);
+    },
+
+    /**
+     * The power queue (§11.4 step 1): the next leads in the agent's scope with a phone, soonest
+     * next action first, each with whether it can be called now. It only loads details; the
+     * agent clicks Call for every call (TCCCPR §2(ea)).
+     */
+    async queue(auth: AuthContext, now = new Date()) {
+      const scope = requireScope(auth, "leads.read");
+      const ownerFilter =
+        scope === "all"
+          ? {}
+          : scope === "team" && auth.user.teamId
+            ? { owner: { teamId: auth.user.teamId } }
+            : { ownerId: auth.user.id };
+      const leads = await prisma.lead.findMany({
+        where: {
+          ...ownerFilter,
+          stage: { notIn: ["won", "lost", "do_not_contact"] },
+          contact: { mergedIntoId: null, phones: { some: {} } },
+        },
+        orderBy: [{ nextActionAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
+        take: 25,
+        select: {
+          id: true,
+          stage: true,
+          source: true,
+          serviceInterest: true,
+          message: true,
+          nextActionAt: true,
+          contact: {
+            select: {
+              id: true,
+              name: true,
+              existingClient: true,
+              doNotRecord: true,
+              language: true,
+              phones: {
+                select: { e164: true },
+                take: 1,
+                orderBy: [{ primary: "desc" }, { createdAt: "asc" }],
+              },
+            },
+          },
+        },
+      });
+      const out = [];
+      for (const l of leads) {
+        let block: TeamCallBlock | null = null;
+        try {
+          block = (await this.check(auth, { contactId: l.contact.id }, now)).block;
+        } catch {
+          continue;
+        }
+        out.push({
+          ...l,
+          e164: l.contact.phones[0]?.e164 ?? null,
+          block,
+          reason: block ? teamCallBlockLabels[block] : null,
+        });
+      }
+      return out;
+    },
+
+    // ---------- Vobiz call control (answer XML) ----------
+
+    /**
+     * The answer_url (§11.4 step 4). Outbound: the agent picked up, so dial the customer with
+     * the company caller ID and the notice as confirmSound when recording is on. Inbound: play
+     * the notice to the caller when the Inbound rule records, then ring the on-duty agents.
+     */
+    async answer(p: VobizParams): Promise<string> {
+      const { vobiz, urls } = requireVobiz();
+      const uuid = p.CallUUID ?? p.RequestUUID ?? "";
+      const dialer = await settings.dialer();
+      if ((p.Direction ?? "").toLowerCase() === "outbound") {
+        // makeCall returns before the agent can answer, but allow for a slow write.
+        let call = null;
+        for (let i = 0; i < 10 && !call; i++) {
+          call = await prisma.call.findFirst({
+            where: { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+            include: { contact: { select: { language: true } } },
+          });
+          if (!call) await new Promise((r) => setTimeout(r, 300));
+        }
+        if (!call) {
+          logger.warn({ uuid }, "vobiz answer for an unknown call");
+          return response("<Hangup/>");
+        }
+        await prisma.call.update({
+          where: { id: call.id },
+          data: { status: "dialing_customer" satisfies TeamCallStatus },
+        });
+        const lang = noticeLanguage(call.contact?.language);
+        const noticeUrl = startsOn(call.recordingDecision) ? `${urls.notice}?notice=${lang}` : null;
+        return response(
+          `<Speak voice="WOMAN" language="en-IN">Connecting your call.</Speak>${dialXml(vobiz.callerId, [call.e164], dialer.ringSeconds, `${urls.status}?step=0`, urls.status, noticeUrl)}`,
+        );
+      }
+
+      // Inbound (§11.4 step 8).
+      const from = toE164(p.From ?? "") ?? p.From ?? "unknown";
+      const existing = await prisma.call.findUnique({ where: { providerCallId: uuid } });
+      const call =
+        existing ??
+        (await prisma.$transaction(async (tx) => {
+          const c = toE164(from) ? await inboundContact(tx, from) : null;
+          const type = await tx.callType.findUnique({ where: { key: "inbound" } });
+          const plan = await planFor(tx, c, type ?? { recordingRule: "always", defaultOn: true });
+          return tx.call.create({
+            data: {
+              channel: "human",
+              direction: "inbound",
+              callType: type?.name ?? "Inbound",
+              callTypeId: type?.id ?? null,
+              contactId: c?.id ?? null,
+              leadId: c?.leadId ?? null,
+              numberSeries: "ordinary",
+              providerCallId: uuid,
+              e164: from,
+              status: "ringing_agents" satisfies TeamCallStatus,
+              language: c?.language ?? null,
+              recordingDecision: plan.reason,
+              recordingControl: false,
+              startedAt: new Date(),
+            },
+          });
+        }));
+      const agents = await onDutyMobiles();
+      const lang = noticeLanguage(call.language);
+      const noticeXml = startsOn(call.recordingDecision) ? await notice.xml(lang) : "";
+      if (!agents.length)
+        return response(
+          `${noticeXml}<Speak voice="WOMAN" language="en-IN">Thank you for calling Aeterna Tech Labs. Our team will call you back shortly.</Speak><Hangup/>`,
+        );
+      const numbers =
+        dialer.inboundRing === "simultaneous"
+          ? agents.map((a) => a.mobile)
+          : [agents[0]?.mobile ?? ""];
+      return response(
+        `${noticeXml}${dialXml(vobiz.callerId, numbers, dialer.ringSeconds, `${urls.status}?step=1`, urls.status, null)}`,
+      );
+    },
+
+    /**
+     * The Dial action (final result), which may return the next step: for inbound "in order",
+     * the next on-duty agent; otherwise hang up the remaining leg.
+     */
+    async dialAction(p: VobizParams, step: number): Promise<string> {
+      const { vobiz, urls } = requireVobiz();
+      const status = dialStatus(p.DialStatus);
+      const uuid = p.DialALegUUID || p.CallUUID || "";
+      const call = await prisma.call.findUnique({ where: { providerCallId: uuid } });
+      if (call?.direction === "inbound" && status !== "completed") {
+        const dialer = await settings.dialer();
+        if (dialer.inboundRing === "in_order") {
+          const agents = await onDutyMobiles();
+          const next = agents[step];
+          if (next)
+            return response(
+              dialXml(
+                vobiz.callerId,
+                [next.mobile],
+                dialer.ringSeconds,
+                `${urls.status}?step=${String(step + 1)}`,
+                urls.status,
+                null,
+              ),
+            );
+        }
+        return response(
+          `<Speak voice="WOMAN" language="en-IN">Sorry we missed your call. Our team will call you back shortly.</Speak><Hangup/>`,
+        );
+      }
+      return response("<Hangup/>");
+    },
+
+    // ---------- Stored callbacks, processed in a job ----------
+
+    async processEvent({ eventId }: { eventId: string }) {
+      const event = await prisma.webhookEvent.findUnique({ where: { id: eventId } });
+      if (!event || event.status === "processed") return;
+      const p = event.payload as unknown as VobizParams & { _kind: string };
+      try {
+        if (p._kind === "hangup") await this.onHangup(p);
+        else if (p._kind === "recording") await this.onRecording(p);
+        else await this.onDialEvent(p);
+        await prisma.webhookEvent.update({
+          where: { id: eventId },
+          data: { status: "processed", processedAt: new Date(), error: null },
+        });
+      } catch (err) {
+        await prisma.webhookEvent.update({
+          where: { id: eventId },
+          data: {
+            status: "failed",
+            error: err instanceof Error ? err.message.slice(0, 500) : "Failed",
+          },
+        });
+        throw err;
+      }
+    },
+
+    /** Dial lifecycle on the bridged leg (§11.4 steps 4–6). */
+    async onDialEvent(p: VobizParams) {
+      const uuid = p.DialALegUUID || p.CallUUID || "";
+      const call = await prisma.call.findUnique({ where: { providerCallId: uuid } });
+      if (!call) {
+        logger.warn({ uuid, event: p.Event }, "vobiz dial event for an unknown call");
+        return;
+      }
+      const event = (p.Event ?? "").toLowerCase();
+      if ((event === "dialanswer" || event === "dialconnected") && !call.answeredAt) {
+        let agentId = call.agentId;
+        if (call.direction === "inbound" && p.DialBLegTo) {
+          const to = toE164(p.DialBLegTo);
+          const agent = to
+            ? await prisma.user.findFirst({ where: { mobileE164: to }, select: { id: true } })
+            : null;
+          agentId = agent?.id ?? null;
+        }
+        const claimed = await prisma.call.updateMany({
+          where: { id: call.id, answeredAt: null },
+          data: {
+            status: "connected" satisfies TeamCallStatus,
+            answeredAt: new Date(),
+            bridgedLegId: p.DialBLegUUID || null,
+            agentId,
+          },
+        });
+        if (claimed.count && startsOn(call.recordingDecision) && !call.recordingOn) {
+          try {
+            await startSegment(call.id, call.providerCallId);
+          } catch (err) {
+            logger.error({ err, callId: call.id }, "vobiz recording did not start");
+          }
+        }
+        return;
+      }
+      if (p.DialStatus && !call.answeredAt && !call.endedAt) {
+        const s = dialStatus(p.DialStatus);
+        await prisma.call.update({
+          where: { id: call.id },
+          data: {
+            status: call.direction === "inbound" ? "missed" : s === "completed" ? "failed" : s,
+            failureReason: p.DialHangupCause?.slice(0, 200) ?? null,
+          },
+        });
+      } else if (event === "dialhangup" && !call.answeredAt && p.DialBLegHangupCause) {
+        await prisma.call.update({
+          where: { id: call.id },
+          data: { failureReason: p.DialBLegHangupCause.slice(0, 200) },
+        });
+      }
+    },
+
+    /** The first leg ended: the authoritative end of the call (§11.4 step 6). */
+    async onHangup(p: VobizParams) {
+      const uuid = p.CallUUID || p.RequestUUID || "";
+      const call = await prisma.call.findFirst({
+        where: { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+        include: {
+          lead: { select: { id: true, ownerId: true } },
+          contact: { select: { name: true, ownerId: true } },
+        },
+      });
+      if (!call || call.endedAt) return;
+      const now = new Date();
+      const status = call.status as TeamCallStatus;
+      let final: TeamCallStatus;
+      if (call.answeredAt) final = "completed";
+      else if (call.direction === "inbound") final = "missed";
+      else if (status === "dialing_agent") final = "agent_no_answer";
+      else if (status === "dialing_customer") final = "no_answer";
+      else final = status;
+      // The customer side did not answer: Vobiz says so, so the agent need not choose it.
+      const autoOutcome: TeamCallOutcome | null =
+        call.direction === "outbound" && (final === "no_answer" || final === "busy") ? final : null;
+      await prisma.$transaction(async (tx) => {
+        await tx.call.update({
+          where: { id: call.id },
+          data: {
+            status: final,
+            endedAt: now,
+            recordingOn: false,
+            durationSec: call.answeredAt
+              ? Math.max(0, Math.round((now.getTime() - call.answeredAt.getTime()) / 1000))
+              : 0,
+            ...(autoOutcome ? { outcome: autoOutcome, outcomeAt: now } : {}),
+            failureReason:
+              call.failureReason ?? (p.HangupCause ? p.HangupCause.slice(0, 200) : null),
+          },
+        });
+        // Segments still running end with the call; their files arrive by callback.
+        await tx.callRecording.updateMany({
+          where: { callId: call.id, status: "recording" },
+          data: { status: "pending" },
+        });
+        if (final === "missed" && call.contactId) {
+          // A missed inbound call creates a callback task (§11.4 step 8).
+          const assigneeId = await callbackAssignee(
+            tx,
+            call.lead?.ownerId ?? call.contact?.ownerId ?? null,
+          );
+          if (assigneeId) {
+            const dueAt = new Date(now.getTime() + 30 * 60 * 1000);
+            await tx.task.create({
+              data: {
+                type: "callback",
+                title: `Missed call: call back ${call.contact?.name ?? call.e164}`.slice(0, 200),
+                dueAt,
+                assigneeId,
+                contactId: call.contactId,
+                leadId: call.leadId,
+              },
+            });
+            if (call.leadId)
+              await tx.lead.update({ where: { id: call.leadId }, data: { nextActionAt: dueAt } });
+            await notifications.notify(tx, {
+              userId: assigneeId,
+              kind: "call_result",
+              title: `Missed call from ${call.contact?.name ?? call.e164}`,
+              body: "A callback task is on your list.",
+              link: call.leadId ? leadLink(call.leadId) : null,
+            });
+          }
+        }
+      });
+    },
+
+    /** A segment finished (§11.4 step 6): note its file, then download it to R2. */
+    async onRecording(p: VobizParams) {
+      const recordingId = p.recording_id || p.RecordingID || "";
+      const url = p.record_url || p.RecordUrl || p.RecordFile || "";
+      const duration = Number(p.recording_duration || p.RecordingDuration || "0");
+      let seg = recordingId
+        ? await prisma.callRecording.findUnique({ where: { providerRecordingId: recordingId } })
+        : null;
+      if (!seg) {
+        // The callback beat our write of the start response; attach it to its call.
+        const call = await prisma.call.findUnique({
+          where: { providerCallId: p.call_uuid || p.CallUUID || "" },
+        });
+        if (!call) {
+          logger.warn({ recordingId }, "vobiz recording for an unknown call");
+          return;
+        }
+        const count = await prisma.callRecording.count({ where: { callId: call.id } });
+        seg = await prisma.callRecording.create({
+          data: {
+            callId: call.id,
+            segmentNo: count + 1,
+            status: "pending",
+            providerRecordingId: recordingId || null,
+          },
+        });
+      }
+      if (seg.status === "stored" || seg.status === "deleted") return;
+      await prisma.callRecording.update({
+        where: { id: seg.id },
+        data: {
+          status: "pending",
+          providerUrl: url || seg.providerUrl,
+          durationSec:
+            Number.isFinite(duration) && duration > 0 ? Math.round(duration) : seg.durationSec,
+        },
+      });
+      await this.download(seg.id);
+    },
+
+    /** Copies one segment from Vobiz to R2 and removes Vobiz's copy (§3.4). Retried by the sweep. */
+    async download(segmentId: string) {
+      const vobiz = deps.vobiz;
+      const seg = await prisma.callRecording.findUnique({
+        where: { id: segmentId },
+        include: {
+          call: {
+            select: {
+              id: true,
+              createdAt: true,
+              agentId: true,
+              leadId: true,
+              contact: { select: { name: true } },
+            },
+          },
+        },
+      });
+      if (!seg || seg.status !== "pending" || !seg.providerUrl || !vobiz) return;
+      try {
+        const { bytes, mime, ext } = await vobiz.downloadRecording(seg.providerUrl);
+        const key = `recordings/team/${seg.call.createdAt.toISOString().slice(0, 7)}/${seg.call.id}-${String(seg.segmentNo)}.${ext}`;
+        await deps.store.put(key, bytes, mime);
+        const retention = (await settings.recording()).retentionDays;
+        await prisma.$transaction(async (tx) => {
+          const file = await tx.file.upsert({
+            where: { key },
+            create: {
+              bucket: deps.store.bucket,
+              key,
+              mime,
+              size: bytes.length,
+              sha256: createHash("sha256").update(bytes).digest("hex"),
+              purpose: "recording",
+            },
+            update: {},
+          });
+          await tx.callRecording.update({
+            where: { id: seg.id },
+            data: {
+              status: "stored",
+              fileId: file.id,
+              deleteAfter: seg.keep ? null : new Date(Date.now() + retention * DAY_MS),
+            },
+          });
+          if (seg.call.agentId)
+            await notifications.notify(tx, {
+              userId: seg.call.agentId,
+              kind: "call_result",
+              title: "Call recording ready",
+              body: seg.call.contact?.name ?? null,
+              link: `/calls/?call=${seg.call.id}`,
+            });
+        });
+        if (seg.providerRecordingId) {
+          try {
+            await vobiz.deleteRecording(seg.providerRecordingId);
+            await prisma.callRecording.update({
+              where: { id: seg.id },
+              data: { providerDeleted: true },
+            });
+          } catch (err) {
+            logger.warn({ err, segmentId }, "vobiz copy of a recording not deleted; retried later");
+          }
+        }
+      } catch (err) {
+        const attempts = seg.downloadAttempts + 1;
+        await prisma.callRecording.update({
+          where: { id: seg.id },
+          data: {
+            downloadAttempts: attempts,
+            status: attempts >= DOWNLOAD_MAX_ATTEMPTS ? "failed" : "pending",
+          },
+        });
+        logger.warn({ err, segmentId }, "vobiz recording download failed");
+      }
+    },
+
+    /**
+     * Every minute (worker): downloads still pending, Vobiz copies still to delete, calls that
+     * never reported a hangup, and nonces older than 5 minutes (§4.3).
+     */
+    async sweep(now = new Date()) {
+      const pending = await prisma.callRecording.findMany({
+        where: { status: "pending", providerUrl: { not: null }, call: { channel: "human" } },
+        take: 20,
+        select: { id: true },
+      });
+      for (const s of pending) await this.download(s.id);
+      if (deps.vobiz) {
+        const leftovers = await prisma.callRecording.findMany({
+          where: {
+            status: { in: ["stored", "deleted"] },
+            providerDeleted: false,
+            providerRecordingId: { not: null },
+          },
+          take: 20,
+          select: { id: true, providerRecordingId: true },
+        });
+        for (const l of leftovers) {
+          try {
+            await deps.vobiz.deleteRecording(l.providerRecordingId ?? "");
+            await prisma.callRecording.update({
+              where: { id: l.id },
+              data: { providerDeleted: true },
+            });
+          } catch {
+            // Tried again on the next sweep.
+          }
+        }
+      }
+      await prisma.call.updateMany({
+        where: {
+          channel: "human",
+          endedAt: null,
+          status: { in: [...liveTeamCallStatuses] },
+          createdAt: { lt: new Date(now.getTime() - STALE_CALL_MS) },
+        },
+        data: {
+          status: "failed",
+          endedAt: now,
+          recordingOn: false,
+          failureReason: "No hangup reported",
+        },
+      });
+      await prisma.webhookNonce.deleteMany({
+        where: { createdAt: { lt: new Date(now.getTime() - 5 * 60 * 1000) } },
+      });
+    },
+
+    /** Points the DID's inbound calls at Leadbase (§11.4 step 8). Admin action in Settings. */
+    async configureInbound(meta: AuditMeta) {
+      const { vobiz, urls } = requireVobiz();
+      const res = await vobiz.configureInbound({ answerUrl: urls.answer, hangupUrl: urls.hangup });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "dialer.inbound_configured",
+        entity: "setting",
+        entityId: "vobiz",
+        after: { appId: res.appId, answerUrl: urls.answer },
+      });
+      return res;
+    },
+  };
+  return service;
+}
+
+export type DialerService = ReturnType<typeof createDialerService>;

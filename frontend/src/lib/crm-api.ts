@@ -125,7 +125,7 @@ export type Notification = {
 };
 
 export type SavedView = { id: string; name: string; query: string; shared: boolean; mine: boolean };
-export type ViewModule = "leads" | "contacts" | "companies" | "tasks";
+export type ViewModule = "leads" | "contacts" | "companies" | "tasks" | "calls";
 
 export type CompanyRow = {
   id: string;

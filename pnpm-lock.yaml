@@ -209,6 +209,9 @@ importers:
       '@aws-sdk/client-s3':
         specifier: 3.1179.0
         version: 3.1179.0
+      '@aws-sdk/s3-request-presigner':
+        specifier: 3.1179.0
+        version: 3.1179.0
       '@better-auth/utils':
         specifier: 0.5.1
         version: 0.5.1
@@ -221,6 +224,9 @@ importers:
       '@leadbase/shared':
         specifier: workspace:*
         version: link:../packages/shared
+      '@vobiz/sdk':
+        specifier: github:vobiz-ai/Vobiz-Node-SDK#a32dde85a249636bedac43649f7b81a169af6873
+        version: https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873
       better-auth:
         specifier: 1.7.28
         version: 1.7.28(@opentelemetry/api@1.10.0)(@prisma/client@7.10.1(prisma@7.10.1(@types/node@24.19.4)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@6.0.3))(typescript@6.0.3))(mysql2@3.24.4(@types/node@24.19.4))(next@16.4.6(@babel/core@7.29.13(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@24.19.4)(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(pg@8.23.1)(prisma@7.10.1(@types/node@24.19.4)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(typescript@6.0.3))(react-dom@19.3.0(react@19.3.0))(react@19.3.0)(vitest@4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(jsdom@29.1.1(@noble/hashes@2.4.0))(vite@8.4.0(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)))
@@ -571,6 +577,10 @@ packages:
 
   '@aws-sdk/nested-clients@3.998.5':
     resolution: {integrity: sha512-9w5mkwVLOuGqlJkPR1uhod6ZP+TOtaxrKtvK2pY9G/+FEx0e8wYRLIDeg30dYQjFDx27jHGSzEA+OaMqxeyTPg==}
+    engines: {node: '>=20.0.0'}
+
+  '@aws-sdk/s3-request-presigner@3.1179.0':
+    resolution: {integrity: sha512-OUqvPvN8TqllEhMuvglfxvTm9hgIR2WQX17aZsZUVZCwgt6xkZP2WsnYHrGB737+k5DDAZ/nPXJtT5Rt8chBjg==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/signature-v4-multi-region@3.996.52':
@@ -2892,6 +2902,10 @@ packages:
 
   '@vitest/utils@4.1.12':
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
+
+  '@vobiz/sdk@https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873':
+    resolution: {gitHosted: true, integrity: sha512-8VM1e9kRJUNuL63QVcQ67RV13yIf5WCqfmURyHjrqkCaLUHtKjcy2GXEvK1ZxnEgRf4UD9ug+tArDGwX0UpAZg==, tarball: https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873}
+    version: 0.1.0
 
   accepts@2.0.0:
     resolution: {integrity: sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==}
@@ -5684,6 +5698,15 @@ snapshots:
       '@smithy/types': 4.20.0
       tslib: 2.9.1
 
+  '@aws-sdk/s3-request-presigner@3.1179.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/signature-v4-multi-region': 3.996.52
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/types': 4.20.0
+      tslib: 2.9.1
+
   '@aws-sdk/signature-v4-multi-region@3.996.52':
     dependencies:
       '@aws-sdk/types': 3.975.1
@@ -7870,6 +7893,8 @@ snapshots:
       '@vitest/pretty-format': 4.1.12
       convert-source-map: 2.0.0
       tinyrainbow: 3.2.0
+
+  '@vobiz/sdk@https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873': {}
 
   accepts@2.0.0:
     dependencies:

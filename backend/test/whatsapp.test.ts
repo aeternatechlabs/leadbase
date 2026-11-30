@@ -76,8 +76,10 @@ const integrations: Integrations = {
   meta: fakeMeta,
   ai: fakeAi,
   sarvam: null,
+  vobiz: null,
+  tts: null,
   store,
-  configured: { meta: true, gemini: true, sarvam: false, r2: true },
+  configured: { meta: true, gemini: true, sarvam: false, r2: true, vobiz: false },
 };
 const services = createServices(prisma, { integrations, mailer, logger: silentLogger });
 const queue = createInlineQueue(() => jobHandlers(services), silentLogger);
