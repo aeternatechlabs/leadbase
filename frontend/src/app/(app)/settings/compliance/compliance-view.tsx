@@ -132,14 +132,14 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
           onChange={(v) => setC({ ...c, teamCallsToCustomers: v })}
         />
         <div className="flex flex-col gap-2">
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2">
             <Field id="test-number" label="Test numbers">
               <Input
                 id="test-number"
                 type="tel"
                 value={number}
                 onChange={(e) => setNumber(e.target.value)}
-                className="w-56 font-mono"
+                className="w-full font-mono sm:w-56"
               />
             </Field>
             <Button variant="secondary" onClick={addNumber} disabled={!number} className="mb-0.5">

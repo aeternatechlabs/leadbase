@@ -149,7 +149,7 @@ function PermissionRow({
       />
       <label
         htmlFor={id}
-        className={cn("flex-1 text-sm", disabled ? "text-text-muted" : "text-text")}
+        className={cn("min-w-0 flex-1 text-sm", disabled ? "text-text-muted" : "text-text")}
       >
         {permissionLabels[permKey]}
       </label>
@@ -242,7 +242,7 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
       {!canEdit && !role.locked ? (
         <p className="text-13 text-text-muted">Only admins can change role permissions.</p>
       ) : null}
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 xl:grid-cols-2">
         {permissionGroups.map((group) => (
           <fieldset key={group.label} className="rounded-card border border-border bg-surface">
             <legend className="sr-only">{group.label}</legend>
@@ -287,7 +287,7 @@ export function RolesView() {
         description="What each role can do. Scope sets whose records: own, their team's, or all."
         actions={canEdit ? <CreateRoleDialog roles={list} /> : null}
       />
-      <div className="grid gap-6 md:grid-cols-[220px_1fr]">
+      <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
         <nav aria-label="Roles" className="flex flex-col gap-0.5">
           {list.map((r) => (
             <button
