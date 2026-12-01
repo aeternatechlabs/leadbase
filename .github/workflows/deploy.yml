@@ -1,0 +1,207 @@
+name: Deploy
+
+# Every merge to main deploys; nothing else does (MASTER-PLAN §15, runbooks/deploy.md).
+# A push to main deploys only when it is the merge of a PR whose CI ("Lint, typecheck, test,
+# build") passed on exactly the merged code, so there is no second CI run on main (§5).
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # Not secret: the server's address, its limited deploy user and its SSH host key.
+  DEPLOY_HOST: 13.234.2.38
+  DEPLOY_USER: deploy
+  DEPLOY_KNOWN_HOSTS: 13.234.2.38 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA11MG94rQEOpcPoyV0TxtfEltP3+Wur+P+r27/+gJks
+  BACKEND_IMAGE: ghcr.io/arun-aeterna/leadbase-backend
+  CI_CHECK: Lint, typecheck, test, build
+
+jobs:
+  gate:
+    name: Check the merge passed CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    outputs:
+      backend: ${{ steps.paths.outputs.backend }}
+      frontend: ${{ steps.paths.outputs.frontend }}
+    steps:
+      - name: Find the merged PR and its CI result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          pr=""
+          # GitHub links the merge commit to its PR within seconds; allow for a short delay.
+          for _ in 1 2 3 4 5 6; do
+            pr=$(gh api "repos/$REPO/commits/$SHA/pulls" --jq \
+              "[.[] | select(.merged_at != null and .base.ref == \"main\" and .merge_commit_sha == \"$SHA\")][0] // empty")
+            [[ -n $pr ]] && break
+            sleep 10
+          done
+          [[ -n $pr ]] || { echo "::error::$SHA is not the merge of a pull request into main. Only merged PRs deploy."; exit 1; }
+          number=$(jq -r .number <<<"$pr")
+          head=$(jq -r .head.sha <<<"$pr")
+          echo "PR #$number, head $head"
+
+          ci=$(gh api -X GET "repos/$REPO/commits/$head/check-runs" -f check_name="$CI_CHECK" -f filter=latest \
+            --jq '[.check_runs[] | .conclusion] | first // "missing"')
+          [[ $ci == success ]] || { echo "::error::CI '$CI_CHECK' on the PR head is '$ci', not success."; exit 1; }
+
+          merged_tree=$(gh api "repos/$REPO/git/commits/$SHA" --jq .tree.sha)
+          head_tree=$(gh api "repos/$REPO/git/commits/$head" --jq .tree.sha)
+          [[ $merged_tree == "$head_tree" ]] || {
+            echo "::error::The merged code differs from what CI tested (main moved after CI ran). Update the PR branch from main and let CI pass before merging; to deploy now, open a new PR."
+            exit 1
+          }
+          echo "CI passed on exactly the merged code."
+
+      - name: Decide what to deploy
+        id: paths
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ $BEFORE =~ ^0+$ ]]; then
+            files=$(printf 'backend/\nfrontend/\n')
+          else
+            files=$(gh api "repos/$REPO/compare/$BEFORE...$SHA" --jq '.files[].filename')
+          fi
+          echo "$files"
+          shared='^(packages/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$)'
+          backend=false; frontend=false
+          grep -qE "$shared|^backend/|^infra/Dockerfile$|^\.dockerignore$" <<<"$files" && backend=true
+          grep -qE "$shared|^frontend/" <<<"$files" && frontend=true
+          echo "backend=$backend frontend=$frontend"
+          echo "backend=$backend" >>"$GITHUB_OUTPUT"
+          echo "frontend=$frontend" >>"$GITHUB_OUTPUT"
+
+  backend:
+    name: Deploy backend (Lightsail)
+    needs: gate
+    if: needs.gate.outputs.backend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push the image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: infra/Dockerfile
+          push: true
+          tags: ${{ env.BACKEND_IMAGE }}:${{ github.sha }}
+          build-args: GIT_SHA=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy on the server (backup, migrate, restart, check, roll back on failure)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REGISTRY_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" >~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >~/.ssh/known_hosts
+          # The server's forced command accepts only "deploy <sha> <actor>"; the short-lived
+          # registry token goes on stdin and is used once to pull this image.
+          printf '%s' "$REGISTRY_TOKEN" | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes -o ServerAliveInterval=20 "$DEPLOY_USER@$DEPLOY_HOST" "deploy $SHA $ACTOR"
+          rm -f ~/.ssh/deploy
+
+      - name: Check the live API
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            curl -fsS https://leadbase-api.aeternatechlabs.com/ready && exit 0
+            sleep 5
+          done
+          exit 1
+
+  frontend:
+    name: Deploy frontend (Cloudflare)
+    needs: gate
+    if: needs.gate.outputs.frontend == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      NEXT_PUBLIC_API_URL: https://leadbase-api.aeternatechlabs.com
+      TURBO_TELEMETRY_DISABLED: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build the static CRM
+        run: pnpm turbo run build --filter=@leadbase/frontend
+
+      - name: Deploy to the leadbase-frontend Worker
+        working-directory: frontend
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npx --yes wrangler@4.169.1 deploy
+
+      - name: Check the live CRM
+        run: |
+          for _ in 1 2 3 4 5 6; do
+            curl -fsS -o /dev/null https://leadbase.aeternatechlabs.com/login/ && exit 0
+            sleep 10
+          done
+          exit 1
+
+  notify:
+    name: Email the admins about a failed deploy
+    needs: [gate, backend, frontend]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Send the alert from the server
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" >~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" >~/.ssh/known_hosts
+          ssh -n -i ~/.ssh/deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" "notify-failure $RUN_ID"
+          rm -f ~/.ssh/deploy

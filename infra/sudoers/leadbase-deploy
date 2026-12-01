@@ -1,0 +1,3 @@
+# The GitHub Actions `deploy` user may run the deploy script as root, and nothing else.
+# deploy.sh validates its own arguments. Installed as /etc/sudoers.d/leadbase-deploy (0440).
+deploy ALL=(root) NOPASSWD: /opt/leadbase/bin/deploy.sh

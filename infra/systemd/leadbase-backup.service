@@ -1,0 +1,8 @@
+[Unit]
+Description=Leadbase nightly encrypted database backup to R2
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/leadbase/bin/backup.sh daily

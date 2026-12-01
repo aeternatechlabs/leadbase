@@ -1,0 +1,14 @@
+// Cloudflare Worker "leadbase-frontend": the static CRM build (MASTER-PLAN §2), deployed by
+// .github/workflows/deploy.yml with `wrangler deploy`. No Worker script, assets only.
+{
+  "name": "leadbase-frontend",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "leadbase.aeternatechlabs.com", "custom_domain": true }],
+  "assets": {
+    "directory": "./out",
+    "not_found_handling": "404-page",
+    "html_handling": "auto-trailing-slash",
+  },
+}

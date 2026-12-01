@@ -40,10 +40,11 @@ Users are the company's own staff. The CEO and the owner are the first admins.
 | Database | PostgreSQL 17. Locally: installed directly on Windows (EDB installer). Production: Docker on the server. Not MongoDB, not Supabase. |
 | Jobs | pg-boss (job queue inside PostgreSQL). No Redis. |
 | CRM frontend | Next.js 16 (App Router, `output: "export"` static build), React 19, Tailwind CSS 4, shadcn/ui on Radix, TanStack Query, TanStack Table, Lucide icons |
-| CRM hosting | Cloudflare Workers static assets (free) at `app.aeternatechlabs.com` |
-| API hosting | New dedicated AWS Lightsail instance `leadbase-backend`: Mumbai, Ubuntu 24.04, $24 plan (4 GB RAM, 2 vCPU, 80 GB), static IP. Docker Engine + Compose. It runs Caddy, the API, PostgreSQL and n8n. It does not share a server with the company's two existing backends. |
-| Domains | `app.aeternatechlabs.com` (CRM), `api.aeternatechlabs.com` (API and webhooks), `n8n.aeternatechlabs.com` (n8n). DNS in Cloudflare, proxied. TLS between Cloudflare and the server uses a Cloudflare Origin CA certificate with SSL mode "Full (strict)". Ports 80/443 accept only Cloudflare's IP ranges. |
-| File storage | Cloudflare R2, private buckets: `leadbase-backups` (encrypted DB dumps) and `leadbase-files` (WhatsApp media, call recordings, imports) |
+| CRM hosting | Cloudflare Workers static assets (free) at `leadbase.aeternatechlabs.com` |
+| API hosting | New dedicated AWS Lightsail instance, named `aeterna-prod-server` in Lightsail (Lightsail cannot rename instances) with hostname `leadbase-backend` (owner decision, 1 Dec 2026): Mumbai Zone A, Ubuntu 24.04 LTS, $24 plan (4 GB RAM, 2 vCPU, 80 GB SSD), static IP `13.234.2.38`. Docker Engine from Docker's apt repository + Compose. It runs Caddy, the API, the worker and PostgreSQL, and n8n from Phase 7. Nothing else runs on it, and it never shares a server with the company's other backends (never touch `aeterna-prod-api-01`). |
+| Domains | `leadbase.aeternatechlabs.com` (CRM), `leadbase-api.aeternatechlabs.com` (API and webhooks), `leadbase-n8n.aeternatechlabs.com` (n8n, Phase 7) (owner decision, 30 Nov 2026). All are first-level subdomains, so Cloudflare Universal SSL covers them. `dev-api.aeternatechlabs.com` stays for local work only. DNS in Cloudflare, proxied. TLS between Cloudflare and the server uses a Cloudflare Origin CA certificate with SSL mode "Full (strict)". Ports 80/443 accept only Cloudflare's IP ranges (ufw on the server; Caddy uses host networking so ufw applies to it). |
+| Environments | Fully separate (owner decision, 1 Dec 2026). Development: laptop, database `leadbase_dev`, R2 bucket `leadbase-files`, `backend/.env`. Test: `leadbase_test` and CI. Production: the server, database `leadbase`, `/opt/leadbase/.env`, R2 buckets `leadbase-prod-files` and `leadbase-prod-backups`, each with its own scoped token. No development or test data goes to production. |
+| File storage | Cloudflare R2, private buckets. Production: `leadbase-prod-backups` (encrypted DB dumps) and `leadbase-prod-files` (WhatsApp media, call recordings, imports). Development: `leadbase-files`. |
 | Login | Better Auth. "Sign in with Microsoft" restricted to the company's Microsoft 365 tenant and `@aeternatechlabs.com`. Invite-only, no public sign-up. Microsoft handles passwords and MFA (security defaults on). One break-glass local admin account with password and TOTP, for Microsoft outages only. |
 | Email | Microsoft Graph `sendMail` from the shared mailbox `no-reply@aeternatechlabs.com`, scoped to that one mailbox with Exchange "RBAC for Applications". No SMTP. |
 | AI chat | Google Gemini `gemini-3.1-flash-lite`, paid tier only (free-tier data is used by Google). Model name is a setting (`GEMINI_MODEL`). |
@@ -56,7 +57,7 @@ Users are the company's own staff. The CEO and the owner are the first admins.
 | Design | Light theme only (tokens allow a dark theme later). Fonts: Plus Jakarta Sans (UI), Fraunces (display headings only), JetBrains Mono (phone numbers and IDs). Teal primary on warm neutrals (§9). |
 | Languages | CRM interface in English. AI replies in the customer's language among Sarvam's 12: English, Hindi, Kannada, Tamil, Telugu, Bengali, Marathi, Gujarati, Malayalam, Punjabi, Odia, Assamese. WhatsApp templates in English, Hindi, Kannada, Tamil and Telugu (Tamil and Telugu added by the owner on 29 Nov 2026; Bengaluru Census 2011 mother tongues: Kannada 42%, Tamil 16%, Telugu 14%, Hindi 5%). |
 | Hours | Support/business: Monday–Sunday 09:30–22:00 IST. Outbound calls (AI and team): Monday–Saturday 10:00–19:00 IST. Both are settings. |
-| Naming | Repo `leadbase`, with top-level folders `frontend/` (CRM, the existing Next.js folder kept in place) and `backend/` (API). No `apps/` folder. Deployed names: Cloudflare Worker `leadbase-frontend` (in `frontend/wrangler.jsonc`), Lightsail instance `leadbase-backend`, Docker containers `leadbase-api`, `leadbase-worker`, `leadbase-postgres`, `leadbase-n8n`, `leadbase-caddy`. CI jobs "Deploy frontend (Cloudflare)" and "Deploy backend (Lightsail)". |
+| Naming | Repo `leadbase`, with top-level folders `frontend/` (CRM, the existing Next.js folder kept in place) and `backend/` (API). No `apps/` folder. Deployed names: Cloudflare Worker `leadbase-frontend` (in `frontend/wrangler.jsonc`), Lightsail instance `aeterna-prod-server` (hostname `leadbase-backend`), Docker containers `leadbase-api`, `leadbase-worker`, `leadbase-postgres`, `leadbase-n8n`, `leadbase-caddy`. CI jobs "Deploy frontend (Cloudflare)" and "Deploy backend (Lightsail)". |
 | Git | `main` protected. One branch and one PR per phase. Small Conventional Commits. The owner pushes and squash-merges. No AI attribution in commits (§17). |
 
 ---
@@ -135,18 +136,18 @@ Each consent row stores the exact notice and label wording, the wording version,
 
 ```
                  ┌────────────────────────── Cloudflare ───────────────────────────┐
-Staff browser ─► │ app.aeternatechlabs.com  (static Next.js CRM, Workers assets)    │
-                 │ DNS · proxy · Origin CA TLS · R2 (leadbase-backups, -files)       │
+Staff browser ─► │ leadbase.aeternatechlabs.com  (static Next.js CRM, Workers assets)│
+                 │ DNS · proxy · Origin CA TLS · R2 (leadbase-prod-backups, -files)  │
                  └───────────────┬──────────────────────────────────────────────────┘
                                  │ HTTPS, cookie session (credentials: include)
-                 ┌───────────────▼──────── Lightsail leadbase-backend (Docker) ────────┐
+                 ┌───────────────▼──── leadbase-api.aeternatechlabs.com (Docker) ──────┐
 Meta ──────────► │ Caddy ─► api (Express)                                          │
 Sarvam ────────► │          ├─ /webhooks/*  verify → store raw → 200 → enqueue       │
 Vobiz ─────────► │          ├─ /api/*       business rules, consent, permissions     │
 Website form ──► │          ├─ /api/events  SSE live updates                         │
                  │          └─ worker (pg-boss jobs: AI replies, downloads, sends)   │
                  │ postgres:17  (single source of truth)                             │
-                 │ n8n  (n8n.aeternatechlabs.com, schedules + alerts, admins only)   │
+                 │ n8n  (leadbase-n8n.…, Phase 7, schedules + alerts, admins only)   │
                  └───────────────┬──────────────────────────────────────────────────┘
                                  │ outbound HTTPS
          Gemini · Meta Graph · Sarvam · Vobiz · Microsoft Graph · Apify · R2
@@ -161,7 +162,7 @@ Website form ──► │          ├─ /api/events  SSE live updates        
 6. **Cost caps:** each paid provider has a daily cap in Settings, tracked in `budget_ledger`. At 80% admins get an alert. At 100% that provider's automated actions stop, the alert repeats, and human-initiated actions continue.
 
 ### 4.2 Sessions across subdomains
-The API at `api.` sets a host-only `__Host-` session cookie (Secure, HttpOnly, SameSite=Lax, Path=/). `app.` and `api.` are the same site, so the CRM's `fetch` with `credentials: "include"` sends the cookie. CORS allows only `https://app.aeternatechlabs.com` (and `http://localhost:3000` in development). State-changing requests also need a CSRF token header.
+The API at `leadbase-api.` sets a host-only `__Host-` session cookie (Secure, HttpOnly, SameSite=Lax, Path=/). `leadbase.` and `leadbase-api.` are the same site (`aeternatechlabs.com`), so the CRM's `fetch` with `credentials: "include"` sends the cookie. CORS allows only `https://leadbase.aeternatechlabs.com` (and `http://localhost:3000` in development). State-changing requests also need a CSRF token header.
 
 ### 4.3 Webhook endpoints
 
@@ -224,7 +225,8 @@ leadbase/
     config/                 tsconfig, eslint, prettier presets
   n8n/workflows/            exported workflow JSON
   infra/
-    docker-compose.prod.yml
+    Dockerfile              one image for leadbase-api and leadbase-worker
+    docker-compose.prod.yml caddy, postgres, api, worker (n8n added in Phase 7)
     Caddyfile
     scripts/                bootstrap-server.sh, backup.sh, restore.sh, deploy.sh
   tests/e2e/                Playwright specs
@@ -479,9 +481,10 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 - Secrets only in env files: `backend/.env` locally and `/opt/leadbase/.env` on the server, never committed. `.env.example` lists every variable with no values. Claude never asks for secrets in chat and never prints them.
 - Server: SSH keys only, no root login, ufw firewall, unattended security upgrades, Docker log rotation, Postgres not exposed publicly.
 - HTTP: helmet security headers, strict CORS, CSRF tokens, rate limits on auth and webhooks, request body size limits, Zod validation on every input.
-- Backups: nightly `pg_dump`, encrypted with `age` (the private key is held offline by the owner, not on the server), uploaded to R2 `leadbase-backups`. Kept for 30 daily and 12 monthly copies. A monthly restore test runs into a scratch database.
-- Deploys: CI builds images. The deploy job runs a backup, applies migrations, restarts the containers, then runs a health check, and rolls back on failure.
-- Monitoring: `/health` (liveness) and `/ready` (database, queue) endpoints. An external uptime monitor (UptimeRobot free plan) checks `api.` and `app.` and emails admins. Alerts also come from n8n and the API.
+- Server (owner decision, 1 Dec 2026): 2 GB swap file with `vm.swappiness=10`; SSH keys only and no root login (Lightsail's browser terminal keeps working); unattended security upgrades; ufw allows 22, and 80/443 only from Cloudflare's IP ranges; Docker Engine from Docker's official apt repository (not snap). Postgres publishes no host port, and the API is reachable only through Caddy. GitHub Actions uses its own key for a limited `deploy` user that can only run the deploy script.
+- Backups: nightly `pg_dump`, encrypted with `age` (the private key is held offline by the owner, not on the server), uploaded to R2 `leadbase-prod-backups`. Kept for 30 daily and 12 monthly copies (R2 lifecycle rules by prefix). A monthly restore test runs into a scratch database; the owner types the private key into a hidden prompt and it is never written to disk.
+- Deploys (owner decision, 1 Dec 2026): every merge to `main` deploys automatically, and nothing else does; pushing a phase branch never changes the live site. `deploy.yml` runs after the merge only when the merged PR's CI passed on exactly the merged code (no second CI run on `main`, §5), one deploy at a time. Path filters: `backend/**` or `packages/**` deploy the backend; `frontend/**` or `packages/**` deploy the frontend; docs-only changes deploy nothing. Backend: images built in CI and pushed to GHCR (private), then over SSH as `deploy`: `pg_dump` to `leadbase-prod-backups`, pull, `prisma migrate deploy`, restart, check `/ready`, and roll back to the previous image tag if it fails. Because rollback restores only the image, migrations must stay backward compatible with the previous release. Frontend: `wrangler deploy` of the static build to `leadbase-frontend`. A failed deploy emails the admins from the server.
+- Monitoring: `/health` (liveness) and `/ready` (database, queue) endpoints. An external uptime monitor (UptimeRobot free plan, which allows business use since its 26 May 2026 terms) checks `leadbase-api.` and `leadbase.` and emails admins. Alerts also come from n8n and the API.
 - Runbooks in `docs/runbooks/`: deploy, rollback, restore, rotate secrets, incident response.
 
 ---
@@ -519,8 +522,8 @@ Every list has: field filters, full-text search, sorting, a column picker, saved
 # Core
 NODE_ENV=
 PORT=4000
-APP_URL=                  # https://app.aeternatechlabs.com | http://localhost:3000
-API_URL=                  # https://api.aeternatechlabs.com | http://localhost:4000
+APP_URL=                  # https://leadbase.aeternatechlabs.com | http://localhost:3000
+API_URL=                  # https://leadbase-api.aeternatechlabs.com | http://localhost:4000
 DATABASE_URL=
 DATABASE_URL_TEST=
 BETTER_AUTH_SECRET=       # generated by Claude locally with a CSPRNG, written straight to .env
@@ -556,7 +559,7 @@ VOBIZ_AUTH_ID=
 VOBIZ_AUTH_TOKEN=
 VOBIZ_CALLER_ID=          # ordinary DID
 VOBIZ_CALLER_ID_140=      # empty until a 140-series number exists
-WEBHOOK_BASE_URL=         # public base Vobiz calls back (dev tunnel until Phase 6), added in Phase 5
+WEBHOOK_BASE_URL=         # public base Vobiz calls back: https://dev-api.aeternatechlabs.com locally, https://leadbase-api.aeternatechlabs.com in production
 SARVAM_TTS_API_KEY=       # Sarvam Model API key for the recording notice audio (EN/HI/KN), added in Phase 5
 # Apify
 APIFY_TOKEN=
@@ -564,8 +567,8 @@ APIFY_TOKEN=
 R2_ACCOUNT_ID=
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
-R2_BUCKET_FILES=leadbase-files
-R2_BUCKET_BACKUPS=leadbase-backups
+R2_BUCKET_FILES=leadbase-files          # production: leadbase-prod-files
+R2_BUCKET_BACKUPS=leadbase-backups      # production only: leadbase-prod-backups, with its own token
 BACKUP_AGE_PUBLIC_KEY=
 # Website and n8n
 WEBSITE_FORM_SECRET=
@@ -581,7 +584,7 @@ The CRM needs only `NEXT_PUBLIC_API_URL`.
 
 | Item | Cost |
 |---|---|
-| Lightsail `leadbase-backend` | $24/month |
+| Lightsail `aeterna-prod-server` (`leadbase-backend`) | $24/month |
 | Cloudflare (Workers assets, DNS, R2 ≤ 10 GB) | ₹0 |
 | n8n Community, GitHub private repo, Microsoft 365 (already paid), UptimeRobot free | ₹0 |
 | Gemini 3.1 Flash-Lite | $0.25 / 1M input tokens, $1.50 / 1M output tokens. About $0.0015 per reply. Default cap $1/day. |
@@ -606,7 +609,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 2. `git init` done in the repo folder. A private GitHub repo named `leadbase` created and added as `origin`. (chat: confirm)
 3. Microsoft 365, done by the global admin from Claude's steps:
    - security defaults enabled
-   - app registration "Leadbase CRM" (single tenant), with redirect URIs `http://localhost:4000/api/auth/callback/microsoft` and `https://api.aeternatechlabs.com/api/auth/callback/microsoft`, delegated `User.Read` only
+   - app registration "Leadbase CRM" (single tenant), with redirect URIs `http://localhost:4000/api/auth/callback/microsoft` and `https://leadbase-api.aeternatechlabs.com/api/auth/callback/microsoft`, delegated `User.Read` only
    - client secret (24 months)
    - shared mailbox `no-reply@aeternatechlabs.com`
    - the Exchange Online PowerShell commands Claude gives for RBAC for Applications (`Application Mail.Send` scoped to `no-reply@`)
@@ -697,29 +700,31 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 **Done check:** an agent clicks Call → their mobile rings → the customer (a tester) sees the company number → recording follows each rule (Always / Never / Agent decides / Record all / Do not record) → the recording plays in the CRM within 5 minutes and the playback is audited → a cold prospect call is blocked with the reason shown → an inbound call rings the on-duty agents, and a missed one creates a task.
 
 ### Phase 6: Production deployment and operations
-**Goal:** the CRM and API live at their domains, deployed by CI, backed up and monitored. n8n is installed (configured in Phase 7).
+**Goal:** the CRM and API live at their domains, deployed automatically on every merge to `main`, backed up and monitored. n8n moves to Phase 7 (owner decision, 1 Dec 2026): nothing uses it before then.
 
-**Inputs:**
-1. Lightsail: create `leadbase-backend` (Mumbai, Ubuntu 24.04, $24 plan), attach a static IP, firewall ports 22, 80, 443. Send the static IP. (chat)
-2. SSH: the owner connects and runs Claude's `infra/scripts/bootstrap-server.sh` (Docker Engine, deploy user, ufw limited to Cloudflare ranges, unattended upgrades). Paste the script's summary output. (chat)
+**Inputs** (owner decisions, 30 Nov and 1 Dec 2026):
+1. Lightsail: the dedicated instance (named `aeterna-prod-server` in Lightsail, hostname `leadbase-backend`), Mumbai, Ubuntu 24.04, $24 plan, static IP `13.234.2.38`, firewall ports 22, 80, 443. (done)
+2. SSH: the owner adds a dedicated admin key for Claude through the Lightsail browser terminal, and Claude runs `infra/scripts/bootstrap-server.sh` over SSH (swap, SSH hardening, unattended upgrades, Docker Engine, ufw limited to Cloudflare ranges, the `deploy` user). Claude removes its admin key at the end of the phase. The owner never shares a private key.
 3. Cloudflare:
-   - DNS records `app`, `api`, `n8n` (Claude gives exact values; proxied)
-   - Origin CA certificate for `api.` and `n8n.`, installed on the server at the path Claude gives
-   - SSL mode Full (strict)
-   - R2 activated, buckets `leadbase-backups` and `leadbase-files`, R2 API token (object read/write on those two buckets)
-   - API token for Workers deploys (Workers Scripts Edit, Account)
+   - DNS record `leadbase-api` (proxied A record to the static IP). `leadbase` is created by `wrangler deploy` as the Worker's custom domain.
+   - Origin CA certificate for `leadbase-api.aeternatechlabs.com`, installed on the server by Claude from the owner's paste in the browser terminal
+   - SSL mode Full (strict) for `leadbase-api` (a Configuration Rule if the zone uses another mode)
+   - R2 buckets `leadbase-prod-files` and `leadbase-prod-backups`, one Object Read & Write token per bucket, lifecycle rules on the backups bucket
+   - API token for Workers deploys (Account · Workers Scripts · Edit, Zone · Workers Routes · Edit, Zone · Zone · Read on `aeternatechlabs.com`)
    - Cloudflare account ID
+4. Entra: redirect URI `https://leadbase-api.aeternatechlabs.com/api/auth/callback/microsoft`, and a new client secret for production.
+5. Backup: the owner generates an `age` key pair offline, keeps two offline copies of the private key, and sends the public key.
+6. GitHub repository secrets: `DEPLOY_SSH_KEY` (generated by Claude for the `deploy` user, private half copied by the owner, then deleted), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. The server's IP, the `deploy` user and the server's SSH host key are not secret and live in `deploy.yml`. Branch protection on `main` only if the account has GitHub Pro; the deploy gate works either way.
+7. Server `/opt/leadbase/.env`: Claude generates the internal secrets on the server; the owner places the provider API keys.
+8. UptimeRobot free account with the monitors Claude lists. (chat: confirm)
 
-   Done by the owner. (.env on server / GitHub secrets)
-4. GitHub: branch protection on `main` (PR + passing CI required). Repository secrets: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY` (a deploy key the owner creates following Claude's steps), `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`. (GitHub)
-5. Server `/opt/leadbase/.env` filled from Claude's template. Backup: the owner generates an `age` key pair on their own machine following Claude's steps, keeps the private key offline, and puts the public key in .env. (.env on server)
-6. UptimeRobot free account. The owner adds the monitors Claude lists. (chat: confirm)
+**Production starts empty:** migrations, role seed, the two first admins, default settings (hours, call types, recording rules, both "real customers" switches off), knowledge v1 and the template drafts (`seed-whatsapp`), template sync from Meta, and the recording-notice clips regenerated into `leadbase-prod-files`. Webhooks for Meta, Sarvam and Vobiz move to `https://leadbase-api.aeternatechlabs.com`; the `leadbase-dev` tunnel stays for local work. Only listed test numbers are called or messaged.
 
-**Deliverables:** Dockerfiles (api, worker); `docker-compose.prod.yml` (caddy, api, worker, postgres, n8n); Caddyfile with origin certificate; `deploy.yml` (deploy the API over SSH with backup → migrate → restart → health check → rollback; deploy the CRM to Cloudflare Workers static assets at `app.`); nightly encrypted backup to R2 and `restore.sh`; log rotation; runbooks for deploy, rollback, restore, rotate secrets and incidents; production admin seed command.
+**Deliverables:** Dockerfile (one image for `leadbase-api` and `leadbase-worker`); `docker-compose.prod.yml` (caddy, postgres 512m, api 512m, worker 384m); Caddyfile with the origin certificate; `deploy.yml` (deploy the backend over SSH with backup → migrate → restart → `/ready` → rollback; deploy the CRM with `wrangler deploy`; path filters; one deploy at a time; failure email); nightly encrypted backup to R2, `restore.sh`; Docker log rotation; runbooks for deploy, rollback, restore, rotate secrets and incidents; production admin seed.
 
-**Done check:** `https://app.aeternatechlabs.com` sign-in works with Microsoft in production → `/ready` is green → a backup lands in R2 and a restore test into a scratch database passes → merging to `main` deploys automatically → `https://n8n.aeternatechlabs.com` shows the n8n owner setup page.
+**Done check:** sign-in works on `https://leadbase.aeternatechlabs.com` with Microsoft → `/ready` is green → a backup lands in `leadbase-prod-backups` and a restore into a scratch database passes → merging a trivial backend change and a trivial frontend change to `main` puts both live within 10 minutes with no manual step → a WhatsApp reply and a team test call work through the production API.
 
-**After this phase, before Phase 7:** the owner creates the n8n owner account with 2FA, turns on Settings → Instance-level MCP, creates an n8n API key, and adds the n8n MCP server to Claude Code using the command given at the end of Phase 6.
+**After this phase, before Phase 7:** n8n is added to the server at `leadbase-n8n.aeternatechlabs.com` (container `leadbase-n8n`, 1 GB, through Caddy). The owner then creates the n8n owner account with 2FA, turns on Settings → Instance-level MCP, creates an n8n API key, and adds the n8n MCP server to Claude Code using the command given at the end of Phase 6.
 
 ### Phase 7: Automation with n8n
 **Goal:** scheduled jobs and alerts running from n8n.
@@ -773,7 +778,7 @@ Each phase lists its **inputs** in the order Claude asks for them. "(.env)" mean
 | 3. WhatsApp AI receptionist | Done (one live check pending) | 2026-11-29 | Merged to `main` (PR #15). Demo, local, behind the `leadbase-dev` tunnel. Passed live on 29 Nov with +91 96762 23939: AI replies in English, Hindi and Kannada; a price question handed off to the on-duty user with an in-app alert; a reply from the CRM; STOP suppressed all 4 channels and confirmed. Checks pass: lint, typecheck, 188 unit/integration tests, build, 30 Playwright specs including axe. Pending: the live template send and status update, once Meta approves a template (deferred list). |
 | 4. AI voice calls (Sarvam) | Done (live call pending) | 2026-11-29 | Merged to `main` (PR #16). Demo, local. Built: call-list upload (CSV/XLSX) and lead selection with a per-row validation report; Sarvam campaigns through the API with the signed stored webhook config; on-start and on-end hooks; outcome mapping to lead, note, tasks and suppression; recording and transcript fetch to R2 under "Store AI call recordings"; 2 attempts 24 h apart placed by Leadbase; outbound hours (listed test numbers exempt, §3.1); Sarvam daily cap (₹500). Checks pass: lint, typecheck, 233 unit/integration tests, build, 31 Playwright specs including axe. Verified live on 29 Nov: Sarvam accepted the campaigns, agent v2, variables and signed webhook, and its signed results were recorded. Pending: a connected call. Every outbound call from this Sarvam account, including Sarvam's own dashboard test, rings 2–4 s and ends as no_answer with no reason, so the cause is on Sarvam's side (deferred list). Input 2 (Vobiz written confirmation) is pending, so "AI calls to real customers" stays off and only listed test numbers are called. |
 | 5. Team dialer and recording (Vobiz) | Done (live call pending) | 2026-11-30 | Merged to `main` (PR #17), confirmed by the owner. Demo, local. Built: click-to-call through Vobiz (`@vobiz/sdk`): the agent's mobile rings first, then the customer from `+918064264631`; every check on the server at the click (suppression, relationship basis, real-customers switch with test numbers, number series with cold leads blocked and the reason shown, outbound hours with test numbers exempt, 2 unanswered attempts per 24 h, `dialer.use` and record scope); recording decision (Do not record → Record all → Always / Never / Agent decides); notice in EN/HI/KN generated with Sarvam text-to-speech and stored in R2, Vobiz voice as fallback; Record/Stop segments; signed callbacks (V1 + V3, nonce replay cache in the database); segment download to R2, then Vobiz's copy deleted; 5-minute presigned playback and download after a permission check, audited; mandatory outcomes (Callback task, Do not contact suppresses); inbound ringing (simultaneous or in order) and missed-call tasks; power queue with wrap-up; Calls & recordings list for team and AI calls with every §12 filter, the 4 built-in views, saved views, column picker and audited CSV export; Keep, early delete (admin) and nightly retention in the worker for team and AI recordings; Settings → Calls and dialer. Checks pass: format, lint, typecheck, 284 unit/integration tests (backend 258), build, 33 Playwright specs including axe. Verified live on 29 Nov: Vobiz keys and number (`is_verified: true`, balance ₹25), the three notice clips built by Sarvam and served from R2, and signed and replayed callbacks through the `leadbase-dev` tunnel (200 and 401). Pending: a live call between +91 96762 23939 (agent) and +91 96269 40318 (tester), and inbound once the Vobiz account is off trial (deferred list). Input 2 (Vobiz written confirmation) is pending, so "Team calls to real customers" stays off. Input 6: no 140-series number, so cold leads stay blocked. |
-| 6. Production deployment | After demo | | |
+| 6. Production deployment | In progress (`phase-6-deploy`, live checks after the merge) | | Owner decisions of 30 Nov and 1 Dec 2026 recorded: domains `leadbase.`, `leadbase-api.`, `leadbase-n8n.`; dedicated instance `aeterna-prod-server` (hostname `leadbase-backend`, `13.234.2.38`); fully separate environments; automatic deploy on every merge to `main`; n8n moved to Phase 7. Built and verified on the server on 1 Dec: bootstrap (2 GB swap, keys-only SSH with no root login, unattended upgrades with 04:00 IST reboot, Docker 29.10.1 from Docker's repository, ufw with 80/443 from Cloudflare only; direct connections to 80, 443, 4000 and 5432 refused); Postgres 17.12, API, worker and Caddy with the Origin CA certificate (Full (strict) for `leadbase-api`); production database `leadbase` seeded empty (5 roles, 3 tags, 5 call types, 2 admins, knowledge v1, 20 template drafts); `/health` and `/ready` green through Cloudflare; R2 `leadbase-prod-files` and `leadbase-prod-backups` with one token each, each refused on the other buckets; nightly encrypted backup (01:30 IST) and monthly copy in R2; restore test into a scratch database passed (43 tables, 8 migrations, equal row counts); `deploy.sh` deploys in about 40 s through the restricted `deploy` key and rolled back on its own after a failed migration step. Checks pass: format, lint, typecheck, 286 unit/integration tests, build, 33 Playwright specs including axe. Pending after the merge: sign-in on `leadbase.aeternatechlabs.com`, provider keys and webhooks in production, the automatic deploy of a trivial backend and frontend change, a WhatsApp reply and a team test call. |
 | 7. n8n automation | After demo | | |
 | 8. Sourcing, booking, reports | After demo | | |
 | 9. Go-live | After demo | | |
@@ -803,6 +808,11 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Native-speaker review of the Hindi and Kannada recording notice and its Sarvam audio | 5 | 9 |
 | Vobiz recharge (balance ₹25 on 29 Nov; each team call bills two legs plus recording) | 5 | 5, owner |
 | WhatsApp media retention clean-up | 3 | 7 (n8n retention clean-up, §14) |
+| n8n container `leadbase-n8n` (1 GB), DNS `leadbase-n8n`, its Caddy site and origin certificate hostname, and the owner setup page check (owner decision, 1 Dec 2026: nothing uses n8n before Phase 7) | 6 | 7 (first step) |
+| Backup of the n8n data volume | 6 | 7 |
+| Content-Security-Policy for the CRM (`frontend/public/_headers` sets HSTS, nosniff, frame, referrer and permissions headers; a CSP needs testing against Next.js inline scripts) | 6 | 9 (security review) |
+| Monthly restore test as a reminder (the restore needs the owner's offline key, so it cannot run unattended; Phase 7's morning check can confirm the latest backup exists and has the right size) | 6 | 7 |
+| Remove Claude's admin SSH key `claude-admin@leadbase` from the server and the laptop | 6 | 6 (end of the done check) |
 
 ---
 

@@ -1,5 +1,33 @@
 # Rollback
 
-Completed in Phase 3.
+## Automatic (backend)
 
-Covers: redeploying the previous image tag, restoring the pre-deploy backup when a migration must be undone, and rolling back the Cloudflare Worker version.
+A failed backend deploy rolls itself back. If the migration, the seed, the container start or `/ready` fails, `deploy.sh` switches `state/release.env` back to the previous image, restarts the API and the worker, and checks `/ready`. The run fails and the admins get an email. Tested on 1 Dec 2026: a deploy whose migration step failed was back on the previous image, with `/ready` green, 6 seconds later.
+
+## Manual: go back one backend release
+
+Use this when a release deployed fine but misbehaves. In the browser terminal:
+
+```bash
+cd /opt/leadbase
+cat state/release.env state/previous.env            # live, then previous
+sudo cp state/previous.env state/release.env
+sudo docker compose -p leadbase -f docker-compose.yml --env-file state/release.env up -d --no-deps leadbase-api leadbase-worker
+curl -s http://127.0.0.1:4000/ready
+```
+
+Then revert the bad change with a PR to `main`, so the next deploy doesn't bring it back. To go back further than one release, revert on `main` and let the deploy build it.
+
+## Frontend
+
+Cloudflare keeps every Worker version. Cloudflare dashboard → Workers & Pages → `leadbase-frontend` → Deployments → choose the previous version → Rollback. Then revert the change on `main`.
+
+## Undoing a migration
+
+Rollback restores only the image, so the previous release must work with the newer schema (see [Deploy](deploy.md), "Before merging"). If a migration damaged data, or the previous release cannot run on it:
+
+1. Stop writes: `sudo docker compose -p leadbase -f /opt/leadbase/docker-compose.yml --env-file /opt/leadbase/state/release.env stop leadbase-api leadbase-worker`.
+2. Find the backup taken just before that deploy: `sudo /opt/leadbase/bin/restore.sh list` (key `pre-deploy/leadbase-<time>-<sha12>.dump.age`).
+3. Put the previous image back in `state/release.env` (as above, without starting the containers).
+4. Restore the backup with `restore.sh production <key>` ([Restore](restore.md)). It keeps the current database under a new name.
+5. Anything written between that backup and step 1 is not in the restored copy; recover it from the kept database if needed.

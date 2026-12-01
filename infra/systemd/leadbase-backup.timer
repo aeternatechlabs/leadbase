@@ -1,0 +1,10 @@
+[Unit]
+Description=Leadbase nightly backup at 01:30 IST
+
+[Timer]
+# The server clock is UTC: 20:00 UTC is 01:30 IST, before the 02:30 IST recording retention job.
+OnCalendar=*-*-* 20:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
