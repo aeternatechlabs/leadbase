@@ -1530,6 +1530,7 @@ export function createSourcingService(
 
 function runView(r: {
   id: string;
+  providerRunId: string | null;
   area: string;
   trigger: string;
   status: string;
@@ -1549,6 +1550,8 @@ function runView(r: {
 }) {
   return {
     id: r.id,
+    /** Apify's run id, for support with Apify */
+    providerRunId: r.providerRunId,
     area: r.area,
     trigger: r.trigger,
     status: r.status,

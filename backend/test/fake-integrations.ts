@@ -1,3 +1,4 @@
+import type { ApifyClient } from "../src/integrations/apify.js";
 import type { AiModel, AiReply } from "../src/integrations/gemini.js";
 import type { Integrations } from "../src/integrations/index.js";
 import type { MetaClient } from "../src/integrations/meta.js";
@@ -92,15 +93,68 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     balance: () => Promise.resolve({ available: 25, currency: "INR" }),
     configureInbound: () => Promise.resolve({ appId: "app-e2e" }),
   };
+  // Apify: every run finishes at once with three Koramangala places, one with no phone. The spec
+  // posts the run webhook itself; the server then fetches this run, as it does from Apify.
+  const runs = new Map<string, string>();
+  const apify: ApifyClient = {
+    startRun() {
+      const id = `E2ERUN${String(++n).padStart(4, "0")}`;
+      runs.set(id, `E2EDS${String(n)}`);
+      return Promise.resolve({
+        id,
+        status: "RUNNING",
+        datasetId: runs.get(id) ?? null,
+        usageTotalUsd: null,
+      });
+    },
+    getRun: (id) =>
+      Promise.resolve({
+        id,
+        status: "SUCCEEDED",
+        datasetId: runs.get(id) ?? null,
+        usageTotalUsd: 0.02,
+      }),
+    datasetItems: () =>
+      Promise.resolve([
+        {
+          placeId: "e2e-place-1",
+          title: "Third Wave Coffee",
+          categoryName: "Cafe",
+          phone: "080 4112 0001",
+          website: "https://thirdwave.example.in",
+          address: "80 Feet Road, Koramangala, Bengaluru 560034",
+          totalScore: 4.4,
+          reviewsCount: 812,
+        },
+        {
+          placeId: "e2e-place-2",
+          title: "Koramangala Bakes",
+          categoryName: "Bakery",
+          phone: "098450 20002",
+          address: "5th Block, Koramangala, Bengaluru 560095",
+          totalScore: 4.1,
+          reviewsCount: 210,
+        },
+        {
+          placeId: "e2e-place-3",
+          title: "No Phone Kitchen",
+          categoryName: "Cafe",
+          address: "1st Block, Koramangala, Bengaluru 560034",
+          totalScore: 3.9,
+          reviewsCount: 40,
+        },
+      ]),
+    me: () => Promise.resolve({ username: "e2e", plan: "FREE" }),
+  };
   return {
     meta,
     ai,
     sarvam,
     vobiz,
     tts: null,
-    apify: null,
+    apify,
     store: createMemoryStore("leadbase-files"),
-    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true },
+    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true, apify: true },
     sent,
   };
 }

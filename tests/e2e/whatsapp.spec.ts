@@ -74,7 +74,8 @@ test("a customer gets an AI reply, a price question hands off live, and STOP sto
 
   // 2. A price question goes to the on-duty user with an in-app alert, without a reload.
   await whatsapp(page, from, "How much does a CRM cost?", name);
-  await expect(page.getByRole("button", { name: /Notifications, \d+ unread/ })).toBeVisible();
+  // Over 9 the bell reads "9+ unread"; earlier specs can leave that many.
+  await expect(page.getByRole("button", { name: /Notifications, \d+\+? unread/ })).toBeVisible();
   await expect(page.getByText(/Handed to the team: Price question/)).toBeVisible();
   await expect(thread.getByText(/A member of our team will reply/)).toBeVisible();
   await page.getByRole("button", { name: "Accept" }).click();
