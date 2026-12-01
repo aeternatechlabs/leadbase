@@ -6,11 +6,8 @@ FROM node:24-bookworm-slim AS build
 ENV CI=true TURBO_TELEMETRY_DISABLED=1
 RUN npm install -g pnpm@12.23.0
 WORKDIR /src
-# Packages first: this layer is reused until the lockfile changes, so code-only builds are fast.
-COPY pnpm-lock.yaml pnpm-workspace.yaml ./
-RUN pnpm fetch
 COPY . .
-RUN pnpm install --offline --frozen-lockfile --filter "@leadbase/backend..."
+RUN pnpm install --frozen-lockfile --filter "@leadbase/backend..."
 RUN pnpm --filter "@leadbase/backend..." run build
 # Self-contained copies (no symlinks back to /src): the API with production dependencies only,
 # and the database package with its CLI dependencies for migrations and the seed.
