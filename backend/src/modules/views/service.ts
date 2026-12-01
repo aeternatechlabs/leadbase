@@ -9,7 +9,14 @@ import type { AuthContext } from "../auth/types.js";
 // share one with everyone. The stored query is re-validated by the list endpoint on every use,
 // so a view can never widen what its user is allowed to see.
 
-export const viewModules = ["leads", "contacts", "companies", "tasks", "calls"] as const;
+export const viewModules = [
+  "leads",
+  "contacts",
+  "companies",
+  "tasks",
+  "calls",
+  "prospects",
+] as const;
 
 export const createViewSchema = z.object({
   module: z.enum(viewModules),

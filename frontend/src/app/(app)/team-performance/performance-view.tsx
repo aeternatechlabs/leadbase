@@ -1,0 +1,415 @@
+"use client";
+
+import {
+  prospectClosedReasonLabels,
+  teamCallOutcomeLabels,
+  type TeamCallOutcome,
+} from "@leadbase/shared";
+import {
+  Badge,
+  EmptyState,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@leadbase/ui";
+import { ChartColumn, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { useState } from "react";
+import { PageHeader } from "@/components/app-shell";
+import { formatDuration } from "@/components/calls";
+import { ListError, ListSkeleton } from "@/components/list-states";
+import { useBusinessLines, usePerformance, type PerformanceRow } from "@/lib/sourcing-api";
+import { useUrlState } from "@/lib/url-state";
+
+// Team performance (MASTER-PLAN §11.5 step 8). Admin sees everyone, a manager their team, an
+// agent only their own row. Every number links to its list.
+
+type Col = {
+  id: keyof PerformanceRow | "progress";
+  label: string;
+  /** Prospect list filters behind the number, for the agent; null when it has no list */
+  link?: (r: PerformanceRow) => string | null;
+  value: (r: PerformanceRow) => number | string;
+};
+
+const prospects = (owner: string, q: string) =>
+  `/sourcing/prospects/?owner=${owner}&phone=any${q ? `&${q}` : ""}`;
+const calls = (agent: string, from: string, to: string, q = "") =>
+  `/calls/?agent=${agent}&channel=human&from=${from}&to=${to}${q ? `&${q}` : ""}`;
+
+export function PerformanceView() {
+  const url = useUrlState();
+  const lines = useBusinessLines();
+  const report = usePerformance(url.query);
+  const [sort, setSort] = useState<string>("worked");
+  const from = report.data?.from ?? "";
+  const to = report.data?.to ?? "";
+
+  const cols: Col[] = [
+    {
+      id: "assigned",
+      label: "Assigned",
+      value: (r) => r.assigned,
+      link: (r) => prospects(r.agent.id, ""),
+    },
+    {
+      id: "worked",
+      label: "Worked",
+      value: (r) => r.worked,
+      link: (r) => prospects(r.agent.id, "status=follow_up,retry,closed,converted"),
+    },
+    {
+      id: "carriedOver",
+      label: "Carried over",
+      value: (r) => r.carriedOver,
+      link: (r) => prospects(r.agent.id, "status=assigned,follow_up,retry"),
+    },
+    { id: "lostToRecycling", label: "Lost to recycling", value: (r) => r.lostToRecycling },
+    {
+      id: "closed",
+      label: "Closed",
+      value: (r) => r.closed,
+      link: (r) => prospects(r.agent.id, "status=closed"),
+    },
+    {
+      id: "interested",
+      label: "Interested",
+      value: (r) => r.interested,
+      link: (r) => prospects(r.agent.id, "outcome=interested"),
+    },
+    {
+      id: "callbacks",
+      label: "Callbacks",
+      value: (r) => r.callbacks,
+      link: (r) => prospects(r.agent.id, "outcome=callback"),
+    },
+    {
+      id: "unreachable",
+      label: "Unreachable",
+      value: (r) => r.unreachable,
+      link: (r) => prospects(r.agent.id, "reason=unreachable"),
+    },
+    {
+      id: "converted",
+      label: "Converted",
+      value: (r) => r.converted,
+      link: (r) => prospects(r.agent.id, "status=converted"),
+    },
+    {
+      id: "callsMade",
+      label: "Calls",
+      value: (r) => r.callsMade,
+      link: (r) => calls(r.agent.id, from, to),
+    },
+    {
+      id: "connected",
+      label: "Connected",
+      value: (r) => r.connected,
+      link: (r) => calls(r.agent.id, from, to, "minDuration=1"),
+    },
+    {
+      id: "noAnswer",
+      label: "No answer",
+      value: (r) => r.noAnswer,
+      link: (r) => calls(r.agent.id, from, to, "outcome=no_answer"),
+    },
+    {
+      id: "busy",
+      label: "Busy",
+      value: (r) => r.busy,
+      link: (r) => calls(r.agent.id, from, to, "outcome=busy"),
+    },
+    { id: "dndBlocked", label: "DND blocked", value: (r) => r.dndBlocked },
+    { id: "talkTimeSec", label: "Talk time", value: (r) => formatDuration(r.talkTimeSec) },
+    { id: "avgTalkSec", label: "Average talk", value: (r) => formatDuration(r.avgTalkSec) },
+    {
+      id: "recordedCalls",
+      label: "Recorded",
+      value: (r) => r.recordedCalls,
+      link: (r) => calls(r.agent.id, from, to, "recorded=yes"),
+    },
+    {
+      id: "avgFirstCallMin",
+      label: "Minutes to first call",
+      value: (r) => r.avgFirstCallMin ?? "—",
+    },
+  ];
+
+  const rows = [...(report.data?.rows ?? [])].sort((a, b) => {
+    const col = cols.find((c) => c.id === sort);
+    const raw = (r: PerformanceRow) =>
+      col ? Number((r as Record<string, unknown>)[col.id] ?? 0) : 0;
+    return raw(b) - raw(a) || a.agent.name.localeCompare(b.agent.name);
+  });
+  const att = report.data?.attention;
+
+  return (
+    <>
+      <PageHeader
+        title="Team performance"
+        description={
+          report.data?.scope === "own"
+            ? "Your lead sourcing and calling figures."
+            : report.data?.scope === "team"
+              ? "Your team's lead sourcing and calling figures."
+              : "Everyone's lead sourcing and calling figures."
+        }
+      />
+      <div className="mb-4 flex flex-wrap items-end gap-2">
+        <label className="flex flex-col gap-1 text-13 text-text-muted">
+          From
+          <Input
+            type="date"
+            value={url.get("from")}
+            onChange={(e) => url.set({ from: e.target.value || null })}
+            className="h-8 w-40"
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-13 text-text-muted">
+          To
+          <Input
+            type="date"
+            value={url.get("to")}
+            onChange={(e) => url.set({ to: e.target.value || null })}
+            className="h-8 w-40"
+          />
+        </label>
+        <Select
+          value={url.get("line") || "any"}
+          onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
+        >
+          <SelectTrigger className="h-8 w-48" aria-label="Business line">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="any">Every business line</SelectItem>
+            {lines.data?.lines.map((l) => (
+              <SelectItem key={l.id} value={l.id}>
+                {l.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {report.data && report.data.scope !== "own" ? (
+          <Select value={sort} onValueChange={setSort}>
+            <SelectTrigger className="h-8 w-48" aria-label="Rank by">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {cols.map((c) => (
+                <SelectItem key={c.id} value={c.id}>
+                  Rank by {c.label.toLowerCase()}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+      </div>
+
+      {report.isPending ? (
+        <ListSkeleton label="Loading team performance" rows={5} />
+      ) : report.isError ? (
+        <ListError error={report.error} onRetry={() => void report.refetch()} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={ChartColumn}
+          title="Nobody works prospects yet"
+          description="Agents with the Receive and work prospects permission appear here."
+        />
+      ) : (
+        <div className="flex flex-col gap-6">
+          {att ? (
+            <section
+              aria-labelledby="attention"
+              className="rounded-card border border-warning/30 bg-warning-tint p-5"
+            >
+              <h2
+                id="attention"
+                className="mb-2 flex items-center gap-2 text-base font-semibold text-text"
+              >
+                <TriangleAlert aria-hidden className="size-4 text-warning" />
+                Needs attention
+              </h2>
+              {!att.noActivity.length && !att.oldUntouched && !att.recycledThisWeek ? (
+                <p className="text-13 text-text-muted">Nothing needs attention right now.</p>
+              ) : (
+                <ul className="flex flex-col gap-1 text-sm">
+                  {att.noActivity.length ? (
+                    <li>
+                      No activity since this morning (checked at {att.attentionTime} IST):{" "}
+                      {att.noActivity.map((a, i) => (
+                        <span key={a.id}>
+                          {i ? ", " : ""}
+                          <Link
+                            href={`/sourcing/prospects/?owner=${a.id}`}
+                            className="text-primary hover:underline"
+                          >
+                            {a.name}
+                          </Link>
+                        </span>
+                      ))}
+                    </li>
+                  ) : null}
+                  {att.oldUntouched ? (
+                    <li>
+                      <Link
+                        href="/sourcing/prospects/?status=assigned&sort=createdAt"
+                        className="text-primary hover:underline"
+                      >
+                        {att.oldUntouched} prospects
+                      </Link>{" "}
+                      assigned more than {att.oldUntouchedDays} days ago with no outcome.
+                    </li>
+                  ) : null}
+                  {att.recycledThisWeek ? (
+                    <li>
+                      <Link
+                        href="/sourcing/prospects/?view=pool"
+                        className="text-primary hover:underline"
+                      >
+                        {att.recycledThisWeek} prospects
+                      </Link>{" "}
+                      lost to recycling this week.
+                    </li>
+                  ) : null}
+                </ul>
+              )}
+            </section>
+          ) : null}
+
+          <section aria-labelledby="today">
+            <h2 id="today" className="mb-2 text-base font-semibold text-text">
+              Today
+            </h2>
+            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {rows.map((r) => {
+                const pct = r.today.limit
+                  ? Math.min(100, Math.round((r.today.worked / r.today.limit) * 100))
+                  : 0;
+                return (
+                  <li key={r.agent.id} className="rounded-card border border-border bg-surface p-4">
+                    <div className="mb-2 flex items-center gap-2">
+                      <span className="font-medium text-text">{r.agent.name}</span>
+                      {r.agent.paused ? (
+                        <Badge tone="warning">Paused</Badge>
+                      ) : !r.agent.onDuty ? (
+                        <Badge>Off duty</Badge>
+                      ) : null}
+                    </div>
+                    <p className="mb-2 text-13 tabular-nums text-text-muted">
+                      {r.today.worked} of {r.today.limit} worked
+                    </p>
+                    <div
+                      role="progressbar"
+                      aria-label={`${r.agent.name}: ${String(r.today.worked)} of ${String(r.today.limit)} worked today`}
+                      aria-valuemin={0}
+                      aria-valuemax={r.today.limit}
+                      aria-valuenow={r.today.worked}
+                      className="h-2 overflow-hidden rounded-full bg-subtle"
+                    >
+                      <div className="h-full bg-primary" style={{ width: `${String(pct)}%` }} />
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+
+          <section aria-labelledby="ranking">
+            <h2 id="ranking" className="mb-2 text-base font-semibold text-text">
+              {report.data.scope === "own" ? "Your figures" : "Ranking"}
+            </h2>
+            <Table>
+              <TableCaption>
+                Per agent,{" "}
+                {report.data.from === report.data.to
+                  ? report.data.from
+                  : `${report.data.from} to ${report.data.to}`}
+              </TableCaption>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead pin="lead">Agent</TableHead>
+                  {cols.map((c) => (
+                    <TableHead key={c.id} className="text-right">
+                      {c.label}
+                    </TableHead>
+                  ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.agent.id}>
+                    <TableCell pin="lead" className="font-medium">
+                      {r.agent.name}
+                    </TableCell>
+                    {cols.map((c) => {
+                      const href = c.link?.(r);
+                      const v = c.value(r);
+                      return (
+                        <TableCell key={c.id} className="text-right tabular-nums">
+                          {href ? (
+                            <Link href={href} className="text-primary hover:underline">
+                              {v}
+                            </Link>
+                          ) : (
+                            v
+                          )}
+                        </TableCell>
+                      );
+                    })}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </section>
+
+          <section aria-labelledby="breakdown" className="grid gap-4 md:grid-cols-2">
+            <h2 id="breakdown" className="sr-only">
+              Breakdowns
+            </h2>
+            {rows.map((r) => (
+              <div
+                key={r.agent.id}
+                className="rounded-card border border-border bg-surface p-4 text-13"
+              >
+                <p className="mb-2 font-medium text-text">{r.agent.name}</p>
+                <p className="text-text-muted">
+                  Closed by reason:{" "}
+                  {Object.keys(r.closedBy).length
+                    ? Object.entries(r.closedBy)
+                        .map(
+                          ([k, v]) =>
+                            `${prospectClosedReasonLabels[k as keyof typeof prospectClosedReasonLabels] ?? k} ${String(v)}`,
+                        )
+                        .join(", ")
+                    : "none"}
+                </p>
+                <p className="text-text-muted">
+                  Call outcomes:{" "}
+                  {Object.keys(r.callOutcomes).length
+                    ? Object.entries(r.callOutcomes)
+                        .map(
+                          ([k, v]) =>
+                            `${teamCallOutcomeLabels[k as TeamCallOutcome] ?? k} ${String(v)}`,
+                        )
+                        .join(", ")
+                    : "none"}
+                </p>
+              </div>
+            ))}
+          </section>
+        </div>
+      )}
+    </>
+  );
+}

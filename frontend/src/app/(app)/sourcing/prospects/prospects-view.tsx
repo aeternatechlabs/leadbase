@@ -1,0 +1,570 @@
+"use client";
+
+import {
+  can,
+  prospectClosedReasonLabels,
+  prospectStatusLabels,
+  prospectStatuses,
+  teamCallOutcomeLabels,
+  type ProspectClosedReason,
+  type ProspectStatus,
+  type TeamCallOutcome,
+} from "@leadbase/shared";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+  EmptyState,
+  Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Table,
+  TableBody,
+  TableCaption,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+  toast,
+} from "@leadbase/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { ChevronDown, Download, Search, Sparkles, Store } from "lucide-react";
+import Link from "next/link";
+import { useState, type FormEvent } from "react";
+import { PageHeader } from "@/components/app-shell";
+import { SavedViews, downloadFromApi } from "@/components/crm";
+import { ListError, ListSkeleton } from "@/components/list-states";
+import {
+  ColumnPicker,
+  ListToolbar,
+  Pager,
+  countSet,
+  useHiddenColumns,
+  useSelection,
+} from "@/components/list-tools";
+import { toastError } from "@/lib/admin-api";
+import { API_URL } from "@/lib/api";
+import { useMe } from "@/lib/auth";
+import { formatDate, formatPhone } from "@/lib/format";
+import { useListKeys } from "@/lib/list-keys";
+import {
+  sourcingApi,
+  useBusinessLines,
+  useProspects,
+  useSearches,
+  useSourcingAgents,
+  type ProspectRow,
+} from "@/lib/sourcing-api";
+import { useUrlState } from "@/lib/url-state";
+
+// The prospect list (MASTER-PLAN §11.5 step 4, §12). "Has phone" is on in every default view:
+// places with no phone are stored but hidden until the filter is changed.
+
+const PAGE_SIZE = 25;
+
+const columns = [
+  { id: "phone", label: "Phone" },
+  { id: "category", label: "Category" },
+  { id: "area", label: "Area" },
+  { id: "rating", label: "Rating" },
+  { id: "website", label: "Website" },
+  { id: "line", label: "Business line" },
+  { id: "owner", label: "Owner" },
+  { id: "status", label: "Status" },
+  { id: "imported", label: "Imported" },
+] as const;
+
+const builtIn = [
+  { name: "My prospects", query: "view=mine" },
+  { name: "My follow-ups", query: "view=follow_ups" },
+  { name: "Unassigned pool", query: "view=pool" },
+];
+
+export function StatusBadge({
+  p,
+}: {
+  p: Pick<ProspectRow, "status" | "closedReason" | "lastOutcome">;
+}) {
+  const label =
+    p.status === "closed" && p.closedReason
+      ? `Closed: ${prospectClosedReasonLabels[p.closedReason as ProspectClosedReason] ?? p.closedReason}`
+      : (prospectStatusLabels[p.status as ProspectStatus] ?? p.status);
+  const tone =
+    p.status === "converted"
+      ? "success"
+      : p.status === "closed"
+        ? "danger"
+        : p.status === "follow_up"
+          ? "primary"
+          : p.status === "retry"
+            ? "warning"
+            : "neutral";
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      <Badge tone={tone}>{label}</Badge>
+      {p.lastOutcome && p.status !== "closed" ? (
+        <span className="text-xs text-text-muted">
+          {teamCallOutcomeLabels[p.lastOutcome as TeamCallOutcome] ?? p.lastOutcome}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+export function ProspectsView() {
+  const url = useUrlState();
+  const me = useMe().data;
+  const qc = useQueryClient();
+  const prospects = useProspects(url.query);
+  const linesQ = useBusinessLines();
+  const canManage = me ? can(me.permissions, "sourcing.manage") : false;
+  const canWork = me ? can(me.permissions, "sourcing.work") : false;
+  const canExport = me ? can(me.permissions, "data.export") : false;
+  const searches = useSearches(canManage);
+  const agents = useSourcingAgents(canManage);
+  const cols = useHiddenColumns("leadbase.prospects.columns");
+  const selection = useSelection(url.query);
+  const q = url.get("q");
+  const [search, setSearch] = useState(q);
+  const [seenQ, setSeenQ] = useState(q);
+  const [pulling, setPulling] = useState(false);
+  if (seenQ !== q) {
+    setSeenQ(q);
+    setSearch(q);
+  }
+  useListKeys();
+  const page = Number(url.get("page") || "1");
+  const rows = prospects.data?.prospects ?? [];
+  const total = prospects.data?.total ?? 0;
+  const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
+  const allIds = rows.map((p) => p.id);
+  const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
+
+  function onSearch(e: FormEvent) {
+    e.preventDefault();
+    url.set({ q: search.trim() || null });
+  }
+
+  async function refresh() {
+    await Promise.all(
+      ["sourcing", "dialer", "team-performance"].map((k) =>
+        qc.invalidateQueries({ queryKey: [k] }),
+      ),
+    );
+  }
+
+  async function getMore() {
+    setPulling(true);
+    try {
+      const res = await sourcingApi.getMore();
+      await refresh();
+      toast.success(
+        res.assigned
+          ? `${String(res.assigned)} more prospects assigned to you.`
+          : "The pool is empty for your business lines right now.",
+      );
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setPulling(false);
+    }
+  }
+
+  async function assign(ownerId: string | null, label: string) {
+    try {
+      const res = await sourcingApi.assign(selection.ids, ownerId);
+      await refresh();
+      toast.success(
+        res.skipped
+          ? `${label} ${String(res.updated)}. ${String(res.skipped)} closed or converted were skipped.`
+          : `${label} ${String(res.updated)}.`,
+      );
+      selection.clear();
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  async function onExport() {
+    try {
+      await downloadFromApi(
+        `${API_URL}/api/sourcing/prospects/export${url.query ? `?${url.query}` : ""}`,
+        "prospects.csv",
+      );
+      toast.success("Export downloaded. It is recorded in the audit log.");
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  const sel = (
+    key: string,
+    label: string,
+    width: string,
+    options: { value: string; label: string }[],
+    any = "any",
+  ) => (
+    <Select
+      value={url.get(key) || any}
+      onValueChange={(v) => url.set({ [key]: v === any ? null : v })}
+    >
+      <SelectTrigger className={`h-8 ${width}`} aria-label={label}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+
+  return (
+    <>
+      <PageHeader
+        title="Prospects"
+        description="Places found on Google Maps, for your team to call. Human outreach only: no WhatsApp, email or AI calls."
+        actions={
+          <>
+            {canWork ? (
+              <Button variant="secondary" disabled={pulling} onClick={() => void getMore()}>
+                <Sparkles aria-hidden />
+                Get more
+              </Button>
+            ) : null}
+            {canExport ? (
+              <Button variant="secondary" onClick={() => void onExport()}>
+                <Download aria-hidden />
+                Export CSV
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+      <ListToolbar
+        search={
+          <form role="search" onSubmit={onSearch}>
+            <label htmlFor="prospects-search" className="sr-only">
+              Search prospects
+            </label>
+            <div className="relative">
+              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Input
+                id="prospects-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Name, phone, website…"
+                className="h-8 w-full pl-8 sm:w-56"
+              />
+            </div>
+          </form>
+        }
+        filters={
+          <>
+            {sel(
+              "phone",
+              "Has phone",
+              "w-36",
+              [
+                { value: "yes", label: "Has phone" },
+                { value: "no", label: "No phone" },
+                { value: "any", label: "Any phone" },
+              ],
+              "yes",
+            )}
+            {sel("status", "Status", "w-36", [
+              { value: "any", label: "Any status" },
+              ...prospectStatuses.map((s) => ({ value: s, label: prospectStatusLabels[s] })),
+            ])}
+            {sel("line", "Business line", "w-44", [
+              { value: "any", label: "Any line" },
+              ...(linesQ.data?.lines.map((l) => ({ value: l.id, label: l.name })) ?? []),
+            ])}
+            {canManage
+              ? sel("owner", "Owner", "w-40", [
+                  { value: "any", label: "Any owner" },
+                  { value: "none", label: "Unassigned" },
+                  ...(agents.data?.agents.map((a) => ({ value: a.id, label: a.name })) ?? []),
+                ])
+              : null}
+          </>
+        }
+        more={
+          <>
+            {sel("website", "Website", "w-36", [
+              { value: "any", label: "Any website" },
+              { value: "yes", label: "Has website" },
+              { value: "no", label: "No website" },
+            ])}
+            {sel("minRating", "Minimum rating", "w-32", [
+              { value: "any", label: "Any rating" },
+              ...["3", "3.5", "4", "4.5"].map((r) => ({ value: r, label: `${r}+ stars` })),
+            ])}
+            {sel("minReviews", "Minimum reviews", "w-36", [
+              { value: "any", label: "Any reviews" },
+              ...["10", "50", "100", "500"].map((r) => ({ value: r, label: `${r}+ reviews` })),
+            ])}
+            {canManage
+              ? sel("search", "Search", "w-44", [
+                  { value: "any", label: "Any search" },
+                  ...(searches.data?.searches.map((s) => ({ value: s.id, label: s.name })) ?? []),
+                ])
+              : null}
+            <label className="flex flex-col gap-1 text-13 text-text-muted">
+              Category
+              <Input
+                defaultValue={url.get("category")}
+                onBlur={(e) => url.set({ category: e.target.value.trim() || null })}
+                className="h-8 w-36"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-13 text-text-muted">
+              Area or pincode
+              <Input
+                defaultValue={url.get("area")}
+                onBlur={(e) => url.set({ area: e.target.value.trim() || null })}
+                className="h-8 w-36"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-13 text-text-muted">
+              Imported from
+              <Input
+                type="date"
+                value={url.get("from")}
+                onChange={(e) => url.set({ from: e.target.value || null })}
+                className="h-8 w-40"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-13 text-text-muted">
+              Imported to
+              <Input
+                type="date"
+                value={url.get("to")}
+                onChange={(e) => url.set({ to: e.target.value || null })}
+                className="h-8 w-40"
+              />
+            </label>
+          </>
+        }
+        moreCount={countSet(url, [
+          "website",
+          "minRating",
+          "minReviews",
+          "search",
+          "category",
+          "area",
+          "from",
+          "to",
+        ])}
+        filterCount={countSet(url, [
+          "phone",
+          "status",
+          "line",
+          "owner",
+          "website",
+          "minRating",
+          "category",
+          "area",
+        ])}
+        clear={
+          filtered ? (
+            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
+              Clear filters
+            </Button>
+          ) : null
+        }
+        end={
+          <>
+            {sel(
+              "sort",
+              "Sort",
+              "w-40",
+              [
+                { value: "-createdAt", label: "Newest first" },
+                { value: "createdAt", label: "Oldest first" },
+                { value: "name", label: "Name A–Z" },
+                { value: "-rating", label: "Highest rated" },
+                { value: "-reviewCount", label: "Most reviews" },
+                { value: "-lastActivityAt", label: "Recent activity" },
+              ],
+              "-createdAt",
+            )}
+            <SavedViews
+              module="prospects"
+              query={url.query}
+              onApply={url.replaceAll}
+              builtIn={builtIn}
+            />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+          </>
+        }
+      />
+
+      {prospects.isPending ? (
+        <ListSkeleton label="Loading prospects" rows={6} />
+      ) : prospects.isError ? (
+        <ListError error={prospects.error} onRetry={() => void prospects.refetch()} />
+      ) : rows.length === 0 ? (
+        <EmptyState
+          icon={Store}
+          title={filtered ? "No prospects match these filters" : "No prospects yet"}
+          description={
+            filtered
+              ? "Try removing a filter. Places with no phone are hidden unless you choose Any phone."
+              : canManage
+                ? "Run a saved search to fill the pool. New prospects are shared out to agents by business line."
+                : "Prospects assigned to you appear here. When you have worked them, use Get more."
+          }
+        />
+      ) : (
+        <>
+          {canManage && selection.ids.length ? (
+            <div
+              role="region"
+              aria-label="Bulk actions"
+              className="mb-3 flex flex-wrap items-center gap-2 rounded-input border border-primary bg-primary-tint px-3 py-2"
+            >
+              <span className="text-13 font-medium text-primary">
+                {selection.ids.length} selected
+              </span>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary" size="sm">
+                    Assign
+                    <ChevronDown aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent className="max-h-72 overflow-y-auto">
+                  <DropdownMenuItem onSelect={() => void assign(null, "Returned to the pool:")}>
+                    Return to the pool
+                  </DropdownMenuItem>
+                  {agents.data?.agents.map((a) => (
+                    <DropdownMenuItem
+                      key={a.id}
+                      onSelect={() => void assign(a.id, `Assigned to ${a.name}:`)}
+                    >
+                      {a.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button variant="ghost" size="sm" onClick={selection.clear} className="ml-auto">
+                Clear selection
+              </Button>
+            </div>
+          ) : null}
+          <Table>
+            <TableCaption>Prospects</TableCaption>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                {canManage ? (
+                  <TableHead pin="select">
+                    <Checkbox
+                      aria-label="Select all prospects on this page"
+                      checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
+                      onCheckedChange={(v) => selection.setAll(allIds, v === true)}
+                    />
+                  </TableHead>
+                ) : null}
+                <TableHead pin={canManage ? "afterSelect" : "lead"}>Name</TableHead>
+                {columns
+                  .filter((c) => cols.isVisible(c.id))
+                  .map((c) => (
+                    <TableHead key={c.id}>{c.label}</TableHead>
+                  ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rows.map((p) => (
+                <TableRow key={p.id}>
+                  {canManage ? (
+                    <TableCell pin="select">
+                      <Checkbox
+                        aria-label={`Select ${p.name}`}
+                        checked={selection.has(p.id)}
+                        onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                      />
+                    </TableCell>
+                  ) : null}
+                  <TableCell pin={canManage ? "afterSelect" : "lead"}>
+                    <Link
+                      href={`/sourcing/prospects/detail/?id=${p.id}`}
+                      data-row-link
+                      title={p.name}
+                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                    >
+                      {p.name}
+                    </Link>
+                  </TableCell>
+                  {cols.isVisible("phone") ? (
+                    <TableCell className="font-mono text-13">{formatPhone(p.e164)}</TableCell>
+                  ) : null}
+                  {cols.isVisible("category") ? <TableCell>{p.category ?? "—"}</TableCell> : null}
+                  {cols.isVisible("area") ? (
+                    <TableCell>
+                      {p.area ?? "—"}
+                      {p.pincode ? <span className="ml-1 text-text-muted">{p.pincode}</span> : null}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("rating") ? (
+                    <TableCell className="tabular-nums">
+                      {p.rating === null
+                        ? "—"
+                        : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("website") ? (
+                    <TableCell className="max-w-44 truncate">
+                      {p.website ? (
+                        <a
+                          href={p.website}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="text-primary hover:underline"
+                        >
+                          {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                        </a>
+                      ) : (
+                        "—"
+                      )}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
+                  {cols.isVisible("owner") ? (
+                    <TableCell>
+                      {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("status") ? (
+                    <TableCell>
+                      <StatusBadge p={p} />
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("imported") ? (
+                    <TableCell>{formatDate(p.createdAt)}</TableCell>
+                  ) : null}
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <Pager
+            page={page}
+            pageSize={PAGE_SIZE}
+            total={total}
+            onPage={(n) => url.set({ page: String(n) }, { keepPage: true })}
+          />
+        </>
+      )}
+    </>
+  );
+}

@@ -4,6 +4,9 @@ import {
   Bot,
   Building2,
   CalendarCheck,
+  ChartColumn,
+  MapPinned,
+  Store,
   Clock,
   Contact,
   FileText,
@@ -62,6 +65,29 @@ export const navSections: NavSection[] = [
     ],
   },
   {
+    label: "Lead sourcing",
+    items: [
+      {
+        href: "/sourcing/searches/",
+        label: "Searches",
+        icon: MapPinned,
+        permission: "sourcing.manage",
+      },
+      {
+        href: "/sourcing/prospects/",
+        label: "Prospects",
+        icon: Store,
+        permission: "sourcing.work",
+      },
+      {
+        href: "/team-performance/",
+        label: "Team performance",
+        icon: ChartColumn,
+        permission: "sourcing.work",
+      },
+    ],
+  },
+  {
     label: "WhatsApp",
     items: [
       { href: "/templates/", label: "Templates", icon: FileText, permission: "templates.manage" },
@@ -102,6 +128,12 @@ export const settingsSections: NavSection[] = [
         permission: "recording_policy.manage",
       },
       { href: "/settings/ai/", label: "AI settings", icon: Bot, permission: "integrations.manage" },
+      {
+        href: "/settings/sourcing/",
+        label: "Lead sourcing",
+        icon: MapPinned,
+        permission: "sourcing.settings",
+      },
     ],
   },
   {

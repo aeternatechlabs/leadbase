@@ -88,7 +88,8 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
       setError(undefined);
       toast.success("Compliance settings saved");
     } catch (err) {
-      if (err instanceof ApiError && err.code === "validation_failed") setError(err.message);
+      if (err instanceof ApiError && err.code === "validation_failed")
+        setError(Object.values(err.details ?? {})[0]?.[0] ?? err.message);
       else toastError(err);
     } finally {
       setPending(false);
@@ -130,6 +131,13 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
           hint="Needs Vobiz's written confirmation of the number series for enquiry follow-ups and client calls."
           checked={c.teamCallsToCustomers}
           onChange={(v) => setC({ ...c, teamCallsToCustomers: v })}
+        />
+        <Switch
+          id="prospect-calls"
+          label="Prospect calls"
+          hint="Human calls to Apify prospects from the 140-series number, 09:00–21:00 IST. Can be turned on only once the 140-series caller ID is set in Settings → Lead sourcing."
+          checked={c.prospectCalls}
+          onChange={(v) => setC({ ...c, prospectCalls: v })}
         />
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-end gap-2">

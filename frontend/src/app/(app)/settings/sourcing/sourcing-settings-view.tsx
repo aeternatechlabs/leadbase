@@ -1,0 +1,527 @@
+"use client";
+
+import type { LineStage } from "@leadbase/shared";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  Field,
+  Input,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  toast,
+} from "@leadbase/ui";
+import { useQueryClient } from "@tanstack/react-query";
+import { Loader2, Plus, Trash2, Users } from "lucide-react";
+import { useState, type FormEvent } from "react";
+import { PageHeader } from "@/components/app-shell";
+import { InlineAlert } from "@/components/inline-alert";
+import { ListError, ListSkeleton } from "@/components/list-states";
+import { toastError } from "@/lib/admin-api";
+import { ApiError } from "@/lib/api";
+import { useMe } from "@/lib/auth";
+import {
+  sourcingApi,
+  useBusinessLines,
+  useSourcingAgents,
+  useSourcingSettings,
+  type BusinessLine,
+  type SourcingAgent,
+  type SourcingSettings,
+} from "@/lib/sourcing-api";
+
+// Settings → Lead sourcing (MASTER-PLAN §13, owner decision 1 Dec 2026). Every change is saved
+// through the API, which audits it; saving the settings needs a recent sign-in.
+
+type NumKey = {
+  [K in keyof SourcingSettings]: SourcingSettings[K] extends number ? K : never;
+}[keyof SourcingSettings];
+type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
+
+const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: number }[] = [
+  { key: "dailyLimit", label: "Daily limit per agent", min: 0 },
+  { key: "getMoreMax", label: "Get-more daily maximum", min: 0 },
+  { key: "recycleDays", label: "Days before recycling", min: 1 },
+  { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
+  { key: "attentionAgeDays", label: "Needs-attention age (days)", min: 1 },
+  { key: "defaultMaxPlaces", label: "Default max places per run", min: 1 },
+  { key: "pricePer1000Usd", label: "Price per 1,000 places (USD)", step: "0.01", min: 0 },
+  {
+    key: "filterPricePer1000Usd",
+    label: "Filter price per 1,000 places (USD)",
+    hint: "Apify's add-on per filter used (category, rating, website, skip closed).",
+    step: "0.01",
+    min: 0,
+  },
+  {
+    key: "runCapUsd",
+    label: "Per-run charge cap (USD)",
+    hint: "Apify refuses caps under $0.50 for this actor.",
+    step: "0.01",
+    min: 0.5,
+  },
+  { key: "monthlyBudgetUsd", label: "Monthly Apify budget (USD)", step: "0.01", min: 0 },
+];
+const times: { key: TimeKey; label: string }[] = [
+  { key: "distributionTime", label: "Distribution time (IST)" },
+  { key: "searchTime", label: "Scheduled-search time (IST)" },
+  { key: "attentionTime", label: "Needs-attention time (IST)" },
+];
+
+function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const [s, setS] = useState(initial);
+  const [caller, setCaller] = useState(initial.callerId140 ?? "");
+  const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
+  const [pending, setPending] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setPending(true);
+    try {
+      const digits = caller.replace(/[\s()-]/g, "");
+      await sourcingApi.setSettings({ ...s, callerId140: digits || null });
+      await qc.invalidateQueries({ queryKey: ["settings"] });
+      await qc.invalidateQueries({ queryKey: ["sourcing"] });
+      setErrors({});
+      toast.success("Lead sourcing settings saved");
+    } catch (err) {
+      if (err instanceof ApiError && err.details) setErrors(err.details);
+      else toastError(err);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void submit(e)} noValidate className="flex max-w-3xl flex-col gap-5">
+      <fieldset className="grid gap-4 rounded-card border border-border bg-surface p-5 sm:grid-cols-2">
+        <legend className="px-1 text-base font-semibold text-text">Distribution and costs</legend>
+        {numbers.map((n) => (
+          <Field
+            key={n.key}
+            id={`ss-${n.key}`}
+            label={n.label}
+            hint={n.hint}
+            error={errors[n.key]?.[0]}
+          >
+            <Input
+              id={`ss-${n.key}`}
+              type="number"
+              min={n.min}
+              step={n.step ?? "1"}
+              value={s[n.key]}
+              onChange={(e) => setS({ ...s, [n.key]: Number(e.target.value) })}
+              aria-describedby={n.hint ? `ss-${n.key}-hint` : undefined}
+              className="w-36"
+            />
+          </Field>
+        ))}
+        {times.map((t) => (
+          <Field key={t.key} id={`ss-${t.key}`} label={t.label} error={errors[t.key]?.[0]}>
+            <Input
+              id={`ss-${t.key}`}
+              type="time"
+              value={s[t.key]}
+              onChange={(e) => setS({ ...s, [t.key]: e.target.value })}
+              className="w-36"
+            />
+          </Field>
+        ))}
+      </fieldset>
+      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
+        <legend className="px-1 text-base font-semibold text-text">Prospect calls</legend>
+        <Field
+          id="ss-140"
+          label="140-series caller ID"
+          hint="Prospect calls always show this number. It must start with +91140 and be on the company's Vobiz account. Leave empty until it is live."
+          error={errors.callerId140?.[0]}
+        >
+          <Input
+            id="ss-140"
+            type="tel"
+            value={caller}
+            onChange={(e) => setCaller(e.target.value)}
+            placeholder="+91140XXXXXXX"
+            aria-describedby="ss-140-hint"
+            className="w-56 font-mono"
+          />
+        </Field>
+        <p className="text-13 text-text-muted">
+          The “Prospect calls” switch is in Settings → Compliance and can be turned on once this
+          number is set.
+        </p>
+      </fieldset>
+      {isAdmin ? (
+        <fieldset className="flex flex-col gap-2 rounded-card border border-border bg-surface p-5">
+          <legend className="px-1 text-base font-semibold text-text">
+            Company-size enrichment
+          </legend>
+          <div className="flex items-start gap-3">
+            <Checkbox
+              id="ss-enrich"
+              checked={s.companySizeEnrichment}
+              onCheckedChange={(v) => setS({ ...s, companySizeEnrichment: v === true })}
+            />
+            <div>
+              <Label htmlFor="ss-enrich">Company-size enrichment</Label>
+              <p className="text-13 text-text-muted">
+                Off until the Phase 9 lawyer review. While it is off, every run sends 0 enrichment
+                records.
+              </p>
+            </div>
+          </div>
+        </fieldset>
+      ) : null}
+      <div>
+        <Button type="submit" disabled={pending}>
+          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+          Save lead sourcing settings
+        </Button>
+        <p className="mt-2 text-13 text-text-muted">
+          Saving needs a recent sign-in, and every change is in the audit log.
+        </p>
+      </div>
+    </form>
+  );
+}
+
+function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
+  const qc = useQueryClient();
+  const [limit, setLimit] = useState(
+    a.dailyLimitOverride === null ? "" : String(a.dailyLimitOverride),
+  );
+
+  async function update(body: Parameters<typeof sourcingApi.updateAgent>[1], msg: string) {
+    try {
+      await sourcingApi.updateAgent(a.id, body);
+      await qc.invalidateQueries({ queryKey: ["sourcing"] });
+      toast.success(msg);
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  return (
+    <li className="flex flex-col gap-3 px-4 py-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-text">{a.name}</span>
+        <span className="text-13 text-text-muted">{a.role}</span>
+        {a.sourcingPaused ? <Badge tone="warning">Paused</Badge> : null}
+        {!a.mobileE164 ? <Badge tone="danger">No mobile set</Badge> : null}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+        {lines.map((l) => (
+          <div key={l.id} className="flex items-center gap-2">
+            <Checkbox
+              id={`al-${a.id}-${l.id}`}
+              checked={a.businessLineIds.includes(l.id)}
+              onCheckedChange={(v) =>
+                void update(
+                  {
+                    businessLineIds:
+                      v === true
+                        ? [...a.businessLineIds, l.id]
+                        : a.businessLineIds.filter((x) => x !== l.id),
+                  },
+                  `${a.name}: lines saved`,
+                )
+              }
+            />
+            <Label htmlFor={`al-${a.id}-${l.id}`}>{l.name}</Label>
+          </div>
+        ))}
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={`ad-${a.id}`}
+            checked={a.onDuty}
+            onCheckedChange={(v) => void update({ onDuty: v === true }, `${a.name}: on-duty saved`)}
+          />
+          <Label htmlFor={`ad-${a.id}`}>On duty</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id={`ap-${a.id}`}
+            checked={a.sourcingPaused}
+            onCheckedChange={(v) =>
+              void update(
+                { sourcingPaused: v === true },
+                v === true ? `${a.name}: paused` : `${a.name}: resumed`,
+              )
+            }
+          />
+          <Label htmlFor={`ap-${a.id}`}>Pause sourcing</Label>
+        </div>
+        <div className="flex items-center gap-2">
+          <Label htmlFor={`ao-${a.id}`}>Limit override</Label>
+          <Input
+            id={`ao-${a.id}`}
+            type="number"
+            min={0}
+            max={500}
+            value={limit}
+            placeholder="None"
+            onChange={(e) => setLimit(e.target.value)}
+            onBlur={() =>
+              void update(
+                { dailyLimitOverride: limit === "" ? null : Number(limit) },
+                `${a.name}: limit saved`,
+              )
+            }
+            className="h-8 w-24"
+          />
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function Agents() {
+  const agents = useSourcingAgents();
+  const lines = useBusinessLines();
+  return (
+    <section aria-labelledby="agents-title" className="mt-8 max-w-4xl">
+      <h2 id="agents-title" className="mb-1 text-base font-semibold text-text">
+        Agents
+      </h2>
+      <p className="mb-3 text-13 text-text-muted">
+        Each agent receives prospects only from their business lines, while on duty and not paused.
+        Mobile numbers are set in Settings → Calls and dialer.
+      </p>
+      {agents.isPending || lines.isPending ? (
+        <ListSkeleton label="Loading agents" rows={3} />
+      ) : agents.isError ? (
+        <ListError error={agents.error} onRetry={() => void agents.refetch()} />
+      ) : agents.data.agents.length === 0 ? (
+        <EmptyState
+          icon={Users}
+          title="No agents yet"
+          description="Invite colleagues with the Lead gen agent role in Settings → Users."
+        />
+      ) : (
+        <ul className="divide-y divide-border rounded-card border border-border bg-surface">
+          {agents.data.agents.map((a) => (
+            <AgentRow key={a.id} a={a} lines={lines.data?.lines ?? []} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(line?.name ?? "");
+  const [stages, setStages] = useState<LineStage[]>(
+    line?.stages ?? [
+      { key: "new", label: "New", kind: "open" },
+      { key: "won", label: "Won", kind: "won" },
+      { key: "lost", label: "Lost", kind: "lost" },
+    ],
+  );
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+
+  const keyOf = (label: string) =>
+    label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_")
+      .replace(/^_|_$/g, "")
+      .replace(/^(\d)/, "s_$1") || "stage";
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setPending(true);
+    try {
+      const body = { name: name.trim(), stages, active: line?.active ?? true };
+      if (line) await sourcingApi.updateLine(line.id, body);
+      else await sourcingApi.createLine(body);
+      await qc.invalidateQueries({ queryKey: ["business-lines"] });
+      toast.success("Business line saved");
+      onDone();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? (Object.values(err.details ?? {})[0]?.[0] ?? err.message)
+          : "Could not save.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void save(e)} noValidate className="flex flex-col gap-3 px-4 py-3">
+      {error ? <InlineAlert>{error}</InlineAlert> : null}
+      <Field id={`ln-${line?.id ?? "new"}`} label="Name">
+        <Input
+          id={`ln-${line?.id ?? "new"}`}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          className="w-72"
+        />
+      </Field>
+      <ol className="flex flex-col gap-2">
+        {stages.map((s, i) => (
+          <li key={`${s.key}-${String(i)}`} className="flex flex-wrap items-center gap-2">
+            <Input
+              aria-label={`Stage ${String(i + 1)} name`}
+              value={s.label}
+              onChange={(e) => {
+                const next = [...stages];
+                // Existing keys stay, so leads in a stage keep it when it is renamed.
+                next[i] = {
+                  ...s,
+                  label: e.target.value,
+                  key: line?.stages.some((x) => x.key === s.key) ? s.key : keyOf(e.target.value),
+                };
+                setStages(next);
+              }}
+              className="h-8 w-56"
+            />
+            <Select
+              value={s.kind}
+              onValueChange={(v) => {
+                const next = [...stages];
+                next[i] = { ...s, kind: v as LineStage["kind"] };
+                setStages(next);
+              }}
+            >
+              <SelectTrigger className="h-8 w-32" aria-label={`Stage ${String(i + 1)} type`}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="open">Open</SelectItem>
+                <SelectItem value="won">Won</SelectItem>
+                <SelectItem value="lost">Lost</SelectItem>
+              </SelectContent>
+            </Select>
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={`Remove stage ${s.label}`}
+              onClick={() => setStages(stages.filter((_, j) => j !== i))}
+            >
+              <Trash2 aria-hidden />
+            </Button>
+          </li>
+        ))}
+      </ol>
+      <div className="flex gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() =>
+            setStages([
+              ...stages,
+              { key: `stage_${String(stages.length + 1)}`, label: "", kind: "open" },
+            ])
+          }
+        >
+          <Plus aria-hidden />
+          Add stage
+        </Button>
+        <Button type="submit" size="sm" disabled={pending}>
+          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+          Save line
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function Lines() {
+  const lines = useBusinessLines();
+  const [editing, setEditing] = useState<string | null>(null);
+  return (
+    <section aria-labelledby="lines-title" className="mt-8 max-w-4xl">
+      <div className="mb-1 flex items-center justify-between">
+        <h2 id="lines-title" className="text-base font-semibold text-text">
+          Business lines and their stages
+        </h2>
+        <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
+          <Plus aria-hidden />
+          New line
+        </Button>
+      </div>
+      <p className="mb-3 text-13 text-text-muted">
+        A required field on searches, prospects and leads. A stage that leads still use cannot be
+        removed.
+      </p>
+      {lines.isPending ? (
+        <ListSkeleton label="Loading business lines" rows={2} />
+      ) : lines.isError ? (
+        <ListError error={lines.error} onRetry={() => void lines.refetch()} />
+      ) : (
+        <ul className="divide-y divide-border rounded-card border border-border bg-surface">
+          {editing === "new" ? (
+            <li>
+              <LineEditor line={null} onDone={() => setEditing(null)} />
+            </li>
+          ) : null}
+          {lines.data.lines.map((l) =>
+            editing === l.id ? (
+              <li key={l.id}>
+                <LineEditor line={l} onDone={() => setEditing(null)} />
+              </li>
+            ) : (
+              <li key={l.id} className="flex flex-wrap items-center gap-2 px-4 py-3">
+                <span className="font-medium text-text">{l.name}</span>
+                <span className="text-13 text-text-muted">
+                  {l.stages.map((s) => s.label).join(" → ")}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={() => setEditing(l.id)}
+                >
+                  Edit
+                </Button>
+              </li>
+            ),
+          )}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+export function SourcingSettingsView() {
+  const settings = useSourcingSettings();
+  const me = useMe().data;
+  return (
+    <>
+      <PageHeader
+        title="Lead sourcing"
+        description="How prospects are found, shared out and called. Times are IST."
+      />
+      {settings.isPending ? (
+        <ListSkeleton label="Loading lead sourcing settings" />
+      ) : settings.isError ? (
+        <ListError error={settings.error} onRetry={() => void settings.refetch()} />
+      ) : (
+        <>
+          {!settings.data.apify ? (
+            <div className="mb-4 max-w-3xl">
+              <InlineAlert>
+                Apify is not connected on this server: APIFY_TOKEN is not set.
+              </InlineAlert>
+            </div>
+          ) : null}
+          <SettingsForm initial={settings.data.sourcing} isAdmin={me?.user.role.name === "Admin"} />
+        </>
+      )}
+      <Agents />
+      <Lines />
+    </>
+  );
+}

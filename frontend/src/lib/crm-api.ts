@@ -125,7 +125,7 @@ export type Notification = {
 };
 
 export type SavedView = { id: string; name: string; query: string; shared: boolean; mine: boolean };
-export type ViewModule = "leads" | "contacts" | "companies" | "tasks" | "calls";
+export type ViewModule = "leads" | "contacts" | "companies" | "tasks" | "calls" | "prospects";
 
 export type CompanyRow = {
   id: string;
@@ -174,6 +174,8 @@ export type Compliance = {
   aiCallsToCustomers: boolean;
   teamCallsToCustomers: boolean;
   testNumbers: string[];
+  /** Phase 8A: human calls to Apify prospects from the 140-series number (§3.1) */
+  prospectCalls: boolean;
 };
 
 export type ImportResult = {
