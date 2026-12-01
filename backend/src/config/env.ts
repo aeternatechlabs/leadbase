@@ -87,6 +87,10 @@ export const envSchema = z
     WEBHOOK_BASE_URL: optional(z.url()),
     /** Sarvam Model API key (indus.sarvam.ai), for the recording notice clips in EN/HI/KN (§3.4). */
     SARVAM_TTS_API_KEY: optional(z.string().min(16)),
+    // Phase 8A: Apify lead sourcing (§11.5). The webhook secret is the path segment of
+    // /webhooks/apify/{secret}, generated on each server.
+    APIFY_TOKEN: optional(z.string().min(20)),
+    APIFY_WEBHOOK_SECRET: optional(z.string().min(32)),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV !== "production") return;

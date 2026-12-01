@@ -66,7 +66,11 @@ export type VobizClient = {
     hangupUrl: string;
     ringTimeoutSec: number;
     timeLimitSec: number;
+    /** The caller ID the agent's phone sees; the ordinary DID unless given (prospect calls: 140) */
+    from?: string;
   }): Promise<{ callUuid: string }>;
+  /** True when the number is on this Vobiz account (§3.1: the 140 caller ID must be ours). */
+  ownsNumber(e164: string): Promise<boolean>;
   hangup(callUuid: string): Promise<void>;
   /** Starts one recording segment on a live call (§11.4 step 5). */
   startRecording(callUuid: string, callbackUrl: string): Promise<VobizRecording>;
@@ -130,7 +134,7 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
       // The SDK's request type lists only the required fields; Vobiz accepts the rest as well.
       const body = {
         auth_id: authId,
-        from: cfg.callerId,
+        from: input.from ?? cfg.callerId,
         to: input.to,
         answer_url: input.answerUrl,
         answer_method: "POST",
@@ -141,6 +145,20 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
       } as Vobiz.MakeCallRequest;
       const res = await sdk.calls.makeCall(body);
       return { callUuid: res.request_uuid };
+    },
+
+    async ownsNumber(e164) {
+      try {
+        const res = (await rest(`/numbers/${encodeURIComponent(e164)}`)) as {
+          number?: string;
+          e164?: string;
+        } | null;
+        const n = (res?.e164 ?? res?.number ?? "").replace(/[^\d+]/g, "");
+        return n === e164 || `+${n}` === e164;
+      } catch (err) {
+        if (err instanceof Error && /Vobiz 404/.test(err.message)) return false;
+        throw err;
+      }
     },
 
     async hangup(callUuid) {
