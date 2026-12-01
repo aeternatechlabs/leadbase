@@ -19,7 +19,8 @@ env:
   DEPLOY_HOST: 13.234.2.38
   DEPLOY_USER: deploy
   DEPLOY_KNOWN_HOSTS: 13.234.2.38 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA11MG94rQEOpcPoyV0TxtfEltP3+Wur+P+r27/+gJks
-  BACKEND_IMAGE: ghcr.io/arun-aeterna/leadbase-backend
+  # The run's GITHUB_TOKEN can push only to the namespace of the repository's owner.
+  BACKEND_IMAGE: ghcr.io/aeternatechlabs/leadbase-backend
   CI_CHECK: Lint, typecheck, test, build
 
 jobs:
@@ -179,9 +180,15 @@ jobs:
         run: npx --yes wrangler@4.169.1 deploy
 
       - name: Check the live CRM
+        # Asks Cloudflare's DNS directly: when wrangler has just created the custom domain record,
+        # the runner's own resolver can still be caching "no such name".
         run: |
-          for _ in 1 2 3 4 5 6; do
-            curl -fsS -o /dev/null https://leadbase.aeternatechlabs.com/login/ && exit 0
+          host=leadbase.aeternatechlabs.com
+          for _ in $(seq 1 12); do
+            ip=$(curl -fsS -H 'accept: application/dns-json' \
+              "https://cloudflare-dns.com/dns-query?name=$host&type=A" |
+              jq -r '[.Answer[]? | select(.type == 1) | .data][0] // empty' || true)
+            [[ -n $ip ]] && curl -fsS -o /dev/null --resolve "$host:443:$ip" "https://$host/login/" && exit 0
             sleep 10
           done
           exit 1

@@ -27,7 +27,7 @@ import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { crmApi, crmKeys, useCompany, type CompanyDetail } from "@/lib/crm-api";
+import { crmApi, useCompany, type CompanyDetail } from "@/lib/crm-api";
 import { formatDate, formatPhone, servicesLabel } from "@/lib/format";
 
 function Section({ title, children }: { title: string; children: ReactNode }) {

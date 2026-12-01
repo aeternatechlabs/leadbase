@@ -11,8 +11,8 @@
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-REPO_IMAGE=ghcr.io/arun-aeterna/leadbase-backend
-RUNS_URL=https://github.com/arun-aeterna/leadbase/actions/runs
+REPO_IMAGE=ghcr.io/aeternatechlabs/leadbase-backend
+RUNS_URL=https://github.com/aeternatechlabs/leadbase/actions/runs
 STATE=$LEADBASE_DIR/state
 
 [[ $EUID -eq 0 ]] || die "run as root"
@@ -100,7 +100,7 @@ log "live: $image"
 
 # 4. Keep only the live and previous images.
 docker image ls --format '{{.Repository}}:{{.Tag}}' |
-  grep -E "^($REPO_IMAGE|leadbase):" | grep -vxF -e "$image" -e "$current" |
+  grep -E "^(ghcr\.io/[a-z0-9-]+/leadbase-backend|leadbase):" | grep -vxF -e "$image" -e "$current" |
   xargs -r docker rmi >/dev/null 2>&1 || true
 docker image prune -f >/dev/null
 log "deploy finished"
