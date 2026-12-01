@@ -6,8 +6,11 @@ FROM node:24-bookworm-slim AS build
 ENV CI=true TURBO_TELEMETRY_DISABLED=1
 RUN npm install -g pnpm@12.23.0
 WORKDIR /src
+# Packages first: this layer is reused until the lockfile changes, so code-only builds are fast.
+COPY pnpm-lock.yaml pnpm-workspace.yaml ./
+RUN pnpm fetch
 COPY . .
-RUN pnpm install --frozen-lockfile --filter "@leadbase/backend..."
+RUN pnpm install --offline --frozen-lockfile --filter "@leadbase/backend..."
 RUN pnpm --filter "@leadbase/backend..." run build
 # Self-contained copies (no symlinks back to /src): the API with production dependencies only,
 # and the database package with its CLI dependencies for migrations and the seed.
@@ -18,7 +21,8 @@ RUN pnpm --config.inject-workspace-packages=true --filter @leadbase/backend depl
  && test -x /out/db/node_modules/.bin/prisma
 
 FROM node:24-bookworm-slim
-ENV NODE_ENV=production
+# /app/db/node_modules/.bin holds prisma and tsx, which `prisma db seed` runs.
+ENV NODE_ENV=production PATH=/app/db/node_modules/.bin:$PATH
 WORKDIR /app
 COPY --from=build --chown=root:root /out/app/package.json ./package.json
 COPY --from=build --chown=root:root /out/app/dist ./dist
