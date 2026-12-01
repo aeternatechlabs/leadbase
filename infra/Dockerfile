@@ -18,6 +18,9 @@ RUN pnpm --config.inject-workspace-packages=true --filter @leadbase/backend depl
  && test -x /out/db/node_modules/.bin/prisma
 
 FROM node:24-bookworm-slim
+# Prisma's CLI detects OpenSSL at start; the slim image has none.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 # /app/db/node_modules/.bin holds prisma and tsx, which `prisma db seed` runs.
 ENV NODE_ENV=production PATH=/app/db/node_modules/.bin:$PATH
 WORKDIR /app
