@@ -48,6 +48,10 @@ export const teamCallBlocks = [
   "real_customers_disabled",
   "no_agent_mobile",
   "vobiz_not_configured",
+  // Phase 8A: prospect calls (§3.1 "Prospect calls")
+  "prospect_calls_off",
+  "no_140_caller_id",
+  "outside_prospect_hours",
 ] as const;
 export type TeamCallBlock = (typeof teamCallBlocks)[number];
 export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
@@ -64,6 +68,12 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
   no_agent_mobile:
     "Your mobile number is not set. An admin adds it in Settings → Calls and dialer.",
   vobiz_not_configured: "Vobiz is not connected on this server.",
+  prospect_calls_off:
+    "Prospect calls are off. An admin turns them on in Settings → Compliance once the 140-series number is live.",
+  no_140_caller_id:
+    "No 140-series caller ID is set. Prospect calls must come from a 140-series number (TRAI TCCCPR); an admin sets it in Settings → Lead sourcing.",
+  outside_prospect_hours:
+    "Outside the calling hours for prospects (09:00–21:00 IST, within the outbound hours).",
 };
 
 /** Where a team call is in its life, for the live call panel (§11.4 steps 4–6). */
@@ -78,6 +88,8 @@ export const teamCallStatuses = [
   "failed",
   "ringing_agents",
   "missed",
+  /** The operator refused the call for DND (Phase 8A, §11.5) */
+  "dnd_blocked",
 ] as const;
 export type TeamCallStatus = (typeof teamCallStatuses)[number];
 export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
@@ -91,6 +103,7 @@ export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
   failed: "Did not connect",
   ringing_agents: "Ringing agents",
   missed: "Missed",
+  dnd_blocked: "DND blocked",
 };
 
 /** Statuses that mean the call is still live. */

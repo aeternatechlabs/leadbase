@@ -70,22 +70,6 @@ export const lineStageSchema = z.object({
 });
 export type LineStage = z.infer<typeof lineStageSchema>;
 
-/** Why a prospect call cannot be placed (§3.1 "Prospect calls"). */
-export const prospectCallBlocks = [
-  "prospect_calls_off",
-  "no_140_caller_id",
-  "outside_prospect_hours",
-] as const;
-export type ProspectCallBlock = (typeof prospectCallBlocks)[number];
-export const prospectCallBlockLabels: Record<ProspectCallBlock, string> = {
-  prospect_calls_off:
-    "Prospect calls are off. An admin turns them on in Settings → Compliance once the 140-series number is live.",
-  no_140_caller_id:
-    "No 140-series caller ID is set. Prospect calls must come from a 140-series number (TRAI TCCCPR), set in Settings → Lead sourcing.",
-  outside_prospect_hours:
-    "Outside the calling hours for prospects (within 09:00–21:00 IST and the outbound hours).",
-};
-
 /** Vobiz hangup causes that mean the operator blocked the call for DND (§11.5). */
 export function isDndHangup(cause: string | null | undefined): boolean {
   return /dnd|do.?not.?disturb|ncpr|ucc|preference|scrub/i.test(cause ?? "");
