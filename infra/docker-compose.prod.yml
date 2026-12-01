@@ -1,0 +1,92 @@
+# Production stack on leadbase-backend (MASTER-PLAN §2, §15). Run by infra/scripts/deploy.sh:
+#   docker compose -p leadbase -f /opt/leadbase/docker-compose.yml --env-file /opt/leadbase/state/release.env ...
+# release.env holds only LEADBASE_IMAGE. App secrets come from /opt/leadbase/.env (env_file), never
+# from compose interpolation. n8n (leadbase-n8n, 1g) is added in Phase 7.
+
+name: leadbase
+
+x-app: &app
+  image: ${LEADBASE_IMAGE:?set LEADBASE_IMAGE in release.env}
+  env_file: /opt/leadbase/.env
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  networks: [backend]
+  depends_on:
+    leadbase-postgres:
+      condition: service_healthy
+
+services:
+  leadbase-postgres:
+    container_name: leadbase-postgres
+    image: postgres:17.12-bookworm
+    env_file: /opt/leadbase/postgres.env
+    environment:
+      POSTGRES_USER: leadbase
+      POSTGRES_DB: leadbase
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    mem_limit: 512m
+    shm_size: 128m
+    restart: unless-stopped
+    security_opt: [no-new-privileges:true]
+    networks: [backend]
+    # No ports: Postgres is reachable only from the backend network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U leadbase -d leadbase"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  leadbase-api:
+    <<: *app
+    container_name: leadbase-api
+    command: ["node", "dist/server.js"]
+    mem_limit: 512m
+    # Loopback only: Caddy (host network) is the one way in.
+    ports: ["127.0.0.1:4000:4000"]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  leadbase-worker:
+    <<: *app
+    container_name: leadbase-worker
+    command: ["node", "dist/worker.js"]
+    mem_limit: 384m
+
+  leadbase-caddy:
+    container_name: leadbase-caddy
+    image: caddy:2.11.9
+    # Host networking so ufw's Cloudflare-only rules apply to 80/443 (Docker's published ports
+    # bypass ufw).
+    network_mode: host
+    mem_limit: 128m
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - /opt/leadbase/Caddyfile:/etc/caddy/Caddyfile:ro
+      - /opt/leadbase/certs:/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+networks:
+  backend: {}
+
+volumes:
+  pgdata: {}
+  caddy_data: {}
+  caddy_config: {}

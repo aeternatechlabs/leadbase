@@ -1,0 +1,30 @@
+# Build context for infra/Dockerfile. Secrets never enter an image.
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.age
+**/.outbox
+
+.git
+.github
+.claude
+.turbo
+**/node_modules
+**/dist
+**/.next
+**/out
+**/.turbo
+**/coverage
+test-results
+playwright-report
+packages/db/src/generated
+
+docs
+tests
+n8n
+infra/scripts
+# The frozen lockfile lists every workspace package, so keep the frontend's manifest only.
+frontend/*
+!frontend/package.json
