@@ -11,7 +11,7 @@ Every merge to `main` deploys automatically, and nothing else does (MASTER-PLAN 
 | Server              | Lightsail `aeterna-prod-server`, hostname `leadbase-backend`, `13.234.2.38`, Mumbai                                                                                               |
 | Containers          | `leadbase-caddy` (host network), `leadbase-api` (512m, `127.0.0.1:4000`), `leadbase-worker` (384m), `leadbase-postgres` (512m, no host port)                                      |
 | Files on the server | `/opt/leadbase/`: `.env` and `postgres.env` (root, 600), `docker-compose.yml`, `Caddyfile`, `certs/`, `bin/` (scripts), `state/release.env` (live image) and `state/previous.env` |
-| Images              | `ghcr.io/arun-aeterna/leadbase-backend:<git sha>` (private). The server keeps the live and the previous image.                                                                    |
+| Images              | `ghcr.io/aeternatechlabs/leadbase-backend:<git sha>` (private). The server keeps the live and the previous image.                                                                 |
 
 ## What a merge does (`.github/workflows/deploy.yml`)
 

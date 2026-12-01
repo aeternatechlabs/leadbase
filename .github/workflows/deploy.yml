@@ -19,7 +19,8 @@ env:
   DEPLOY_HOST: 13.234.2.38
   DEPLOY_USER: deploy
   DEPLOY_KNOWN_HOSTS: 13.234.2.38 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA11MG94rQEOpcPoyV0TxtfEltP3+Wur+P+r27/+gJks
-  BACKEND_IMAGE: ghcr.io/arun-aeterna/leadbase-backend
+  # The run's GITHUB_TOKEN can push only to the namespace of the repository's owner.
+  BACKEND_IMAGE: ghcr.io/aeternatechlabs/leadbase-backend
   CI_CHECK: Lint, typecheck, test, build
 
 jobs:
