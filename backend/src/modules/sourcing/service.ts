@@ -3,6 +3,7 @@ import {
   APIFY_MIN_RUN_CAP_USD,
   GOOGLE_MAPS_ACTOR,
   can,
+  googleCategories,
   lineStageSchema,
   prospectStatuses,
   teamCallOutcomeSchema,
@@ -64,7 +65,19 @@ export const searchInputSchema = z.object({
   name: z.string().trim().min(1, "Name the search.").max(80),
   businessLineId: z.string().min(1, "Choose a business line.").max(64),
   searchTerms: trimmedList(20, 80).min(1, "Add at least one search term."),
-  categories: trimmedList(20, 80).min(1, "Add at least one Google category."),
+  // Apify accepts only Google's own category names, lowercase (the actor's input schema).
+  categories: trimmedList(20, 80)
+    .min(1, "Add at least one Google category.")
+    .transform((list) => [...new Set(list.map((c) => c.toLowerCase()))])
+    .superRefine((list, ctx) => {
+      const known = new Set(googleCategories);
+      const bad = list.filter((c) => !known.has(c));
+      if (bad.length)
+        ctx.addIssue({
+          code: "custom",
+          message: `Not a Google Maps category: ${bad.join(", ")}. Use Google's names, for example cafe, coffee shop, dental clinic.`,
+        });
+    }),
   areas: trimmedList(50, 120).min(1, "Add at least one area.").default(["Bengaluru, India"]),
   website: z.enum(["all", "with", "without"]).default("all"),
   maxPlaces: z.number().int().min(1).max(1000).optional(),

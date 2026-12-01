@@ -120,6 +120,18 @@ test("a search runs, fills the pool, shares it out by line, and calls stay block
   await page.goto("/settings/sourcing/");
   await expect(page.getByRole("heading", { name: "Lead sourcing", level: 1 })).toBeVisible();
   await expect(page.getByLabel("Daily limit per agent")).toHaveValue("20");
+  // A setting saves from the UI and takes effect: the progress card follows the new limit.
+  await page.getByLabel("Daily limit per agent").fill("25");
+  await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
+  await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
+  await page.goto("/team-performance/");
+  await expect(
+    page.getByRole("region", { name: "Today" }).getByRole("listitem").filter({ hasText: "Ravi M" }),
+  ).toContainText("0 of 25 worked");
+  await page.goto("/settings/sourcing/");
+  await page.getByLabel("Daily limit per agent").fill("20");
+  await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
+  await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   const lineList = page.getByRole("region", { name: "Business lines and their stages" });
   await expect(lineList.getByText("Study abroad (UniCompass)")).toBeVisible();
   await expect(lineList.getByText(/Counselling booked → Application → Offer → Visa/)).toBeVisible();

@@ -190,7 +190,7 @@ function SearchDialog({
               "Google categories",
               categories,
               setCategories,
-              "One per line, for example: Cafe",
+              "Google's own names, one per line, for example: cafe, coffee shop, dental clinic",
             )}
           </div>
           {area(

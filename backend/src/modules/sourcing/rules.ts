@@ -165,7 +165,8 @@ export function actorInput(
     locationQuery: area,
     maxCrawledPlacesPerSearch: s.maxPlaces,
     language: "en",
-    categoryFilterWords: s.categories,
+    // Apify accepts only Google's category names in lowercase.
+    categoryFilterWords: s.categories.map((c) => c.toLowerCase()),
     website:
       s.website === "with"
         ? "withWebsite"
