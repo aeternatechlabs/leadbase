@@ -1,0 +1,366 @@
+import type { ProspectClosedReason, ProspectStatus, TeamCallOutcome } from "@leadbase/shared";
+import type { ApifyPlace } from "../../integrations/apify.js";
+import { toE164 } from "../../lib/phone.js";
+import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
+import { isWithinOutboundHours } from "../ai-calls/rules.js";
+
+// Lead sourcing rules (MASTER-PLAN §3.1, §11.5; owner decision 1 Dec 2026). Pure functions,
+// unit-tested without a database; the sourcing service gathers the facts and applies them.
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
+const MICRO = 1_000_000;
+
+/** The website's host, lower-cased and without "www.", for de-duplication. Null if not a URL. */
+export function websiteDomain(website: string | null | undefined): string | null {
+  const raw = website?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    return host.includes(".") ? host : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A 6-digit Indian pincode from the place's postal code or address. */
+export function pincodeOf(place: Pick<ApifyPlace, "postalCode" | "address">): string | null {
+  const direct = place.postalCode?.replace(/\s/g, "");
+  if (direct && /^\d{6}$/.test(direct)) return direct;
+  const m = /\b(\d{3})\s?(\d{3})\b/.exec(place.address ?? "");
+  return m ? `${m[1] ?? ""}${m[2] ?? ""}` : null;
+}
+
+/** Normalises the place's phone to E.164 (§7), preferring the unformatted number. */
+export function placePhone(place: Pick<ApifyPlace, "phone" | "phoneUnformatted">): string | null {
+  for (const raw of [place.phoneUnformatted, place.phone]) {
+    const e164 = raw ? toE164(raw) : null;
+    if (e164) return e164;
+  }
+  return null;
+}
+
+export const isClosedPlace = (p: Pick<ApifyPlace, "permanentlyClosed" | "temporarilyClosed">) =>
+  p.permanentlyClosed === true || p.temporarilyClosed === true;
+
+/** The keys a place is matched on (§11.5 step 3). */
+export type DedupKeys = { placeId: string | null; e164: string | null; domain: string | null };
+
+/** What already exists, as sets of keys, gathered before an import. */
+export type KnownKeys = {
+  prospectPlaceIds: Set<string>;
+  prospectPhones: Set<string>;
+  prospectDomains: Set<string>;
+  contactPhones: Set<string>;
+  contactDomains: Set<string>;
+};
+
+export type ImportDecision =
+  | { action: "drop_closed" }
+  | { action: "existing_contact" }
+  | { action: "duplicate" }
+  | { action: "create"; suppressed: boolean };
+
+/**
+ * What to do with one scraped place (§11.5 step 3): drop closed places; skip a place matching an
+ * existing contact (counted as "existing contact"); skip one matching an existing prospect on
+ * Google place ID, phone or website domain; otherwise create it, closed as "Do not contact" when
+ * its phone is suppressed. `known` is updated as places are accepted, so duplicates inside the
+ * same run are caught too.
+ */
+export function decidePlace(
+  place: ApifyPlace,
+  keys: DedupKeys,
+  known: KnownKeys,
+  suppressedPhones: Set<string>,
+): ImportDecision {
+  if (isClosedPlace(place)) return { action: "drop_closed" };
+  if (
+    (keys.e164 && known.contactPhones.has(keys.e164)) ||
+    (keys.domain && known.contactDomains.has(keys.domain))
+  )
+    return { action: "existing_contact" };
+  if (
+    (keys.placeId && known.prospectPlaceIds.has(keys.placeId)) ||
+    (keys.e164 && known.prospectPhones.has(keys.e164)) ||
+    (keys.domain && known.prospectDomains.has(keys.domain))
+  )
+    return { action: "duplicate" };
+  if (keys.placeId) known.prospectPlaceIds.add(keys.placeId);
+  if (keys.e164) known.prospectPhones.add(keys.e164);
+  if (keys.domain) known.prospectDomains.add(keys.domain);
+  return { action: "create", suppressed: keys.e164 ? suppressedPhones.has(keys.e164) : false };
+}
+
+/** Filters a search applies, which Apify charges per place (owner decision, 1 Dec 2026). */
+export function filterCount(s: {
+  categories: string[];
+  website: string;
+  skipClosed: boolean;
+  minRating: number | null;
+}): number {
+  return (
+    (s.categories.length ? 1 : 0) +
+    (s.website !== "all" ? 1 : 0) +
+    (s.skipClosed ? 1 : 0) +
+    (s.minRating ? 1 : 0)
+  );
+}
+
+/**
+ * The cost estimate shown before every run, in micro-USD: search terms × max places × (price per
+ * 1,000 + filter price per 1,000 × filters used) ÷ 1,000.
+ */
+export function estimateMicroUsd(
+  s: {
+    searchTerms: string[];
+    maxPlaces: number;
+    categories: string[];
+    website: string;
+    skipClosed: boolean;
+    minRating: number | null;
+  },
+  settings: Pick<SourcingSettings, "pricePer1000Usd" | "filterPricePer1000Usd">,
+): number {
+  const perPlace =
+    (settings.pricePer1000Usd + settings.filterPricePer1000Usd * filterCount(s)) / 1000;
+  return Math.round(s.searchTerms.length * s.maxPlaces * perPlace * MICRO);
+}
+
+/** Why a run may not start (§11.5 step 2), or null. Every run holds its full cap until charged. */
+export function runBlock(
+  spentMicro: number,
+  settings: Pick<SourcingSettings, "monthlyBudgetUsd" | "runCapUsd">,
+): "budget_reached" | "cap_exceeds_budget" | null {
+  const budget = Math.round(settings.monthlyBudgetUsd * MICRO);
+  if (spentMicro >= budget) return "budget_reached";
+  if (spentMicro + Math.round(settings.runCapUsd * MICRO) > budget) return "cap_exceeds_budget";
+  return null;
+}
+
+/** The Apify input for one run (compass/crawler-google-places). */
+export function actorInput(
+  s: {
+    searchTerms: string[];
+    categories: string[];
+    website: string;
+    skipClosed: boolean;
+    minRating: number | null;
+    maxPlaces: number;
+    enrichmentRecords: number;
+  },
+  area: string,
+  enrichmentOn: boolean,
+): Record<string, unknown> {
+  const stars: Record<string, string> = {
+    "2": "two",
+    "2.5": "twoAndHalf",
+    "3": "three",
+    "3.5": "threeAndHalf",
+    "4": "four",
+    "4.5": "fourAndHalf",
+  };
+  return {
+    searchStringsArray: s.searchTerms,
+    locationQuery: area,
+    maxCrawledPlacesPerSearch: s.maxPlaces,
+    language: "en",
+    categoryFilterWords: s.categories,
+    website:
+      s.website === "with"
+        ? "withWebsite"
+        : s.website === "without"
+          ? "withoutWebsite"
+          : "allPlaces",
+    skipClosedPlaces: s.skipClosed,
+    placeMinimumStars: s.minRating ? (stars[String(s.minRating)] ?? "") : "",
+    scrapePlaceDetailPage: false,
+    scrapeContacts: false,
+    maxReviews: 0,
+    maxImages: 0,
+    maxQuestions: 0,
+    // Company-size enrichment stays 0 until the Phase 9 lawyer review turns the switch on.
+    maximumLeadsEnrichmentRecords: enrichmentOn ? s.enrichmentRecords : 0,
+  };
+}
+
+// ---------- Outcomes and distribution (§11.5 step 5) ----------
+
+export type OutcomeResult = {
+  status: ProspectStatus;
+  closedReason: ProspectClosedReason | null;
+  unansweredAttempts: number;
+  /** "Interested" and "Booked" allow conversion to a lead (§11.5 step 6) */
+  qualifies: boolean;
+  suppress: boolean;
+  task: boolean;
+};
+
+/**
+ * What an outcome does to a prospect. Callback and Interested keep it as a follow-up (Callback
+ * also creates a task); No answer and Busy keep it for a retry and close it as Unreachable after
+ * the set number of unanswered attempts; Not interested, Wrong number and Do not contact close it
+ * for good (Do not contact also suppresses the phone).
+ */
+export function applyOutcome(
+  outcome: TeamCallOutcome,
+  unansweredSoFar: number,
+  unansweredBeforeClose: number,
+): OutcomeResult {
+  const base = {
+    unansweredAttempts: unansweredSoFar,
+    qualifies: false,
+    suppress: false,
+    task: false,
+    closedReason: null,
+  };
+  switch (outcome) {
+    case "interested":
+    case "booked":
+      return { ...base, status: "follow_up", qualifies: true };
+    case "callback":
+      return { ...base, status: "follow_up", task: true };
+    case "no_answer":
+    case "busy": {
+      const n = unansweredSoFar + 1;
+      return n >= unansweredBeforeClose
+        ? { ...base, unansweredAttempts: n, status: "closed", closedReason: "unreachable" }
+        : { ...base, unansweredAttempts: n, status: "retry" };
+    }
+    case "not_interested":
+      return { ...base, status: "closed", closedReason: "not_interested" };
+    case "wrong_number":
+      return { ...base, status: "closed", closedReason: "wrong_number" };
+    case "do_not_contact":
+      return { ...base, status: "closed", closedReason: "do_not_contact", suppress: true };
+  }
+}
+
+export type Agent = {
+  id: string;
+  lines: string[];
+  /** Untouched prospects the agent holds now (assigned, no outcome) */
+  untouched: number;
+  limit: number;
+};
+
+export type PoolProspect = {
+  id: string;
+  businessLineId: string;
+  recycled: boolean;
+  previousOwnerIds: string[];
+};
+
+/**
+ * Tops every agent up to their daily limit with prospects from their lines (§11.5 step 5).
+ * Recycled prospects go out first, never to a previous owner; new prospects then go round-robin,
+ * one at a time starting after `lastAgentId`. Pure: returns prospect id → agent id.
+ */
+export function planDistribution(
+  agents: Agent[],
+  pool: PoolProspect[],
+  lastAgentId: string | null = null,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!agents.length) return out;
+  const sorted = [...agents].sort((a, b) => (a.id < b.id ? -1 : 1));
+  const start = lastAgentId ? sorted.findIndex((a) => a.id > lastAgentId) : 0;
+  const ring = [...sorted.slice(Math.max(start, 0)), ...sorted.slice(0, Math.max(start, 0))];
+  const room = new Map(ring.map((a) => [a.id, Math.max(0, a.limit - a.untouched)]));
+  const ordered = [...pool.filter((p) => p.recycled), ...pool.filter((p) => !p.recycled)];
+  let turn = 0;
+  for (const p of ordered) {
+    for (let i = 0; i < ring.length; i++) {
+      const agent = ring[(turn + i) % ring.length];
+      if (!agent) continue;
+      const left = room.get(agent.id) ?? 0;
+      if (left <= 0 || !agent.lines.includes(p.businessLineId)) continue;
+      if (p.previousOwnerIds.includes(agent.id)) continue;
+      out.set(p.id, agent.id);
+      room.set(agent.id, left - 1);
+      turn = (turn + i + 1) % ring.length;
+      break;
+    }
+  }
+  return out;
+}
+
+/** How many more an agent may pull with "Get more" now (§11.5 step 5). */
+export function getMoreAllowance(input: {
+  untouched: number;
+  pulledToday: number;
+  getMoreMax: number;
+}): number {
+  if (input.untouched > 0) return 0;
+  return Math.max(0, input.getMoreMax - input.pulledToday);
+}
+
+/** True when the prospect has had no activity for the set number of days (§11.5 step 5). */
+export function isStale(lastActivityAt: Date, recycleDays: number, now: Date): boolean {
+  return now.getTime() - lastActivityAt.getTime() >= recycleDays * 24 * 60 * 60 * 1000;
+}
+
+// ---------- Prospect calls (§3.1) ----------
+
+/** Prospect calls stay within 09:00–21:00 IST and the outbound hours, whichever is narrower. */
+export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean {
+  if (!isWithinOutboundHours(hours, now)) return false;
+  const ist = new Date(now.getTime() + IST_OFFSET_MS);
+  const hhmm = `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
+  return hhmm >= "09:00" && hhmm < "21:00";
+}
+
+export type ProspectCallFacts = {
+  e164: string | null;
+  suppressed: boolean;
+  isTestNumber: boolean;
+  prospectCallsOn: boolean;
+  callerId140: string | null;
+  withinHours: boolean;
+  attemptAllowed: boolean;
+  agentHasMobile: boolean;
+  vobizConfigured: boolean;
+};
+
+export type ProspectCallBlockReason =
+  | "invalid_number"
+  | "suppressed"
+  | "prospect_calls_off"
+  | "no_140_caller_id"
+  | "outside_prospect_hours"
+  | "attempt_limit"
+  | "no_agent_mobile"
+  | "vobiz_not_configured";
+
+/**
+ * Why a prospect call cannot be placed, or null (§3.1 "Prospect calls"). It skips the consent
+ * basis check and needs instead: the switch on, the 140 caller ID, not suppressed, the hours and
+ * the attempt limit. Listed test numbers can always be called (switch and hours); suppression
+ * and the attempt limit still apply to them, as for team calls.
+ */
+export function prospectCallBlock(f: ProspectCallFacts): ProspectCallBlockReason | null {
+  if (!f.e164) return "invalid_number";
+  if (f.suppressed) return "suppressed";
+  if (!f.isTestNumber) {
+    if (!f.prospectCallsOn) return "prospect_calls_off";
+    if (!f.callerId140) return "no_140_caller_id";
+    if (!f.withinHours) return "outside_prospect_hours";
+  }
+  if (!f.attemptAllowed) return "attempt_limit";
+  if (!f.agentHasMobile) return "no_agent_mobile";
+  if (!f.vobizConfigured) return "vobiz_not_configured";
+  return null;
+}
+
+/** "HH:MM" in IST now, for the daily schedules. */
+export function istTime(now: Date): string {
+  const ist = new Date(now.getTime() + IST_OFFSET_MS);
+  return `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
+}
+
+/** 0 = Sunday … 6 = Saturday, in IST. */
+export const istWeekday = (now: Date) => new Date(now.getTime() + IST_OFFSET_MS).getUTCDay();
+
+/** The IST month, YYYY-MM, for the monthly Apify budget. */
+export const istMonth = (now: Date) =>
+  new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 7);

@@ -4,7 +4,7 @@ import { integrationsFromEnv } from "./integrations/index.js";
 import { createLogger } from "./lib/logger.js";
 import { createMailer } from "./lib/mailer.js";
 import { startPgBoss, startWorkers } from "./lib/queue.js";
-import { createServices, jobHandlers } from "./services.js";
+import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 
 // The leadbase-worker process (MASTER-PLAN §2, §6). It runs every pg-boss job: website form
 // intake, Meta webhooks (AI replies, media, statuses), and two sweeps pg-boss schedules every
@@ -20,6 +20,7 @@ const services = createServices(prisma, {
   mailer: createMailer(env),
   logger,
   webhookBaseUrl: env.WEBHOOK_BASE_URL,
+  apifyWebhookUrl: apifyWebhookUrl(env.WEBHOOK_BASE_URL ?? env.API_URL, env.APIFY_WEBHOOK_SECRET),
 });
 // Only the worker runs cron schedules; the API's pg-boss instance only sends.
 const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });

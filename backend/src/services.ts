@@ -18,6 +18,8 @@ import { createKnowledgeService } from "./modules/knowledge/service.js";
 import { createLeadService } from "./modules/leads/service.js";
 import { createNotificationService } from "./modules/notifications/service.js";
 import { createSettingsService } from "./modules/settings/service.js";
+import { createPerformanceService } from "./modules/sourcing/performance.js";
+import { createSourcingService } from "./modules/sourcing/service.js";
 import { createTemplateService } from "./modules/templates/service.js";
 import { createViewService } from "./modules/views/service.js";
 import { createWhatsappService } from "./modules/whatsapp/service.js";
@@ -29,7 +31,14 @@ export type ServiceDeps = {
   logger?: Logger;
   /** WEBHOOK_BASE_URL: the public base Vobiz calls back. Without it no team call is placed. */
   webhookBaseUrl?: string;
+  /** {API_URL}/webhooks/apify/{APIFY_WEBHOOK_SECRET}; without it no Apify run starts. */
+  apifyWebhookUrl?: string | null;
 };
+
+/** The Apify run webhook URL (§11.5 step 3), or null when the secret is not set. */
+export function apifyWebhookUrl(base: string | undefined, secret: string | undefined) {
+  return base && secret ? `${base.replace(/\/$/, "")}/webhooks/apify/${secret}` : null;
+}
 
 /** The Vobiz callback URLs under the public base (§4.3). */
 export function vobizUrls(base: string | undefined): WebhookPaths | null {
@@ -78,9 +87,18 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     tts: integrations.tts,
     logger,
   });
+  const sourcing = createSourcingService(prisma, {
+    settings,
+    notifications,
+    apify: integrations.apify,
+    logger,
+    webhookUrl: deps.apifyWebhookUrl ?? null,
+  });
   return {
     integrations,
     notice,
+    sourcing,
+    performance: createPerformanceService(prisma, { settings }),
     dialer: createDialerService(prisma, {
       settings,
       consent,
@@ -145,6 +163,10 @@ export function jobHandlers(s: Services): JobHandlers {
     },
     [jobNames.recordingRetention]: async () => {
       await s.recordings.applyRetention();
+    },
+    [jobNames.apifyWebhook]: (data) => s.sourcing.processWebhook(data),
+    [jobNames.sourcingTick]: async () => {
+      await s.sourcing.tick();
     },
   };
 }
