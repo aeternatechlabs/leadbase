@@ -41,14 +41,16 @@ Then push the branch, open a PR, and merge it the way the website repo usually d
 
 The form works the same as before until the two Leadbase variables are set, so the merge is safe before Leadbase is live.
 
-## When Leadbase is live (Phase 3)
+## When Leadbase is live (Phase 6)
 
 Set these on the website's host (Vercel → Project → Settings → Environment Variables → Production), then redeploy:
 
 | Variable              | Value                                                                                                                                                                                 |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LEADBASE_FORM_URL`   | `https://api.aeternatechlabs.com/webhooks/website-form`                                                                                                                               |
+| `LEADBASE_FORM_URL`   | `https://leadbase-api.aeternatechlabs.com/webhooks/website-form` (the full endpoint; the form posts to exactly this URL)                                                              |
 | `WEBSITE_FORM_SECRET` | The same value as `WEBSITE_FORM_SECRET` in Leadbase's server `.env` (`/opt/leadbase/.env`). Copy it from server to server. Never paste it into chat or a ticket, and never commit it. |
+
+To copy the secret without chat: in the Lightsail browser terminal run `sudo sed -n 's/^WEBSITE_FORM_SECRET=//p' /opt/leadbase/.env`, select and copy the value, paste it into the Vercel field, then run `clear; history -c` in the terminal and `Set-Clipboard -Value $null` on the laptop.
 
 Leave `NEXT_PUBLIC_WHATSAPP_NUMBER` empty until Phase 9.
 

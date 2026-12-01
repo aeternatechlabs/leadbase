@@ -11,7 +11,7 @@ index 0251fca..1eda4cf 100644
 +# the shared secret. Leave both empty until Leadbase is live; the form then
 +# works exactly as before. If the post fails, the enquiry email still goes
 +# out, so no enquiry is lost.
-+# https://api.aeternatechlabs.com/webhooks/website-form
++# https://leadbase-api.aeternatechlabs.com/webhooks/website-form
 +LEADBASE_FORM_URL=
 +# The same value as WEBSITE_FORM_SECRET in Leadbase's server .env. Copy it
 +# from server to server; never paste it into chat or commit it.
