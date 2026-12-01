@@ -447,12 +447,15 @@ export function crmRoutes({
     requirePermission("compliance.manage"),
     requireFreshSession,
     handler(async (req, res) => {
-      res.json({
-        compliance: await s.settings.setCompliance(
-          complianceSchema.parse(req.body),
-          requestMeta(req),
-        ),
-      });
+      const input = complianceSchema.parse(req.body);
+      // "Prospect calls" can be turned on only once the 140-series caller ID is set (§3.1).
+      if (input.prospectCalls && !(await s.settings.sourcing()).callerId140)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          prospectCalls: [
+            "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
+          ],
+        });
+      res.json({ compliance: await s.settings.setCompliance(input, requestMeta(req)) });
     }),
   );
   /** Anyone can set their own on-duty status (§13); round-robin reads it (§10). */
