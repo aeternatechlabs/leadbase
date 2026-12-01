@@ -438,9 +438,9 @@ model Lead {
   lostReason         String?
   /// The customer's own words from the enquiry
   message            String?
-  /// Phase 8A: the business line, which sets the stages (§10). Null on rows written by the
-  /// previous release; read as the default line.
-  businessLineId     String?
+  /// Phase 8A: the business line, which sets the stages (§10). Defaults to Tech Labs services,
+  /// so every intake path (website form, WhatsApp, inbound calls, import) gets a line.
+  businessLineId     String?            @default("bl_tech_services")
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
   contact            Contact            @relation(fields: [contactId], references: [id])

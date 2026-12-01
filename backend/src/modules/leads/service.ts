@@ -1,5 +1,15 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
-import { can, leadStageLabels, serviceName, type LeadStage } from "@leadbase/shared";
+import {
+  can,
+  leadStageLabels,
+  leadStages,
+  serviceName,
+  type LeadStage,
+  type LineStage,
+} from "@leadbase/shared";
+
+/** The default business line, seeded by the Phase 8A migration. */
+export const DEFAULT_LINE_ID = "bl_tech_services";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { publish } from "../../lib/events.js";
@@ -16,6 +26,7 @@ type Tx = Prisma.TransactionClient;
 
 const include = {
   owner: { select: { id: true, name: true, teamId: true } },
+  businessLine: { select: { id: true, name: true } },
   contact: {
     select: {
       id: true,
@@ -42,6 +53,7 @@ function serialize(l: LeadRow) {
     nextActionAt: l.nextActionAt,
     lostReason: l.lostReason,
     message: l.message,
+    businessLine: l.businessLine,
     owner: l.owner ? { id: l.owner.id, name: l.owner.name } : null,
     contact: {
       id: l.contact.id,
@@ -104,23 +116,44 @@ export function createLeadService(
     });
   }
 
+  /** The stages of a lead's business line (§10, Phase 8A); the default line when unset. */
+  async function lineStages(tx: Tx | PrismaClient, businessLineId: string | null) {
+    const line = await tx.businessLine.findUnique({
+      where: { id: businessLineId ?? DEFAULT_LINE_ID },
+      select: { stages: true },
+    });
+    return (line?.stages ?? []) as LineStage[];
+  }
+
   /** Stage history, the lost reason rule, existing client and consent basis (§3.1, §10). */
   async function changeStage(
     tx: Tx,
-    lead: { id: string; stage: string; contactId: string },
-    to: LeadStage,
+    lead: { id: string; stage: string; contactId: string; businessLineId: string | null },
+    to: string,
     lostReason: string | null | undefined,
     actorId: string | null,
   ) {
-    if (to === "lost" && !lostReason)
+    const stages = await lineStages(tx, lead.businessLineId);
+    const target = stages.find((s) => s.key === to);
+    if (!target) throw invalid("stage", "This stage is not in the lead's business line.");
+    if (target.kind === "lost" && to !== "do_not_contact" && !lostReason)
       throw invalid("lostReason", "Give a reason the lead was lost.");
     await tx.leadStageHistory.create({
       data: { leadId: lead.id, fromStage: lead.stage, toStage: to, changedById: actorId },
     });
-    if (to === "won") {
+    // Any line's "won" stage (Won, Enrolled) makes the contact an existing client (§3.1).
+    if (target.kind === "won") {
       await tx.contact.update({ where: { id: lead.contactId }, data: { existingClient: true } });
     }
-    await deps.consent.applyStage(tx, lead.contactId, to, new Date(), lead.id);
+    const basisStage = target.kind === "won" ? "won" : to;
+    if ((leadStages as readonly string[]).includes(basisStage))
+      await deps.consent.applyStage(
+        tx,
+        lead.contactId,
+        basisStage as LeadStage,
+        new Date(),
+        lead.id,
+      );
   }
 
   function where(auth: AuthContext, q: Partial<LeadQuery>): Prisma.LeadWhereInput {
@@ -144,6 +177,7 @@ export function createLeadService(
       });
     }
     if (q.stage?.length) and.push({ stage: { in: q.stage } });
+    if (q.line) and.push({ businessLineId: q.line });
     if (q.source?.length) and.push({ source: { in: q.source } });
     if (q.service?.length) and.push({ serviceInterest: { hasSome: q.service } });
     if (q.owner === "me") and.push({ ownerId: auth.user.id });
@@ -208,6 +242,11 @@ export function createLeadService(
     /** Manual entry (§10): the entering user must give the consent source. */
     async create(auth: AuthContext, input: CreateLeadInput, meta: AuditMeta) {
       requireScope(auth, "leads.write");
+      if (
+        input.businessLineId &&
+        !(await prisma.businessLine.count({ where: { id: input.businessLineId } }))
+      )
+        throw invalid("businessLineId", "Business line not found.");
       const e164 = input.phone ? requireE164(input.phone) : null;
       if (!e164 && !input.email)
         throw invalid("phone", "Enter a phone number or an email address.");
@@ -244,6 +283,7 @@ export function createLeadService(
             contactId: contact.id,
             source: "manual",
             ownerId,
+            businessLineId: input.businessLineId ?? DEFAULT_LINE_ID,
             serviceInterest: input.serviceInterest,
             preferredChannel: input.preferredChannel ?? null,
             message: input.message ?? null,
@@ -288,16 +328,25 @@ export function createLeadService(
       }
       return prisma.$transaction(async (tx) => {
         if (input.ownerId) await assertOwner(tx, input.ownerId);
+        const lineId = input.businessLineId ?? before.businessLineId;
+        if (input.businessLineId && input.businessLineId !== before.businessLineId) {
+          // A new line must hold the lead's stage (or the stage set in the same change).
+          const stages = await lineStages(tx, input.businessLineId);
+          if (!stages.length) throw invalid("businessLineId", "Business line not found.");
+          if (!stages.some((s) => s.key === (input.stage ?? before.stage)))
+            throw invalid("stage", "Choose a stage from the new business line.");
+        }
         if (input.stage && input.stage !== before.stage) {
           await changeStage(
             tx,
-            before,
+            { ...before, businessLineId: lineId },
             input.stage,
             input.lostReason ?? before.lostReason,
             auth.user.id,
           );
         }
         const data: Prisma.LeadUncheckedUpdateInput = {};
+        if (input.businessLineId !== undefined) data.businessLineId = input.businessLineId;
         if (input.stage !== undefined) data.stage = input.stage;
         if (input.stage !== undefined && input.stage !== "lost") data.lostReason = null;
         if (input.lostReason !== undefined && (input.stage ?? before.stage) === "lost")

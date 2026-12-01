@@ -59,6 +59,39 @@ export const runStatusLabels: Record<string, string> = {
   refused: "Refused",
 };
 
+/** The two default business lines (owner decision, 1 Dec 2026), as the migration seeds them. */
+export const defaultBusinessLines = [
+  {
+    id: "bl_tech_services",
+    name: "Tech Labs services",
+    stages: [
+      { key: "new", label: "New", kind: "open" },
+      { key: "contacted", label: "Contacted", kind: "open" },
+      { key: "qualified", label: "Qualified", kind: "open" },
+      { key: "discovery_booked", label: "Discovery booked", kind: "open" },
+      { key: "proposal_sent", label: "Proposal sent", kind: "open" },
+      { key: "won", label: "Won", kind: "won" },
+      { key: "lost", label: "Lost", kind: "lost" },
+      { key: "nurture", label: "Nurture", kind: "open" },
+      { key: "do_not_contact", label: "Do not contact", kind: "lost" },
+    ],
+  },
+  {
+    id: "bl_study_abroad",
+    name: "Study abroad (UniCompass)",
+    stages: [
+      { key: "new", label: "New", kind: "open" },
+      { key: "contacted", label: "Contacted", kind: "open" },
+      { key: "counselling_booked", label: "Counselling booked", kind: "open" },
+      { key: "application", label: "Application", kind: "open" },
+      { key: "offer", label: "Offer", kind: "open" },
+      { key: "visa", label: "Visa", kind: "open" },
+      { key: "enrolled", label: "Enrolled", kind: "won" },
+      { key: "lost", label: "Lost", kind: "lost" },
+    ],
+  },
+] as const;
+
 /** A business line's stage. "won" and "lost" end the pipeline. */
 export const lineStageSchema = z.object({
   key: z

@@ -1,5 +1,21 @@
-import { defaultRolePermissions, systemRoleNames } from "@leadbase/shared";
+import { defaultBusinessLines, defaultRolePermissions, systemRoleNames } from "@leadbase/shared";
 import type { PrismaClient } from "./generated/prisma/client.js";
+
+/**
+ * Creates the two default business lines (Phase 8A) if they are missing. The migration seeds
+ * them too; this covers databases reset by tests. Lines an admin edited are kept.
+ */
+export async function seedBusinessLines(prisma: PrismaClient): Promise<void> {
+  await prisma.businessLine.createMany({
+    data: defaultBusinessLines.map((l, i) => ({
+      id: l.id,
+      name: l.name,
+      stages: l.stages.map((s) => ({ ...s })),
+      sortOrder: i,
+    })),
+    skipDuplicates: true,
+  });
+}
 
 /**
  * Creates the five system roles (MASTER-PLAN §8.2) with their default permissions.
