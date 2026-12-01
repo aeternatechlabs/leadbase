@@ -133,7 +133,7 @@ test("a search runs, fills the pool, shares it out by line, and calls stay block
   await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   const lineList = page.getByRole("region", { name: "Business lines and their stages" });
-  await expect(lineList.getByText("Study abroad (UniCompass)")).toBeVisible();
+  await expect(lineList.getByText("Aeterna Overseas")).toBeVisible();
   await expect(lineList.getByText(/Counselling booked → Application → Offer → Visa/)).toBeVisible();
   await expectAccessible(page);
 });

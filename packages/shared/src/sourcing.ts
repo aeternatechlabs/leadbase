@@ -78,7 +78,7 @@ export const defaultBusinessLines = [
   },
   {
     id: "bl_study_abroad",
-    name: "Study abroad (UniCompass)",
+    name: "Aeterna Overseas",
     stages: [
       { key: "new", label: "New", kind: "open" },
       { key: "contacted", label: "Contacted", kind: "open" },
