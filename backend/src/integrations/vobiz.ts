@@ -148,17 +148,23 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
     },
 
     async ownsNumber(e164) {
-      try {
-        const res = (await rest(`/numbers/${encodeURIComponent(e164)}`)) as {
-          number?: string;
-          e164?: string;
+      // GET /numbers/{e164} answers 404 even for the account's own numbers, and the list's
+      // ?search= filter is not applied (checked live, 1 Dec 2026). So list every page and match
+      // the exact number.
+      const norm = (v: unknown) => {
+        const d = typeof v === "string" ? v.replace(/[^\d]/g, "") : "";
+        return d ? `+${d}` : "";
+      };
+      for (let page = 1; page <= 20; page++) {
+        const res = (await rest(`/numbers?page=${String(page)}&per_page=100`)) as {
+          items?: { e164?: string }[];
+          total?: number;
         } | null;
-        const n = (res?.e164 ?? res?.number ?? "").replace(/[^\d+]/g, "");
-        return n === e164 || `+${n}` === e164;
-      } catch (err) {
-        if (err instanceof Error && /Vobiz 404/.test(err.message)) return false;
-        throw err;
+        const items = res?.items ?? [];
+        if (items.some((n) => norm(n.e164) === e164)) return true;
+        if (items.length < 100 || page * 100 >= (res?.total ?? 0)) return false;
       }
+      return false;
     },
 
     async hangup(callUuid) {
