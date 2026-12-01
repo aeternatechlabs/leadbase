@@ -752,6 +752,11 @@ describe("team performance scope (§11.5 step 8)", () => {
     expect(await ids(mgr.agent)).toEqual([a.id, mgr.id].sort());
     expect(await ids(admin)).toEqual([a.id, adminId, b.id, mgr.id].sort());
 
+    // A second outcome on the same prospect does not count it as worked twice.
+    await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/outcome`, {
+      outcome: "callback",
+      callbackAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
     const mine = (await a.agent.get("/api/team-performance")).body as {
       rows: { assigned: number; worked: number; interested: number; today: { worked: number } }[];
       attention: unknown;

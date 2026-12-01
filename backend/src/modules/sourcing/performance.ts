@@ -73,10 +73,26 @@ export function createPerformanceService(
           where: { userId: { in: ids }, kind, createdAt: range, ...line, ...extra },
           _count: true,
         });
+      // "Worked" counts each prospect once, however many outcomes it had (retries, follow-ups).
+      const distinctWorked = async (since: Date, until: Date) => {
+        const rows = await prisma.prospectEvent.findMany({
+          where: {
+            userId: { in: ids },
+            kind: "outcome",
+            createdAt: { gte: since, lte: until },
+            ...line,
+          },
+          distinct: ["userId", "prospectId"],
+          select: { userId: true },
+        });
+        const by = new Map<string, number>();
+        for (const r of rows) if (r.userId) by.set(r.userId, (by.get(r.userId) ?? 0) + 1);
+        return [...by].map(([userId, _count]) => ({ userId, _count }));
+      };
       const [assigned, worked, recycled, converted, interested, callbacks, unreachable, closed] =
         await Promise.all([
           ev("assigned"),
-          ev("outcome"),
+          distinctWorked(from, to),
           ev("recycled"),
           ev("converted"),
           ev("outcome", { detail: { in: ["interested", "booked"] } }),
@@ -126,11 +142,7 @@ export function createPerformanceService(
         },
       });
       // Today's progress: worked today out of the daily limit ("12 of 20 worked").
-      const todayWorked = await prisma.prospectEvent.groupBy({
-        by: ["userId"],
-        where: { userId: { in: ids }, kind: "outcome", createdAt: { gte: istDayStart(today) } },
-        _count: true,
-      });
+      const todayWorked = await distinctWorked(istDayStart(today), istDayEnd(today));
       const rows = agents.map((a) => {
         const mine = calls.filter((c) => c.agentId === a.id);
         const connected = mine.filter((c) => c.answeredAt);
