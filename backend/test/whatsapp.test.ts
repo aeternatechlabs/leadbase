@@ -17,7 +17,7 @@ import { post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
-// WhatsApp integration tests (MASTER-PLAN §16 scope): webhook signatures, duplicate events,
+// WhatsApp integration tests (MASTER-PLAN Â§16 scope): webhook signatures, duplicate events,
 // opt-out and suppression, consent renewal, the 24-hour window, handoff and the budget cap.
 // Meta and Gemini are fakes; nothing leaves the machine.
 
@@ -78,6 +78,7 @@ const integrations: Integrations = {
   sarvam: null,
   vobiz: null,
   tts: null,
+  apify: null,
   store,
   configured: { meta: true, gemini: true, sarvam: false, r2: true, vobiz: false },
 };
@@ -212,7 +213,7 @@ beforeEach(async () => {
   await prisma.user.updateMany({ data: { onDuty: true } });
 });
 
-describe("Meta webhook security (§4.3)", () => {
+describe("Meta webhook security (Â§4.3)", () => {
   it("answers Meta's verification only with the right token", async () => {
     const ok = await request(app).get("/webhooks/meta").query({
       "hub.mode": "subscribe",
@@ -249,7 +250,7 @@ describe("Meta webhook security (§4.3)", () => {
   });
 });
 
-describe("inbound message (§11.2)", () => {
+describe("inbound message (Â§11.2)", () => {
   it("creates the contact, lead and conversation, opens the window and sends the AI reply", async () => {
     await deliver(inbound("Hi, do you build CRMs?"));
     const c = await conversation();
@@ -275,7 +276,7 @@ describe("inbound message (§11.2)", () => {
     expect(store.objects.get(file.key)?.toString()).toBe("jpeg-bytes");
   });
 
-  it("extends existing enquiry consents and never adds a channel (§3.1)", async () => {
+  it("extends existing enquiry consents and never adds a channel (Â§3.1)", async () => {
     await deliver(inbound("Hi"));
     const c = await conversation();
     const old = new Date(Date.now() - 6 * 86_400_000);
@@ -302,7 +303,7 @@ describe("inbound message (§11.2)", () => {
   });
 });
 
-describe("opt-out (§3.2, §11.2 step 3)", () => {
+describe("opt-out (Â§3.2, Â§11.2 step 3)", () => {
   it("STOP suppresses every channel, confirms once and gets no AI reply", async () => {
     await deliver(inbound("Hi"));
     sent.length = 0;
@@ -327,7 +328,7 @@ describe("opt-out (§3.2, §11.2 step 3)", () => {
   });
 });
 
-describe("handoff (§11.2 step 6)", () => {
+describe("handoff (Â§11.2 step 6)", () => {
   it("a price question goes to the on-duty user with an in-app alert, and the AI stops", async () => {
     nextReply = answer({
       reply: "Our team sends a written scope and quote after a free discovery call.",
@@ -359,7 +360,7 @@ describe("handoff (§11.2 step 6)", () => {
 
   it("never sends a reply that states a price, even if the model says it is confident", async () => {
     nextReply = answer({
-      reply: "A CRM costs about ₹2 lakhs.",
+      reply: "A CRM costs about â‚¹2 lakhs.",
       intent: "service_info",
       confidence: 0.99,
     });
@@ -403,7 +404,7 @@ describe("handoff (§11.2 step 6)", () => {
   });
 });
 
-describe("budget cap (§4.1)", () => {
+describe("budget cap (Â§4.1)", () => {
   it("stops AI replies at 100% of the daily cap and hands off instead", async () => {
     await prisma.setting.create({
       data: { key: "budgets", value: { geminiUsdPerDay: 0.001, metaInrPerDay: 100 } },
@@ -418,7 +419,7 @@ describe("budget cap (§4.1)", () => {
   });
 });
 
-describe("24-hour window (§3.3)", () => {
+describe("24-hour window (Â§3.3)", () => {
   it("allows a free-form reply inside the window and blocks it after", async () => {
     await deliver(inbound("Hi"));
     const c = await conversation();
@@ -502,7 +503,7 @@ describe("24-hour window (§3.3)", () => {
   });
 });
 
-describe("late delivery outside the window (§3.3)", () => {
+describe("late delivery outside the window (Â§3.3)", () => {
   it("never sends a free-form reply when the customer's message is over 24 hours old", async () => {
     const body = inbound("Hi from yesterday");
     const m = body.entry?.[0]?.changes?.[0]?.value.messages?.[0];
@@ -517,7 +518,7 @@ describe("late delivery outside the window (§3.3)", () => {
   });
 });
 
-describe("provider errors reach the CRM (§16: provider failures)", () => {
+describe("provider errors reach the CRM (Â§16: provider failures)", () => {
   it("shows Meta's reason when a submit is refused, and keeps the template a draft", async () => {
     await services.templates.seed(approvedTemplates);
     const t = await prisma.template.findFirstOrThrow({
@@ -556,7 +557,7 @@ describe("provider errors reach the CRM (§16: provider failures)", () => {
   });
 });
 
-describe("quick successive messages (§11.2 step 5)", () => {
+describe("quick successive messages (Â§11.2 step 5)", () => {
   it("answers the newest customer message, not an earlier one", async () => {
     const lastTurns: string[] = [];
     const spy = vi.spyOn(fakeAi, "generate").mockImplementation(({ turns }) => {

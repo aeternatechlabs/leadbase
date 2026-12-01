@@ -74,6 +74,7 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     callerId: "+918064264631",
     callerId140: null,
     makeCall: () => Promise.resolve({ callUuid: `vobiz-e2e-${String(++n)}` }),
+    ownsNumber: (e164) => Promise.resolve(e164.startsWith("+91140")),
     hangup: () => Promise.resolve(),
     // The spec knows the call UUID, so it can post this segment's signed recording callback.
     startRecording: (callUuid) =>
@@ -97,6 +98,7 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     sarvam,
     vobiz,
     tts: null,
+    apify: null,
     store: createMemoryStore("leadbase-files"),
     configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true },
     sent,
