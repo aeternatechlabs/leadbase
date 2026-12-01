@@ -4,6 +4,9 @@
 
 FROM node:24-bookworm-slim AS build
 ENV CI=true TURBO_TELEMETRY_DISABLED=1
+# Prisma picks its engine by the OpenSSL it finds, so build and runtime must both have OpenSSL 3.
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
 RUN npm install -g pnpm@12.23.0
 WORKDIR /src
 COPY . .
@@ -18,7 +21,6 @@ RUN pnpm --config.inject-workspace-packages=true --filter @leadbase/backend depl
  && test -x /out/db/node_modules/.bin/prisma
 
 FROM node:24-bookworm-slim
-# Prisma's CLI detects OpenSSL at start; the slim image has none.
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 # /app/db/node_modules/.bin holds prisma and tsx, which `prisma db seed` runs.
