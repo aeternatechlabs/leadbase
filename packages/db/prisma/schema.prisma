@@ -79,6 +79,14 @@ model User {
   campaignsCreated  Campaign[]         @relation("CampaignCreatedBy")
   calls             Call[]             @relation("CallAgent")
 
+  /// Phase 8A: the business lines this agent works (§11.5)
+  businessLineIds    String[]   @default([])
+  /// A manager paused sourcing for this person: they receive no prospects
+  sourcingPaused     Boolean    @default(false)
+  /// Overrides the Lead sourcing daily limit for this agent; null uses the setting
+  dailyLimitOverride Int?
+  prospects          Prospect[] @relation("ProspectOwner")
+
   @@index([roleId])
   @@index([teamId])
   @@index([status])
@@ -430,6 +438,9 @@ model Lead {
   lostReason         String?
   /// The customer's own words from the enquiry
   message            String?
+  /// Phase 8A: the business line, which sets the stages (§10). Null on rows written by the
+  /// previous release; read as the default line.
+  businessLineId     String?
   createdAt          DateTime           @default(now())
   updatedAt          DateTime           @updatedAt
   contact            Contact            @relation(fields: [contactId], references: [id])
@@ -441,10 +452,13 @@ model Lead {
   campaignRows       CampaignMember[]
   calls              Call[]
 
+  businessLine       BusinessLine?      @relation(fields: [businessLineId], references: [id])
+
   @@index([stage])
   @@index([ownerId])
   @@index([contactId])
   @@index([nextActionAt])
+  @@index([businessLineId])
   @@map("leads")
 }
 
@@ -493,9 +507,12 @@ model Task {
   dueNotifiedAt DateTime?
   contactId     String?
   leadId        String?
+  /// Phase 8A: a prospect's callback (§11.5)
+  prospectId    String?
   createdById   String?
   createdAt     DateTime   @default(now())
   updatedAt     DateTime   @updatedAt
+  prospect      Prospect?  @relation(fields: [prospectId], references: [id], onDelete: Cascade)
   assignee      User       @relation("TaskAssignee", fields: [assigneeId], references: [id])
   contact       Contact?   @relation(fields: [contactId], references: [id], onDelete: Cascade)
   lead          Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
@@ -943,6 +960,12 @@ model Call {
   mediaAttempts     Int             @default(0)
   /// Estimated provider cost in micro-INR, recorded in the budget ledger
   costMicroInr      Int             @default(0)
+  /// Phase 8A: a call to an Apify prospect (§11.5), and the caller ID the customer saw
+  prospectId        String?
+  callerId          String?
+  /// Vobiz's hangup cause, as reported (§11.5)
+  hangupCause       String?
+  prospect          Prospect?       @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
   contact           Contact?        @relation(fields: [contactId], references: [id], onDelete: SetNull)
@@ -960,6 +983,7 @@ model Call {
   @@index([createdAt])
   @@index([mediaStatus])
   @@index([agentId, createdAt])
+  @@index([prospectId])
   @@map("calls")
 }
 
@@ -1013,6 +1037,178 @@ model CallTranscript {
   file      File?    @relation(fields: [fileId], references: [id])
 
   @@map("call_transcripts")
+}
+
+// ---------- Lead sourcing (Phase 8A, §11.5) ----------
+
+/// A business line with its own pipeline stages (§10). Admins manage them in Settings.
+model BusinessLine {
+  id        String         @id @default(cuid())
+  name      String         @unique
+  /// [{key, label, kind: "open" | "won" | "lost"}] in pipeline order
+  stages    Json
+  sortOrder Int            @default(0)
+  active    Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  updatedAt DateTime       @updatedAt
+  leads     Lead[]
+  searches  SavedSearch[]
+  prospects Prospect[]
+
+  @@map("business_lines")
+}
+
+/// A saved Apify search (§11.5). Each run uses the next area in `areas` and wraps around.
+model SavedSearch {
+  id                String          @id @default(cuid())
+  name              String
+  businessLineId    String
+  /// Apify actor id; only "compass/crawler-google-places" for now
+  actor             String          @default("compass/crawler-google-places")
+  searchTerms       String[]
+  categories        String[]
+  areas             String[]
+  /// "all" | "with" | "without"
+  website           String          @default("all")
+  maxPlaces         Int
+  skipClosed        Boolean         @default(true)
+  /// Minimum Google rating, 2 to 4.5 in halves; null for any
+  minRating         Float?
+  /// Company-size enrichment records; always 0 while the admin switch is off
+  enrichmentRecords Int             @default(0)
+  /// "off" | "daily" | "weekly"
+  schedule          String          @default("off")
+  /// Weekly runs: 0 = Sunday ... 6 = Saturday
+  scheduleDay       Int             @default(1)
+  /// IST day (YYYY-MM-DD) of the last scheduled run, so a day's schedule runs once
+  lastScheduledDay  String?
+  nextAreaIndex     Int             @default(0)
+  createdById       String?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  businessLine      BusinessLine    @relation(fields: [businessLineId], references: [id])
+  runs              SourcingRun[]
+  prospects         Prospect[]
+
+  @@map("saved_searches")
+}
+
+/// One Apify actor run of a saved search, with its cost and import counts.
+model SourcingRun {
+  id               String      @id @default(cuid())
+  searchId         String
+  area             String
+  /// "manual" | "schedule"
+  trigger          String
+  /// "starting" | "running" | "importing" | "succeeded" | "failed" | "aborted" | "timed_out"
+  status           String      @default("starting")
+  providerRunId    String?     @unique
+  datasetId        String?
+  estimateMicroUsd Int
+  capMicroUsd      Int
+  /// What Apify charged, once known
+  chargedMicroUsd  Int?
+  /// The amount held against the monthly budget: the cap until the charge is known
+  ledgerMicroUsd   Int         @default(0)
+  placesFound      Int         @default(0)
+  created          Int         @default(0)
+  duplicates       Int         @default(0)
+  existingContact  Int         @default(0)
+  closedDropped    Int         @default(0)
+  suppressed       Int         @default(0)
+  noPhone          Int         @default(0)
+  error            String?
+  startedById      String?
+  finishedAt       DateTime?
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  search           SavedSearch @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  prospects        Prospect[]
+
+  @@index([searchId, createdAt])
+  @@index([status])
+  @@map("sourcing_runs")
+}
+
+/// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
+model Prospect {
+  id                 String        @id @default(cuid())
+  businessLineId     String
+  searchId           String?
+  runId              String?
+  /// Google place ID, for de-duplication
+  placeId            String?       @unique
+  name               String
+  category           String?
+  categories         String[]
+  phoneRaw           String?
+  e164               String?
+  website            String?
+  /// Lower-cased website host without "www.", for de-duplication
+  domain             String?
+  address            String?
+  area               String?
+  pincode            String?
+  rating             Float?
+  reviewCount        Int?
+  mapsUrl            String?
+  /// "pool" | "assigned" (untouched) | "follow_up" | "retry" | "closed" | "converted"
+  status             String        @default("pool")
+  /// The last outcome logged, a key from @leadbase/shared teamCallOutcomes
+  lastOutcome        String?
+  /// "not_interested" | "wrong_number" | "do_not_contact" | "unreachable"
+  closedReason       String?
+  ownerId            String?
+  assignedAt         DateTime?
+  /// "distribution" | "get_more" | "manual"
+  assignedBy         String?
+  previousOwnerIds   String[]      @default([])
+  recycled           Boolean       @default(false)
+  unansweredAttempts Int           @default(0)
+  lastActivityAt     DateTime?
+  firstCallAt        DateTime?
+  /// Set once the prospect said Interested or Booked, which allows conversion
+  qualifiedAt        DateTime?
+  convertedContactId String?
+  convertedLeadId    String?
+  createdAt          DateTime      @default(now())
+  updatedAt          DateTime      @updatedAt
+  businessLine       BusinessLine  @relation(fields: [businessLineId], references: [id])
+  search             SavedSearch?  @relation(fields: [searchId], references: [id], onDelete: SetNull)
+  run                SourcingRun?  @relation(fields: [runId], references: [id], onDelete: SetNull)
+  owner              User?         @relation("ProspectOwner", fields: [ownerId], references: [id])
+  events             ProspectEvent[]
+  calls              Call[]
+  tasks              Task[]
+
+  @@index([status, businessLineId])
+  @@index([ownerId, status])
+  @@index([e164])
+  @@index([domain])
+  @@index([createdAt])
+  @@map("prospects")
+}
+
+/// What happened to a prospect and who did it, for the team dashboard (§11.5 step 8).
+model ProspectEvent {
+  id         String   @id @default(cuid())
+  prospectId String
+  /// The agent it concerns: the new owner, the one who logged the outcome, or the one it was taken from
+  userId     String?
+  actorId    String?
+  /// "assigned" | "outcome" | "recycled" | "unassigned" | "converted"
+  kind       String
+  /// For "assigned": distribution | get_more | manual. For "outcome": the outcome key.
+  detail     String?
+  /// For "outcome": the status it left the prospect in
+  result     String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([userId, kind, createdAt])
+  @@index([prospectId])
+  @@map("prospect_events")
 }
 
 // ---------- Budgets (§4.1) ----------
