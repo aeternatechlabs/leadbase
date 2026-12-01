@@ -114,36 +114,39 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
         datasetId: runs.get(id) ?? null,
         usageTotalUsd: 0.02,
       }),
-    datasetItems: () =>
-      Promise.resolve([
+    // Place IDs and phones differ per run, so a spec run twice on one server still imports three.
+    datasetItems: (datasetId) => {
+      const k = String(Number(datasetId.replace(/\D/g, "")) % 10_000).padStart(4, "0");
+      return Promise.resolve([
         {
-          placeId: "e2e-place-1",
+          placeId: `e2e-place-1-${k}`,
           title: "Third Wave Coffee",
           categoryName: "Cafe",
-          phone: "080 4112 0001",
-          website: "https://thirdwave.example.in",
+          phone: `080 4112 ${k}`,
+          website: `https://thirdwave-${k}.example.in`,
           address: "80 Feet Road, Koramangala, Bengaluru 560034",
           totalScore: 4.4,
           reviewsCount: 812,
         },
         {
-          placeId: "e2e-place-2",
+          placeId: `e2e-place-2-${k}`,
           title: "Koramangala Bakes",
           categoryName: "Bakery",
-          phone: "098450 20002",
+          phone: `098450 2${k}`,
           address: "5th Block, Koramangala, Bengaluru 560095",
           totalScore: 4.1,
           reviewsCount: 210,
         },
         {
-          placeId: "e2e-place-3",
+          placeId: `e2e-place-3-${k}`,
           title: "No Phone Kitchen",
           categoryName: "Cafe",
           address: "1st Block, Koramangala, Bengaluru 560034",
           totalScore: 3.9,
           reviewsCount: 40,
         },
-      ]),
+      ]);
+    },
     me: () => Promise.resolve({ username: "e2e", plan: "FREE" }),
   };
   return {
