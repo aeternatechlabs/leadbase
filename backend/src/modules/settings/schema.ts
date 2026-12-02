@@ -1,4 +1,4 @@
-import { leadStageSchema } from "@leadbase/shared";
+import { callModeSchema, leadStageSchema } from "@leadbase/shared";
 import { z } from "zod";
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use 24-hour time, for example 09:30.");
@@ -46,6 +46,11 @@ export const complianceSchema = z.object({
    * 140 number is live; settings saved before Phase 8A read it as off.
    */
   prospectCalls: z.boolean().default(false),
+  /**
+   * Phase 8A.1: agents call prospects from their own phones (management decision, 2 Dec 2026,
+   * §3.1). Admin only, off by default; settings saved before 8A.1 read it as off.
+   */
+  manualProspectCalls: z.boolean().default(false),
 });
 export type ComplianceSettings = z.infer<typeof complianceSchema>;
 
@@ -57,6 +62,7 @@ export const defaultCompliance: ComplianceSettings = {
   teamCallsToCustomers: false,
   testNumbers: [],
   prospectCalls: false,
+  manualProspectCalls: false,
 };
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
@@ -93,6 +99,11 @@ export const sourcingSchema = z.object({
   refillDays: z.number().int().min(1).max(14).default(2),
   /** An area is searched again only after this many days */
   areaCooldownDays: z.number().int().min(1).max(365).default(90),
+  // Call modes, Phase 8A.1 (owner decision, 2 Dec 2026, §11.5 step 11).
+  /** The mode of agents with no mode of their own */
+  defaultCallMode: callModeSchema.default("manual"),
+  /** An Automatic agent may call in Manual when automatic calling is unavailable */
+  manualFallback: z.boolean().default(true),
 });
 export type SourcingSettings = z.infer<typeof sourcingSchema>;
 
@@ -116,6 +127,8 @@ export const defaultSourcing: SourcingSettings = {
   teamLeadDailyLimit: 10,
   refillDays: 2,
   areaCooldownDays: 90,
+  defaultCallMode: "manual",
+  manualFallback: true,
 };
 
 /** AI receptionist settings (MASTER-PLAN §11.2, §13). The model itself is GEMINI_MODEL in env. */
