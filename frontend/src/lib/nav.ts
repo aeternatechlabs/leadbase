@@ -4,6 +4,9 @@ import {
   Bot,
   Building2,
   CalendarCheck,
+  ChartColumn,
+  MapPinned,
+  Store,
   Clock,
   Contact,
   FileText,
@@ -24,7 +27,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-export type NavItem = { href: string; label: string; icon: LucideIcon; permission?: PermissionKey };
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  permission?: PermissionKey;
+  /** Shown when the user holds any of these (used instead of `permission`). */
+  anyPermission?: PermissionKey[];
+};
 export type NavSection = { label?: string; items: NavItem[] };
 
 /**
@@ -59,6 +69,30 @@ export const navSections: NavSection[] = [
         permission: "calls.read",
       },
       { href: "/ai-calls/", label: "AI calls", icon: PhoneCall, permission: "ai_calls.manage" },
+    ],
+  },
+  {
+    label: "Lead sourcing",
+    items: [
+      {
+        href: "/sourcing/searches/",
+        label: "Searches",
+        icon: MapPinned,
+        permission: "sourcing.manage",
+      },
+      {
+        href: "/sourcing/prospects/",
+        label: "Prospects",
+        icon: Store,
+        // Agents work their own prospects; managers see and assign everyone's.
+        anyPermission: ["sourcing.work", "sourcing.manage"],
+      },
+      {
+        href: "/team-performance/",
+        label: "Team performance",
+        icon: ChartColumn,
+        anyPermission: ["sourcing.work", "sourcing.manage"],
+      },
     ],
   },
   {
@@ -102,6 +136,13 @@ export const settingsSections: NavSection[] = [
         permission: "recording_policy.manage",
       },
       { href: "/settings/ai/", label: "AI settings", icon: Bot, permission: "integrations.manage" },
+      {
+        href: "/settings/sourcing/",
+        label: "Lead sourcing",
+        icon: MapPinned,
+        // Admins edit the settings; managers and team leads manage their agents here.
+        anyPermission: ["sourcing.settings", "sourcing.manage"],
+      },
     ],
   },
   {
@@ -135,7 +176,14 @@ export function visibleNav(
   sections: NavSection[] = navSections,
 ): NavSection[] {
   return sections
-    .map((s) => ({ ...s, items: s.items.filter((i) => !i.permission || can(perms, i.permission)) }))
+    .map((s) => ({
+      ...s,
+      items: s.items.filter((i) =>
+        i.anyPermission
+          ? i.anyPermission.some((p) => can(perms, p))
+          : !i.permission || can(perms, i.permission),
+      ),
+    }))
     .filter((s) => s.items.length > 0);
 }
 

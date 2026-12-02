@@ -1,3 +1,4 @@
+import type { ApifyClient } from "../src/integrations/apify.js";
 import type { AiModel, AiReply } from "../src/integrations/gemini.js";
 import type { Integrations } from "../src/integrations/index.js";
 import type { MetaClient } from "../src/integrations/meta.js";
@@ -74,6 +75,7 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     callerId: "+918064264631",
     callerId140: null,
     makeCall: () => Promise.resolve({ callUuid: `vobiz-e2e-${String(++n)}` }),
+    ownsNumber: (e164) => Promise.resolve(e164.startsWith("+91140")),
     hangup: () => Promise.resolve(),
     // The spec knows the call UUID, so it can post this segment's signed recording callback.
     startRecording: (callUuid) =>
@@ -91,14 +93,71 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     balance: () => Promise.resolve({ available: 25, currency: "INR" }),
     configureInbound: () => Promise.resolve({ appId: "app-e2e" }),
   };
+  // Apify: every run finishes at once with three Koramangala places, one with no phone. The spec
+  // posts the run webhook itself; the server then fetches this run, as it does from Apify.
+  const runs = new Map<string, string>();
+  const apify: ApifyClient = {
+    startRun() {
+      const id = `E2ERUN${String(++n).padStart(4, "0")}`;
+      runs.set(id, `E2EDS${String(n)}`);
+      return Promise.resolve({
+        id,
+        status: "RUNNING",
+        datasetId: runs.get(id) ?? null,
+        usageTotalUsd: null,
+      });
+    },
+    getRun: (id) =>
+      Promise.resolve({
+        id,
+        status: "SUCCEEDED",
+        datasetId: runs.get(id) ?? null,
+        usageTotalUsd: 0.02,
+      }),
+    // Place IDs and phones differ per run, so a spec run twice on one server still imports three.
+    datasetItems: (datasetId) => {
+      const k = String(Number(datasetId.replace(/\D/g, "")) % 10_000).padStart(4, "0");
+      return Promise.resolve([
+        {
+          placeId: `e2e-place-1-${k}`,
+          title: "Third Wave Coffee",
+          categoryName: "Cafe",
+          phone: `080 4112 ${k}`,
+          website: `https://thirdwave-${k}.example.in`,
+          address: "80 Feet Road, Koramangala, Bengaluru 560034",
+          totalScore: 4.4,
+          reviewsCount: 812,
+        },
+        {
+          placeId: `e2e-place-2-${k}`,
+          title: "Koramangala Bakes",
+          categoryName: "Bakery",
+          phone: `098450 2${k}`,
+          address: "5th Block, Koramangala, Bengaluru 560095",
+          totalScore: 4.1,
+          reviewsCount: 210,
+        },
+        {
+          placeId: `e2e-place-3-${k}`,
+          title: "No Phone Kitchen",
+          categoryName: "Cafe",
+          address: "1st Block, Koramangala, Bengaluru 560034",
+          totalScore: 3.9,
+          reviewsCount: 40,
+        },
+      ]);
+    },
+    me: () => Promise.resolve({ username: "e2e", plan: "FREE" }),
+  };
   return {
     meta,
     ai,
     sarvam,
     vobiz,
     tts: null,
+    apify,
     store: createMemoryStore("leadbase-files"),
-    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true },
+    configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true, apify: true },
     sent,
   };
 }

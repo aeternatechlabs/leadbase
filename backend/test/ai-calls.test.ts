@@ -19,7 +19,7 @@ import { post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
-// AI call integration tests (MASTER-PLAN §16 scope): call-list validation, consent and
+// AI call integration tests (MASTER-PLAN Â§16 scope): call-list validation, consent and
 // suppression checks, hook verification, duplicate events, outcome mapping, attempt limits,
 // hours and the budget cap. Sarvam is a fake; nothing leaves the machine.
 
@@ -34,7 +34,7 @@ const TESTER = "+919676223939";
 const CUSTOMER = "+919845012345";
 /** Monday 30 Nov 2026, 11:00 IST: inside every hours window. */
 const MONDAY_11 = new Date("2026-11-30T05:30:00Z");
-/** Sunday 29 Nov 2026, 11:00 IST: outbound calls are Monday–Saturday. */
+/** Sunday 29 Nov 2026, 11:00 IST: outbound calls are Mondayâ€“Saturday. */
 const SUNDAY_11 = new Date("2026-11-29T05:30:00Z");
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -76,6 +76,7 @@ const integrations: Integrations = {
   sarvam: fakeSarvam,
   vobiz: null,
   tts: null,
+  apify: null,
   store,
   configured: { meta: false, gemini: false, sarvam: true, r2: true, vobiz: false },
 };
@@ -253,7 +254,7 @@ beforeEach(async () => {
   await prisma.user.updateMany({ data: { onDuty: true } });
 });
 
-describe("call-list validation (§11.3 step 2)", () => {
+describe("call-list validation (Â§11.3 step 2)", () => {
   it("shows every rejected row with its reason, and accepts the listed test number", async () => {
     await enquirer("Arun S", TESTER);
     await enquirer("Customer One", CUSTOMER);
@@ -307,7 +308,7 @@ describe("call-list validation (§11.3 step 2)", () => {
     expect(c.members.map((m) => [m.e164, m.status])).toEqual([[TESTER, "accepted"]]);
   });
 
-  it("holds real customers to the outbound hours; test numbers are exempt (§3.1)", async () => {
+  it("holds real customers to the outbound hours; test numbers are exempt (Â§3.1)", async () => {
     await setCompliance({ aiCallsToCustomers: true });
     await enquirer("Arun S", TESTER);
     await enquirer("Customer One", CUSTOMER);
@@ -335,7 +336,7 @@ describe("call-list validation (§11.3 step 2)", () => {
   });
 });
 
-describe("launch (§11.3 step 3)", () => {
+describe("launch (Â§11.3 step 3)", () => {
   it("sends accepted rows with the agent's input variables, and test-only calls at any hour", async () => {
     const { member } = await launchedTesterCampaign();
     expect(created[0]?.schedule.allowed_days).toHaveLength(7);
@@ -367,7 +368,7 @@ describe("launch (§11.3 step 3)", () => {
     expect(m.rejectionReason).toBe("suppressed");
   });
 
-  it("stops at 100% of the daily Sarvam cap (§4.1)", async () => {
+  it("stops at 100% of the daily Sarvam cap (Â§4.1)", async () => {
     await enquirer("Arun S", TESTER);
     const c = await prepare(csv(`Arun,${TESTER},`), SUNDAY_11);
     await services.budget.record("sarvam", 500_000_000, SUNDAY_11);
@@ -387,7 +388,7 @@ describe("launch (§11.3 step 3)", () => {
   });
 });
 
-describe("cancelling (§11.3)", () => {
+describe("cancelling (Â§11.3)", () => {
   it("cancels at Sarvam and closes every open row, so no retry is placed", async () => {
     const { campaignId, member } = await launchedTesterCampaign();
     await services.aiCalls.cancel(campaignId, meta);
@@ -433,7 +434,7 @@ describe("cancelling (§11.3)", () => {
   });
 });
 
-describe("Sarvam hooks (§4.3)", () => {
+describe("Sarvam hooks (Â§4.3)", () => {
   it("on-start needs the path token and a known member, and returns the call's context", async () => {
     const { member } = await launchedTesterCampaign();
     const wrong = await request(app)
@@ -471,7 +472,7 @@ describe("Sarvam hooks (§4.3)", () => {
   });
 });
 
-describe("outcome mapping (§11.3 steps 6–7)", () => {
+describe("outcome mapping (Â§11.3 steps 6â€“7)", () => {
   it("a discovery-call request puts the summary on the lead and a confirm task with the owner", async () => {
     const { member } = await launchedTesterCampaign();
     await deliver(attempt(member.id));
@@ -489,7 +490,7 @@ describe("outcome mapping (§11.3 steps 6–7)", () => {
     expect(task.title).toContain("Confirm discovery call");
     const note = await prisma.note.findFirstOrThrow();
     expect(note.body).toContain("Wants a CRM");
-    // Staff confirm the time (§11.6), so the lead is not moved to "Discovery booked".
+    // Staff confirm the time (Â§11.6), so the lead is not moved to "Discovery booked".
     const lead = await prisma.lead.findUniqueOrThrow({ where: { id: member.leadId ?? "" } });
     expect(lead.stage).toBe("contacted");
     // A 95-second call: 2 minutes and 4 pulses.
@@ -497,7 +498,7 @@ describe("outcome mapping (§11.3 steps 6–7)", () => {
     expect(Number(ledger.amount)).toBe(2 * 3_500_000 + 4 * 200_000);
   });
 
-  it("'stop calling' suppresses the number on every channel (§3.2)", async () => {
+  it("'stop calling' suppresses the number on every channel (Â§3.2)", async () => {
     const { member } = await launchedTesterCampaign();
     await deliver(
       attempt(member.id, {
@@ -515,7 +516,7 @@ describe("outcome mapping (§11.3 steps 6–7)", () => {
     expect(again.members[0]?.rejectionReason).toBe("suppressed");
   });
 
-  it("retries an unanswered call once, 24 hours later, and never a third time (§3.1)", async () => {
+  it("retries an unanswered call once, 24 hours later, and never a third time (Â§3.1)", async () => {
     const { campaignId, member } = await launchedTesterCampaign();
     await deliver(
       attempt(member.id, {
@@ -563,7 +564,7 @@ describe("outcome mapping (§11.3 steps 6–7)", () => {
   });
 });
 
-describe("recordings and transcripts (§11.3 steps 7–8)", () => {
+describe("recordings and transcripts (Â§11.3 steps 7â€“8)", () => {
   it("copies the recording and transcript to file storage, and playback is audited", async () => {
     const { member } = await launchedTesterCampaign();
     await deliver(attempt(member.id));

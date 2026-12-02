@@ -489,6 +489,13 @@ export function TasksView() {
                           >
                             {t.contact.name}
                           </Link>
+                        ) : t.prospect ? (
+                          <Link
+                            href={`/sourcing/prospects/detail/?id=${t.prospect.id}`}
+                            className="text-text hover:text-primary hover:underline"
+                          >
+                            {t.prospect.name}
+                          </Link>
                         ) : (
                           "—"
                         )}

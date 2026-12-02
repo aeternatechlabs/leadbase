@@ -26,7 +26,9 @@ import type { EventHub } from "../lib/events.js";
 import type { JobQueue } from "../lib/queue.js";
 import { crmRoutes } from "../modules/crm/routes.js";
 import { whatsappRoutes } from "../modules/whatsapp/routes.js";
-import { createServices, type Services } from "../services.js";
+import { apifyWebhookUrl, createServices, type Services } from "../services.js";
+import { apifyWebhookRoutes } from "../webhooks/apify.js";
+import { sourcingRoutes } from "../modules/sourcing/routes.js";
 import { integrationsFromEnv } from "../integrations/index.js";
 import { metaWebhookRoutes } from "../webhooks/meta.js";
 import { sarvamWebhookRoutes } from "../webhooks/sarvam.js";
@@ -76,6 +78,10 @@ export function createApp(deps: AppDeps): Express {
       mailer,
       logger,
       webhookBaseUrl: env.WEBHOOK_BASE_URL,
+      apifyWebhookUrl: apifyWebhookUrl(
+        env.WEBHOOK_BASE_URL ?? env.API_URL,
+        env.APIFY_WEBHOOK_SECRET,
+      ),
     });
 
   const app = express();
@@ -152,6 +158,16 @@ export function createApp(deps: AppDeps): Express {
     }),
   );
 
+  app.use(
+    apifyWebhookRoutes({
+      prisma,
+      secret: env.APIFY_WEBHOOK_SECRET,
+      queue: deps.queue,
+      limiter: limits.webhook,
+      logger,
+    }),
+  );
+
   // Better Auth parses its own body and checks Origin on state-changing requests.
   app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
 
@@ -174,6 +190,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", whatsappRoutes({ prisma, services, requireAuth }));
   app.use("/api", aiCallRoutes({ prisma, services, requireAuth }));
   app.use("/api", dialerRoutes({ prisma, services, requireAuth }));
+  app.use("/api", sourcingRoutes({ services, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

@@ -43,6 +43,14 @@ import { complianceSchema, hoursSchema } from "../settings/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import { createViewSchema, tagSchema, viewModules } from "../views/service.js";
 
+/** Every stage key of every business line, in line order (§10, Phase 8A). */
+function stageKeys(lines: { stages: unknown }[]): string[] {
+  const keys: string[] = [];
+  for (const l of lines)
+    for (const s of l.stages as { key: string }[]) if (!keys.includes(s.key)) keys.push(s.key);
+  return keys.length ? keys : [...leadStages];
+}
+
 function authOf(req: Request): AuthContext {
   if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
   return req.auth;
@@ -447,12 +455,20 @@ export function crmRoutes({
     requirePermission("compliance.manage"),
     requireFreshSession,
     handler(async (req, res) => {
-      res.json({
-        compliance: await s.settings.setCompliance(
-          complianceSchema.parse(req.body),
-          requestMeta(req),
-        ),
-      });
+      const input = complianceSchema.parse(req.body);
+      // "Prospect calls" can be turned on only once the 140-series caller ID is set (§3.1).
+      if (input.prospectCalls && !(await s.settings.sourcing()).callerId140)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          prospectCalls: [
+            "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
+          ],
+        });
+      const before = await s.settings.compliance();
+      const compliance = await s.settings.setCompliance(input, requestMeta(req));
+      // Turning "Prospect calls" on fills the pool at once, not at the next 07:00 run.
+      if (input.prospectCalls && !before.prospectCalls)
+        await s.sourcing.refill().catch(() => undefined);
+      res.json({ compliance });
     }),
   );
   /** Anyone can set their own on-duty status (§13); round-robin reads it (§10). */
@@ -471,6 +487,10 @@ export function crmRoutes({
           after: { onDuty },
         });
       });
+      // Coming on duty tops the agent up to their daily limit at once, so an agent who starts
+      // after the 09:30 distribution still gets their prospects. A failure here never blocks
+      // the switch; the next import, the 09:30 run and "Get more" cover it.
+      if (onDuty) await s.sourcing.distribute().catch(() => undefined);
       res.json({ onDuty });
     }),
   );
@@ -621,7 +641,12 @@ export function crmRoutes({
       res.json({
         dueToday,
         overdue,
-        funnel: leadStages.map((stage) => ({
+        funnel: stageKeys(
+          await prisma.businessLine.findMany({
+            orderBy: { sortOrder: "asc" },
+            select: { stages: true },
+          }),
+        ).map((stage) => ({
           stage,
           count: (counts as Record<string, number>)[stage] ?? 0,
         })),

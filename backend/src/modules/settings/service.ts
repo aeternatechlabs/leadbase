@@ -19,6 +19,9 @@ import {
   hoursSchema,
   settingKeys,
   whatsappSchema,
+  defaultSourcing,
+  sourcingSchema,
+  type SourcingSettings,
   type AiCallSettings,
   type AiSettings,
   type BudgetSettings,
@@ -99,6 +102,11 @@ export function createSettingsService(prisma: PrismaClient) {
     },
     async setDialer(input: DialerSettings, meta: AuditMeta) {
       return write(settingKeys.dialer, input, meta, await this.dialer());
+    },
+    sourcing: (db: Db = prisma): Promise<SourcingSettings> =>
+      read(db, settingKeys.sourcing, sourcingSchema, defaultSourcing),
+    async setSourcing(input: SourcingSettings, meta: AuditMeta) {
+      return write(settingKeys.sourcing, input, meta, await this.sourcing());
     },
   };
 }

@@ -1,0 +1,307 @@
+import { can } from "@leadbase/shared";
+import { Router, type Request, type RequestHandler } from "express";
+import { requestMeta } from "../../lib/audit.js";
+import { AppError } from "../../lib/errors.js";
+import { handler } from "../../http/handler.js";
+import type { Services } from "../../services.js";
+import { requireFreshSession, requirePermission } from "../auth/middleware.js";
+import type { AuthContext } from "../auth/types.js";
+import { sourcingSchema } from "../settings/schema.js";
+import { idParamSchema } from "../users/schema.js";
+import { performanceQuerySchema } from "./performance.js";
+import {
+  agentInputSchema,
+  assignInputSchema,
+  lineInputSchema,
+  prospectQuerySchema,
+  searchInputSchema,
+} from "./service.js";
+
+function authOf(req: Request): AuthContext {
+  if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
+  return req.auth;
+}
+const id = (req: Request) => idParamSchema.parse(req.params).id;
+
+/** Settings that only an admin may turn on (§3.1): the enrichment switch stays off until Phase 9. */
+function anyWork(req: Request) {
+  const a = authOf(req);
+  if (!can(a.permissions, "sourcing.work") && !can(a.permissions, "sourcing.manage"))
+    throw new AppError("forbidden", "You do not have permission to do this.");
+}
+
+/**
+ * Lead sourcing (MASTER-PLAN §11.5, §13). Saved searches and assignment need sourcing.manage;
+ * working prospects sourcing.work; Settings → Lead sourcing sourcing.settings (audited).
+ */
+export function sourcingRoutes({
+  services: s,
+  requireAuth,
+}: {
+  services: Services;
+  requireAuth: RequestHandler;
+}): Router {
+  const r = Router();
+  r.use(["/sourcing", "/business-lines", "/team-performance", "/settings/sourcing"], requireAuth);
+
+  // ---------- Business lines (§10) ----------
+  r.get(
+    "/business-lines",
+    handler(async (_req, res) => {
+      res.json({ lines: await s.sourcing.lines() });
+    }),
+  );
+  r.post(
+    "/business-lines",
+    requirePermission("sourcing.settings"),
+    handler(async (req, res) => {
+      const line = await s.sourcing.createLine(lineInputSchema.parse(req.body), requestMeta(req));
+      res.status(201).json({ line });
+    }),
+  );
+  r.put(
+    "/business-lines/:id",
+    requirePermission("sourcing.settings"),
+    handler(async (req, res) => {
+      res.json({
+        line: await s.sourcing.updateLine(
+          id(req),
+          lineInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+
+  // ---------- Settings → Lead sourcing ----------
+  r.get(
+    "/settings/sourcing",
+    handler(async (req, res) => {
+      anyWork(req);
+      res.json({
+        sourcing: await s.settings.sourcing(),
+        apify: Boolean(s.integrations.apify),
+      });
+    }),
+  );
+  r.put(
+    "/settings/sourcing",
+    requirePermission("sourcing.settings"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      const input = sourcingSchema.parse(req.body);
+      // Company-size enrichment is an admin switch, off until the Phase 9 lawyer review.
+      if (input.companySizeEnrichment && authOf(req).user.roleName !== "Admin")
+        throw new AppError("forbidden", "Only an admin can turn on company-size enrichment.");
+      if (input.callerId140) await s.dialer.assertOwns140(input.callerId140);
+      if (!(await s.sourcing.lines()).some((l) => l.id === input.defaultLineId))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          defaultLineId: ["Business line not found."],
+        });
+      const before = await s.settings.compliance();
+      const sourcing = await s.settings.setSourcing(input, requestMeta(req));
+      // Removing the 140 number turns prospect calls off: they cannot run without it (§3.1).
+      if (!input.callerId140 && before.prospectCalls)
+        await s.settings.setCompliance({ ...before, prospectCalls: false }, requestMeta(req));
+      res.json({ sourcing });
+    }),
+  );
+  r.get(
+    "/sourcing/agents",
+    handler(async (req, res) => {
+      const a = authOf(req);
+      if (!can(a.permissions, "sourcing.settings") && !can(a.permissions, "sourcing.manage"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
+      res.json({ agents: await s.sourcing.agents(a) });
+    }),
+  );
+  r.patch(
+    "/sourcing/agents/:id",
+    handler(async (req, res) => {
+      await s.sourcing.updateAgent(
+        authOf(req),
+        id(req),
+        agentInputSchema.parse(req.body),
+        requestMeta(req),
+      );
+      res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Saved searches and runs ----------
+  const manage = requirePermission("sourcing.manage");
+  r.get(
+    "/sourcing/searches",
+    manage,
+    handler(async (req, res) => {
+      res.json({ searches: await s.sourcing.searches(authOf(req)) });
+    }),
+  );
+  r.get(
+    "/sourcing/searches/:id",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
+      res.json({ search: await s.sourcing.search(id(req)) });
+    }),
+  );
+  r.post(
+    "/sourcing/searches",
+    manage,
+    handler(async (req, res) => {
+      const search = await s.sourcing.saveSearch(
+        authOf(req),
+        null,
+        searchInputSchema.parse(req.body),
+        requestMeta(req),
+      );
+      res.status(201).json({ search });
+    }),
+  );
+  r.put(
+    "/sourcing/searches/:id",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
+      res.json({
+        search: await s.sourcing.saveSearch(
+          authOf(req),
+          id(req),
+          searchInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+  r.delete(
+    "/sourcing/searches/:id",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
+      await s.sourcing.deleteSearch(id(req), requestMeta(req));
+      res.status(204).end();
+    }),
+  );
+  r.get(
+    "/sourcing/searches/:id/estimate",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
+      res.json(await s.sourcing.estimate(id(req)));
+    }),
+  );
+  r.post(
+    "/sourcing/searches/:id/run",
+    manage,
+    handler(async (req, res) => {
+      const a = authOf(req);
+      await s.sourcing.assertSearch(a, id(req));
+      res
+        .status(201)
+        .json({ run: await s.sourcing.startRun(id(req), "manual", a.user.id, requestMeta(req)) });
+    }),
+  );
+
+  // ---------- Prospects ----------
+  r.get(
+    "/sourcing/prospects",
+    handler(async (req, res) => {
+      res.json(await s.sourcing.list(authOf(req), prospectQuerySchema.parse(req.query)));
+    }),
+  );
+  r.get(
+    "/sourcing/prospects/export",
+    handler(async (req, res) => {
+      const csv = await s.sourcing.exportCsv(
+        authOf(req),
+        prospectQuerySchema.parse(req.query),
+        requestMeta(req),
+      );
+      res
+        .set("content-type", "text/csv; charset=utf-8")
+        .set(
+          "content-disposition",
+          `attachment; filename="leadbase-prospects-${new Date().toISOString().slice(0, 10)}.csv"`,
+        )
+        .set("cache-control", "no-store")
+        .send(String.fromCharCode(0xfeff) + csv);
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/assign",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.assign(authOf(req), assignInputSchema.parse(req.body), requestMeta(req)),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/get-more",
+    requirePermission("sourcing.work"),
+    handler(async (req, res) => {
+      res.json(await s.sourcing.getMore(authOf(req), requestMeta(req)));
+    }),
+  );
+  r.post(
+    "/sourcing/distribute",
+    manage,
+    handler(async (_req, res) => {
+      res.json(await s.sourcing.distribute());
+    }),
+  );
+  r.get(
+    "/sourcing/prospects/:id",
+    handler(async (req, res) => {
+      res.json({ prospect: await s.sourcing.get(authOf(req), id(req)) });
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/:id/convert",
+    handler(async (req, res) => {
+      res.status(201).json(await s.sourcing.convert(authOf(req), id(req), requestMeta(req)));
+    }),
+  );
+  r.get(
+    "/sourcing/prospects/:id/call-check",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      res.json(await s.dialer.checkProspect(authOf(req), id(req)));
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/:id/call",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      const { callTypeId } = (req.body ?? {}) as { callTypeId?: unknown };
+      if (typeof callTypeId !== "string" || !callTypeId)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          callTypeId: ["Choose a call type."],
+        });
+      res.status(201).json({
+        call: await s.dialer.placeProspect(
+          authOf(req),
+          { prospectId: id(req), callTypeId },
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+
+  // ---------- Team performance (§11.5 step 8) ----------
+  r.get(
+    "/team-performance",
+    handler(async (req, res) => {
+      const a = authOf(req);
+      const q = performanceQuerySchema.parse(req.query);
+      const report = await s.performance.report(a, q);
+      const attention =
+        report.scope === "own"
+          ? null
+          : await s.sourcing.needsAttention(report.scope === "team" ? a.user.teamId : null);
+      res.json({ ...report, attention });
+    }),
+  );
+
+  return r;
+}

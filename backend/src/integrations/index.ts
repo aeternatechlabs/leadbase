@@ -1,4 +1,5 @@
 import type { Env } from "../config/env.js";
+import { createApifyClient, type ApifyClient } from "./apify.js";
 import { createGeminiModel, type AiModel } from "./gemini.js";
 import { createMetaClient, type MetaClient } from "./meta.js";
 import { createMemoryStore, createR2Store, type ObjectStore } from "./r2.js";
@@ -15,8 +16,17 @@ export type Integrations = {
   /** Sarvam text-to-speech for the recording notice clips (§3.4); null falls back to Vobiz voices. */
   tts: SpeechModel | null;
   store: ObjectStore;
+  /** Apify for lead sourcing (§11.5); null until APIFY_TOKEN is set. */
+  apify: ApifyClient | null;
   /** Which providers have their keys set, for Settings → Integrations (§13). */
-  configured: { meta: boolean; gemini: boolean; sarvam: boolean; r2: boolean; vobiz: boolean };
+  configured: {
+    meta: boolean;
+    gemini: boolean;
+    sarvam: boolean;
+    r2: boolean;
+    vobiz: boolean;
+    apify?: boolean;
+  };
 };
 
 /** Builds each client only when its keys are set, so the API still starts without them. */
@@ -70,6 +80,7 @@ export function integrationsFromEnv(env: Env): Integrations {
     sarvam,
     vobiz,
     tts: env.SARVAM_TTS_API_KEY ? createSarvamTts(env.SARVAM_TTS_API_KEY) : null,
+    apify: env.APIFY_TOKEN ? createApifyClient(env.APIFY_TOKEN) : null,
     // Without R2 keys, media stays in memory for this process only; production always has keys.
     store:
       r2Ready && env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY
@@ -86,6 +97,7 @@ export function integrationsFromEnv(env: Env): Integrations {
       sarvam: sarvam !== null,
       r2: r2Ready,
       vobiz: vobiz !== null,
+      apify: Boolean(env.APIFY_TOKEN),
     },
   };
 }
@@ -97,6 +109,7 @@ export const noIntegrations = (): Integrations => ({
   sarvam: null,
   vobiz: null,
   tts: null,
+  apify: null,
   store: createMemoryStore(),
   configured: { meta: false, gemini: false, sarvam: false, r2: false, vobiz: false },
 });

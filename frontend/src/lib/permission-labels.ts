@@ -20,7 +20,9 @@ export const permissionLabels: Record<PermissionKey, string> = {
   "recordings.delete": "Delete recordings",
   "campaigns.manage": "Manage campaigns",
   "ai_calls.manage": "Manage AI calls",
-  "sourcing.manage": "Manage lead sourcing",
+  "sourcing.manage": "Manage lead sourcing (searches, assigning, agents)",
+  "sourcing.work": "Receive and work prospects",
+  "sourcing.settings": "Edit Lead sourcing settings",
   "knowledge.edit": "Edit knowledge base",
   "knowledge.approve": "Approve knowledge base",
   "templates.manage": "Manage WhatsApp templates",
@@ -60,14 +62,9 @@ export const permissionGroups: PermissionGroup[] = [
   },
   {
     label: "Campaigns and AI",
-    keys: [
-      "campaigns.manage",
-      "ai_calls.manage",
-      "sourcing.manage",
-      "knowledge.edit",
-      "knowledge.approve",
-    ],
+    keys: ["campaigns.manage", "ai_calls.manage", "knowledge.edit", "knowledge.approve"],
   },
+  { label: "Lead sourcing", keys: ["sourcing.manage", "sourcing.work", "sourcing.settings"] },
   { label: "Reports and data", keys: ["reports.read", "data.export"] },
   {
     label: "Administration (Admin only)",

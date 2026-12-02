@@ -1,0 +1,279 @@
+import { describe, expect, it } from "vitest";
+import { defaultHours, defaultSourcing } from "../settings/schema.js";
+import {
+  actorInput,
+  applyOutcome,
+  decidePlace,
+  estimateMicroUsd,
+  getMoreAllowance,
+  isWithinProspectHours,
+  placePhone,
+  planDistribution,
+  prospectCallBlock,
+  runBlock,
+  websiteDomain,
+  type KnownKeys,
+  type ProspectCallFacts,
+} from "./rules.js";
+
+// Lead sourcing rules (MASTER-PLAN §3.1, §11.5; owner decision 1 Dec 2026).
+
+const empty = (): KnownKeys => ({
+  prospectPlaceIds: new Set(),
+  prospectPhones: new Set(),
+  prospectDomains: new Set(),
+  contactPhones: new Set(),
+  contactDomains: new Set(),
+});
+
+describe("phone normalisation", () => {
+  it("normalises Indian numbers in Google's formats to E.164", () => {
+    expect(placePhone({ phone: "080 4112 3456" })).toBe("+918041123456");
+    expect(placePhone({ phone: "098450 12345" })).toBe("+919845012345");
+    expect(placePhone({ phoneUnformatted: "+919845012345", phone: "x" })).toBe("+919845012345");
+  });
+
+  it("falls back to the formatted phone and rejects what is not a number", () => {
+    expect(placePhone({ phoneUnformatted: "n/a", phone: "+91 98450 12345" })).toBe("+919845012345");
+    expect(placePhone({ phone: "12" })).toBeNull();
+    expect(placePhone({})).toBeNull();
+  });
+
+  it("reads the website domain without www or path", () => {
+    expect(websiteDomain("https://www.Example.co.in/about")).toBe("example.co.in");
+    expect(websiteDomain("example.com")).toBe("example.com");
+    expect(websiteDomain("not a url")).toBeNull();
+    expect(websiteDomain(null)).toBeNull();
+  });
+});
+
+describe("de-duplication (§11.5 step 3)", () => {
+  const place = { title: "A" };
+  const keys = { placeId: "p1", e164: "+919845012345", domain: "a.com" };
+
+  it("drops closed places", () => {
+    expect(decidePlace({ ...place, permanentlyClosed: true }, keys, empty(), new Set())).toEqual({
+      action: "drop_closed",
+    });
+  });
+
+  it("skips a place matching a contact's phone or website as an existing contact", () => {
+    const k = empty();
+    k.contactPhones.add("+919845012345");
+    expect(decidePlace(place, keys, k, new Set()).action).toBe("existing_contact");
+    const d = empty();
+    d.contactDomains.add("a.com");
+    expect(decidePlace(place, { ...keys, e164: null }, d, new Set()).action).toBe(
+      "existing_contact",
+    );
+  });
+
+  it("skips a prospect already stored on place ID, phone or domain", () => {
+    for (const field of ["prospectPlaceIds", "prospectPhones", "prospectDomains"] as const) {
+      const k = empty();
+      k[field].add(
+        field === "prospectPlaceIds" ? "p1" : field === "prospectPhones" ? keys.e164 : "a.com",
+      );
+      expect(decidePlace(place, keys, k, new Set()).action, field).toBe("duplicate");
+    }
+  });
+
+  it("catches duplicates inside the same run", () => {
+    const k = empty();
+    expect(decidePlace(place, keys, k, new Set()).action).toBe("create");
+    expect(decidePlace(place, { ...keys, placeId: "p2" }, k, new Set()).action).toBe("duplicate");
+  });
+
+  it("stores a suppressed phone as a prospect closed Do not contact", () => {
+    expect(decidePlace(place, keys, empty(), new Set([keys.e164]))).toEqual({
+      action: "create",
+      suppressed: true,
+    });
+  });
+});
+
+describe("cost, charge cap and budget (§11.5 step 2)", () => {
+  const search = {
+    searchTerms: ["cafe", "clinic"],
+    maxPlaces: 100,
+    categories: ["Cafe"],
+    website: "all",
+    skipClosed: true,
+    minRating: null,
+  };
+
+  it("estimates terms × max places × (price + filter price × filters) ÷ 1,000", () => {
+    // 2 × 100 × ($4 + $1 × 2 filters) ÷ 1,000 = $1.20
+    expect(estimateMicroUsd(search, defaultSourcing)).toBe(1_200_000);
+    expect(
+      estimateMicroUsd({ ...search, categories: [], skipClosed: false }, defaultSourcing),
+    ).toBe(800_000);
+  });
+
+  it("refuses a run once the monthly budget is reached or the cap would pass it", () => {
+    const s = { monthlyBudgetUsd: 5, runCapUsd: 1 };
+    expect(runBlock(0, s)).toBeNull();
+    expect(runBlock(4_000_000, s)).toBeNull();
+    expect(runBlock(4_500_000, s)).toBe("cap_exceeds_budget");
+    expect(runBlock(5_000_000, s)).toBe("budget_reached");
+  });
+
+  it("keeps company-size enrichment at 0 while the switch is off", () => {
+    const s = { ...search, enrichmentRecords: 10 };
+    expect(actorInput(s, "Koramangala, Bengaluru", false).maximumLeadsEnrichmentRecords).toBe(0);
+    expect(actorInput(s, "Koramangala, Bengaluru", true).maximumLeadsEnrichmentRecords).toBe(10);
+    expect(actorInput(s, "Koramangala, Bengaluru", false).locationQuery).toBe(
+      "Koramangala, Bengaluru",
+    );
+  });
+});
+
+describe("outcomes (§11.5 step 5)", () => {
+  it("keeps Callback and Interested as follow-ups; Callback creates a task", () => {
+    expect(applyOutcome("callback", 0, 3)).toMatchObject({ status: "follow_up", task: true });
+    expect(applyOutcome("interested", 0, 3)).toMatchObject({
+      status: "follow_up",
+      qualifies: true,
+      task: false,
+    });
+  });
+
+  it("retries No answer and Busy, then closes as Unreachable", () => {
+    expect(applyOutcome("no_answer", 0, 3)).toMatchObject({
+      status: "retry",
+      unansweredAttempts: 1,
+    });
+    expect(applyOutcome("busy", 1, 3)).toMatchObject({ status: "retry", unansweredAttempts: 2 });
+    expect(applyOutcome("no_answer", 2, 3)).toMatchObject({
+      status: "closed",
+      closedReason: "unreachable",
+    });
+  });
+
+  it("closes for good on Not interested, Wrong number and Do not contact", () => {
+    expect(applyOutcome("not_interested", 0, 3).closedReason).toBe("not_interested");
+    expect(applyOutcome("wrong_number", 0, 3).closedReason).toBe("wrong_number");
+    expect(applyOutcome("do_not_contact", 0, 3)).toMatchObject({
+      status: "closed",
+      suppress: true,
+    });
+  });
+});
+
+describe("distribution (§11.5 step 5)", () => {
+  const p = (
+    id: string,
+    line: string,
+    extra: Partial<{ recycled: boolean; prev: string[] }> = {},
+  ) => ({
+    id,
+    businessLineId: line,
+    recycled: extra.recycled ?? false,
+    previousOwnerIds: extra.prev ?? [],
+  });
+
+  it("tops each agent up to their limit, counting untouched prospects", () => {
+    const plan = planDistribution(
+      [
+        { id: "a", lines: ["tech"], untouched: 18, limit: 20 },
+        { id: "b", lines: ["tech"], untouched: 0, limit: 3 },
+      ],
+      Array.from({ length: 10 }, (_, i) => p(`p${String(i)}`, "tech")),
+    );
+    const count = (agent: string) => [...plan.values()].filter((v) => v === agent).length;
+    expect(count("a")).toBe(2);
+    expect(count("b")).toBe(3);
+  });
+
+  it("gives each agent prospects from their own lines only", () => {
+    const plan = planDistribution(
+      [
+        { id: "a", lines: ["tech"], untouched: 0, limit: 5 },
+        { id: "b", lines: ["study"], untouched: 0, limit: 5 },
+      ],
+      [p("t1", "tech"), p("s1", "study"), p("t2", "tech")],
+    );
+    expect(plan.get("t1")).toBe("a");
+    expect(plan.get("t2")).toBe("a");
+    expect(plan.get("s1")).toBe("b");
+  });
+
+  it("sends recycled prospects first, never to their previous owner", () => {
+    const plan = planDistribution(
+      [
+        { id: "a", lines: ["tech"], untouched: 0, limit: 1 },
+        { id: "b", lines: ["tech"], untouched: 0, limit: 1 },
+      ],
+      [p("new", "tech"), p("old", "tech", { recycled: true, prev: ["a"] })],
+    );
+    expect(plan.get("old")).toBe("b");
+    expect(plan.get("new")).toBe("a");
+  });
+
+  it("goes round-robin, starting after the last agent served", () => {
+    const agents = ["a", "b", "c"].map((id) => ({ id, lines: ["tech"], untouched: 0, limit: 5 }));
+    const plan = planDistribution(agents, [p("1", "tech"), p("2", "tech"), p("3", "tech")], "a");
+    expect([plan.get("1"), plan.get("2"), plan.get("3")]).toEqual(["b", "c", "a"]);
+  });
+
+  it("allows Get more only with no untouched prospects, up to the daily maximum", () => {
+    expect(getMoreAllowance({ untouched: 1, pulledToday: 0, getMoreMax: 20 })).toBe(0);
+    expect(getMoreAllowance({ untouched: 0, pulledToday: 5, getMoreMax: 20 })).toBe(15);
+    expect(getMoreAllowance({ untouched: 0, pulledToday: 20, getMoreMax: 20 })).toBe(0);
+  });
+});
+
+describe("prospect call checks (§3.1 'Prospect calls')", () => {
+  const ok: ProspectCallFacts = {
+    e164: "+919845012345",
+    suppressed: false,
+    isTestNumber: false,
+    prospectCallsOn: true,
+    callerId140: "+911401234567",
+    withinHours: true,
+    attemptAllowed: true,
+    agentHasMobile: true,
+    vobizConfigured: true,
+  };
+
+  it("allows a call when every check passes, with no consent basis needed", () => {
+    expect(prospectCallBlock(ok)).toBeNull();
+  });
+
+  it("blocks while the switch is off, without the 140 caller ID, or outside hours", () => {
+    expect(prospectCallBlock({ ...ok, prospectCallsOn: false })).toBe("prospect_calls_off");
+    expect(prospectCallBlock({ ...ok, callerId140: null })).toBe("no_140_caller_id");
+    expect(prospectCallBlock({ ...ok, withinHours: false })).toBe("outside_prospect_hours");
+  });
+
+  it("blocks a suppressed number, even a test number", () => {
+    expect(prospectCallBlock({ ...ok, suppressed: true })).toBe("suppressed");
+    expect(prospectCallBlock({ ...ok, suppressed: true, isTestNumber: true })).toBe("suppressed");
+  });
+
+  it("lets a listed test number be called with the switch off and no 140 number", () => {
+    expect(
+      prospectCallBlock({
+        ...ok,
+        isTestNumber: true,
+        prospectCallsOn: false,
+        callerId140: null,
+        withinHours: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps prospect calls inside 09:00–21:00 IST even when the outbound hours are wider", () => {
+    const wide = {
+      ...defaultHours,
+      outbound: { days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "23:00" },
+    };
+    // Tuesday 1 Dec 2026. 08:30 IST = 03:00 UTC; 11:30 IST = 06:00 UTC.
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T03:00:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T06:00:00Z"))).toBe(true);
+    // 21:30 IST = 16:00 UTC
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(false);
+    // The narrower outbound hours still apply: 19:30 IST is outside the default 10:00–19:00.
+    expect(isWithinProspectHours(defaultHours, new Date("2026-12-01T14:00:00Z"))).toBe(false);
+  });
+});

@@ -1,6 +1,11 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createPrismaClient, seedSystemRoles, type PrismaClient } from "@leadbase/db";
+import {
+  createPrismaClient,
+  seedBusinessLines,
+  seedSystemRoles,
+  type PrismaClient,
+} from "@leadbase/db";
 import type { Env } from "../src/config/env.js";
 import { loadEnv } from "../src/config/env.js";
 import { createLogger } from "../src/lib/logger.js";
@@ -54,6 +59,7 @@ export async function resetDatabase(db: PrismaClient = testPrisma()): Promise<vo
     await db.$executeRawUnsafe(`TRUNCATE ${list} RESTART IDENTITY CASCADE`);
   }
   await seedSystemRoles(db);
+  await seedBusinessLines(db);
 }
 
 /** Captures sent email in memory. */

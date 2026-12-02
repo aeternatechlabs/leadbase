@@ -61,6 +61,13 @@ export function dialerRoutes({
     }),
   );
   r.get(
+    "/dialer/prospect-queue",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      res.json({ prospects: await s.dialer.prospectQueue(authOf(req)) });
+    }),
+  );
+  r.get(
     "/dialer/check",
     requirePermission("dialer.use"),
     handler(async (req, res) => {

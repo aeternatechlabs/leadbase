@@ -41,6 +41,11 @@ export const complianceSchema = z.object({
   teamCallsToCustomers: z.boolean(),
   /** E.164 numbers that may be called while the switches are off. */
   testNumbers: z.array(z.string().regex(/^\+[1-9]\d{7,14}$/)).max(20),
+  /**
+   * Phase 8A: human calls to Apify prospects from the 140-series number (§3.1). Off until the
+   * 140 number is live; settings saved before Phase 8A read it as off.
+   */
+  prospectCalls: z.boolean().default(false),
 });
 export type ComplianceSettings = z.infer<typeof complianceSchema>;
 
@@ -51,6 +56,66 @@ export const defaultCompliance: ComplianceSettings = {
   aiCallsToCustomers: false,
   teamCallsToCustomers: false,
   testNumbers: [],
+  prospectCalls: false,
+};
+
+/** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
+export const sourcingSchema = z.object({
+  dailyLimit: z.number().int().min(0).max(500),
+  getMoreMax: z.number().int().min(0).max(500),
+  recycleDays: z.number().int().min(1).max(90),
+  unansweredBeforeClose: z.number().int().min(1).max(20),
+  distributionTime: time,
+  searchTime: time,
+  attentionTime: time,
+  attentionAgeDays: z.number().int().min(1).max(60),
+  defaultMaxPlaces: z.number().int().min(1).max(1000),
+  /** Apify's price per 1,000 places scraped, in USD */
+  pricePer1000Usd: z.number().min(0).max(100),
+  /** Apify's add-on price per 1,000 places for each filter used (owner decision, 1 Dec 2026) */
+  filterPricePer1000Usd: z.number().min(0).max(100).default(1),
+  /** maxTotalChargeUsd on every run. Apify refuses caps under $0.50 for this actor. */
+  runCapUsd: z.number().min(0.5).max(100),
+  monthlyBudgetUsd: z.number().min(0).max(10_000),
+  /** The 140-series caller ID for prospect calls (§3.1); null until one exists */
+  callerId140: z
+    .string()
+    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
+    .nullable(),
+  /** Off and hidden until the Phase 9 lawyer review; enrichment input stays 0 while off */
+  companySizeEnrichment: z.boolean(),
+  // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
+  /** The line new agents get, and new searches start on */
+  defaultLineId: z.string().min(1).max(64).default("bl_study_abroad"),
+  /** Daily limit for a Lead gen team lead, who also coaches */
+  teamLeadDailyLimit: z.number().int().min(0).max(500).default(10),
+  /** Automatic refill keeps this many days of supply in each line's pool */
+  refillDays: z.number().int().min(1).max(14).default(2),
+  /** An area is searched again only after this many days */
+  areaCooldownDays: z.number().int().min(1).max(365).default(90),
+});
+export type SourcingSettings = z.infer<typeof sourcingSchema>;
+
+export const defaultSourcing: SourcingSettings = {
+  dailyLimit: 20,
+  getMoreMax: 20,
+  recycleDays: 7,
+  unansweredBeforeClose: 3,
+  distributionTime: "09:30",
+  searchTime: "07:00",
+  attentionTime: "14:00",
+  attentionAgeDays: 3,
+  defaultMaxPlaces: 100,
+  pricePer1000Usd: 4,
+  filterPricePer1000Usd: 1,
+  runCapUsd: 1,
+  monthlyBudgetUsd: 5,
+  callerId140: null,
+  companySizeEnrichment: false,
+  defaultLineId: "bl_study_abroad",
+  teamLeadDailyLimit: 10,
+  refillDays: 2,
+  areaCooldownDays: 90,
 };
 
 /** AI receptionist settings (MASTER-PLAN §11.2, §13). The model itself is GEMINI_MODEL in env. */
@@ -199,4 +264,5 @@ export const settingKeys = {
   aiCalls: "ai_calls",
   recording: "recording",
   dialer: "dialer",
+  sourcing: "sourcing",
 } as const;

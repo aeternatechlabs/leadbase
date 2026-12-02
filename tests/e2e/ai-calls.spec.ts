@@ -167,8 +167,13 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
 
   // 4. "Stop calling" on a second call suppresses the number on every channel (§3.2).
   await sarvamResult(page, member?.id ?? "", tester, "not_interested", "Please stop calling me.");
-  await page.reload();
-  await expect(page.getByText("This person asked us to stop. Don't contact them.")).toBeVisible();
+  // The result is processed in a job after Sarvam's 200; reload until it has landed.
+  await expect(async () => {
+    await page.reload();
+    await expect(page.getByText("This person asked us to stop. Don't contact them.")).toBeVisible({
+      timeout: 2_000,
+    });
+  }).toPass({ timeout: 15_000 });
   await expect(
     page.getByRole("region", { name: "AI calls" }).getByText("Asked us to stop"),
   ).toBeVisible();

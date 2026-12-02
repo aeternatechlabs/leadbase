@@ -61,7 +61,7 @@ export const leadSourceLabels: Record<LeadSource, string> = {
   inbound_call: "Inbound call",
   manual: "Manual entry",
   import: "CSV import",
-  apify: "Apify (scraped)",
+  apify: "Apify prospect",
 };
 
 /** Channels a consent can cover (MASTER-PLAN §7). */
@@ -152,5 +152,6 @@ export const notificationKinds = [
   "budget_alert",
   "ai_call_result",
   "call_result",
+  "sourcing",
 ] as const;
 export type NotificationKind = (typeof notificationKinds)[number];

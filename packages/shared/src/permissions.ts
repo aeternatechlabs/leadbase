@@ -13,6 +13,8 @@ export const scopedPermissions = [
   "calls.read",
   "recordings.listen",
   "reports.read",
+  /** Searches, assignment, pausing and agents' settings; a team lead holds it for their team. */
+  "sourcing.manage",
 ] as const;
 
 export const flagPermissions = [
@@ -22,7 +24,8 @@ export const flagPermissions = [
   "recordings.delete",
   "campaigns.manage",
   "ai_calls.manage",
-  "sourcing.manage",
+  "sourcing.work",
+  "sourcing.settings",
   "knowledge.edit",
   "knowledge.approve",
   "templates.manage",
@@ -61,6 +64,15 @@ export function can(perms: PermissionMap, key: PermissionKey, min: Scope = "own"
   return granted !== undefined && scopeRank[granted] >= scopeRank[min];
 }
 
+/**
+ * Who works prospects (owner decision, 2 Dec 2026): people whose role holds sourcing.work, except
+ * Admin. The Admin role always holds every permission, so its name is the only way to leave it
+ * out. Admins and managers supervise lead sourcing; they don't receive prospects to call.
+ */
+export function worksProspects(perms: PermissionMap, roleName: string): boolean {
+  return roleName !== "Admin" && can(perms, "sourcing.work");
+}
+
 /** Admin-only permissions; these can never be granted to another role (§8.2). */
 export const adminOnlyPermissions: readonly PermissionKey[] = [
   "users.manage",
@@ -76,6 +88,7 @@ export const systemRoleNames = [
   "Admin",
   "Manager",
   "Lead gen agent",
+  "Lead gen team lead",
   "Support agent",
   "Viewer",
 ] as const;
@@ -104,6 +117,7 @@ export const defaultRolePermissions: Record<SystemRoleName, PermissionMap> = {
       "recordings.control",
       "campaigns.manage",
       "ai_calls.manage",
+      // Managers supervise lead sourcing; only agents receive prospects (owner decision, 2 Dec 2026).
       "sourcing.manage",
       "knowledge.edit",
       "knowledge.approve",
@@ -124,6 +138,26 @@ export const defaultRolePermissions: Record<SystemRoleName, PermissionMap> = {
     "reports.read": "own",
     "dialer.use": "all",
     "recordings.control": "all",
+    "sourcing.work": "all",
+  },
+  /**
+   * A player-coach (owner decision, 2 Dec 2026): works prospects at a lower daily limit and runs
+   * lead sourcing for their own team. Inviting people, budgets and compliance stay with admins.
+   */
+  "Lead gen team lead": {
+    "leads.read": "team",
+    "leads.write": "own",
+    "contacts.read": "team",
+    "contacts.write": "own",
+    "inbox.read": "own",
+    "inbox.reply": "own",
+    "calls.read": "team",
+    "recordings.listen": "team",
+    "reports.read": "team",
+    "dialer.use": "all",
+    "recordings.control": "all",
+    "sourcing.work": "all",
+    "sourcing.manage": "team",
   },
   "Support agent": {
     "leads.read": "own",

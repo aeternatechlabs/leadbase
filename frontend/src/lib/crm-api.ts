@@ -26,6 +26,7 @@ export type LeadRow = {
   nextActionAt: string | null;
   lostReason: string | null;
   message: string | null;
+  businessLine: Ref | null;
   owner: Ref | null;
   contact: {
     id: string;
@@ -110,6 +111,8 @@ export type Task = {
   status: "open" | "done";
   completedAt: string | null;
   contact: Ref | null;
+  /** Phase 8A: a prospect's callback */
+  prospect: Ref | null;
   assignee: Ref;
   createdAt: string;
 };
@@ -125,7 +128,7 @@ export type Notification = {
 };
 
 export type SavedView = { id: string; name: string; query: string; shared: boolean; mine: boolean };
-export type ViewModule = "leads" | "contacts" | "companies" | "tasks" | "calls";
+export type ViewModule = "leads" | "contacts" | "companies" | "tasks" | "calls" | "prospects";
 
 export type CompanyRow = {
   id: string;
@@ -174,6 +177,8 @@ export type Compliance = {
   aiCallsToCustomers: boolean;
   teamCallsToCustomers: boolean;
   testNumbers: string[];
+  /** Phase 8A: human calls to Apify prospects from the 140-series number (§3.1) */
+  prospectCalls: boolean;
 };
 
 export type ImportResult = {
@@ -190,7 +195,7 @@ export type ImportResult = {
 export type HomeSummary = {
   dueToday: Omit<Task, "assignee">[];
   overdue: number;
-  funnel: { stage: LeadStage; count: number }[];
+  funnel: { stage: string; count: number }[];
   newToday: number;
   unassigned: number | null;
 };
@@ -347,6 +352,7 @@ export const crmApi = {
     email?: string | null;
     phone?: string | null;
     companyName?: string | null;
+    businessLineId?: string;
     serviceInterest: string[];
     preferredChannel?: ReplyChoice | null;
     ownerId?: string | null;

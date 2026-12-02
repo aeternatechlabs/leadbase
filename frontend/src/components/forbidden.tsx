@@ -10,14 +10,23 @@ import { useMe } from "@/lib/auth";
 /** Renders children only for users with the permission; the API enforces it too. */
 export function RequirePermission({
   permission,
+  anyOf,
   children,
 }: {
-  permission: PermissionKey;
+  permission?: PermissionKey;
+  /** Allowed with any one of these, instead of `permission`. */
+  anyOf?: PermissionKey[];
   children: ReactNode;
 }) {
   const me = useMe();
   if (!me.data) return null;
-  if (!can(me.data.permissions, permission)) {
+  const perms = me.data.permissions;
+  const allowed = anyOf
+    ? anyOf.some((p) => can(perms, p))
+    : permission
+      ? can(perms, permission)
+      : true;
+  if (!allowed) {
     return (
       <EmptyState
         icon={Lock}

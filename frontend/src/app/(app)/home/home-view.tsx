@@ -1,6 +1,6 @@
 "use client";
 
-import { can, leadStageLabels } from "@leadbase/shared";
+import { can } from "@leadbase/shared";
 import { Button, cn } from "@leadbase/ui";
 import { ArrowRight, CalendarCheck, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useMe, type Me } from "@/lib/auth";
 import { useHome } from "@/lib/crm-api";
-import { dueLabel } from "@/lib/format";
+import { dueLabel, stageLabel } from "@/lib/format";
 
 function greeting(date = new Date()): string {
   const hour = Number(
@@ -141,7 +141,7 @@ function Dashboard({ me }: { me: Me }) {
                     className="group grid grid-cols-[9rem_1fr_2.5rem] items-center gap-3"
                   >
                     <span className="text-13 text-text group-hover:text-primary">
-                      {leadStageLabels[f.stage]}
+                      {stageLabel(f.stage)}
                     </span>
                     <span className="h-2 rounded-full bg-subtle" aria-hidden>
                       <span

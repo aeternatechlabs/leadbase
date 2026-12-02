@@ -55,6 +55,7 @@ const fakeVobiz: VobizClient = {
     placed.push({ to: input.to, answerUrl: input.answerUrl, uuid });
     return Promise.resolve({ callUuid: uuid });
   },
+  ownsNumber: (e164) => Promise.resolve(e164 === "+911401234567"),
   hangup: () => Promise.resolve(),
   startRecording(callUuid) {
     recordingsStarted.push(callUuid);
@@ -84,6 +85,7 @@ const integrations: Integrations = {
   sarvam: null,
   vobiz: fakeVobiz,
   tts: fakeTts,
+  apify: null,
   store,
   configured: { meta: false, gemini: false, sarvam: false, r2: true, vobiz: true },
 };

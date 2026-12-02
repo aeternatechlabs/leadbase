@@ -1,6 +1,6 @@
 "use client";
 
-import { can, leadStageLabels, leadStages, services, type LeadStage } from "@leadbase/shared";
+import { can, leadStages, services, type LeadStage } from "@leadbase/shared";
 import {
   Button,
   Checkbox,
@@ -37,6 +37,7 @@ import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { crmApi, crmKeys, useAgents, useContact, useLead, type LeadDetail } from "@/lib/crm-api";
+import { useBusinessLines } from "@/lib/sourcing-api";
 import {
   formatDate,
   formatDateTime,
@@ -182,6 +183,17 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
     }
   }
 
+  const lines = useBusinessLines().data?.lines ?? [];
+  /** A new line keeps the stage when it has it; otherwise the lead starts at New there. */
+  function onLine(lineId: string) {
+    if (lineId === lead.businessLine?.id) return;
+    const target = lines.find((l) => l.id === lineId);
+    const keep = target?.stages.some((s) => s.key === lead.stage);
+    void save(
+      keep ? { businessLineId: lineId } : { businessLineId: lineId, stage: "new" },
+      `Moved to ${target?.name ?? "the new line"}`,
+    ).catch(() => undefined);
+  }
   function onStage(stage: string) {
     if (stage === lead.stage) return;
     if (stage === "lost") {
@@ -195,6 +207,25 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
     <>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
+          <Label htmlFor="lead-line">Business line</Label>
+          {canWrite ? (
+            <Select value={lead.businessLine?.id ?? ""} onValueChange={onLine}>
+              <SelectTrigger id="lead-line">
+                <SelectValue placeholder="Choose a line" />
+              </SelectTrigger>
+              <SelectContent>
+                {lines.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <p className="text-sm text-text">{lead.businessLine?.name ?? "—"}</p>
+          )}
+        </div>
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor="lead-stage">Stage</Label>
           {canWrite ? (
             <Select value={lead.stage} onValueChange={onStage}>
@@ -202,9 +233,13 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {leadStages.map((s) => (
+                {(
+                  lines.find((l) => l.id === lead.businessLine?.id)?.stages.map((s) => s.key) ?? [
+                    ...leadStages,
+                  ]
+                ).map((s) => (
                   <SelectItem key={s} value={s}>
-                    {leadStageLabels[s]}
+                    {stageLabel(s)}
                   </SelectItem>
                 ))}
               </SelectContent>

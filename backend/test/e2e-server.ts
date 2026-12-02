@@ -7,7 +7,7 @@ import { createLogger } from "../src/lib/logger.js";
 import { createInlineQueue } from "../src/lib/queue.js";
 import { seedDefaultTags } from "../src/modules/views/service.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
-import { createServices, jobHandlers } from "../src/services.js";
+import { apifyWebhookUrl, createServices, jobHandlers } from "../src/services.js";
 import { createOutboxMailer } from "../src/lib/mailer.js";
 import { createKnowledgeService } from "../src/modules/knowledge/service.js";
 import { knowledgeV1 } from "../src/modules/knowledge/seed-data.js";
@@ -37,6 +37,8 @@ const env = testEnv({
   // Test-only Vobiz signing token and public base, used by tests/e2e/dialer.spec.ts.
   VOBIZ_AUTH_TOKEN: "e2e-vobiz-auth-token-0123456789abcdef",
   WEBHOOK_BASE_URL: "https://dev-api.e2e.example",
+  // Test-only Apify webhook secret, used by tests/e2e/sourcing.spec.ts.
+  APIFY_WEBHOOK_SECRET: "e2e-apify-webhook-secret-0123456789abcdef",
 });
 
 migrateTestDatabase();
@@ -74,6 +76,7 @@ const services = createServices(prisma, {
   integrations: fakeIntegrations(),
   logger,
   webhookBaseUrl: env.WEBHOOK_BASE_URL,
+  apifyWebhookUrl: apifyWebhookUrl(env.WEBHOOK_BASE_URL, env.APIFY_WEBHOOK_SECRET),
 });
 // Jobs run in this process right after the request, so a signed form shows up at once.
 const queue = createInlineQueue(() => jobHandlers(services), logger);

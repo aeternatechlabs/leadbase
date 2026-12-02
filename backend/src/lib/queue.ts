@@ -33,6 +33,13 @@ export const jobNames = {
    * Nightly at 02:30 IST, like the Phase 2 due-task sweep it runs on a pg-boss schedule.
    */
   recordingRetention: "recordings.retention",
+  /** One stored Apify run webhook: fetch the run and its dataset, then import (§11.5). */
+  apifyWebhook: "apify.webhook",
+  /**
+   * Lead sourcing every minute: runs missing their webhook, and once a day at their set times
+   * the scheduled searches, recycling and distribution, and the "Needs attention" alerts.
+   */
+  sourcingTick: "sourcing.tick",
 } as const;
 export type JobName = (typeof jobNames)[keyof typeof jobNames];
 export type JobData = {
@@ -45,6 +52,8 @@ export type JobData = {
   [jobNames.vobizWebhook]: { eventId: string };
   [jobNames.dialerSweep]: Record<string, never>;
   [jobNames.recordingRetention]: Record<string, never>;
+  [jobNames.apifyWebhook]: { eventId: string };
+  [jobNames.sourcingTick]: Record<string, never>;
 };
 export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
 
@@ -119,6 +128,7 @@ export async function startWorkers(
   await boss.schedule(jobNames.aiCallSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.dialerSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.recordingRetention, RETENTION_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.sourcingTick, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
 }
 
 /** Runs handlers in the same process after the current request. For tests and the e2e server. */

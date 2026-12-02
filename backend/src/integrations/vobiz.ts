@@ -66,7 +66,11 @@ export type VobizClient = {
     hangupUrl: string;
     ringTimeoutSec: number;
     timeLimitSec: number;
+    /** The caller ID the agent's phone sees; the ordinary DID unless given (prospect calls: 140) */
+    from?: string;
   }): Promise<{ callUuid: string }>;
+  /** True when the number is on this Vobiz account (§3.1: the 140 caller ID must be ours). */
+  ownsNumber(e164: string): Promise<boolean>;
   hangup(callUuid: string): Promise<void>;
   /** Starts one recording segment on a live call (§11.4 step 5). */
   startRecording(callUuid: string, callbackUrl: string): Promise<VobizRecording>;
@@ -130,7 +134,7 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
       // The SDK's request type lists only the required fields; Vobiz accepts the rest as well.
       const body = {
         auth_id: authId,
-        from: cfg.callerId,
+        from: input.from ?? cfg.callerId,
         to: input.to,
         answer_url: input.answerUrl,
         answer_method: "POST",
@@ -141,6 +145,26 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
       } as Vobiz.MakeCallRequest;
       const res = await sdk.calls.makeCall(body);
       return { callUuid: res.request_uuid };
+    },
+
+    async ownsNumber(e164) {
+      // GET /numbers/{e164} answers 404 even for the account's own numbers, and the list's
+      // ?search= filter is not applied (checked live, 1 Dec 2026). So list every page and match
+      // the exact number.
+      const norm = (v: unknown) => {
+        const d = typeof v === "string" ? v.replace(/[^\d]/g, "") : "";
+        return d ? `+${d}` : "";
+      };
+      for (let page = 1; page <= 20; page++) {
+        const res = (await rest(`/numbers?page=${String(page)}&per_page=100`)) as {
+          items?: { e164?: string }[];
+          total?: number;
+        } | null;
+        const items = res?.items ?? [];
+        if (items.some((n) => norm(n.e164) === e164)) return true;
+        if (items.length < 100 || page * 100 >= (res?.total ?? 0)) return false;
+      }
+      return false;
     },
 
     async hangup(callUuid) {

@@ -16,7 +16,13 @@ const labels = (perms: Parameters<typeof visibleNav>[0], sections?: NavSection[]
 describe("visibleNav", () => {
   it("groups the CRM modules for admins and keeps admin pages out of the main menu", () => {
     const sections = visibleNav(defaultRolePermissions.Admin);
-    expect(sections.map((s) => s.label)).toEqual([undefined, "Sales", "Calling", "WhatsApp"]);
+    expect(sections.map((s) => s.label)).toEqual([
+      undefined,
+      "Sales",
+      "Calling",
+      "Lead sourcing",
+      "WhatsApp",
+    ]);
     expect(labels(defaultRolePermissions.Admin)).toEqual([
       "Home",
       "Inbox",
@@ -27,6 +33,9 @@ describe("visibleNav", () => {
       "Dialer",
       "Calls and recordings",
       "AI calls",
+      "Searches",
+      "Prospects",
+      "Team performance",
       "Templates",
       "Knowledge base",
     ]);
@@ -41,6 +50,7 @@ describe("visibleNav", () => {
       "Business hours",
       "Calls and dialer",
       "AI settings",
+      "Lead sourcing",
       "Compliance",
       "Audit log",
       "Integrations",
@@ -59,10 +69,14 @@ describe("visibleNav", () => {
       "Dialer",
       "Calls and recordings",
       "AI calls",
+      "Searches",
+      "Prospects",
+      "Team performance",
       "Templates",
       "Knowledge base",
     ]);
-    expect(settingsHome(defaultRolePermissions.Manager)).toBeNull();
+    // Managers manage their agents in Settings → Lead sourcing (owner decision, 2 Dec 2026).
+    expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
   });
 
   it("hides empty sections and Settings from agents", () => {
@@ -72,6 +86,8 @@ describe("visibleNav", () => {
       ...base,
       "Dialer",
       "Calls and recordings",
+      "Prospects",
+      "Team performance",
     ]);
     expect(labels(defaultRolePermissions["Support agent"])).toEqual(base);
     expect(

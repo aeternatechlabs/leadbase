@@ -28,6 +28,7 @@ import { ConsentSourceFields } from "@/components/crm";
 import { InlineAlert } from "@/components/inline-alert";
 import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
+import { useBusinessLines } from "@/lib/sourcing-api";
 import { useMe } from "@/lib/auth";
 import { crmApi, useAgents, type ConsentSource } from "@/lib/crm-api";
 
@@ -66,6 +67,9 @@ export function NewLeadDialog() {
   const [picked, setPicked] = useState<string[]>([]);
   const [reply, setReply] = useState<string>("none");
   const [owner, setOwner] = useState<string>("auto");
+  // Website, WhatsApp and manual enquiries default to Tech Labs services (owner decision, 2 Dec 2026).
+  const [lineId, setLineId] = useState<string>("bl_tech_services");
+  const lines = useBusinessLines().data?.lines ?? [];
   const [consent, setConsent] = useState<ConsentSource>({ channels: [], evidence: "" });
   const canAssign = me ? can(me.permissions, "leads.assign") : false;
 
@@ -98,6 +102,7 @@ export function NewLeadDialog() {
         email: email || null,
         companyName: String(data.get("company") ?? "").trim() || null,
         serviceInterest: picked,
+        businessLineId: lineId,
         preferredChannel: reply === "none" ? null : (reply as ReplyChoice),
         ownerId: owner === "auto" ? undefined : owner === "none" ? null : owner,
         message: String(data.get("message") ?? "").trim() || null,
@@ -249,6 +254,20 @@ export function NewLeadDialog() {
               </div>
             ) : null}
           </div>
+          <Field id="lead-line" label="Business line">
+            <Select value={lineId} onValueChange={setLineId}>
+              <SelectTrigger id="lead-line">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {lines.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </Field>
           <Field id="lead-message" label="What do they need? (optional)">
             <textarea
               id="lead-message"

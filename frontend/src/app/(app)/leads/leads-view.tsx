@@ -4,7 +4,6 @@ import {
   can,
   leadSourceLabels,
   leadSources,
-  leadStageLabels,
   leadStages,
   services,
   type LeadStage,
@@ -72,7 +71,8 @@ import { callApi } from "@/lib/ai-calls-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { crmApi, useAgents, useLeadCounts, useLeads, useTags, type LeadRow } from "@/lib/crm-api";
-import { formatDate, formatPhone, servicesLabel, sourceLabel } from "@/lib/format";
+import { useBusinessLines } from "@/lib/sourcing-api";
+import { formatDate, formatPhone, servicesLabel, sourceLabel, stageLabel } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
 import { useUrlState } from "@/lib/url-state";
 import { NewLeadDialog } from "./new-lead-dialog";
@@ -94,22 +94,18 @@ const optionalColumns = [
 ] as const;
 
 /** The pipeline shown on the board, in order (§10). Nurture and Do not contact stay in the table. */
-const boardStages: LeadStage[] = [
-  "new",
-  "contacted",
-  "qualified",
-  "discovery_booked",
-  "proposal_sent",
-  "won",
-  "lost",
-];
-
 /** "1 lead" or "12 leads" in your view. */
 function leadCountLabel(n: number): string {
   return `${n} ${n === 1 ? "lead" : "leads"} in your view`;
 }
 
-const stageOptions = leadStages.map((s) => ({ value: s, label: leadStageLabels[s] }));
+/** Every stage of every line, in order, for the stage filter and bulk move (§10). */
+function useAllStages() {
+  const lines = useBusinessLines().data?.lines ?? [];
+  const keys: string[] = [];
+  for (const l of lines) for (const s of l.stages) if (!keys.includes(s.key)) keys.push(s.key);
+  return keys.length ? keys : [...leadStages];
+}
 const sourceOptions = leadSources.map((s) => ({ value: s, label: leadSourceLabels[s] }));
 const serviceOptions = services.map((s) => ({ value: s.slug, label: s.name }));
 
@@ -301,7 +297,15 @@ function LeadsTable({
   );
 }
 
-function LeadCard({ lead, onMove }: { lead: LeadRow; onMove: (stage: LeadStage) => void }) {
+function LeadCard({
+  lead,
+  stages,
+  onMove,
+}: {
+  lead: LeadRow;
+  stages: string[];
+  onMove: (stage: LeadStage) => void;
+}) {
   return (
     <li className="rounded-input border border-border bg-surface p-3">
       <Link
@@ -329,11 +333,11 @@ function LeadCard({ lead, onMove }: { lead: LeadRow; onMove: (stage: LeadStage) 
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuLabel>Move to</DropdownMenuLabel>
-            {leadStages
+            {stages
               .filter((s) => s !== lead.stage)
               .map((s) => (
-                <DropdownMenuItem key={s} onSelect={() => onMove(s)}>
-                  {leadStageLabels[s]}
+                <DropdownMenuItem key={s} onSelect={() => onMove(s as LeadStage)}>
+                  {stageLabel(s)}
                 </DropdownMenuItem>
               ))}
           </DropdownMenuContent>
@@ -345,13 +349,20 @@ function LeadCard({ lead, onMove }: { lead: LeadRow; onMove: (stage: LeadStage) 
 
 /** Board view (§10): one column per pipeline stage. Moving a card changes the stage. */
 function LeadsBoard({ query }: { query: string }) {
+  // The board shows one business line at a time, with that line's stages (§10).
+  const lines = useBusinessLines().data?.lines ?? [];
+  const lineId = new URLSearchParams(query).get("line") || lines[0]?.id || "";
+  const line = lines.find((l) => l.id === lineId);
+  const lineStages = line?.stages.map((s) => s.key) ?? [...leadStages];
+  const boardStages = lineStages.filter((s) => s !== "nurture" && s !== "do_not_contact");
   const boardQuery = useMemo(() => {
     const p = new URLSearchParams(query);
     p.delete("stage");
     p.delete("page");
+    if (lineId) p.set("line", lineId);
     p.set("pageSize", "200");
     return p.toString();
-  }, [query]);
+  }, [query, lineId]);
   const leads = useLeads(boardQuery);
   const qc = useQueryClient();
   const router = useRouter();
@@ -365,7 +376,7 @@ function LeadsBoard({ query }: { query: string }) {
     try {
       await crmApi.updateLead({ id: lead.id, stage });
       await qc.invalidateQueries({ queryKey: ["leads"] });
-      toast.success(`${lead.contact.name} moved to ${leadStageLabels[stage]}`);
+      toast.success(`${lead.contact.name} moved to ${stageLabel(stage)}`);
     } catch (err) {
       toastError(err);
     }
@@ -373,7 +384,7 @@ function LeadsBoard({ query }: { query: string }) {
 
   if (leads.isPending) return <ListSkeleton label="Loading the board" />;
   if (leads.isError) return <ListError error={leads.error} onRetry={() => void leads.refetch()} />;
-  const byStage = (s: LeadStage) => leads.data.leads.filter((l) => l.stage === s);
+  const byStage = (s: string) => leads.data.leads.filter((l) => l.stage === s);
 
   return (
     <div className="flex gap-3 overflow-x-auto pb-2" aria-label="Lead board">
@@ -389,13 +400,18 @@ function LeadsBoard({ query }: { query: string }) {
               id={`col-${stage}`}
               className="flex items-center justify-between px-1 text-13 font-semibold text-text"
             >
-              {leadStageLabels[stage]}
+              {stageLabel(stage)}
               <span className="font-normal tabular-nums text-text-muted">{items.length}</span>
             </h2>
             {items.length ? (
               <ul className="flex flex-col gap-2">
                 {items.map((l) => (
-                  <LeadCard key={l.id} lead={l} onMove={(s) => void move(l, s)} />
+                  <LeadCard
+                    key={l.id}
+                    lead={l}
+                    stages={lineStages}
+                    onMove={(s) => void move(l, s)}
+                  />
                 ))}
               </ul>
             ) : (
@@ -409,6 +425,7 @@ function LeadsBoard({ query }: { query: string }) {
 }
 
 function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
+  const allStages = useAllStages();
   const me = useMe().data;
   const agents = useAgents();
   const tags = useTags();
@@ -490,16 +507,19 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent>
-          {leadStages
+          {allStages
             .filter((s) => s !== "lost")
             .map((s) => (
               <DropdownMenuItem
                 key={s}
                 onSelect={() =>
-                  void run({ action: "stage", ids, stage: s }, `Moved to ${leadStageLabels[s]}:`)
+                  void run(
+                    { action: "stage", ids, stage: s as LeadStage },
+                    `Moved to ${stageLabel(s)}:`,
+                  )
                 }
               >
-                {leadStageLabels[s]}
+                {stageLabel(s)}
               </DropdownMenuItem>
             ))}
         </DropdownMenuContent>
@@ -564,6 +584,8 @@ export function LeadsView() {
     return p.toString();
   }, [url.query]);
   const leads = useLeads(view === "table" ? listQuery : "");
+  const allStages = useAllStages();
+  const lineList = useBusinessLines().data?.lines ?? [];
   const counts = useLeadCounts(listQuery);
   const [selection, setSelection] = useState<RowSelectionState>({});
   // The column picker is a personal preference, kept in this browser.
@@ -670,11 +692,29 @@ export function LeadsView() {
             {view === "table" ? (
               <FilterMenu
                 label="Stage"
-                options={stageOptions}
+                options={allStages.map((s) => ({ value: s, label: stageLabel(s) }))}
                 selected={url.list("stage")}
                 onChange={(v) => url.set({ stage: v })}
               />
             ) : null}
+            <Select
+              value={url.get("line") || "any"}
+              onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
+            >
+              <SelectTrigger className="h-8 w-48" aria-label="Business line">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">
+                  {view === "board" ? (lineList[0]?.name ?? "Every line") : "Every line"}
+                </SelectItem>
+                {lineList.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <Select
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}

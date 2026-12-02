@@ -1,12 +1,16 @@
 "use client";
 
-import { Badge, EmptyState } from "@leadbase/ui";
-import { PhoneCall } from "lucide-react";
+import { worksProspects } from "@leadbase/shared";
+import { Badge, Button, EmptyState } from "@leadbase/ui";
+import { PhoneCall, Store } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { CallButton, LiveCallPanel } from "@/components/calls";
 import { ListError, ListSkeleton } from "@/components/list-states";
+import { ProspectCallButton } from "@/components/prospect-call";
+import { useMe } from "@/lib/auth";
+import { useProspectQueue } from "@/lib/sourcing-api";
 import { useCurrentCall, useDialerSettings, useQueue, type QueueLead } from "@/lib/calls-api";
 import { dueLabel, formatPhone, servicesLabel, stageLabel } from "@/lib/format";
 
@@ -56,7 +60,96 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
   );
 }
 
+/**
+ * The power queue on "My prospects" (§11.5 step 7): the next prospect's details and its call
+ * check. It never dials; the agent clicks Call.
+ */
+function ProspectQueue({ busy }: { busy: boolean }) {
+  const queue = useProspectQueue();
+  const [index, setIndex] = useState(0);
+  const list = queue.data?.prospects ?? [];
+  const active = list[Math.min(index, Math.max(list.length - 1, 0))];
+  if (queue.isPending) return <ListSkeleton label="Loading your prospects" rows={3} />;
+  if (queue.isError) return <ListError error={queue.error} onRetry={() => void queue.refetch()} />;
+  if (!active)
+    return (
+      <EmptyState
+        icon={Store}
+        title="No prospects to call"
+        description="Prospects assigned to you appear here. When you have worked them all, use Get more on the Prospects page."
+      />
+    );
+  return (
+    <section aria-label="Next prospect" className="flex flex-col gap-3">
+      <div className="flex items-center justify-between">
+        <h2 className="text-base font-semibold text-text">
+          Next prospect ({String(Math.min(index, list.length - 1) + 1)} of {String(list.length)})
+        </h2>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+            disabled={index === 0}
+            onClick={() => setIndex(Math.max(0, index - 1))}
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+            disabled={index >= list.length - 1}
+            onClick={() => setIndex(index + 1)}
+          >
+            Skip
+          </button>
+        </div>
+      </div>
+      <article
+        aria-label={active.name}
+        className="flex flex-col gap-3 rounded-card border border-primary bg-surface p-5"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/sourcing/prospects/detail/?id=${active.id}`}
+            className="text-base font-semibold text-text hover:text-primary hover:underline"
+          >
+            {active.name}
+          </Link>
+          <Badge>{active.businessLine.name}</Badge>
+          {active.status === "retry" ? <Badge tone="warning">Retry</Badge> : null}
+          {active.status === "follow_up" ? <Badge tone="primary">Follow-up</Badge> : null}
+          {active.callbackDueAt && new Date(active.callbackDueAt) <= new Date() ? (
+            <Badge tone="warning">Callback due</Badge>
+          ) : null}
+        </div>
+        <dl className="grid gap-x-6 gap-y-1 text-13 sm:grid-cols-2">
+          <div>
+            <dt className="inline text-text-muted">Phone: </dt>
+            <dd className="inline font-mono">{formatPhone(active.e164)}</dd>
+          </div>
+          <div>
+            <dt className="inline text-text-muted">Category: </dt>
+            <dd className="inline">{active.category ?? "—"}</dd>
+          </div>
+          <div>
+            <dt className="inline text-text-muted">Area: </dt>
+            <dd className="inline">{active.area ?? "—"}</dd>
+          </div>
+          <div>
+            <dt className="inline text-text-muted">Rating: </dt>
+            <dd className="inline tabular-nums">{active.rating?.toFixed(1) ?? "—"}</dd>
+          </div>
+        </dl>
+        {busy ? null : <ProspectCallButton prospectId={active.id} />}
+      </article>
+    </section>
+  );
+}
+
 export function DialerView() {
+  const me = useMe().data;
+  const canProspects = me ? worksProspects(me.permissions, me.user.role.name) : false;
+  const [tab, setTab] = useState<"leads" | "prospects">("leads");
   const current = useCurrentCall();
   const queue = useQueue();
   const dialer = useDialerSettings();
@@ -100,7 +193,29 @@ export function DialerView() {
             </button>
           </p>
         ) : null}
-        {queue.isPending ? (
+        {canProspects ? (
+          <div role="group" aria-label="Queue" className="flex gap-2">
+            <Button
+              size="sm"
+              variant={tab === "leads" ? "primary" : "secondary"}
+              aria-pressed={tab === "leads"}
+              onClick={() => setTab("leads")}
+            >
+              My leads
+            </Button>
+            <Button
+              size="sm"
+              variant={tab === "prospects" ? "primary" : "secondary"}
+              aria-pressed={tab === "prospects"}
+              onClick={() => setTab("prospects")}
+            >
+              My prospects
+            </Button>
+          </div>
+        ) : null}
+        {tab === "prospects" && canProspects ? (
+          <ProspectQueue busy={busy} />
+        ) : queue.isPending ? (
           <ListSkeleton label="Loading the queue" rows={3} />
         ) : queue.isError ? (
           <ListError error={queue.error} onRetry={() => void queue.refetch()} />
