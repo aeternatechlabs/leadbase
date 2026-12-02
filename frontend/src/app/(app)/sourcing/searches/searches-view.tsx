@@ -446,7 +446,7 @@ export function SearchesView() {
                   </Button>
                 </div>
               </div>
-              <dl className="grid gap-x-6 gap-y-1 text-13 sm:grid-cols-2 lg:grid-cols-4">
+              <dl className="flex flex-wrap gap-x-6 gap-y-1 text-13">
                 <div>
                   <dt className="inline text-text-muted">Terms: </dt>
                   <dd className="inline">{s.searchTerms.join(", ")}</dd>
@@ -469,8 +469,8 @@ export function SearchesView() {
                   <Badge tone={runTone(s.lastRun.status)}>
                     {runStatusLabels[s.lastRun.status] ?? s.lastRun.status}
                   </Badge>
-                  Last run {formatDateTime(s.lastRun.createdAt)} in {s.lastRun.area}:{" "}
-                  <span className="tabular-nums">
+                  <span className="min-w-0 flex-1 tabular-nums">
+                    Last run {formatDateTime(s.lastRun.createdAt)} in {s.lastRun.area}:{" "}
                     {s.lastRun.created} new, {s.lastRun.duplicates} duplicates,{" "}
                     {s.lastRun.existingContact} existing contacts, {s.lastRun.closedDropped} closed
                     {s.lastRun.chargedUsd !== null ? `, charged ${usd(s.lastRun.chargedUsd)}` : ""}
