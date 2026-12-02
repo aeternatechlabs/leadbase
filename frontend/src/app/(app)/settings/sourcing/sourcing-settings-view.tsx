@@ -114,7 +114,9 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
   return (
     <form onSubmit={(e) => void submit(e)} noValidate className="flex max-w-3xl flex-col gap-5">
       <fieldset className="grid gap-4 rounded-card border border-border bg-surface p-5 sm:grid-cols-2">
-        <legend className="px-1 text-base font-semibold text-text">Distribution and costs</legend>
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Distribution and costs
+        </legend>
         {numbers.map((n) => (
           <Field
             key={n.key}
@@ -148,7 +150,9 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
         ))}
       </fieldset>
       <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="px-1 text-base font-semibold text-text">Business line for agents</legend>
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Business line for agents
+        </legend>
         <Field
           id="ss-line"
           label="Default business line"
@@ -170,7 +174,9 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
         </Field>
       </fieldset>
       <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="px-1 text-base font-semibold text-text">Prospect calls</legend>
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Prospect calls
+        </legend>
         <Field
           id="ss-140"
           label="140-series caller ID"
@@ -194,7 +200,7 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
       </fieldset>
       {isAdmin ? (
         <fieldset className="flex flex-col gap-2 rounded-card border border-border bg-surface p-5">
-          <legend className="px-1 text-base font-semibold text-text">
+          <legend className="float-left col-span-full w-full text-base font-semibold text-text">
             Company-size enrichment
           </legend>
           <div className="flex items-start gap-3">

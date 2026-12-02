@@ -112,7 +112,9 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
     <form onSubmit={(e) => void onSubmit(e)} noValidate className="flex max-w-3xl flex-col gap-5">
       {error ? <InlineAlert>{error}</InlineAlert> : null}
       <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="px-1 text-base font-semibold text-text">Calls to real customers</legend>
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Calls to real customers
+        </legend>
         <InlineAlert tone="info">
           Both stay off until the Phase 9 checks are done: the A2P declaration and Vobiz&apos;s
           written confirmation of which number series may be used, plus the lawyer&apos;s answer on
@@ -183,7 +185,7 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
       </fieldset>
 
       <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="px-1 text-base font-semibold text-text">
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
           Relationship bases (TCCCPR §2(bb))
         </legend>
         <p className="text-13 text-text-muted">
