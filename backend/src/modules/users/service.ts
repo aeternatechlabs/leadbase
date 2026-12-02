@@ -65,6 +65,39 @@ async function assertAnotherAdmin(tx: Tx, excludingUserId: string) {
   }
 }
 
+/**
+ * Someone who stops working prospects (deactivated, or moved to a role without them) returns
+ * their open prospects to the pool, and their prospect callback tasks close (§11.5).
+ */
+async function releaseProspects(tx: Tx, userId: string) {
+  const held = await tx.prospect.findMany({
+    where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
+    select: { id: true },
+  });
+  if (!held.length) return;
+  const ids = held.map((p) => p.id);
+  await tx.prospect.updateMany({
+    where: { id: { in: ids } },
+    data: { ownerId: null, status: "pool", assignedAt: null },
+  });
+  await tx.prospectEvent.createMany({
+    data: ids.map((prospectId) => ({ prospectId, userId, kind: "unassigned" })),
+  });
+  await tx.task.updateMany({
+    where: { prospectId: { in: ids }, status: "open" },
+    data: { status: "done", completedAt: new Date() },
+  });
+}
+
+/** True when the role receives prospects: it holds sourcing.work and is not Admin. */
+async function roleWorksProspects(tx: Tx, roleId: string) {
+  const role = await tx.role.findUnique({
+    where: { id: roleId },
+    select: { name: true, permissions: { where: { permission: "sourcing.work" } } },
+  });
+  return Boolean(role && role.name !== ADMIN && role.permissions.length);
+}
+
 export function createUserService(prisma: PrismaClient) {
   async function load(tx: Tx, id: string) {
     const user = await tx.user.findUnique({ where: { id }, include });
@@ -102,6 +135,12 @@ export function createUserService(prisma: PrismaClient) {
           });
         }
         const after = await tx.user.update({ where: { id }, data: input, include });
+        if (
+          input.roleId !== undefined &&
+          input.roleId !== before.roleId &&
+          !(await roleWorksProspects(tx, input.roleId))
+        )
+          await releaseProspects(tx, id);
         const changed = Object.keys(input) as (keyof UpdateUserInput)[];
         const pick = (u: UserRow) =>
           Object.fromEntries(
@@ -137,6 +176,7 @@ export function createUserService(prisma: PrismaClient) {
           include,
         });
         const { count } = await tx.session.deleteMany({ where: { userId: id } });
+        await releaseProspects(tx, id);
         await writeAudit(tx, {
           ...meta,
           action: "user.deactivated",

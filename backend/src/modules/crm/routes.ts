@@ -455,7 +455,12 @@ export function crmRoutes({
             "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
           ],
         });
-      res.json({ compliance: await s.settings.setCompliance(input, requestMeta(req)) });
+      const before = await s.settings.compliance();
+      const compliance = await s.settings.setCompliance(input, requestMeta(req));
+      // Turning "Prospect calls" on fills the pool at once, not at the next 07:00 run.
+      if (input.prospectCalls && !before.prospectCalls)
+        await s.sourcing.refill().catch(() => undefined);
+      res.json({ compliance });
     }),
   );
   /** Anyone can set their own on-duty status (§13); round-robin reads it (§10). */
@@ -474,6 +479,10 @@ export function crmRoutes({
           after: { onDuty },
         });
       });
+      // Coming on duty tops the agent up to their daily limit at once, so an agent who starts
+      // after the 09:30 distribution still gets their prospects. A failure here never blocks
+      // the switch; the next import, the 09:30 run and "Get more" cover it.
+      if (onDuty) await s.sourcing.distribute().catch(() => undefined);
       res.json({ onDuty });
     }),
   );

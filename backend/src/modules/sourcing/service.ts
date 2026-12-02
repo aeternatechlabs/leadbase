@@ -62,6 +62,34 @@ export const agentRole = {
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
 
+/** The player-coach role: works prospects at a lower limit and runs sourcing for their team. */
+export const TEAM_LEAD = "Lead gen team lead";
+
+/**
+ * The next area a refill run searches: from the search's next area onwards, one not tried in the
+ * last 12 hours and not searched to completion within the cooldown. Null when none is left.
+ */
+export function refillArea(
+  search: {
+    areas: string[];
+    nextAreaIndex: number;
+    areaSearchedAt: unknown;
+    runs: { area: string }[];
+  },
+  cooldownDays: number,
+  now: Date,
+): string | null {
+  const dates = (search.areaSearchedAt ?? {}) as Record<string, string>;
+  const recent = new Set(search.runs.map((x) => x.area));
+  for (let i = 0; i < search.areas.length; i++) {
+    const area = search.areas[(search.nextAreaIndex + i) % search.areas.length] ?? "";
+    if (!area || recent.has(area)) continue;
+    const at = dates[area];
+    if (!at || now.getTime() - new Date(at).getTime() >= cooldownDays * DAY_MS) return area;
+  }
+  return null;
+}
+
 const usd = (micro: number) => Math.round(micro / 10_000) / 100;
 const istDayStart = (d: string) => new Date(`${d}T00:00:00+05:30`);
 const istDayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:30`);
@@ -91,7 +119,10 @@ export const searchInputSchema = z.object({
   areas: trimmedList(50, 120).min(1, "Add at least one area.").default(["Bengaluru, India"]),
   website: z.enum(["all", "with", "without"]).default("all"),
   maxPlaces: z.number().int().min(1).max(1000).optional(),
-  skipClosed: z.boolean().default(true),
+  // The import drops closed places for free, so Apify's paid filter is off by default.
+  skipClosed: z.boolean().default(false),
+  /** Used by the automatic refill (owner decision, 2 Dec 2026) */
+  autoRefill: z.boolean().default(true),
   minRating: z
     .union([
       z.literal(2),
@@ -253,6 +284,92 @@ export function createSourcingService(
       });
   }
 
+  /** An agent's lines: their own, or the default line until an admin sets some (2 Dec 2026). */
+  function linesOf(u: { businessLineIds: string[] }, s: SourcingSettings): string[] {
+    return u.businessLineIds.length ? u.businessLineIds : [s.defaultLineId];
+  }
+
+  /** The daily limit: the override, else the team lead's limit, else the agents' limit. */
+  function limitFor(
+    u: { dailyLimitOverride: number | null; roleRef: { name: string } },
+    s: SourcingSettings,
+  ): number {
+    return (
+      u.dailyLimitOverride ?? (u.roleRef.name === TEAM_LEAD ? s.teamLeadDailyLimit : s.dailyLimit)
+    );
+  }
+
+  /** "all", the caller's team, or null when the caller does not manage lead sourcing. */
+  function manageScope(auth: AuthContext): "all" | { teamId: string | null } | null {
+    if (can(auth.permissions, "sourcing.settings")) return "all";
+    const scope = auth.permissions["sourcing.manage"];
+    if (scope === "all") return "all";
+    if (scope) return { teamId: auth.user.teamId };
+    return null;
+  }
+
+  /** The lines a team works, for a team lead's view of the unassigned pool. */
+  async function teamLines(teamId: string, s: SourcingSettings): Promise<string[]> {
+    const members = await prisma.user.findMany({
+      where: { teamId, status: "active", roleRef: agentRole },
+      select: { businessLineIds: true },
+    });
+    return [...new Set(members.flatMap((m) => linesOf(m, s)))];
+  }
+
+  /** Returns prospects to the pool, unowned, and closes their open callback tasks. */
+  async function unassign(tx: Tx, ids: string[], fromId: string, actorId: string | null) {
+    if (!ids.length) return;
+    await tx.prospect.updateMany({
+      where: { id: { in: ids } },
+      data: { ownerId: null, status: "pool", assignedAt: null },
+    });
+    await tx.prospectEvent.createMany({
+      data: ids.map((prospectId) => ({ prospectId, userId: fromId, actorId, kind: "unassigned" })),
+    });
+    await tx.task.updateMany({
+      where: { prospectId: { in: ids }, status: "open" },
+      data: { status: "done", completedAt: new Date() },
+    });
+  }
+
+  /** Tells admins and team leads, once a day, that refill could not keep a pool full. */
+  async function refillAlert(lineIdsShort: string[], budgetHit: boolean, now: Date) {
+    const key = `sourcing.refill_alert.${istDay(now)}`;
+    if (await prisma.setting.findUnique({ where: { key } })) return;
+    await prisma.setting.create({ data: { key, value: true } });
+    const names = (
+      await prisma.businessLine.findMany({
+        where: { id: { in: lineIdsShort } },
+        select: { name: true },
+      })
+    ).map((l) => l.name);
+    const people = await prisma.user.findMany({
+      where: {
+        status: "active",
+        isBreakGlass: false,
+        roleRef: { name: { in: ["Admin", TEAM_LEAD] } },
+      },
+      select: { id: true },
+    });
+    const body = [
+      budgetHit ? "The monthly Apify budget is used up." : "",
+      names.length
+        ? `Every area of the automatic searches for ${names.join(", ")} was searched recently. Add areas to a search.`
+        : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    for (const p of people)
+      await notifications.notify(prisma, {
+        userId: p.id,
+        kind: "sourcing",
+        title: "The prospect pool could not be refilled",
+        body,
+        link: "/sourcing/searches/",
+      });
+  }
+
   async function lineIds(): Promise<string[]> {
     return (await prisma.businessLine.findMany({ select: { id: true } })).map((l) => l.id);
   }
@@ -267,7 +384,12 @@ export function createSourcingService(
         isBreakGlass: false,
         roleRef: agentRole,
       },
-      select: { id: true, businessLineIds: true, dailyLimitOverride: true },
+      select: {
+        id: true,
+        businessLineIds: true,
+        dailyLimitOverride: true,
+        roleRef: { select: { name: true } },
+      },
     });
     const held = await prisma.prospect.groupBy({
       by: ["ownerId"],
@@ -275,14 +397,12 @@ export function createSourcingService(
       _count: true,
     });
     const untouched = new Map(held.map((h) => [h.ownerId, h._count]));
-    return users
-      .filter((u) => u.businessLineIds.length > 0)
-      .map((u) => ({
-        id: u.id,
-        lines: u.businessLineIds,
-        untouched: untouched.get(u.id) ?? 0,
-        limit: u.dailyLimitOverride ?? s.dailyLimit,
-      }));
+    return users.map((u) => ({
+      id: u.id,
+      lines: linesOf(u, s),
+      untouched: untouched.get(u.id) ?? 0,
+      limit: limitFor(u, s),
+    }));
   }
 
   async function assignTo(
@@ -322,15 +442,31 @@ export function createSourcingService(
     return row?.value === day;
   }
 
-  /** Prospect read scope: managers see all; agents see the prospects they own. */
-  function scopeWhere(auth: AuthContext): Prisma.ProspectWhereInput {
-    if (can(auth.permissions, "sourcing.manage")) return {};
-    if (can(auth.permissions, "sourcing.work")) return { ownerId: auth.user.id };
+  /**
+   * Prospect read scope: admins and managers see all; a team lead sees their team's prospects
+   * and the unassigned pool in their team's lines; agents see the prospects they own.
+   */
+  async function scopeWhere(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
+    const m = manageScope(auth);
+    if (m === "all") return {};
+    if (m?.teamId) {
+      const s = await settings.sourcing();
+      return {
+        OR: [
+          { owner: { teamId: m.teamId } },
+          { status: "pool", businessLineId: { in: await teamLines(m.teamId, s) } },
+        ],
+      };
+    }
+    if (m || can(auth.permissions, "sourcing.work")) return { ownerId: auth.user.id };
     throw new AppError("forbidden", "You do not have permission to do this.");
   }
 
-  function prospectWhere(auth: AuthContext, q: Partial<ProspectQuery>): Prisma.ProspectWhereInput {
-    const and: Prisma.ProspectWhereInput[] = [scopeWhere(auth)];
+  async function prospectWhere(
+    auth: AuthContext,
+    q: Partial<ProspectQuery>,
+  ): Promise<Prisma.ProspectWhereInput> {
+    const and: Prisma.ProspectWhereInput[] = [await scopeWhere(auth)];
     if (q.phone === "yes") and.push({ e164: { not: null } });
     if (q.phone === "no") and.push({ e164: null });
     if (q.website === "yes") and.push({ domain: { not: null } });
@@ -482,13 +618,15 @@ export function createSourcingService(
 
     /** Everyone who can work prospects, with their sourcing fields (Settings → Lead sourcing). */
     async agents(auth: AuthContext) {
-      const scopeTeam = !can(auth.permissions, "sourcing.settings") && auth.user.teamId;
+      const m = manageScope(auth);
+      if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
+      const s = await settings.sourcing();
       const users = await prisma.user.findMany({
         where: {
           status: "active",
           isBreakGlass: false,
           roleRef: agentRole,
-          ...(scopeTeam ? { teamId: auth.user.teamId } : {}),
+          ...(m === "all" ? {} : m.teamId ? { teamId: m.teamId } : { id: auth.user.id }),
         },
         orderBy: { name: "asc" },
         select: {
@@ -504,7 +642,13 @@ export function createSourcingService(
           team: { select: { id: true, name: true } },
         },
       });
-      return users.map(({ roleRef, ...u }) => ({ ...u, role: roleRef.name }));
+      return users.map(({ roleRef, ...u }) => ({
+        ...u,
+        role: roleRef.name,
+        /** The lines distribution uses: the agent's own, or the default line */
+        effectiveLineIds: linesOf(u, s),
+        effectiveLimit: limitFor({ ...u, roleRef }, s),
+      }));
     },
 
     /**
@@ -517,9 +661,7 @@ export function createSourcingService(
       input: z.infer<typeof agentInputSchema>,
       meta: AuditMeta,
     ) {
-      const onlyPause = Object.keys(input).every((k) => k === "sourcingPaused");
-      if (!can(auth.permissions, onlyPause ? "sourcing.manage" : "sourcing.settings"))
-        throw new AppError("forbidden", "You do not have permission to do this.");
+      const m = manageScope(auth);
       const before = await prisma.user.findUnique({
         where: { id },
         select: {
@@ -527,9 +669,13 @@ export function createSourcingService(
           onDuty: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
+          teamId: true,
         },
       });
       if (!before) throw notFound("User");
+      // Admins and managers edit anyone; a team lead edits people in their own team.
+      if (!m || (m !== "all" && (!m.teamId || before.teamId !== m.teamId)))
+        throw new AppError("forbidden", "You do not have permission to do this.");
       if (input.businessLineIds) {
         const known = new Set(await lineIds());
         if (input.businessLineIds.some((l) => !known.has(l)))
@@ -537,15 +683,40 @@ export function createSourcingService(
             businessLineIds: ["Business line not found."],
           });
       }
-      await prisma.user.update({ where: { id }, data: input });
-      await writeAudit(prisma, {
-        ...meta,
-        action: "sourcing.agent_updated",
-        entity: "user",
-        entityId: id,
-        before,
-        after: input,
+      const s = await settings.sourcing();
+      await prisma.$transaction(async (tx) => {
+        await tx.user.update({ where: { id }, data: input });
+        // A line taken away: the agent's untouched prospects in it go back to the pool.
+        if (input.businessLineIds) {
+          const keep = new Set(linesOf({ businessLineIds: input.businessLineIds }, s));
+          const removed = linesOf(before, s).filter((l) => !keep.has(l));
+          if (removed.length) {
+            const back = await tx.prospect.findMany({
+              where: { ownerId: id, status: "assigned", businessLineId: { in: removed } },
+              select: { id: true },
+            });
+            await unassign(
+              tx,
+              back.map((p) => p.id),
+              id,
+              auth.user.id,
+            );
+          }
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.agent_updated",
+          entity: "user",
+          entityId: id,
+          before,
+          after: input,
+        });
       });
+      // Putting an agent on duty, resuming them or changing their lines tops them up at once.
+      if (input.onDuty === true || input.sourcingPaused === false || input.businessLineIds)
+        await this.distribute().catch((err: unknown) => {
+          logger.warn({ err }, "distribution after an agent change failed");
+        });
     },
 
     // ---------- Saved searches and runs ----------
@@ -676,6 +847,8 @@ export function createSourcingService(
       actorId: string | null,
       meta: AuditMeta | null,
       now = new Date(),
+      /** Refill: the area to search; the run is sized so its estimate fits under the cap */
+      refillAreaName?: string,
     ) {
       const apify = deps.apify;
       if (!apify) throw new AppError("service_unavailable", blockLabels.apify_not_configured);
@@ -690,13 +863,22 @@ export function createSourcingService(
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
         const block = runBlock(await monthSpentMicro(tx, now), s);
         if (block) throw new AppError("conflict", blockLabels[block], { block });
-        const area = search.areas[search.nextAreaIndex % search.areas.length] ?? "";
+        const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
+        const index = at >= 0 ? at : search.nextAreaIndex % search.areas.length;
+        const area = search.areas[index] ?? "";
         await tx.savedSearch.update({
           where: { id: searchId },
-          data: { nextAreaIndex: (search.nextAreaIndex + 1) % search.areas.length },
+          data: { nextAreaIndex: (index + 1) % search.areas.length },
         });
+        // A refill run fits under the cap, so it finishes and its area counts as searched.
+        let maxPlaces = search.maxPlaces;
+        if (refillAreaName) {
+          const perPlace = estimateMicroUsd({ ...search, maxPlaces: 1 }, s);
+          const fit = perPlace > 0 ? Math.floor((capMicro * 0.95) / perPlace) : maxPlaces;
+          maxPlaces = Math.max(1, Math.min(maxPlaces, fit));
+        }
         await ledger(tx, capMicro, now);
-        return tx.sourcingRun.create({
+        const created = await tx.sourcingRun.create({
           data: {
             searchId,
             area,
@@ -708,11 +890,16 @@ export function createSourcingService(
           },
           include: { search: true },
         });
+        return { ...created, sizedMaxPlaces: maxPlaces };
       });
       try {
         const started = await apify.startRun({
           actor: run.search.actor,
-          input: actorInput(run.search, run.area, s.companySizeEnrichment),
+          input: actorInput(
+            { ...run.search, maxPlaces: run.sizedMaxPlaces },
+            run.area,
+            s.companySizeEnrichment,
+          ),
           maxTotalChargeUsd: capMicro / MICRO,
           webhookUrl: deps.webhookUrl,
         });
@@ -850,9 +1037,27 @@ export function createSourcingService(
           },
         });
         await ledger(tx, charged - run.ledgerMicroUsd, now);
+        // Only a run that finished counts its area as searched; one stopped at the cap is retried.
+        if (final === "succeeded") {
+          const search = await tx.savedSearch.findUnique({
+            where: { id: run.searchId },
+            select: { areaSearchedAt: true },
+          });
+          const dates = { ...((search?.areaSearchedAt ?? {}) as Record<string, string>) };
+          dates[run.area] = now.toISOString();
+          await tx.savedSearch.update({
+            where: { id: run.searchId },
+            data: { areaSearchedAt: dates },
+          });
+        }
       });
       await budgetAlerts(now);
       if (counts.created) await this.distribute(now);
+      // A refill run that left its line short starts the next area.
+      if (run.trigger === "schedule")
+        await this.refill(now).catch((err: unknown) => {
+          logger.warn({ err }, "refill after a run failed");
+        });
     },
 
     /**
@@ -1023,6 +1228,8 @@ export function createSourcingService(
         where: {
           status: { in: ["assigned", "follow_up", "retry"] },
           lastActivityAt: { lt: new Date(now.getTime() - s.recycleDays * DAY_MS) },
+          // A callback booked for later keeps the prospect with its agent.
+          NOT: { tasks: { some: { status: "open", dueAt: { gt: now } } } },
         },
         select: { id: true, ownerId: true, previousOwnerIds: true },
         take: 5_000,
@@ -1064,12 +1271,16 @@ export function createSourcingService(
       const s = await settings.sourcing();
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: auth.user.id },
-        select: { businessLineIds: true, sourcingPaused: true, dailyLimitOverride: true },
+        select: {
+          businessLineIds: true,
+          sourcingPaused: true,
+          dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
+        },
       });
       if (user.sourcingPaused)
         throw new AppError("conflict", "Your manager has paused lead sourcing for you.");
-      if (!user.businessLineIds.length)
-        throw new AppError("conflict", "You have no business lines yet. Ask an admin to add one.");
+      const myLines = linesOf(user, s);
       const assigned = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
         const untouched = await tx.prospect.count({
@@ -1090,12 +1301,12 @@ export function createSourcingService(
             "conflict",
             `You have pulled the daily maximum of ${String(s.getMoreMax)} extra prospects.`,
           );
-        const take = Math.min(allowance, user.dailyLimitOverride ?? s.dailyLimit);
+        const take = Math.min(allowance, limitFor(user, s));
         const pool = await tx.prospect.findMany({
           where: {
             status: "pool",
             e164: { not: null },
-            businessLineId: { in: user.businessLineIds },
+            businessLineId: { in: myLines },
             NOT: { previousOwnerIds: { has: auth.user.id } },
           },
           orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
@@ -1123,8 +1334,10 @@ export function createSourcingService(
 
     /** Managers assign and bulk reassign; a null owner returns the prospects to the pool. */
     async assign(auth: AuthContext, input: z.infer<typeof assignInputSchema>, meta: AuditMeta) {
-      if (!can(auth.permissions, "sourcing.manage"))
-        throw new AppError("forbidden", "You do not have permission to do this.");
+      const m = manageScope(auth);
+      if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
+      if (m !== "all" && !m.teamId)
+        throw new AppError("forbidden", "Join a team in Settings → Teams to assign prospects.");
       const now = new Date();
       if (input.ownerId) {
         const ok = await prisma.user.count({
@@ -1132,6 +1345,8 @@ export function createSourcingService(
             id: input.ownerId,
             status: "active",
             roleRef: agentRole,
+            // A team lead assigns only to people in their own team.
+            ...(m === "all" ? {} : { teamId: m.teamId }),
           },
         });
         if (!ok)
@@ -1140,7 +1355,12 @@ export function createSourcingService(
           });
       }
       const rows = await prisma.prospect.findMany({
-        where: { id: { in: input.ids }, status: { notIn: ["closed", "converted"] } },
+        where: {
+          AND: [
+            { id: { in: input.ids }, status: { notIn: ["closed", "converted"] } },
+            await scopeWhere(auth),
+          ],
+        },
         select: { id: true, ownerId: true, status: true, previousOwnerIds: true },
       });
       await prisma.$transaction(async (tx) => {
@@ -1209,7 +1429,7 @@ export function createSourcingService(
     // ---------- Prospects ----------
 
     async list(auth: AuthContext, q: ProspectQuery) {
-      const where = prospectWhere(auth, q);
+      const where = await prospectWhere(auth, q);
       const [rows, total] = await Promise.all([
         prisma.prospect.findMany({
           where,
@@ -1225,7 +1445,7 @@ export function createSourcingService(
 
     async get(auth: AuthContext, id: string) {
       const p = await prisma.prospect.findFirst({
-        where: { AND: [{ id }, scopeWhere(auth)] },
+        where: { AND: [{ id }, await scopeWhere(auth)] },
         select: {
           ...prospectSelect,
           categories: true,
@@ -1276,7 +1496,9 @@ export function createSourcingService(
       input: { outcome: TeamCallOutcome; callbackAt?: Date },
       meta: AuditMeta,
     ) {
-      const p = await prisma.prospect.findFirst({ where: { AND: [{ id }, scopeWhere(auth)] } });
+      const p = await prisma.prospect.findFirst({
+        where: { AND: [{ id }, await scopeWhere(auth)] },
+      });
       if (!p) throw notFound("Prospect");
       if (p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can log an outcome.");
@@ -1307,7 +1529,9 @@ export function createSourcingService(
      * basis, so they are called only as prospect calls until a basis is recorded.
      */
     async convert(auth: AuthContext, id: string, meta: AuditMeta) {
-      const p = await prisma.prospect.findFirst({ where: { AND: [{ id }, scopeWhere(auth)] } });
+      const p = await prisma.prospect.findFirst({
+        where: { AND: [{ id }, await scopeWhere(auth)] },
+      });
       if (!p) throw notFound("Prospect");
       if (p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can convert it.");
@@ -1377,7 +1601,7 @@ export function createSourcingService(
       if (!can(auth.permissions, "data.export"))
         throw new AppError("forbidden", "You do not have permission to export data.");
       const rows = await prisma.prospect.findMany({
-        where: prospectWhere(auth, q),
+        where: await prospectWhere(auth, q),
         select: prospectSelect,
         orderBy: prospectOrder(q.sort),
         take: 10_000,
@@ -1420,6 +1644,93 @@ export function createSourcingService(
       ]);
     },
 
+    // ---------- Automatic refill (owner decision, 2 Dec 2026) ----------
+
+    /**
+     * Keeps each line's pool at the set days of supply for the team, only while "Prospect calls"
+     * is on. Supply counts every agent with the line who is not paused, on duty or not; an agent
+     * with two lines counts half toward each. A line with a run in progress waits for it. Each
+     * run searches the next area not searched within the cooldown and not tried in the last 12
+     * hours. When a line has no area left or the budget is used up, admins and team leads are told.
+     */
+    async refill(now = new Date()) {
+      const [s, compliance] = await Promise.all([settings.sourcing(), settings.compliance()]);
+      if (!compliance.prospectCalls || !deps.apify || !deps.webhookUrl) return { started: 0 };
+      const users = await prisma.user.findMany({
+        where: { status: "active", sourcingPaused: false, isBreakGlass: false, roleRef: agentRole },
+        select: {
+          businessLineIds: true,
+          dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
+        },
+      });
+      const need = new Map<string, number>();
+      for (const u of users) {
+        const lines = linesOf(u, s);
+        for (const l of lines)
+          need.set(l, (need.get(l) ?? 0) + (limitFor(u, s) / lines.length) * s.refillDays);
+      }
+      let started = 0;
+      const short: string[] = [];
+      let budgetHit = false;
+      for (const [lineId, target] of need) {
+        const inFlight = await prisma.sourcingRun.count({
+          where: {
+            status: { in: ["starting", "running", "importing"] },
+            search: { businessLineId: lineId },
+          },
+        });
+        if (inFlight) continue;
+        const pool = await prisma.prospect.count({
+          where: { businessLineId: lineId, status: "pool", e164: { not: null } },
+        });
+        if (pool >= Math.ceil(target)) continue;
+        const searches = await prisma.savedSearch.findMany({
+          where: { businessLineId: lineId, autoRefill: true },
+          orderBy: { createdAt: "asc" },
+          include: {
+            runs: {
+              where: { createdAt: { gt: new Date(now.getTime() - 12 * 60 * 60 * 1000) } },
+              select: { area: true },
+            },
+          },
+        });
+        let ran = false;
+        for (const search of searches) {
+          const area = refillArea(search, s.areaCooldownDays, now);
+          if (!area) continue;
+          try {
+            await this.startRun(search.id, "schedule", null, { actorId: null }, now, area);
+            started++;
+            ran = true;
+          } catch (err) {
+            if (err instanceof AppError && err.code === "conflict") budgetHit = true;
+            logger.warn({ err, searchId: search.id }, "refill run did not start");
+          }
+          break;
+        }
+        if (!ran && !budgetHit) short.push(lineId);
+      }
+      if (short.length || budgetHit) await refillAlert(short, budgetHit, now);
+      return { started };
+    },
+
+    /** Someone stopped working prospects (deactivated, or a role without them): return them. */
+    async releaseFrom(userId: string, actorId: string | null) {
+      await prisma.$transaction(async (tx) => {
+        const held = await tx.prospect.findMany({
+          where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
+          select: { id: true },
+        });
+        await unassign(
+          tx,
+          held.map((p) => p.id),
+          userId,
+          actorId,
+        );
+      });
+    },
+
     // ---------- The worker's tick (every minute) ----------
 
     /**
@@ -1432,26 +1743,14 @@ export function createSourcingService(
       const day = istDay(now);
       const time = istTime(now);
       await this.pollRuns(now);
+      // Automatic refill at the refill time on working days (outbound days, not holidays).
       if (time >= s.searchTime && !(await doneToday("sourcing.done.searches", day))) {
         await markDone("sourcing.done.searches", day);
-        const due = await prisma.savedSearch.findMany({
-          where: {
-            schedule: { in: ["daily", "weekly"] },
-            OR: [{ lastScheduledDay: null }, { lastScheduledDay: { not: day } }],
-          },
-        });
-        for (const search of due) {
-          if (search.schedule === "weekly" && search.scheduleDay !== istWeekday(now)) continue;
-          await prisma.savedSearch.update({
-            where: { id: search.id },
-            data: { lastScheduledDay: day },
+        const hours = await settings.hours();
+        if (hours.outbound.days.includes(istWeekday(now)) && !hours.holidays.includes(day))
+          await this.refill(now).catch((err: unknown) => {
+            logger.warn({ err }, "morning refill failed");
           });
-          try {
-            await this.startRun(search.id, "schedule", null, { actorId: null }, now);
-          } catch (err) {
-            logger.warn({ err, searchId: search.id }, "scheduled search did not start");
-          }
-        }
       }
       if (time >= s.distributionTime && !(await doneToday("sourcing.done.distribution", day))) {
         await markDone("sourcing.done.distribution", day);

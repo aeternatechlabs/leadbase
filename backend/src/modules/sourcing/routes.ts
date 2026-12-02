@@ -95,6 +95,10 @@ export function sourcingRoutes({
       if (input.companySizeEnrichment && authOf(req).user.roleName !== "Admin")
         throw new AppError("forbidden", "Only an admin can turn on company-size enrichment.");
       if (input.callerId140) await s.dialer.assertOwns140(input.callerId140);
+      if (!(await s.sourcing.lines()).some((l) => l.id === input.defaultLineId))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          defaultLineId: ["Business line not found."],
+        });
       const before = await s.settings.compliance();
       const sourcing = await s.settings.setSourcing(input, requestMeta(req));
       // Removing the 140 number turns prospect calls off: they cannot run without it (§3.1).
