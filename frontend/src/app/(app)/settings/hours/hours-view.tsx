@@ -39,7 +39,9 @@ function WindowFields({
 }) {
   return (
     <fieldset className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5">
-      <legend className="px-1 text-base font-semibold text-text">{legend}</legend>
+      <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+        {legend}
+      </legend>
       <p className="text-13 text-text-muted">{hint}</p>
       <div className="flex flex-wrap gap-4" role="group" aria-label={`${legend} days`}>
         {days.map((d) => (
@@ -141,7 +143,9 @@ function HoursForm({ initial }: { initial: Hours }) {
         onChange={(outbound) => setHours({ ...hours, outbound })}
       />
       <fieldset className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5">
-        <legend className="px-1 text-base font-semibold text-text">Holidays</legend>
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Holidays
+        </legend>
         <p className="text-13 text-text-muted">No outbound calls are placed on these days.</p>
         <div className="flex items-end gap-2">
           <Field id="holiday-date" label="Add a date">

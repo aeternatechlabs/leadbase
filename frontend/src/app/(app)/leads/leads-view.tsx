@@ -701,7 +701,7 @@ export function LeadsView() {
               value={url.get("line") || "any"}
               onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-48" aria-label="Business line">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -719,7 +719,7 @@ export function LeadsView() {
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-40" aria-label="Owner">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Owner">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -752,7 +752,7 @@ export function LeadsView() {
                 value={url.get("tag") || "any"}
                 onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-36" aria-label="Tag">
+                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Tag">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

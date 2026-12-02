@@ -57,7 +57,10 @@ export function NotificationsMenu() {
           ) : null}
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-80">
+      <DropdownMenuContent
+        align="end"
+        className="flex max-h-[min(32rem,calc(100dvh-5rem))] w-80 max-w-[calc(100vw-1.5rem)] flex-col"
+      >
         <DropdownMenuLabel className="flex items-center justify-between">
           <span>Notifications</span>
           {unread ? (
@@ -71,32 +74,40 @@ export function NotificationsMenu() {
           ) : null}
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {list.isPending ? (
-          <p className="px-2 py-3 text-13 text-text-muted">Loading…</p>
-        ) : list.isError ? (
-          <p className="px-2 py-3 text-13 text-danger">Notifications didn&apos;t load.</p>
-        ) : list.data.notifications.length === 0 ? (
-          <p className="px-2 py-3 text-13 text-text-muted">
-            Nothing yet. New leads and due tasks appear here.
-          </p>
-        ) : (
-          list.data.notifications.map((n) => (
-            <DropdownMenuItem
-              key={n.id}
-              onSelect={() => void open(n.id, n.link)}
-              className="flex flex-col items-start gap-0.5 py-2"
-            >
-              <span
-                className={cn("text-sm", n.readAt ? "text-text-muted" : "font-medium text-text")}
+        <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 [scrollbar-width:thin]">
+          {list.isPending ? (
+            <p className="px-2 py-3 text-13 text-text-muted">Loading…</p>
+          ) : list.isError ? (
+            <p className="px-2 py-3 text-13 text-danger">Notifications didn&apos;t load.</p>
+          ) : list.data.notifications.length === 0 ? (
+            <p className="px-2 py-3 text-13 text-text-muted">
+              Nothing yet. New leads and due tasks appear here.
+            </p>
+          ) : (
+            list.data.notifications.map((n, i) => (
+              <DropdownMenuItem
+                key={n.id}
+                onSelect={() => void open(n.id, n.link)}
+                className={cn(
+                  "flex flex-col items-start gap-0.5 py-2.5",
+                  // A hairline between notifications so each reads as its own entry.
+                  i > 0 && "rounded-none border-t border-border first:border-t-0",
+                )}
               >
-                {n.readAt ? null : <span className="sr-only">Unread: </span>}
-                {n.title}
-              </span>
-              {n.body ? <span className="text-13 text-text-muted">{n.body}</span> : null}
-              <span className="text-xs text-text-muted">{formatDateTime(n.createdAt)}</span>
-            </DropdownMenuItem>
-          ))
-        )}
+                <span
+                  className={cn("text-sm", n.readAt ? "text-text-muted" : "font-medium text-text")}
+                >
+                  {n.readAt ? null : <span className="sr-only">Unread: </span>}
+                  {n.title}
+                </span>
+                {n.body ? (
+                  <span className="break-words text-13 text-text-muted">{n.body}</span>
+                ) : null}
+                <span className="text-xs text-text-muted">{formatDateTime(n.createdAt)}</span>
+              </DropdownMenuItem>
+            ))
+          )}
+        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );

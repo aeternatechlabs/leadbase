@@ -20,7 +20,7 @@ function pinClass(pin: TablePin | undefined, header: boolean) {
   return cn(
     "sm:sticky sm:z-10",
     header ? headerBg : cellBg,
-    pin === "afterSelect" ? "sm:left-12" : "sm:left-0",
+    pin === "afterSelect" ? "sm:left-[calc(3rem-1px)]" : "sm:-left-px",
     pin === "select" ? "w-12 min-w-12 max-w-12" : "sm:shadow-[inset_-1px_0_0_var(--lb-border)]",
   );
 }

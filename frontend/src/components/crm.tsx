@@ -329,7 +329,7 @@ export function ConsentSourceFields({
 }) {
   return (
     <fieldset className="flex flex-col gap-3 rounded-input border border-border p-3">
-      <legend className="px-1 text-13 font-medium text-text">Consent source</legend>
+      <legend className="float-left w-full text-13 font-medium text-text">Consent source</legend>
       <p className="text-13 text-text-muted">
         Tick only what the customer agreed to. Calls and AI calls about an enquiry are allowed for 7
         days, then need a new enquiry.

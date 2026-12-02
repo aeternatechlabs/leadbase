@@ -16,7 +16,11 @@ export function SelectTrigger({
   return (
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
-      className={cn(controlClass, "flex items-center justify-between gap-2 text-left", className)}
+      className={cn(
+        controlClass,
+        "flex items-center justify-between gap-2 whitespace-nowrap text-left [&>span]:min-w-0 [&>span]:truncate",
+        className,
+      )}
       {...props}
     >
       {children}
@@ -60,7 +64,7 @@ export function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex h-8 cursor-default select-none items-center rounded-md pl-8 pr-2 text-sm outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
+        "relative flex min-h-8 cursor-default select-none items-center rounded-md py-1.5 pl-8 pr-2 text-sm outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
         className,
       )}
       {...props}

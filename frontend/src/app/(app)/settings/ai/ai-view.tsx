@@ -25,7 +25,9 @@ const topics: HandoffReason[] = ["price", "negotiation", "complaint", "legal", "
 function Card({ title, children }: { title: string; children: ReactNode }) {
   return (
     <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-      <legend className="px-1 text-base font-semibold text-text">{title}</legend>
+      <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+        {title}
+      </legend>
       {children}
     </fieldset>
   );

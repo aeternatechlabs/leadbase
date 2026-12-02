@@ -301,7 +301,7 @@ export function TasksView() {
               value={status}
               onValueChange={(v) => url.set({ status: v === "open" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-36" aria-label="Status">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Status">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -314,7 +314,7 @@ export function TasksView() {
               value={url.get("due") || "any"}
               onValueChange={(v) => url.set({ due: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-36" aria-label="Due">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Due">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -351,7 +351,7 @@ export function TasksView() {
                 value={assignee}
                 onValueChange={(v) => url.set({ assignee: v === "me" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-44" aria-label="Assignee">
+                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Assignee">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -384,7 +384,7 @@ export function TasksView() {
               value={url.get("sort") || (status === "done" ? "-completedAt" : "dueAt")}
               onValueChange={(v) => url.set({ sort: v })}
             >
-              <SelectTrigger className="h-8 w-44" aria-label="Sort">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
