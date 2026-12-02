@@ -92,7 +92,7 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await dialog.getByRole("button", { name: "Save search" }).click();
   const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
   await expect(card).toBeVisible();
-  await expect(card.getByText("Schedule off")).toBeVisible();
+  await expect(card.getByText("Automatic refill on")).toBeVisible();
 
   // 2. Run now shows the estimate and the cap before the run.
   await card.getByRole("button", { name: "Run now" }).click();
