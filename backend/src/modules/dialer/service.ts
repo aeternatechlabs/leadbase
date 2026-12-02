@@ -93,14 +93,26 @@ export function createDialerService(
     return { vobiz: deps.vobiz, urls: deps.urls };
   }
 
+  /** Stage keys that end a lead in any line: Won, Lost, Enrolled, Do not contact (§10). */
+  async function closedStages(db: Db): Promise<string[]> {
+    const lines = await db.businessLine.findMany({ select: { stages: true } });
+    const keys = lines.flatMap((l) =>
+      (l.stages as { key: string; kind: string }[])
+        .filter((s) => s.kind !== "open")
+        .map((s) => s.key),
+    );
+    return [...new Set(["won", "lost", "do_not_contact", ...keys])];
+  }
+
   async function contactFor(auth: AuthContext, contactId: string) {
+    const closed = await closedStages(prisma);
     const contact = await prisma.contact.findFirst({
       where: { id: contactId, mergedIntoId: null },
       include: {
         owner: { select: { teamId: true } },
         phones: { orderBy: [{ primary: "desc" }, { createdAt: "asc" }] },
         leads: {
-          where: { stage: { notIn: ["won", "lost", "do_not_contact"] } },
+          where: { stage: { notIn: closed } },
           orderBy: { createdAt: "desc" },
           take: 1,
           select: { id: true, stage: true, source: true },
@@ -115,6 +127,19 @@ export function createDialerService(
   }
 
   type LoadedContact = Awaited<ReturnType<typeof contactFor>>;
+
+  /** The prospect a contact was converted from, while it has no consent basis yet. */
+  async function convertedProspect(contactId: string): Promise<string | null> {
+    const p = await prisma.prospect.findFirst({
+      where: { convertedContactId: contactId },
+      select: { id: true },
+    });
+    if (!p) return null;
+    const basis = await prisma.consent.count({
+      where: { contactId, channel: "call", withdrawnAt: null },
+    });
+    return basis ? null : p.id;
+  }
 
   /** A prospect the agent may call: only their own. */
   async function prospectFor(auth: AuthContext, prospectId: string) {
@@ -305,12 +330,22 @@ export function createDialerService(
   async function advanceLead(
     tx: Tx,
     leadId: string,
-    to: "contacted" | "discovery_booked",
+    step: "contacted" | "booked",
     by: string | null,
   ) {
-    const lead = await tx.lead.findUnique({ where: { id: leadId }, select: { stage: true } });
+    const lead = await tx.lead.findUnique({
+      where: { id: leadId },
+      select: { stage: true, businessLine: { select: { stages: true } } },
+    });
     if (!lead) return;
-    const order = ["new", "contacted", "qualified", "discovery_booked"];
+    // Each line has its own stages: "Booked" is Discovery booked or Counselling booked (§10).
+    const stages = ((lead.businessLine?.stages ?? []) as { key: string; kind: string }[]).filter(
+      (s) => s.kind === "open",
+    );
+    const order = stages.map((s) => s.key);
+    const to =
+      step === "contacted" ? "contacted" : (order.find((k) => k.endsWith("_booked")) ?? null);
+    if (!to || !order.includes(to)) return;
     const at = order.indexOf(lead.stage);
     if (at === -1 || at >= order.indexOf(to)) return;
     await tx.lead.update({ where: { id: leadId }, data: { stage: to } });
@@ -334,6 +369,7 @@ export function createDialerService(
 
   /** Finds or creates the caller as a contact with an inbound-call lead (§10 sources). */
   async function inboundContact(tx: Tx, e164: string) {
+    const closed = await closedStages(tx);
     const phone = await tx.contactPhone.findFirst({
       where: { e164, contact: { mergedIntoId: null } },
       orderBy: [{ primary: "desc" }, { createdAt: "desc" }],
@@ -345,7 +381,7 @@ export function createDialerService(
             doNotRecord: true,
             language: true,
             leads: {
-              where: { stage: { notIn: ["won", "lost", "do_not_contact"] } },
+              where: { stage: { notIn: closed } },
               orderBy: { createdAt: "desc" },
               take: 1,
               select: { id: true, ownerId: true },
@@ -397,8 +433,8 @@ export function createDialerService(
         isBreakGlass: false,
         mobileE164: { not: null },
         roleRef: { permissions: { some: { permission: "dialer.use" } } },
-        // The prospect's owner rings even when off duty: the call is theirs.
-        OR: [{ onDuty: true }, ...(firstId ? [{ id: firstId }] : [])],
+        // The prospect's owner rings first, but only while on duty (owner decision, 2 Dec 2026).
+        onDuty: true,
       },
       orderBy: { name: "asc" },
       select: { id: true, mobileE164: true },
@@ -429,6 +465,9 @@ export function createDialerService(
       now = new Date(),
     ) {
       const contact = await contactFor(auth, input.contactId);
+      // A lead converted from a prospect has no consent basis yet: it is a prospect call (§11.5).
+      const from = await convertedProspect(contact.id);
+      if (from) return this.checkProspect(auth, from, now);
       const phone = input.phoneId
         ? contact.phones.find((p) => p.id === input.phoneId)
         : contact.phones[0];
@@ -468,6 +507,14 @@ export function createDialerService(
       if (await liveCallOf(auth.user.id))
         throw new AppError("conflict", "You are already on a call.");
       const contact = await contactFor(auth, input.contactId);
+      const from = await convertedProspect(contact.id);
+      if (from)
+        return this.placeProspect(
+          auth,
+          { prospectId: from, callTypeId: input.callTypeId },
+          meta,
+          now,
+        );
       const phone = input.phoneId
         ? contact.phones.find((p) => p.id === input.phoneId)
         : contact.phones[0];
@@ -714,7 +761,7 @@ export function createDialerService(
           await advanceLead(
             tx,
             call.leadId,
-            input.outcome === "booked" ? "discovery_booked" : "contacted",
+            input.outcome === "booked" ? "booked" : "contacted",
             auth.user.id,
           );
         if (input.outcome === "callback" && call.contactId && !call.prospectId) {
@@ -882,9 +929,15 @@ export function createDialerService(
           status: { in: ["assigned", "retry", "follow_up"] },
           e164: { not: null },
         },
-        orderBy: [{ status: "asc" }, { assignedAt: "asc" }],
-        take: 25,
+        orderBy: [{ assignedAt: "asc" }],
+        take: 200,
         select: {
+          tasks: {
+            where: { status: "open" },
+            orderBy: { dueAt: "asc" },
+            take: 1,
+            select: { dueAt: true },
+          },
           id: true,
           name: true,
           e164: true,
@@ -901,10 +954,22 @@ export function createDialerService(
         where: { id: auth.user.id },
         select: { mobileE164: true },
       });
+      // Callbacks that are due come first, then untouched prospects, retries and other follow-ups.
+      const rank = (p: (typeof rows)[number]) => {
+        const due = p.tasks[0]?.dueAt;
+        if (due && due.getTime() <= now.getTime()) return 0;
+        return p.status === "assigned" ? 1 : p.status === "retry" ? 2 : 3;
+      };
+      const sorted = [...rows].sort((a, b) => rank(a) - rank(b)).slice(0, 25);
       const out = [];
-      for (const r of rows) {
-        const block = await prospectFacts(r.e164, agent?.mobileE164 ?? null, now);
-        out.push({ ...r, block, reason: block ? teamCallBlockLabels[block] : null });
+      for (const { tasks, ...p } of sorted) {
+        const block = await prospectFacts(p.e164, agent?.mobileE164 ?? null, now);
+        out.push({
+          ...p,
+          callbackDueAt: tasks[0]?.dueAt ?? null,
+          block,
+          reason: block ? teamCallBlockLabels[block] : null,
+        });
       }
       return out;
     },
@@ -922,10 +987,11 @@ export function createDialerService(
           : scope === "team" && auth.user.teamId
             ? { owner: { teamId: auth.user.teamId } }
             : { ownerId: auth.user.id };
+      const closed = await closedStages(prisma);
       const leads = await prisma.lead.findMany({
         where: {
           ...ownerFilter,
-          stage: { notIn: ["won", "lost", "do_not_contact"] },
+          stage: { notIn: closed },
           contact: { mergedIntoId: null, phones: { some: {} } },
         },
         orderBy: [{ nextActionAt: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }],
@@ -1224,6 +1290,7 @@ export function createDialerService(
         include: {
           lead: { select: { id: true, ownerId: true } },
           contact: { select: { name: true, ownerId: true } },
+          prospect: { select: { id: true, name: true, ownerId: true, status: true } },
         },
       });
       if (!call || call.endedAt) return;
@@ -1270,6 +1337,48 @@ export function createDialerService(
           where: { callId: call.id, status: "recording" },
           data: { status: "pending" },
         });
+        // The operator refused the call for DND: the prospect closes, and is never recycled.
+        const pr = call.prospect;
+        if (final === "dnd_blocked" && pr && !["closed", "converted"].includes(pr.status)) {
+          await tx.prospect.update({
+            where: { id: pr.id },
+            data: {
+              status: "closed",
+              closedReason: "dnd_blocked",
+              lastOutcome: null,
+              lastActivityAt: now,
+            },
+          });
+          await tx.prospectEvent.create({
+            data: {
+              prospectId: pr.id,
+              userId: pr.ownerId ?? call.agentId,
+              kind: "closed",
+              detail: "dnd_blocked",
+              result: "dnd_blocked",
+            },
+          });
+        }
+        // A prospect called back and nobody answered: a callback task for its owner.
+        if (final === "missed" && pr?.ownerId && !call.contactId) {
+          const dueAt = new Date(now.getTime() + 30 * 60 * 1000);
+          await tx.task.create({
+            data: {
+              type: "callback",
+              title: `Missed call: call back ${pr.name}`.slice(0, 200),
+              dueAt,
+              assigneeId: pr.ownerId,
+              prospectId: pr.id,
+            },
+          });
+          await notifications.notify(tx, {
+            userId: pr.ownerId,
+            kind: "call_result",
+            title: `Missed call from ${pr.name}`,
+            body: "A callback task is on your list.",
+            link: `/sourcing/prospects/detail/?id=${pr.id}`,
+          });
+        }
         if (final === "missed" && call.contactId) {
           // A missed inbound call creates a callback task (§11.4 step 8).
           const assigneeId = await callbackAssignee(

@@ -418,6 +418,9 @@ export function createLeadService(
               await notifyAssigned(tx, lead.id, input.ownerId, lead.contact.name, auth.user.id);
           } else if (input.action === "stage") {
             if (lead.stage === input.stage) continue;
+            // A lead whose business line has no such stage is left as it is.
+            if (!(await lineStages(tx, lead.businessLineId)).some((s) => s.key === input.stage))
+              continue;
             await changeStage(tx, lead, input.stage, null, auth.user.id);
             await tx.lead.update({
               where: { id: lead.id },
