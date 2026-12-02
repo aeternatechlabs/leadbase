@@ -165,30 +165,30 @@ export function PerformanceView() {
               : "Everyone's lead sourcing and calling figures."
         }
       />
-      <div className="mb-4 flex flex-wrap items-end gap-2">
-        <label className="flex flex-col gap-1 text-13 text-text-muted">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <label className="flex items-center gap-1.5 text-13 text-text-muted">
           From
           <Input
             type="date"
             value={url.get("from")}
             onChange={(e) => url.set({ from: e.target.value || null })}
-            className="h-8 w-40"
+            className="h-8 w-36"
           />
         </label>
-        <label className="flex flex-col gap-1 text-13 text-text-muted">
+        <label className="flex items-center gap-1.5 text-13 text-text-muted">
           To
           <Input
             type="date"
             value={url.get("to")}
             onChange={(e) => url.set({ to: e.target.value || null })}
-            className="h-8 w-40"
+            className="h-8 w-36"
           />
         </label>
         <Select
           value={url.get("line") || "any"}
           onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
         >
-          <SelectTrigger className="h-8 w-48" aria-label="Business line">
+          <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -202,7 +202,7 @@ export function PerformanceView() {
         </Select>
         {report.data && report.data.scope !== "own" ? (
           <Select value={sort} onValueChange={setSort}>
-            <SelectTrigger className="h-8 w-48" aria-label="Rank by">
+            <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Rank by">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
