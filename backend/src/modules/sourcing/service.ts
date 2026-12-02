@@ -2,10 +2,13 @@ import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   APIFY_MIN_RUN_CAP_USD,
   GOOGLE_MAPS_ACTOR,
+  callModeSchema,
   can,
+  type CallMode,
   googleCategories,
   lineStageSchema,
   prospectStatuses,
+  teamCallBlockLabels,
   teamCallOutcomeSchema,
   worksProspects,
 } from "@leadbase/shared";
@@ -22,7 +25,9 @@ import type { SourcingSettings } from "../settings/schema.js";
 import { istDay } from "../whatsapp/rules.js";
 import {
   actorInput,
+  canSetCallMode,
   decidePlace,
+  effectiveCallMode,
   estimateMicroUsd,
   getMoreAllowance,
   istMonth,
@@ -188,11 +193,15 @@ export const agentInputSchema = z.object({
   onDuty: z.boolean().optional(),
   sourcingPaused: z.boolean().optional(),
   dailyLimitOverride: z.number().int().min(0).max(500).nullable().optional(),
+  /** Phase 8A.1: the agent's call mode; null goes back to the default (§11.5 step 11) */
+  callMode: callModeSchema.nullable().optional(),
 });
 
+/** A Manual call's outcome (§11.5 step 11). */
 export const outcomeInputSchema = z
   .object({
     outcome: teamCallOutcomeSchema,
+    notes: z.string().trim().max(4000).optional(),
     callbackAt: z.coerce.date().optional(),
   })
   .refine((v) => v.outcome !== "callback" || v.callbackAt, {
@@ -222,6 +231,8 @@ export function createSourcingService(
     logger: Logger;
     /** {API_URL}/webhooks/apify/{secret}, or null when the secret is not set */
     webhookUrl: string | null;
+    /** A calling provider is connected (keys and webhook base URL), so Automatic can be chosen */
+    automaticAvailable: boolean;
   },
 ) {
   const { settings, notifications, logger } = deps;
@@ -648,16 +659,29 @@ export function createSourcingService(
           businessLineIds: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
+          callMode: true,
+          teamId: true,
           roleRef: { select: { name: true } },
           team: { select: { id: true, name: true } },
         },
       });
-      return users.map(({ roleRef, ...u }) => ({
+      return users.map(({ roleRef, teamId, ...u }) => ({
         ...u,
         role: roleRef.name,
         /** The lines distribution uses: the agent's own, or the default line */
         effectiveLineIds: linesOf(u, s),
         effectiveLimit: limitFor({ ...u, roleRef }, s),
+        /** The mode the agent works in now: their own, the default, or Manual when locked */
+        effectiveCallMode: effectiveCallMode(
+          (u.callMode as CallMode | null) ?? null,
+          s.defaultCallMode,
+          deps.automaticAvailable,
+        ),
+        /** Whether the caller may change this agent's call mode (§8) */
+        canSetCallMode: canSetCallMode(
+          { id: auth.user.id, teamId: auth.user.teamId, scope: m === "all" ? "all" : "team" },
+          { id: u.id, teamId },
+        ),
       }));
     },
 
@@ -679,6 +703,7 @@ export function createSourcingService(
           onDuty: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
+          callMode: true,
           teamId: true,
         },
       });
@@ -686,6 +711,27 @@ export function createSourcingService(
       // Admins and managers edit anyone; a team lead edits people in their own team.
       if (!m || (m !== "all" && (!m.teamId || before.teamId !== m.teamId)))
         throw new AppError("forbidden", "You do not have permission to do this.");
+      if (input.callMode !== undefined) {
+        // Nobody changes their own call mode (§8): a manager or team lead sets it for them.
+        const allowed = canSetCallMode(
+          {
+            id: auth.user.id,
+            teamId: auth.user.teamId,
+            scope: m === "all" ? "all" : "team",
+          },
+          { id, teamId: before.teamId },
+        );
+        if (!allowed)
+          throw new AppError(
+            "forbidden",
+            id === auth.user.id
+              ? "You cannot change your own call mode. Your manager or team lead sets it."
+              : "You do not have permission to do this.",
+          );
+        // Automatic is locked until a calling provider is connected on this server.
+        if (input.callMode === "automatic" && !deps.automaticAvailable)
+          throw new AppError("conflict", teamCallBlockLabels.automatic_unavailable);
+      }
       if (input.businessLineIds) {
         const known = new Set(await lineIds());
         if (input.businessLineIds.some((l) => !known.has(l)))
@@ -1503,6 +1549,7 @@ export function createSourcingService(
               outcome: true,
               durationSec: true,
               hangupCause: true,
+              manual: true,
               createdAt: true,
               agent: { select: { id: true, name: true } },
             },

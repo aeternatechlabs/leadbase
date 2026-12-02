@@ -464,7 +464,28 @@ export function crmRoutes({
           ],
         });
       const before = await s.settings.compliance();
+      // "Manual prospect calls" is admin only (§3.1); compliance.manage can be granted to edited
+      // roles, so the role is checked too.
+      if (
+        input.manualProspectCalls !== before.manualProspectCalls &&
+        authOf(req).user.roleName !== "Admin"
+      )
+        throw new AppError("forbidden", "Only an admin can change Manual prospect calls.");
       const compliance = await s.settings.setCompliance(input, requestMeta(req));
+      // Every change is recorded as management's decision (management decision, 2 Dec 2026).
+      if (input.manualProspectCalls !== before.manualProspectCalls)
+        await writeAudit(prisma, {
+          ...requestMeta(req),
+          action: "compliance.manual_prospect_calls",
+          entity: "setting",
+          entityId: "compliance",
+          before: { manualProspectCalls: before.manualProspectCalls },
+          after: {
+            manualProspectCalls: input.manualProspectCalls,
+            decision:
+              "Management decision, 2 Dec 2026: lead generation calls prospects from their own phones",
+          },
+        });
       // Turning "Prospect calls" on fills the pool at once, not at the next 07:00 run.
       if (input.prospectCalls && !before.prospectCalls)
         await s.sourcing.refill().catch(() => undefined);

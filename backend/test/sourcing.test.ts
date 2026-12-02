@@ -281,6 +281,9 @@ beforeEach(async () => {
     })
   ).id;
   await setCompliance();
+  // These tests exercise the dialer (Automatic); Vobiz is connected here, so it can be the
+  // default. The call mode tests set Manual where they need it.
+  await setSourcing({ defaultCallMode: "automatic" });
 });
 
 describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
