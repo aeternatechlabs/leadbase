@@ -99,6 +99,8 @@ export function istToday(now = new Date()): Date {
 
 const taskInclude = {
   contact: { select: { id: true, name: true } },
+  /** Phase 8A: a prospect's callback (§11.5) */
+  prospect: { select: { id: true, name: true } },
   assignee: { select: { id: true, name: true } },
 } as const;
 
@@ -415,7 +417,10 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
           dueNotifiedAt: null,
           dueAt: { lte: soon, gte: new Date(now.getTime() - DAY) },
         },
-        include: { contact: { select: { name: true, id: true } } },
+        include: {
+          contact: { select: { name: true, id: true } },
+          prospect: { select: { name: true, id: true } },
+        },
         take: 200,
       });
       for (const t of due) {
@@ -429,8 +434,12 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
             userId: t.assigneeId,
             kind: "task_due",
             title: `${t.type === "callback" ? "Callback" : "Task"} due: ${t.title}`,
-            body: t.contact?.name ?? null,
-            link: t.contact ? `/contacts/detail/?id=${t.contact.id}` : "/tasks/",
+            body: t.contact?.name ?? t.prospect?.name ?? null,
+            link: t.contact
+              ? `/contacts/detail/?id=${t.contact.id}`
+              : t.prospect
+                ? `/sourcing/prospects/detail/?id=${t.prospect.id}`
+                : "/tasks/",
           });
         });
       }
