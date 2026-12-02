@@ -1043,3 +1043,32 @@ describe("closing the remaining gaps", () => {
     );
   });
 });
+
+describe("searches for a team lead", () => {
+  it("lets a team lead manage only the searches of their team's lines", async () => {
+    const team = await prisma.team.create({ data: { name: "Overseas" } });
+    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", { teamId: team.id });
+    const body = (line: string) => ({
+      name: "Coaching",
+      businessLineId: line,
+      searchTerms: ["coaching centre"],
+      categories: ["coaching center"],
+      areas: ["Jayanagar, Bengaluru, India"],
+      maxPlaces: 20,
+    });
+    // The team works the default line, Aeterna Overseas.
+    expect((await post(tl.agent, "/api/sourcing/searches", body(STUDY))).status).toBe(201);
+    expect((await post(tl.agent, "/api/sourcing/searches", body(TECH))).status).toBe(403);
+    const tech = (await post(admin, "/api/sourcing/searches", body(TECH))).body as {
+      search: { id: string };
+    };
+    const list = (await tl.agent.get("/api/sourcing/searches")).body as {
+      searches: { businessLineId: string }[];
+    };
+    expect(list.searches.map((x) => x.businessLineId)).toEqual([STUDY]);
+    expect((await post(tl.agent, `/api/sourcing/searches/${tech.search.id}/run`)).status).toBe(404);
+    // An admin still sees and runs every search.
+    const all = (await admin.get("/api/sourcing/searches")).body as { searches: unknown[] };
+    expect(all.searches).toHaveLength(2);
+  });
+});

@@ -134,14 +134,15 @@ export function sourcingRoutes({
   r.get(
     "/sourcing/searches",
     manage,
-    handler(async (_req, res) => {
-      res.json({ searches: await s.sourcing.searches() });
+    handler(async (req, res) => {
+      res.json({ searches: await s.sourcing.searches(authOf(req)) });
     }),
   );
   r.get(
     "/sourcing/searches/:id",
     manage,
     handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
       res.json({ search: await s.sourcing.search(id(req)) });
     }),
   );
@@ -162,6 +163,7 @@ export function sourcingRoutes({
     "/sourcing/searches/:id",
     manage,
     handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
       res.json({
         search: await s.sourcing.saveSearch(
           authOf(req),
@@ -176,6 +178,7 @@ export function sourcingRoutes({
     "/sourcing/searches/:id",
     manage,
     handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
       await s.sourcing.deleteSearch(id(req), requestMeta(req));
       res.status(204).end();
     }),
@@ -184,6 +187,7 @@ export function sourcingRoutes({
     "/sourcing/searches/:id/estimate",
     manage,
     handler(async (req, res) => {
+      await s.sourcing.assertSearch(authOf(req), id(req));
       res.json(await s.sourcing.estimate(id(req)));
     }),
   );
@@ -192,6 +196,7 @@ export function sourcingRoutes({
     manage,
     handler(async (req, res) => {
       const a = authOf(req);
+      await s.sourcing.assertSearch(a, id(req));
       res
         .status(201)
         .json({ run: await s.sourcing.startRun(id(req), "manual", a.user.id, requestMeta(req)) });

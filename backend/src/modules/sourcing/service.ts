@@ -317,6 +317,18 @@ export function createSourcingService(
     return [...new Set(members.flatMap((m) => linesOf(m, s)))];
   }
 
+  /**
+   * The lines whose searches this person may see, edit and run (owner decision, 2 Dec 2026):
+   * null for all (admins, managers); a team lead's team lines; none for a team lead with no team.
+   */
+  async function searchLines(auth: AuthContext): Promise<string[] | null> {
+    const m = manageScope(auth);
+    if (m === "all") return null;
+    if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
+    if (!m.teamId) return [];
+    return teamLines(m.teamId, await settings.sourcing());
+  }
+
   /** Returns prospects to the pool, unowned, and closes their open callback tasks. */
   async function unassign(tx: Tx, ids: string[], fromId: string, actorId: string | null) {
     if (!ids.length) return;
@@ -721,8 +733,10 @@ export function createSourcingService(
 
     // ---------- Saved searches and runs ----------
 
-    async searches() {
+    async searches(auth: AuthContext) {
+      const lines = await searchLines(auth);
       const rows = await prisma.savedSearch.findMany({
+        where: lines ? { businessLineId: { in: lines } } : {},
         orderBy: { createdAt: "desc" },
         include: {
           businessLine: { select: { id: true, name: true } },
@@ -738,6 +752,16 @@ export function createSourcingService(
         lastRun: runs[0] ? runView(runs[0]) : null,
         prospects: _count.prospects,
       }));
+    },
+
+    /** A search outside a team lead's lines reads as not found, as other scoped records do. */
+    async assertSearch(auth: AuthContext, id: string) {
+      const row = await prisma.savedSearch.findUnique({
+        where: { id },
+        select: { businessLineId: true },
+      });
+      const lines = await searchLines(auth);
+      if (!row || (lines && !lines.includes(row.businessLineId))) throw notFound("Search");
     },
 
     async search(id: string) {
@@ -759,6 +783,12 @@ export function createSourcingService(
     },
 
     async saveSearch(auth: AuthContext, id: string | null, input: SearchInput, meta: AuditMeta) {
+      const lines = await searchLines(auth);
+      if (lines && !lines.includes(input.businessLineId))
+        throw new AppError(
+          "forbidden",
+          "You can only manage searches for your team's business lines.",
+        );
       const s = await settings.sourcing();
       if (!(await prisma.businessLine.findUnique({ where: { id: input.businessLineId } })))
         throw new AppError("validation_failed", "Some fields are invalid.", {
