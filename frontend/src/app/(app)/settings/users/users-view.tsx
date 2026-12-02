@@ -47,6 +47,7 @@ import {
   useUsers,
   type Invite,
   type Role,
+  type Team,
   type User,
 } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
@@ -102,6 +103,39 @@ function RoleCell({ user, roles, isSelf }: { user: User; roles: Role[]; isSelf: 
   );
 }
 
+/** A Select value cannot be empty, so "No team" uses this. */
+const NO_TEAM = "none";
+
+/**
+ * Moves a user to another team or out of their team (§13). Team leads manage only their own
+ * team's agents, and a team can be deleted only once it has no members.
+ */
+function TeamCell({ user, teams }: { user: User; teams: Team[] }) {
+  const update = useApiMutation(adminApi.updateUser, {
+    invalidate: [keys.users, keys.teams],
+    success: "Team updated",
+  });
+  return (
+    <Select
+      value={user.team?.id ?? NO_TEAM}
+      disabled={update.isPending || user.status !== "active"}
+      onValueChange={(v) => update.mutate({ id: user.id, teamId: v === NO_TEAM ? null : v })}
+    >
+      <SelectTrigger className="h-8 w-44" aria-label={`Team for ${user.name}`}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={NO_TEAM}>No team</SelectItem>
+        {teams.map((t) => (
+          <SelectItem key={t.id} value={t.id}>
+            {t.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 function UserActions({ user, isSelf }: { user: User; isSelf: boolean }) {
   const deactivate = useApiMutation(adminApi.deactivate, {
     invalidate: [keys.users],
@@ -139,7 +173,7 @@ function UserActions({ user, isSelf }: { user: User; isSelf: boolean }) {
   );
 }
 
-function UsersTable({ users, roles }: { users: User[]; roles: Role[] }) {
+function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; teams: Team[] }) {
   const me = useMe().data;
   return (
     <Table>
@@ -168,7 +202,9 @@ function UsersTable({ users, roles }: { users: User[]; roles: Role[] }) {
               <TableCell>
                 <RoleCell user={u} roles={roles} isSelf={isSelf} />
               </TableCell>
-              <TableCell className="text-text-muted">{u.team?.name ?? "—"}</TableCell>
+              <TableCell>
+                <TeamCell user={u} teams={teams} />
+              </TableCell>
               <TableCell>
                 <StatusBadge user={u} />
               </TableCell>
@@ -273,7 +309,7 @@ export function UsersView() {
     <>
       <PageHeader
         title="Users"
-        description="Invite colleagues, set their role and remove access."
+        description="Invite colleagues, set their role and team, and remove access."
         actions={
           roles.data && teams.data ? (
             <InviteDialog roles={roles.data.roles} teams={teams.data.teams} />
@@ -286,15 +322,19 @@ export function UsersView() {
           <TabsTrigger value="invites">Invites{pending ? ` (${pending} pending)` : ""}</TabsTrigger>
         </TabsList>
         <TabsContent value="users">
-          {users.isPending || roles.isPending ? (
+          {users.isPending || roles.isPending || teams.isPending ? (
             <ListSkeleton label="Loading users" />
-          ) : users.isError || roles.isError ? (
+          ) : users.isError || roles.isError || teams.isError ? (
             <ListError
-              error={users.error ?? roles.error}
-              onRetry={() => void Promise.all([users.refetch(), roles.refetch()])}
+              error={users.error ?? roles.error ?? teams.error}
+              onRetry={() => void Promise.all([users.refetch(), roles.refetch(), teams.refetch()])}
             />
           ) : (
-            <UsersTable users={users.data.users} roles={roles.data.roles} />
+            <UsersTable
+              users={users.data.users}
+              roles={roles.data.roles}
+              teams={teams.data.teams}
+            />
           )}
         </TabsContent>
         <TabsContent value="invites">
