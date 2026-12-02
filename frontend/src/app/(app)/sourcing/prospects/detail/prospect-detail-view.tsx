@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  MANUAL_CALL_LABEL,
   teamCallOutcomeLabels,
   teamCallStatusLabels,
   type TeamCallOutcome,
@@ -23,8 +24,8 @@ import { sourcingApi, useProspect } from "@/lib/sourcing-api";
 import { useIdParam } from "@/lib/url-state";
 import { StatusBadge } from "../prospects-view";
 
-// One prospect (MASTER-PLAN §11.5): details, the Call button with its checks, the outcome for
-// outreach outside the dialer, and Convert to lead after "Interested" or "Booked".
+// One prospect (MASTER-PLAN §11.5): details, the Call button in the agent's call mode with its
+// checks and outcome, and Convert to lead after "Interested" or "Booked".
 
 const eventText: Record<string, string> = {
   assigned: "Assigned",
@@ -180,8 +181,7 @@ export function ProspectDetailView() {
             >
               <ProspectCallButton prospectId={p.id} />
               <p className="text-13 text-text-muted">
-                Call from Leadbase: the outcome is chosen when the call ends, and it moves the
-                prospect on.
+                The outcome moves the prospect on: a follow-up, a callback, a retry or closed.
               </p>
             </section>
           ) : null}
@@ -209,7 +209,7 @@ export function ProspectDetailView() {
                     </Link>
                     <span className="text-text-muted">
                       {formatDateTime(c.createdAt)} · {c.agent?.name ?? "—"} ·{" "}
-                      {formatDuration(c.durationSec)}
+                      {c.manual ? MANUAL_CALL_LABEL : formatDuration(c.durationSec)}
                       {c.hangupCause ? ` · ${c.hangupCause}` : ""}
                     </span>
                   </li>
