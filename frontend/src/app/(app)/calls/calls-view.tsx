@@ -354,17 +354,12 @@ export function CallsView() {
     }
   }
 
-  const pick = (
-    key: string,
-    label: string,
-    options: { value: string; label: string }[],
-    w = "w-40",
-  ) => (
+  const pick = (key: string, label: string, options: { value: string; label: string }[]) => (
     <Select
       value={url.get(key) || "any"}
       onValueChange={(v) => url.set({ [key]: v === "any" ? null : v })}
     >
-      <SelectTrigger className={`h-8 ${w}`} aria-label={label}>
+      <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -433,15 +428,10 @@ export function CallsView() {
                 className="h-8 w-36"
               />
             </label>
-            {pick(
-              "channel",
-              "Channel",
-              [
-                { value: "human", label: "Team" },
-                { value: "ai", label: "AI" },
-              ],
-              "w-36",
-            )}
+            {pick("channel", "Channel", [
+              { value: "human", label: "Team" },
+              { value: "ai", label: "AI" },
+            ])}
             <FilterMenu
               label="Outcome"
               options={outcomeOptions}
@@ -452,15 +442,10 @@ export function CallsView() {
         }
         more={
           <>
-            {pick(
-              "direction",
-              "Direction",
-              [
-                { value: "outbound", label: "Outbound" },
-                { value: "inbound", label: "Inbound" },
-              ],
-              "w-36",
-            )}
+            {pick("direction", "Direction", [
+              { value: "outbound", label: "Outbound" },
+              { value: "inbound", label: "Inbound" },
+            ])}
             {pick(
               "callType",
               "Call type",
@@ -489,15 +474,10 @@ export function CallsView() {
               { value: "300", label: "Over 5 minutes" },
               { value: "900", label: "Over 15 minutes" },
             ])}
-            {pick(
-              "recorded",
-              "Recording",
-              [
-                { value: "yes", label: "Recorded" },
-                { value: "no", label: "Not recorded" },
-              ],
-              "w-36",
-            )}
+            {pick("recorded", "Recording", [
+              { value: "yes", label: "Recorded" },
+              { value: "no", label: "Not recorded" },
+            ])}
             {pick(
               "language",
               "Language",
@@ -505,14 +485,12 @@ export function CallsView() {
                 value: l,
                 label: languageLabels[l],
               })),
-              "w-36",
             )}
             {tags.data?.tags.length
               ? pick(
                   "tag",
                   "Tag",
                   tags.data.tags.map((t) => ({ value: t.id, label: t.name })),
-                  "w-32",
                 )
               : null}
             {pick("sort", "Sort", [

@@ -209,7 +209,6 @@ export function ProspectsView() {
   const sel = (
     key: string,
     label: string,
-    width: string,
     options: { value: string; label: string }[],
     any = "any",
   ) => (
@@ -217,7 +216,7 @@ export function ProspectsView() {
       value={url.get(key) || any}
       onValueChange={(v) => url.set({ [key]: v === any ? null : v })}
     >
-      <SelectTrigger className={`h-8 ${width}`} aria-label={label}>
+      <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label={label}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -276,7 +275,6 @@ export function ProspectsView() {
             {sel(
               "phone",
               "Has phone",
-              "w-36",
               [
                 { value: "yes", label: "Has phone" },
                 { value: "no", label: "No phone" },
@@ -284,16 +282,16 @@ export function ProspectsView() {
               ],
               "yes",
             )}
-            {sel("status", "Status", "w-36", [
+            {sel("status", "Status", [
               { value: "any", label: "Any status" },
               ...prospectStatuses.map((s) => ({ value: s, label: prospectStatusLabels[s] })),
             ])}
-            {sel("line", "Business line", "w-44", [
+            {sel("line", "Business line", [
               { value: "any", label: "Any line" },
               ...(linesQ.data?.lines.map((l) => ({ value: l.id, label: l.name })) ?? []),
             ])}
             {canManage
-              ? sel("owner", "Owner", "w-40", [
+              ? sel("owner", "Owner", [
                   { value: "any", label: "Any owner" },
                   { value: "none", label: "Unassigned" },
                   ...(agents.data?.agents.map((a) => ({ value: a.id, label: a.name })) ?? []),
@@ -303,21 +301,21 @@ export function ProspectsView() {
         }
         more={
           <>
-            {sel("website", "Website", "w-36", [
+            {sel("website", "Website", [
               { value: "any", label: "Any website" },
               { value: "yes", label: "Has website" },
               { value: "no", label: "No website" },
             ])}
-            {sel("minRating", "Minimum rating", "w-32", [
+            {sel("minRating", "Minimum rating", [
               { value: "any", label: "Any rating" },
               ...["3", "3.5", "4", "4.5"].map((r) => ({ value: r, label: `${r}+ stars` })),
             ])}
-            {sel("minReviews", "Minimum reviews", "w-36", [
+            {sel("minReviews", "Minimum reviews", [
               { value: "any", label: "Any reviews" },
               ...["10", "50", "100", "500"].map((r) => ({ value: r, label: `${r}+ reviews` })),
             ])}
             {canManage
-              ? sel("search", "Search", "w-44", [
+              ? sel("search", "Search", [
                   { value: "any", label: "Any search" },
                   ...(searches.data?.searches.map((s) => ({ value: s.id, label: s.name })) ?? []),
                 ])
@@ -390,7 +388,6 @@ export function ProspectsView() {
             {sel(
               "sort",
               "Sort",
-              "w-40",
               [
                 { value: "-createdAt", label: "Newest first" },
                 { value: "createdAt", label: "Oldest first" },

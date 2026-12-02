@@ -139,7 +139,7 @@ export function CompaniesView() {
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-44" aria-label="Contact owner">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Contact owner">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -156,7 +156,7 @@ export function CompaniesView() {
               value={url.get("client") || "any"}
               onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-48" aria-label="Existing client">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Existing client">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -170,7 +170,7 @@ export function CompaniesView() {
                 value={url.get("tag") || "any"}
                 onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-40" aria-label="Contact tag">
+                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Contact tag">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -199,7 +199,7 @@ export function CompaniesView() {
               value={url.get("sort") || "name"}
               onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-40" aria-label="Sort">
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
