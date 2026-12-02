@@ -70,6 +70,8 @@ export type CallCheck = {
   series: "ordinary" | "140";
   e164: string | null;
   doNotRecord: boolean;
+  /** Set when the lead was converted from a prospect: it is called as a prospect call */
+  prospectId?: string;
 };
 
 export type CallLogRow = {
@@ -92,6 +94,8 @@ export type CallLogRow = {
   campaign: Ref | null;
   recordingDecision: string | null;
   reviewedAt: string | null;
+  /** "Manual, not recorded" (§11.5 step 11) */
+  manual: boolean;
   segments: {
     id: string;
     segmentNo: number;
