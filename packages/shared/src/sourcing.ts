@@ -34,6 +34,7 @@ export const prospectClosedReasons = [
   "wrong_number",
   "do_not_contact",
   "unreachable",
+  "dnd_blocked",
 ] as const;
 export type ProspectClosedReason = (typeof prospectClosedReasons)[number];
 export const prospectClosedReasonLabels: Record<ProspectClosedReason, string> = {
@@ -41,6 +42,7 @@ export const prospectClosedReasonLabels: Record<ProspectClosedReason, string> = 
   wrong_number: "Wrong number",
   do_not_contact: "Do not contact",
   unreachable: "Unreachable",
+  dnd_blocked: "DND blocked",
 };
 
 export const searchSchedules = ["off", "daily", "weekly"] as const;

@@ -84,6 +84,15 @@ export const sourcingSchema = z.object({
     .nullable(),
   /** Off and hidden until the Phase 9 lawyer review; enrichment input stays 0 while off */
   companySizeEnrichment: z.boolean(),
+  // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
+  /** The line new agents get, and new searches start on */
+  defaultLineId: z.string().min(1).max(64).default("bl_study_abroad"),
+  /** Daily limit for a Lead gen team lead, who also coaches */
+  teamLeadDailyLimit: z.number().int().min(0).max(500).default(10),
+  /** Automatic refill keeps this many days of supply in each line's pool */
+  refillDays: z.number().int().min(1).max(14).default(2),
+  /** An area is searched again only after this many days */
+  areaCooldownDays: z.number().int().min(1).max(365).default(90),
 });
 export type SourcingSettings = z.infer<typeof sourcingSchema>;
 
@@ -103,6 +112,10 @@ export const defaultSourcing: SourcingSettings = {
   monthlyBudgetUsd: 5,
   callerId140: null,
   companySizeEnrichment: false,
+  defaultLineId: "bl_study_abroad",
+  teamLeadDailyLimit: 10,
+  refillDays: 2,
+  areaCooldownDays: 90,
 };
 
 /** AI receptionist settings (MASTER-PLAN §11.2, §13). The model itself is GEMINI_MODEL in env. */
