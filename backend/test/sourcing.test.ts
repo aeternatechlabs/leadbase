@@ -1,4 +1,4 @@
-import { defaultRolePermissions } from "@leadbase/shared";
+import { defaultRolePermissions, type TeamCallOutcome } from "@leadbase/shared";
 import request from "supertest";
 import type { AuthContext } from "../src/modules/auth/types.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import {
   type VobizClient,
 } from "../src/integrations/vobiz.js";
 import { createInlineQueue } from "../src/lib/queue.js";
+import { applyProspectOutcome } from "../src/modules/sourcing/outcomes.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -178,6 +179,24 @@ async function webhook(runId: string, secret = SECRET, body: object = {}) {
     .send({ eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: runId }, ...body });
   await queue.drain();
   return res;
+}
+
+/** An outcome, as the dialer applies it when a call to the prospect ends. */
+async function logOutcome(
+  prospectId: string | undefined,
+  input: { outcome: string; callbackAt?: string },
+) {
+  const s = await services.settings.sourcing();
+  const ok = await prisma.$transaction((tx) =>
+    applyProspectOutcome(tx, {
+      prospectId: prospectId ?? "",
+      outcome: input.outcome as TeamCallOutcome,
+      actorId: null,
+      unansweredBeforeClose: s.unansweredBeforeClose,
+      callbackAt: input.callbackAt ? new Date(input.callbackAt) : undefined,
+    }),
+  );
+  return { status: ok ? 200 : 409 };
 }
 
 /** A user with a role, signed in through the mock identity provider. */
@@ -486,7 +505,7 @@ describe("distribution (§11.5 step 5)", () => {
     await services.sourcing.distribute();
     const [first] = await prisma.prospect.findMany({ where: { ownerId: a.id } });
     const out = (outcome: string, extra: object = {}) =>
-      post(a.agent, `/api/sourcing/prospects/${first?.id ?? ""}/outcome`, { outcome, ...extra });
+      logOutcome(first?.id, { outcome, ...extra });
     expect((await out("no_answer")).status).toBe(200);
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: first?.id } })).status).toBe(
       "retry",
@@ -502,7 +521,7 @@ describe("distribution (§11.5 step 5)", () => {
     const [second] = await prisma.prospect.findMany({
       where: { ownerId: a.id, status: "assigned" },
     });
-    const cb = await post(a.agent, `/api/sourcing/prospects/${second?.id ?? ""}/outcome`, {
+    const cb = await logOutcome(second?.id, {
       outcome: "callback",
       callbackAt: new Date(Date.now() + 3_600_000).toISOString(),
     });
@@ -517,17 +536,17 @@ describe("distribution (§11.5 step 5)", () => {
     await prospects(2);
     await services.sourcing.distribute();
     const [p1, p2] = await prisma.prospect.findMany({ where: { ownerId: a.id } });
-    await post(a.agent, `/api/sourcing/prospects/${p1?.id ?? ""}/outcome`, {
+    await logOutcome(p1?.id, {
       outcome: "not_interested",
     });
-    await post(a.agent, `/api/sourcing/prospects/${p2?.id ?? ""}/outcome`, {
+    await logOutcome(p2?.id, {
       outcome: "do_not_contact",
     });
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: p1?.id } })).closedReason).toBe(
       "not_interested",
     );
     expect(await prisma.suppression.count({ where: { e164: p2?.e164 } })).toBe(1);
-    const again = await post(a.agent, `/api/sourcing/prospects/${p1?.id ?? ""}/outcome`, {
+    const again = await logOutcome(p1?.id, {
       outcome: "interested",
     });
     expect(again.status).toBe(409);
@@ -631,7 +650,7 @@ describe("convert to lead (§11.5 step 6)", () => {
     const [p] = await prisma.prospect.findMany({ where: { ownerId: a.id } });
     const early = await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/convert`);
     expect(early.status).toBe(409);
-    await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/outcome`, {
+    await logOutcome(p?.id, {
       outcome: "interested",
     });
     const res = await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/convert`);
@@ -786,7 +805,7 @@ describe("team performance scope (§11.5 step 8)", () => {
     await prospects(4);
     await services.sourcing.distribute();
     const [p] = await prisma.prospect.findMany({ where: { ownerId: a.id } });
-    await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/outcome`, {
+    await logOutcome(p?.id, {
       outcome: "interested",
     });
 
@@ -802,7 +821,7 @@ describe("team performance scope (§11.5 step 8)", () => {
     expect(await ids(admin)).toEqual([a.id, b.id].sort());
 
     // A second outcome on the same prospect does not count it as worked twice.
-    await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/outcome`, {
+    await logOutcome(p?.id, {
       outcome: "callback",
       callbackAt: new Date(Date.now() + 3_600_000).toISOString(),
     });
@@ -1070,5 +1089,89 @@ describe("searches for a team lead", () => {
     // An admin still sees and runs every search.
     const all = (await admin.get("/api/sourcing/searches")).body as { searches: unknown[] };
     expect(all.searches).toHaveLength(2);
+  });
+});
+
+describe("fixes before handover (2 Dec 2026)", () => {
+  it("shows a team lead with no team only their own figures and no team alerts", async () => {
+    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead");
+    await member("b@aeternatechlabs.com", "Lead gen agent");
+    const body = (await tl.agent.get("/api/team-performance")).body as {
+      scope: string;
+      rows: { agent: { id: string } }[];
+      attention: unknown;
+    };
+    expect(body.scope).toBe("own");
+    expect(body.rows.map((r) => r.agent.id)).toEqual([tl.id]);
+    expect(body.attention).toBeNull();
+  });
+
+  it("links a prospect callback task to the prospect", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const [pid] = await prospects(1, STUDY, { ownerId: a.id, status: "follow_up" });
+    await prisma.task.create({
+      data: {
+        type: "callback",
+        title: "Call back",
+        dueAt: new Date(Date.now() + 3_600_000),
+        assigneeId: a.id,
+        prospectId: pid,
+      },
+    });
+    const tasks = (await a.agent.get("/api/tasks")).body as {
+      tasks: { prospect: { id: string } | null }[];
+    };
+    expect(tasks.tasks[0]?.prospect?.id).toBe(pid);
+  });
+
+  it("lets the new owner call a converted lead, and calls it normally once a basis exists", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent");
+    const [pid] = await prospects(1, STUDY, {
+      ownerId: a.id,
+      status: "follow_up",
+      qualifiedAt: new Date(),
+    });
+    const res = await post(a.agent, `/api/sourcing/prospects/${pid ?? ""}/convert`);
+    expect(res.status).toBe(201);
+    const { contactId, leadId } = res.body as { contactId: string; leadId: string };
+    await prisma.contact.update({ where: { id: contactId }, data: { ownerId: b.id } });
+    await prisma.lead.update({ where: { id: leadId }, data: { ownerId: b.id } });
+    const before = await b.agent.get(`/api/dialer/check?contactId=${contactId}`);
+    expect(before.status).toBe(200);
+    expect((before.body as { block: string }).block).toBe("prospect_calls_off");
+    await prisma.consent.create({
+      data: {
+        contactId,
+        leadId,
+        channel: "call",
+        purpose: "enquiry",
+        basis: "enquiry",
+        basisStartedAt: new Date(),
+        expiresAt: new Date(Date.now() + 6 * 86_400_000),
+        wordingVersion: "test",
+        wordingText: "test wording",
+        source: "website-form",
+        grantedAt: new Date(),
+      },
+    });
+    const after = await b.agent.get(`/api/dialer/check?contactId=${contactId}`);
+    expect((after.body as { block: string }).block).toBe("real_customers_disabled");
+  });
+
+  it("has no way to log a prospect outcome without a call", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const [pid] = await prospects(1, STUDY, { ownerId: a.id, status: "assigned" });
+    const res = await post(a.agent, `/api/sourcing/prospects/${pid ?? ""}/outcome`, {
+      outcome: "interested",
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it("counts every line's stages in the Home funnel", async () => {
+    const home = (await admin.get("/api/home")).body as { funnel: { stage: string }[] };
+    expect(home.funnel.map((f) => f.stage)).toEqual(
+      expect.arrayContaining(["proposal_sent", "counselling_booked", "enrolled"]),
+    );
   });
 });
