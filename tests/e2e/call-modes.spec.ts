@@ -119,49 +119,52 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     manualProspectCalls: false,
     testNumbers: [prospect.e164],
   });
+  // Leave the compliance settings as they were for the other specs, even if a step fails.
+  try {
+    // 1. With Manual prospect calls off, the prospect cannot be called.
+    await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
+    await expect(agent.getByRole("heading", { name: prospect.name, level: 1 })).toBeVisible();
+    await expect(
+      agent.getByRole("status").getByText(/Manual prospect calls are off/),
+    ).toBeVisible();
+    await expect(agent.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
 
-  // 1. With Manual prospect calls off, the prospect cannot be called.
-  await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
-  await expect(agent.getByRole("heading", { name: prospect.name, level: 1 })).toBeVisible();
-  await expect(agent.getByRole("status").getByText(/Manual prospect calls are off/)).toBeVisible();
-  await expect(agent.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
+    // 2. Turned on, Call opens the phone's dialer with the prospect's number.
+    await setCompliance(page, { manualProspectCalls: true });
+    await agent.reload();
+    const call = agent.getByRole("link", { name: "Call", exact: true });
+    await expect(call).toHaveAttribute("href", `tel:${prospect.e164}`);
+    await expect(agent.getByText(/Saved as “Manual, not recorded”/)).toBeVisible();
+    await expectAccessible(agent);
+    // The test browser cannot open a dialer app; keep the page and let the click through to React.
+    await agent.evaluate(() =>
+      document.addEventListener(
+        "click",
+        (e) => {
+          if ((e.target as Element).closest('a[href^="tel:"]')) e.preventDefault();
+        },
+        true,
+      ),
+    );
+    await call.click();
 
-  // 2. Turned on, Call opens the phone's dialer with the prospect's number.
-  await setCompliance(page, { manualProspectCalls: true });
-  await agent.reload();
-  const call = agent.getByRole("link", { name: "Call", exact: true });
-  await expect(call).toHaveAttribute("href", `tel:${prospect.e164}`);
-  await expect(agent.getByText(/Saved as “Manual, not recorded”/)).toBeVisible();
-  await expectAccessible(agent);
-  // The test browser cannot open a dialer app; keep the page and let the click through to React.
-  await agent.evaluate(() =>
-    document.addEventListener(
-      "click",
-      (e) => {
-        if ((e.target as Element).closest('a[href^="tel:"]')) e.preventDefault();
-      },
-      true,
-    ),
-  );
-  await call.click();
-
-  // 3. After the call the agent picks the outcome and taps Save; the prospect moves on.
-  const form = agent.getByRole("region", { name: "Outcome of your call" });
-  await expect(form).toBeVisible();
-  await expectAccessible(agent);
-  await form.getByRole("radio", { name: "Interested" }).check();
-  await form.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(agent.getByText("Saved: Interested")).toBeVisible();
-  await expect(agent.getByText("Follow-up").first()).toBeVisible();
-  await expect(agent.getByRole("button", { name: "Convert to lead" })).toBeVisible();
-  const calls = agent.getByRole("region", { name: "Calls" });
-  await expect(calls.getByText(/Manual, not recorded/)).toBeVisible();
-  await expectAccessible(agent);
-  await phone.close();
-
-  // Leave the compliance settings as they were for the other specs.
-  await setCompliance(page, {
-    manualProspectCalls: false,
-    testNumbers: before.testNumbers,
-  });
+    // 3. After the call the agent picks the outcome and taps Save; the prospect moves on.
+    const form = agent.getByRole("region", { name: "Outcome of your call" });
+    await expect(form).toBeVisible();
+    await expectAccessible(agent);
+    await form.getByRole("radio", { name: "Interested", exact: true }).check();
+    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(agent.getByText("Saved: Interested")).toBeVisible();
+    await expect(agent.getByText("Follow-up").first()).toBeVisible();
+    await expect(agent.getByRole("button", { name: "Convert to lead" })).toBeVisible();
+    const calls = agent.getByRole("region", { name: "Calls" });
+    await expect(calls.getByText(/Manual, not recorded/)).toBeVisible();
+    await expectAccessible(agent);
+  } finally {
+    await phone.close();
+    await setCompliance(page, {
+      manualProspectCalls: false,
+      testNumbers: before.testNumbers,
+    });
+  }
 });
