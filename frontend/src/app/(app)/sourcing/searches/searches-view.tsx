@@ -264,9 +264,9 @@ function SearchDialog({
               <Label htmlFor="s-refill">Use for automatic refill</Label>
               <p className="text-13 text-text-muted">
                 At {settings.data?.sourcing.searchTime ?? "07:00"} IST on working days, while
-                prospect calls are on, Leadbase runs the next area of this search when its line has
-                less than {String(settings.data?.sourcing.refillDays ?? 2)} days of prospects. Each
-                area is searched again after{" "}
+                prospect calls or manual prospect calls are on, Leadbase runs the next area of this
+                search when its line has less than {String(settings.data?.sourcing.refillDays ?? 2)}{" "}
+                days of prospects. Each area is searched again after{" "}
                 {String(settings.data?.sourcing.areaCooldownDays ?? 90)} days.
               </p>
             </div>

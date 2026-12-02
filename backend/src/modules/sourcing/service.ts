@@ -93,6 +93,13 @@ export function refillArea(
   return null;
 }
 
+/**
+ * Whether the automatic refill runs (§11.5 step 9): while prospects can be called in either call
+ * mode. Manual calling needs no 140-series number (owner decision, 2 Dec 2026).
+ */
+export const refillOn = (c: { prospectCalls: boolean; manualProspectCalls: boolean }) =>
+  c.prospectCalls || c.manualProspectCalls;
+
 const usd = (micro: number) => Math.round(micro / 10_000) / 100;
 const istDayStart = (d: string) => new Date(`${d}T00:00:00+05:30`);
 const istDayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:30`);
@@ -1691,14 +1698,14 @@ export function createSourcingService(
 
     /**
      * Keeps each line's pool at the set days of supply for the team, only while "Prospect calls"
-     * is on. Supply counts every agent with the line who is not paused, on duty or not; an agent
+     * or "Manual prospect calls" is on (owner decision, 2 Dec 2026). Supply counts every agent with the line who is not paused, on duty or not; an agent
      * with two lines counts half toward each. A line with a run in progress waits for it. Each
      * run searches the next area not searched within the cooldown and not tried in the last 12
      * hours. When a line has no area left or the budget is used up, admins and team leads are told.
      */
     async refill(now = new Date()) {
       const [s, compliance] = await Promise.all([settings.sourcing(), settings.compliance()]);
-      if (!compliance.prospectCalls || !deps.apify || !deps.webhookUrl) return { started: 0 };
+      if (!refillOn(compliance) || !deps.apify || !deps.webhookUrl) return { started: 0 };
       const users = await prisma.user.findMany({
         where: { status: "active", sourcingPaused: false, isBreakGlass: false, roleRef: agentRole },
         select: {
