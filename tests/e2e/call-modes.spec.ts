@@ -1,0 +1,167 @@
+import { devices, expect, test, type Page } from "@playwright/test";
+import {
+  API,
+  completeMicrosoft,
+  expectAccessible,
+  latestEmailTo,
+  signInAsAdmin,
+  uniqueEmail,
+} from "./support";
+
+// Phase 8A.1 done check (MASTER-PLAN §20), on a phone-sized screen: an agent in Manual mode calls a
+// prospect from their own phone and saves the outcome (§11.5 step 11). Apify is the e2e fake; the
+// prospect's number is listed as a test number, so the spec passes at any time of day (§3.1).
+
+const SECRET = "e2e-apify-webhook-secret-0123456789abcdef";
+const TECH = "bl_tech_services";
+
+async function csrf(page: Page) {
+  const res = await page.request.get(`${API}/api/csrf`);
+  return {
+    origin: "http://localhost:3000",
+    "x-csrf-token": ((await res.json()) as { token: string }).token,
+  };
+}
+
+type Compliance = Record<string, unknown> & { testNumbers: string[] };
+
+async function setCompliance(page: Page, over: Partial<Compliance>) {
+  const current = (await (await page.request.get(`${API}/api/settings/compliance`)).json()) as {
+    compliance: Compliance;
+  };
+  const res = await page.request.put(`${API}/api/settings/compliance`, {
+    headers: await csrf(page),
+    data: { ...current.compliance, ...over },
+  });
+  expect(res.ok()).toBe(true);
+  return current.compliance;
+}
+
+test("an agent in Manual calls a prospect from their phone and saves the outcome", async ({
+  page,
+  browser,
+}) => {
+  await signInAsAdmin(page);
+
+  // An agent is invited and signs in on a phone.
+  const email = uniqueEmail("meera");
+  const agentName = `Meera ${Date.now().toString(36)}`;
+  await page.goto("/settings/users/");
+  await page.getByRole("button", { name: "Invite colleague" }).click();
+  const invite = page.getByRole("dialog", { name: "Invite a colleague" });
+  await invite.getByLabel("Office email").fill(email);
+  await invite.getByLabel("Role").click();
+  await page.getByRole("option", { name: "Lead gen agent" }).click();
+  await invite.getByRole("button", { name: "Send invite" }).click();
+  await expect(page.getByText("Invite sent")).toBeVisible();
+  const link = /http:\/\/localhost:3000\/invite\/\?token=[\w%-]+/.exec(
+    (await latestEmailTo(email)).text,
+  )?.[0];
+  const phone = await browser.newContext({ ...devices["Pixel 7"] });
+  const agent = await phone.newPage();
+  await agent.goto(link ?? "");
+  await agent.getByRole("button", { name: "Sign in with Microsoft" }).click();
+  await completeMicrosoft(agent, { name: agentName });
+  await agent.waitForURL(/localhost:3000\/home\/$/);
+
+  // The new agent takes the next prospects; earlier agents on this server are paused.
+  const h = await csrf(page);
+  const agents = (
+    (await (await page.request.get(`${API}/api/sourcing/agents`)).json()) as {
+      agents: { id: string; email: string }[];
+    }
+  ).agents;
+  const me = agents.find((a) => a.email === email);
+  for (const a of agents) {
+    const res = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+      headers: h,
+      data:
+        a.id === me?.id
+          ? { businessLineIds: [TECH], onDuty: true, sourcingPaused: false }
+          : { sourcingPaused: true },
+    });
+    expect(res.ok()).toBe(true);
+  }
+
+  // A run imports three places, and the agent receives the two with a phone.
+  const search = await page.request.post(`${API}/api/sourcing/searches`, {
+    headers: h,
+    data: {
+      name: `Manual calls ${Date.now().toString(36)}`,
+      businessLineId: TECH,
+      searchTerms: ["cafe"],
+      categories: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      maxPlaces: 20,
+    },
+  });
+  const searchId = ((await search.json()) as { search: { id: string } }).search.id;
+  const run = await page.request.post(`${API}/api/sourcing/searches/${searchId}/run`, {
+    headers: h,
+  });
+  const runId = ((await run.json()) as { run: { providerRunId: string } }).run.providerRunId;
+  await page.request.post(`${API}/webhooks/apify/${SECRET}`, {
+    data: { eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: runId } },
+  });
+  type Row = { id: string; name: string; e164: string };
+  let mine: Row[] = [];
+  await expect
+    .poll(async () => {
+      const r = (await (
+        await agent.request.get(`${API}/api/sourcing/prospects?view=mine`)
+      ).json()) as { prospects: Row[] };
+      mine = r.prospects;
+      return mine.length;
+    })
+    .toBeGreaterThan(0);
+  const prospect = mine[0] as Row;
+  const before = await setCompliance(page, {
+    manualProspectCalls: false,
+    testNumbers: [prospect.e164],
+  });
+
+  // 1. With Manual prospect calls off, the prospect cannot be called.
+  await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
+  await expect(agent.getByRole("heading", { name: prospect.name, level: 1 })).toBeVisible();
+  await expect(agent.getByRole("status").getByText(/Manual prospect calls are off/)).toBeVisible();
+  await expect(agent.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
+
+  // 2. Turned on, Call opens the phone's dialer with the prospect's number.
+  await setCompliance(page, { manualProspectCalls: true });
+  await agent.reload();
+  const call = agent.getByRole("link", { name: "Call", exact: true });
+  await expect(call).toHaveAttribute("href", `tel:${prospect.e164}`);
+  await expect(agent.getByText(/Saved as “Manual, not recorded”/)).toBeVisible();
+  await expectAccessible(agent);
+  // The test browser cannot open a dialer app; keep the page and let the click through to React.
+  await agent.evaluate(() =>
+    document.addEventListener(
+      "click",
+      (e) => {
+        if ((e.target as Element).closest('a[href^="tel:"]')) e.preventDefault();
+      },
+      true,
+    ),
+  );
+  await call.click();
+
+  // 3. After the call the agent picks the outcome and taps Save; the prospect moves on.
+  const form = agent.getByRole("region", { name: "Outcome of your call" });
+  await expect(form).toBeVisible();
+  await expectAccessible(agent);
+  await form.getByRole("radio", { name: "Interested" }).check();
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(agent.getByText("Saved: Interested")).toBeVisible();
+  await expect(agent.getByText("Follow-up").first()).toBeVisible();
+  await expect(agent.getByRole("button", { name: "Convert to lead" })).toBeVisible();
+  const calls = agent.getByRole("region", { name: "Calls" });
+  await expect(calls.getByText(/Manual, not recorded/)).toBeVisible();
+  await expectAccessible(agent);
+  await phone.close();
+
+  // Leave the compliance settings as they were for the other specs.
+  await setCompliance(page, {
+    manualProspectCalls: false,
+    testNumbers: before.testNumbers,
+  });
+});
