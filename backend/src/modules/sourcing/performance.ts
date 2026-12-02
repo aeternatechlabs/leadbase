@@ -142,6 +142,7 @@ export function createPerformanceService(
           answeredAt: true,
           durationSec: true,
           createdAt: true,
+          manual: true,
           prospect: { select: { assignedAt: true, firstCallAt: true } },
           _count: { select: { recordings: true } },
         },
@@ -151,7 +152,10 @@ export function createPerformanceService(
       const rows = agents.map((a) => {
         const mine = calls.filter((c) => c.agentId === a.id);
         const connected = mine.filter((c) => c.answeredAt);
-        const talk = connected.reduce((n, c) => n + (c.durationSec ?? 0), 0);
+        // Manual calls count as calls and outcomes, with no talk time (§11.5 step 11), so the
+        // average talk time is over dialer calls only.
+        const timed = connected.filter((c) => !c.manual);
+        const talk = timed.reduce((n, c) => n + (c.durationSec ?? 0), 0);
         const outcomes: Record<string, number> = {};
         for (const c of mine) if (c.outcome) outcomes[c.outcome] = (outcomes[c.outcome] ?? 0) + 1;
         const firsts = mine.flatMap((c) =>
@@ -181,7 +185,8 @@ export function createPerformanceService(
           busy: mine.filter((c) => c.status === "busy").length,
           dndBlocked: mine.filter((c) => c.status === "dnd_blocked").length,
           talkTimeSec: talk,
-          avgTalkSec: connected.length ? Math.round(talk / connected.length) : 0,
+          avgTalkSec: timed.length ? Math.round(talk / timed.length) : 0,
+          manualCalls: mine.filter((c) => c.manual).length,
           recordedCalls: mine.filter((c) => c._count.recordings > 0).length,
           callOutcomes: outcomes,
           avgFirstCallMin: firsts.length
