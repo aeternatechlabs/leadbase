@@ -1,6 +1,6 @@
 "use client";
 
-import type { LineStage } from "@leadbase/shared";
+import { can, type LineStage } from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -45,6 +45,18 @@ type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
 
 const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: number }[] = [
   { key: "dailyLimit", label: "Daily limit per agent", min: 0 },
+  { key: "teamLeadDailyLimit", label: "Daily limit for a team lead", min: 0 },
+  {
+    key: "refillDays",
+    label: "Days of prospects to keep ready",
+    hint: "Automatic refill tops each line's pool up to this many days for the team.",
+    min: 1,
+  },
+  {
+    key: "areaCooldownDays",
+    label: "Days before an area is searched again",
+    min: 1,
+  },
   { key: "getMoreMax", label: "Get-more daily maximum", min: 0 },
   { key: "recycleDays", label: "Days before recycling", min: 1 },
   { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
@@ -69,12 +81,13 @@ const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: 
 ];
 const times: { key: TimeKey; label: string }[] = [
   { key: "distributionTime", label: "Distribution time (IST)" },
-  { key: "searchTime", label: "Scheduled-search time (IST)" },
+  { key: "searchTime", label: "Automatic refill time (IST)" },
   { key: "attentionTime", label: "Needs-attention time (IST)" },
 ];
 
 function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin: boolean }) {
   const qc = useQueryClient();
+  const lines = useBusinessLines().data?.lines ?? [];
   const [s, setS] = useState(initial);
   const [caller, setCaller] = useState(initial.callerId140 ?? "");
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
@@ -133,6 +146,28 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
             />
           </Field>
         ))}
+      </fieldset>
+      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
+        <legend className="px-1 text-base font-semibold text-text">Business line for agents</legend>
+        <Field
+          id="ss-line"
+          label="Default business line"
+          hint="Agents with no line of their own get prospects from this line, and new searches start on it."
+          error={errors.defaultLineId?.[0]}
+        >
+          <Select value={s.defaultLineId} onValueChange={(v) => setS({ ...s, defaultLineId: v })}>
+            <SelectTrigger id="ss-line" className="w-72" aria-describedby="ss-line-hint">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {lines.map((l) => (
+                <SelectItem key={l.id} value={l.id}>
+                  {l.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
       </fieldset>
       <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
         <legend className="px-1 text-base font-semibold text-text">Prospect calls</legend>
@@ -220,14 +255,14 @@ function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
           <div key={l.id} className="flex items-center gap-2">
             <Checkbox
               id={`al-${a.id}-${l.id}`}
-              checked={a.businessLineIds.includes(l.id)}
+              checked={a.effectiveLineIds.includes(l.id)}
               onCheckedChange={(v) =>
                 void update(
                   {
                     businessLineIds:
                       v === true
-                        ? [...a.businessLineIds, l.id]
-                        : a.businessLineIds.filter((x) => x !== l.id),
+                        ? [...new Set([...a.effectiveLineIds, l.id])]
+                        : a.effectiveLineIds.filter((x) => x !== l.id),
                   },
                   `${a.name}: lines saved`,
                 )
@@ -265,7 +300,7 @@ function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
             min={0}
             max={500}
             value={limit}
-            placeholder="None"
+            placeholder={String(a.effectiveLimit)}
             onChange={(e) => setLimit(e.target.value)}
             onBlur={() =>
               void update(
@@ -498,6 +533,7 @@ function Lines() {
 export function SourcingSettingsView() {
   const settings = useSourcingSettings();
   const me = useMe().data;
+  const canSettings = me ? can(me.permissions, "sourcing.settings") : false;
   return (
     <>
       <PageHeader
@@ -517,11 +553,21 @@ export function SourcingSettingsView() {
               </InlineAlert>
             </div>
           ) : null}
-          <SettingsForm initial={settings.data.sourcing} isAdmin={me?.user.role.name === "Admin"} />
+          {canSettings ? (
+            <SettingsForm
+              initial={settings.data.sourcing}
+              isAdmin={me?.user.role.name === "Admin"}
+            />
+          ) : (
+            <p className="max-w-3xl text-13 text-text-muted">
+              An admin sets the limits, times, budget and 140-series number. You manage your
+              team&apos;s agents below.
+            </p>
+          )}
         </>
       )}
       <Agents />
-      <Lines />
+      {canSettings ? <Lines /> : null}
     </>
   );
 }

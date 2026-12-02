@@ -43,9 +43,8 @@ import {
 } from "@/lib/sourcing-api";
 
 // Saved searches (MASTER-PLAN §11.5 steps 1–2): Apify Google Maps searches per business line,
-// Run now with the cost shown first, and a daily or weekly schedule (off for new searches).
+// Run now with the cost shown first; automatic refill runs them when a line's pool is short.
 
-const days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Terms and categories: one per line or comma-separated. */
 const lines = (s: string) =>
   s
@@ -74,7 +73,9 @@ function SearchDialog({
   const lineList = useBusinessLines();
   const settings = useSourcingSettings();
   const [name, setName] = useState(search?.name ?? "");
-  const [lineId, setLineId] = useState(search?.businessLineId ?? "");
+  const [lineId, setLineId] = useState(
+    search?.businessLineId ?? settings.data?.sourcing.defaultLineId ?? "",
+  );
   const [terms, setTerms] = useState(search?.searchTerms.join("\n") ?? "");
   const [categories, setCategories] = useState(search?.categories.join("\n") ?? "");
   const [areas, setAreas] = useState(search?.areas.join("\n") ?? "Bengaluru, India");
@@ -82,10 +83,9 @@ function SearchDialog({
   const [maxPlaces, setMaxPlaces] = useState(
     String(search?.maxPlaces ?? settings.data?.sourcing.defaultMaxPlaces ?? 100),
   );
-  const [skipClosed, setSkipClosed] = useState(search?.skipClosed ?? true);
+  const [skipClosed, setSkipClosed] = useState(search?.skipClosed ?? false);
+  const [autoRefill, setAutoRefill] = useState(search?.autoRefill ?? true);
   const [minRating, setMinRating] = useState(search?.minRating ? String(search.minRating) : "any");
-  const [schedule, setSchedule] = useState<SearchInput["schedule"]>(search?.schedule ?? "off");
-  const [scheduleDay, setScheduleDay] = useState(String(search?.scheduleDay ?? 1));
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
   const [pending, setPending] = useState(false);
   const enrichment = settings.data?.sourcing.companySizeEnrichment ?? false;
@@ -106,15 +106,16 @@ function SearchDialog({
       skipClosed,
       minRating: minRating === "any" ? null : Number(minRating),
       enrichmentRecords: search?.enrichmentRecords ?? 0,
-      schedule: search ? schedule : "off",
-      scheduleDay: Number(scheduleDay),
+      schedule: "off",
+      scheduleDay: 1,
+      autoRefill,
     };
     setPending(true);
     try {
       if (search) await sourcingApi.updateSearch(search.id, body);
       else await sourcingApi.createSearch(body);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success(search ? "Search saved" : "Search created. Its schedule starts off.");
+      toast.success(search ? "Search saved" : "Search created");
       onOpenChange(false);
     } catch (err) {
       if (err instanceof ApiError && err.details) setErrors(err.details);
@@ -248,49 +249,28 @@ function SearchDialog({
               checked={skipClosed}
               onCheckedChange={(v) => setSkipClosed(v === true)}
             />
-            <Label htmlFor="s-closed">Skip closed places</Label>
+            <Label htmlFor="s-closed">
+              Skip closed places (Apify charges for this filter; the import drops closed places
+              anyway)
+            </Label>
           </div>
-          {search ? (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <Field
-                id="s-sched"
-                label="Schedule"
-                hint={`Runs at the scheduled-search time (${settings.data?.sourcing.searchTime ?? "07:00"} IST).`}
-              >
-                <Select
-                  value={schedule}
-                  onValueChange={(v) => setSchedule(v as SearchInput["schedule"])}
-                >
-                  <SelectTrigger id="s-sched" aria-describedby="s-sched-hint">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="off">Off</SelectItem>
-                    <SelectItem value="daily">Daily</SelectItem>
-                    <SelectItem value="weekly">Weekly</SelectItem>
-                  </SelectContent>
-                </Select>
-              </Field>
-              {schedule === "weekly" ? (
-                <Field id="s-day" label="Day">
-                  <Select value={scheduleDay} onValueChange={setScheduleDay}>
-                    <SelectTrigger id="s-day">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {days.map((d, i) => (
-                        <SelectItem key={d} value={String(i)}>
-                          {d}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-              ) : null}
+          <div className="flex items-start gap-2">
+            <Checkbox
+              id="s-refill"
+              checked={autoRefill}
+              onCheckedChange={(v) => setAutoRefill(v === true)}
+            />
+            <div>
+              <Label htmlFor="s-refill">Use for automatic refill</Label>
+              <p className="text-13 text-text-muted">
+                At {settings.data?.sourcing.searchTime ?? "07:00"} IST on working days, while
+                prospect calls are on, Leadbase runs the next area of this search when its line has
+                less than {String(settings.data?.sourcing.refillDays ?? 2)} days of prospects. Each
+                area is searched again after{" "}
+                {String(settings.data?.sourcing.areaCooldownDays ?? 90)} days.
+              </p>
             </div>
-          ) : (
-            <p className="text-13 text-text-muted">New searches start with the schedule off.</p>
-          )}
+          </div>
           {enrichment ? null : (
             <p className="text-13 text-text-muted">
               Company-size enrichment is off until the Phase 9 review.
@@ -440,12 +420,8 @@ export function SearchesView() {
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-semibold text-text">{s.name}</h2>
                 <Badge tone="primary">{s.businessLine.name}</Badge>
-                <Badge>
-                  {s.schedule === "off"
-                    ? "Schedule off"
-                    : s.schedule === "daily"
-                      ? "Daily"
-                      : `Weekly, ${days[s.scheduleDay] ?? ""}`}
+                <Badge tone={s.autoRefill ? "success" : "neutral"}>
+                  {s.autoRefill ? "Automatic refill on" : "Run by hand only"}
                 </Badge>
                 <div className="ml-auto flex gap-2">
                   <Button size="sm" onClick={() => setRunning(s)}>

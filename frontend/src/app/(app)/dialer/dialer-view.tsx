@@ -118,6 +118,9 @@ function ProspectQueue({ busy }: { busy: boolean }) {
           <Badge>{active.businessLine.name}</Badge>
           {active.status === "retry" ? <Badge tone="warning">Retry</Badge> : null}
           {active.status === "follow_up" ? <Badge tone="primary">Follow-up</Badge> : null}
+          {active.callbackDueAt && new Date(active.callbackDueAt) <= new Date() ? (
+            <Badge tone="warning">Callback due</Badge>
+          ) : null}
         </div>
         <dl className="grid gap-x-6 gap-y-1 text-13 sm:grid-cols-2">
           <div>

@@ -50,6 +50,9 @@ export type SavedSearch = {
   enrichmentRecords: number;
   schedule: "off" | "daily" | "weekly";
   scheduleDay: number;
+  /** Used by the automatic refill (owner decision, 2 Dec 2026) */
+  autoRefill: boolean;
+  areaSearchedAt: Record<string, string>;
   estimateUsd: number;
   nextArea: string | null;
   lastRun?: Run | null;
@@ -59,7 +62,14 @@ export type SavedSearch = {
 
 export type SearchInput = Omit<
   SavedSearch,
-  "id" | "businessLine" | "estimateUsd" | "nextArea" | "lastRun" | "runs" | "prospects"
+  | "id"
+  | "businessLine"
+  | "estimateUsd"
+  | "nextArea"
+  | "lastRun"
+  | "runs"
+  | "prospects"
+  | "areaSearchedAt"
 >;
 
 export type Estimate = {
@@ -140,6 +150,10 @@ export type SourcingSettings = {
   monthlyBudgetUsd: number;
   callerId140: string | null;
   companySizeEnrichment: boolean;
+  defaultLineId: string;
+  teamLeadDailyLimit: number;
+  refillDays: number;
+  areaCooldownDays: number;
 };
 
 export type SourcingAgent = {
@@ -153,6 +167,9 @@ export type SourcingAgent = {
   dailyLimitOverride: number | null;
   role: string;
   team: Ref | null;
+  /** The lines distribution uses: their own, or the default line */
+  effectiveLineIds: string[];
+  effectiveLimit: number;
 };
 
 export type PerformanceRow = {
@@ -211,6 +228,7 @@ export type QueueProspect = {
   rating: number | null;
   website: string | null;
   businessLine: { name: string };
+  callbackDueAt: string | null;
   block: TeamCallBlock | null;
   reason: string | null;
 };

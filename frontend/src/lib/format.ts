@@ -40,7 +40,9 @@ export function formatRupees(paise: number | null): string {
   }).format(paise / 100);
 }
 
-export const stageLabel = (s: string) => leadStageLabels[s as LeadStage] ?? s;
+/** Any business line's stage key as words: "counselling_booked" → "Counselling booked". */
+export const stageLabel = (s: string) =>
+  leadStageLabels[s as LeadStage] ?? (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, " ");
 export const sourceLabel = (s: string) => leadSourceLabels[s as LeadSource] ?? s;
 export const servicesLabel = (slugs: string[]) =>
   slugs.length ? slugs.map(serviceName).join(", ") : "—";

@@ -1,6 +1,6 @@
 "use client";
 
-import { can, leadStageLabels, leadStages, services, type LeadStage } from "@leadbase/shared";
+import { can, leadStages, services, type LeadStage } from "@leadbase/shared";
 import {
   Button,
   Checkbox,
@@ -37,6 +37,7 @@ import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { crmApi, crmKeys, useAgents, useContact, useLead, type LeadDetail } from "@/lib/crm-api";
+import { useBusinessLines } from "@/lib/sourcing-api";
 import {
   formatDate,
   formatDateTime,
@@ -182,6 +183,7 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
     }
   }
 
+  const lines = useBusinessLines().data?.lines ?? [];
   function onStage(stage: string) {
     if (stage === lead.stage) return;
     if (stage === "lost") {
@@ -202,9 +204,13 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {leadStages.map((s) => (
+                {(
+                  lines.find((l) => l.id === lead.businessLine?.id)?.stages.map((s) => s.key) ?? [
+                    ...leadStages,
+                  ]
+                ).map((s) => (
                   <SelectItem key={s} value={s}>
-                    {leadStageLabels[s]}
+                    {stageLabel(s)}
                   </SelectItem>
                 ))}
               </SelectContent>

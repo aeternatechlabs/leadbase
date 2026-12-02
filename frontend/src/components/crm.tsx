@@ -71,8 +71,8 @@ const stageTone: Record<
 };
 
 /** Stage badge. The text carries the meaning; colour only helps (§9). */
-export function StageBadge({ stage }: { stage: LeadStage }) {
-  return <Badge tone={stageTone[stage]}>{stageLabel(stage)}</Badge>;
+export function StageBadge({ stage }: { stage: string }) {
+  return <Badge tone={stageTone[stage as LeadStage] ?? "primary"}>{stageLabel(stage)}</Badge>;
 }
 
 const consentLook: Record<

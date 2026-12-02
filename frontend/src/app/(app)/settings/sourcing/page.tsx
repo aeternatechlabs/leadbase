@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Lead sourcing settings" };
 
 export default function SourcingSettingsPage() {
   return (
-    <RequirePermission permission="sourcing.settings">
+    <RequirePermission anyOf={["sourcing.settings", "sourcing.manage"]}>
       <SourcingSettingsView />
     </RequirePermission>
   );

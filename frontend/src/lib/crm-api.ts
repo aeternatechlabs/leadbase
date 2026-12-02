@@ -26,6 +26,7 @@ export type LeadRow = {
   nextActionAt: string | null;
   lostReason: string | null;
   message: string | null;
+  businessLine: Ref | null;
   owner: Ref | null;
   contact: {
     id: string;

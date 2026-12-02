@@ -140,7 +140,8 @@ export const settingsSections: NavSection[] = [
         href: "/settings/sourcing/",
         label: "Lead sourcing",
         icon: MapPinned,
-        permission: "sourcing.settings",
+        // Admins edit the settings; managers and team leads manage their agents here.
+        anyPermission: ["sourcing.settings", "sourcing.manage"],
       },
     ],
   },

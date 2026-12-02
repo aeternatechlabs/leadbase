@@ -75,7 +75,8 @@ describe("visibleNav", () => {
       "Templates",
       "Knowledge base",
     ]);
-    expect(settingsHome(defaultRolePermissions.Manager)).toBeNull();
+    // Managers manage their agents in Settings → Lead sourcing (owner decision, 2 Dec 2026).
+    expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
   });
 
   it("hides empty sections and Settings from agents", () => {
