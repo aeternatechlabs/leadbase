@@ -1071,7 +1071,7 @@ model SavedSearch {
   /// "all" | "with" | "without"
   website           String          @default("all")
   maxPlaces         Int
-  skipClosed        Boolean         @default(true)
+  skipClosed        Boolean         @default(false)
   /// Minimum Google rating, 2 to 4.5 in halves; null for any
   minRating         Float?
   /// Company-size enrichment records; always 0 while the admin switch is off
@@ -1083,6 +1083,10 @@ model SavedSearch {
   /// IST day (YYYY-MM-DD) of the last scheduled run, so a day's schedule runs once
   lastScheduledDay  String?
   nextAreaIndex     Int             @default(0)
+  /// Phase 8A refill: the CRM runs this search when its line's pool is short (§11.5)
+  autoRefill        Boolean         @default(true)
+  /// Area → ISO time its last complete run finished; an area waits the cooldown before rerunning
+  areaSearchedAt    Json            @default("{}")
   createdById       String?
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt

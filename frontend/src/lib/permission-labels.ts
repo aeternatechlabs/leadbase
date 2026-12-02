@@ -20,7 +20,7 @@ export const permissionLabels: Record<PermissionKey, string> = {
   "recordings.delete": "Delete recordings",
   "campaigns.manage": "Manage campaigns",
   "ai_calls.manage": "Manage AI calls",
-  "sourcing.manage": "Manage saved searches and assign prospects",
+  "sourcing.manage": "Manage lead sourcing (searches, assigning, agents)",
   "sourcing.work": "Receive and work prospects",
   "sourcing.settings": "Edit Lead sourcing settings",
   "knowledge.edit": "Edit knowledge base",
