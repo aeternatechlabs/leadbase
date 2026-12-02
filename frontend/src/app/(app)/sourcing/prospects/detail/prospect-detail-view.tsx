@@ -94,8 +94,8 @@ export function ProspectDetailView() {
           ) : null
         }
       />
-      <div className="grid gap-5 lg:grid-cols-[2fr_1fr]">
-        <div className="flex flex-col gap-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
+        <div className="flex min-w-0 flex-col gap-5">
           <LiveCallPanel />
           <section
             aria-label="Details"
@@ -103,13 +103,12 @@ export function ProspectDetailView() {
           >
             <div className="mb-4 flex flex-wrap items-center gap-2">
               <StatusBadge p={p} />
+              {/* The badge already shows the status; this line only adds the owner. */}
               {p.owner ? (
                 <span className="text-13 text-text-muted">Owner: {p.owner.name}</span>
-              ) : (
-                <span className="text-13 text-text-muted">In the pool</span>
-              )}
+              ) : null}
             </div>
-            <dl className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-2">
+            <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
               <div>
                 <dt className="text-13 text-text-muted">Phone</dt>
                 <dd className="font-mono">{formatPhone(p.e164)}</dd>
@@ -122,6 +121,7 @@ export function ProspectDetailView() {
                       href={p.website}
                       target="_blank"
                       rel="noreferrer noopener"
+                      title={p.website}
                       className="text-primary hover:underline"
                     >
                       {p.website}
@@ -133,7 +133,7 @@ export function ProspectDetailView() {
               </div>
               <div className="sm:col-span-2">
                 <dt className="text-13 text-text-muted">Address</dt>
-                <dd>
+                <dd className="break-words">
                   {p.address ?? "—"}
                   {p.mapsUrl ? (
                     <a
@@ -162,7 +162,7 @@ export function ProspectDetailView() {
               </div>
               <div>
                 <dt className="text-13 text-text-muted">Imported</dt>
-                <dd>
+                <dd className="break-words">
                   {formatDateTime(p.createdAt)}
                   {p.search ? ` from “${p.search.name}”` : ""}
                 </dd>
@@ -186,7 +186,7 @@ export function ProspectDetailView() {
             </section>
           ) : null}
         </div>
-        <aside className="flex flex-col gap-5">
+        <aside className="flex min-w-0 flex-col gap-5">
           <section
             aria-labelledby="p-calls"
             className="rounded-card border border-border bg-surface p-5"
