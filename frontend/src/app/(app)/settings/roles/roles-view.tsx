@@ -194,7 +194,7 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
   }
 
   return (
-    <section aria-labelledby={`role-${role.id}`} className="flex flex-col gap-4">
+    <section aria-labelledby={`role-${role.id}`} className="@container flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2
@@ -242,7 +242,7 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
       {!canEdit && !role.locked ? (
         <p className="text-13 text-text-muted">Only admins can change role permissions.</p>
       ) : null}
-      <div className="grid gap-4 xl:grid-cols-2">
+      <div className="grid gap-4 @3xl:grid-cols-2">
         {permissionGroups.map((group) => (
           <fieldset key={group.label} className="rounded-card border border-border bg-surface">
             <legend className="sr-only">{group.label}</legend>
@@ -287,37 +287,42 @@ export function RolesView() {
         description="What each role can do. Scope sets whose records: own, their team's, or all."
         actions={canEdit ? <CreateRoleDialog roles={list} /> : null}
       />
-      <div className="grid gap-6 md:grid-cols-[220px_minmax(0,1fr)]">
-        <nav aria-label="Roles" className="flex flex-col gap-0.5">
-          {list.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setSelected(r.id)}
-              aria-current={current?.id === r.id ? "true" : undefined}
-              className={cn(
-                "flex h-10 items-center justify-between rounded-input px-3 text-left text-sm transition-colors duration-150",
-                current?.id === r.id
-                  ? "bg-primary-tint font-medium text-primary"
-                  : "text-text hover:bg-subtle",
-              )}
-            >
-              <span>{r.name}</span>
-              {r.locked ? (
-                <Lock aria-label="Locked" className="size-3.5" />
-              ) : (
-                <span className="text-13 text-text-muted">{r.userCount}</span>
-              )}
-            </button>
-          ))}
-        </nav>
-        {current ? (
-          <RoleEditor
-            key={`${current.id}-${JSON.stringify(current.permissions)}`}
-            role={current}
-            canEdit={canEdit}
-          />
-        ) : null}
+      <div className="@container">
+        <div className="grid gap-6 @3xl:grid-cols-[220px_minmax(0,1fr)]">
+          <nav
+            aria-label="Roles"
+            className="flex flex-row flex-wrap gap-1 @3xl:flex-col @3xl:flex-nowrap @3xl:gap-0.5"
+          >
+            {list.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => setSelected(r.id)}
+                aria-current={current?.id === r.id ? "true" : undefined}
+                className={cn(
+                  "flex h-10 items-center justify-between gap-3 rounded-input px-3 text-left text-sm transition-colors duration-150",
+                  current?.id === r.id
+                    ? "bg-primary-tint font-medium text-primary"
+                    : "text-text hover:bg-subtle",
+                )}
+              >
+                <span>{r.name}</span>
+                {r.locked ? (
+                  <Lock aria-label="Locked" className="size-3.5" />
+                ) : (
+                  <span className="text-13 text-text-muted">{r.userCount}</span>
+                )}
+              </button>
+            ))}
+          </nav>
+          {current ? (
+            <RoleEditor
+              key={`${current.id}-${JSON.stringify(current.permissions)}`}
+              role={current}
+              canEdit={canEdit}
+            />
+          ) : null}
+        </div>
       </div>
     </>
   );
