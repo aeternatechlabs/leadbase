@@ -82,6 +82,7 @@ export function sourcingRoutes({
       res.json({
         sourcing: await s.settings.sourcing(),
         apify: Boolean(s.integrations.apify),
+        automaticCalling: s.sourcing.automaticAvailable,
       });
     }),
   );

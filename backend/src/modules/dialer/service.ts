@@ -155,7 +155,18 @@ export function createDialerService(
     if (!p) throw notFound("Prospect");
     // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026). A
     // converted lead is checked through the lead instead, so its current owner can call it.
-    if (!viaLead && p.ownerId !== auth.user.id) throw notFound("Prospect");
+    if (!viaLead) {
+      const owner =
+        p.status === "converted" && p.convertedLeadId
+          ? (
+              await prisma.lead.findUnique({
+                where: { id: p.convertedLeadId },
+                select: { ownerId: true },
+              })
+            )?.ownerId
+          : p.ownerId;
+      if (owner !== auth.user.id) throw notFound("Prospect");
+    }
     if (p.status === "closed")
       throw new AppError("conflict", "This prospect is closed and cannot be called.");
     return p;
@@ -601,22 +612,7 @@ export function createDialerService(
    * The prospect a Manual call is saved for. Only its owner may save it; a converted prospect is
    * checked through its lead, so the lead's current owner calls it (§11.5 step 6).
    */
-  async function manualTarget(auth: AuthContext, prospectId: string) {
-    const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
-    if (!p) throw notFound("Prospect");
-    if (p.status === "converted" && p.convertedLeadId) {
-      const lead = await prisma.lead.findUnique({
-        where: { id: p.convertedLeadId },
-        select: { ownerId: true },
-      });
-      if (lead?.ownerId !== auth.user.id) throw notFound("Prospect");
-      return p;
-    }
-    if (p.ownerId !== auth.user.id) throw notFound("Prospect");
-    if (p.status === "closed")
-      throw new AppError("conflict", "This prospect is closed and cannot be called.");
-    return p;
-  }
+  const manualTarget = (auth: AuthContext, prospectId: string) => prospectFor(auth, prospectId);
 
   /** The checks for a Manual prospect call (§3.1 "Manual prospect calls"), now. */
   async function manualFacts(e164: string | null, now: Date): Promise<TeamCallBlock | null> {

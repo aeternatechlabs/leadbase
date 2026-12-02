@@ -582,6 +582,8 @@ export function createSourcingService(
 
   const service = {
     blockLabels,
+    /** Automatic call mode can be chosen only with a calling provider connected (§11.5 step 11) */
+    automaticAvailable: deps.automaticAvailable,
 
     // ---------- Business lines and agents ----------
 
