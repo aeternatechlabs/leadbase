@@ -25,7 +25,11 @@ export type Scope = "own" | "team" | "all";
 /** Who this user may see on the dashboard. */
 export function dashboardScope(auth: AuthContext): Scope {
   if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
-  if (can(auth.permissions, "sourcing.manage")) return auth.user.teamId ? "team" : "all";
+  // Managers see their team (everyone when they have none); a team lead with no team sees
+  // only their own row (owner decision, 2 Dec 2026).
+  const manage = auth.permissions["sourcing.manage"];
+  if (manage === "all") return auth.user.teamId ? "team" : "all";
+  if (manage) return auth.user.teamId ? "team" : "own";
   if (can(auth.permissions, "sourcing.work")) return "own";
   throw new AppError("forbidden", "You do not have permission to do this.");
 }

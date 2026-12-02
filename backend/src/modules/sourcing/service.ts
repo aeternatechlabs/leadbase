@@ -8,7 +8,6 @@ import {
   prospectStatuses,
   teamCallOutcomeSchema,
   worksProspects,
-  type TeamCallOutcome,
 } from "@leadbase/shared";
 import { z } from "zod";
 import { ApifyError, type ApifyClient, type ApifyPlace } from "../../integrations/apify.js";
@@ -21,7 +20,6 @@ import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
 import type { SourcingSettings } from "../settings/schema.js";
 import { istDay } from "../whatsapp/rules.js";
-import { applyProspectOutcome } from "./outcomes.js";
 import {
   actorInput,
   decidePlace,
@@ -1519,40 +1517,6 @@ export function createSourcingService(
       return p;
     },
 
-    /** An outcome logged by hand, for outreach outside the dialer (§11.5 step 5). */
-    async setOutcome(
-      auth: AuthContext,
-      id: string,
-      input: { outcome: TeamCallOutcome; callbackAt?: Date },
-      meta: AuditMeta,
-    ) {
-      const p = await prisma.prospect.findFirst({
-        where: { AND: [{ id }, await scopeWhere(auth)] },
-      });
-      if (!p) throw notFound("Prospect");
-      if (p.ownerId !== auth.user.id)
-        throw new AppError("forbidden", "Only the prospect's owner can log an outcome.");
-      const s = await settings.sourcing();
-      await prisma.$transaction(async (tx) => {
-        const ok = await applyProspectOutcome(tx, {
-          prospectId: id,
-          outcome: input.outcome,
-          actorId: auth.user.id,
-          unansweredBeforeClose: s.unansweredBeforeClose,
-          callbackAt: input.callbackAt,
-        });
-        if (!ok) throw new AppError("conflict", "This prospect is already closed.");
-        await writeAudit(tx, {
-          ...meta,
-          action: "sourcing.prospect_outcome",
-          entity: "prospect",
-          entityId: id,
-          after: input,
-        });
-      });
-      return this.get(auth, id);
-    },
-
     /**
      * Convert to lead (§11.5 step 6): only after "Interested" or "Booked". A contact and a lead in
      * the same business line, owned by the same agent, source "Apify prospect", with no consent
@@ -1801,9 +1765,20 @@ export function createSourcingService(
           isBreakGlass: false,
           roleRef: { permissions: { some: { permission: "sourcing.manage" } } },
         },
-        select: { id: true, teamId: true, roleRef: { select: { name: true } } },
+        select: {
+          id: true,
+          teamId: true,
+          roleRef: {
+            select: {
+              name: true,
+              permissions: { where: { permission: "sourcing.manage" }, select: { scope: true } },
+            },
+          },
+        },
       });
       for (const m of managers) {
+        // A team lead with no team has no team to watch.
+        if (m.roleRef.permissions[0]?.scope === "team" && !m.teamId) continue;
         const list = await this.needsAttention(
           m.roleRef.name === "Admin" || !m.teamId ? null : m.teamId,
           now,
