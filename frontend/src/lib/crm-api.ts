@@ -111,6 +111,8 @@ export type Task = {
   status: "open" | "done";
   completedAt: string | null;
   contact: Ref | null;
+  /** Phase 8A: a prospect's callback */
+  prospect: Ref | null;
   assignee: Ref;
   createdAt: string;
 };
@@ -193,7 +195,7 @@ export type ImportResult = {
 export type HomeSummary = {
   dueToday: Omit<Task, "assignee">[];
   overdue: number;
-  funnel: { stage: LeadStage; count: number }[];
+  funnel: { stage: string; count: number }[];
   newToday: number;
   unassigned: number | null;
 };
@@ -350,6 +352,7 @@ export const crmApi = {
     email?: string | null;
     phone?: string | null;
     companyName?: string | null;
+    businessLineId?: string;
     serviceInterest: string[];
     preferredChannel?: ReplyChoice | null;
     ownerId?: string | null;

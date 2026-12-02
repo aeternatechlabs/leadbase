@@ -43,6 +43,14 @@ import { complianceSchema, hoursSchema } from "../settings/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import { createViewSchema, tagSchema, viewModules } from "../views/service.js";
 
+/** Every stage key of every business line, in line order (§10, Phase 8A). */
+function stageKeys(lines: { stages: unknown }[]): string[] {
+  const keys: string[] = [];
+  for (const l of lines)
+    for (const s of l.stages as { key: string }[]) if (!keys.includes(s.key)) keys.push(s.key);
+  return keys.length ? keys : [...leadStages];
+}
+
 function authOf(req: Request): AuthContext {
   if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
   return req.auth;
@@ -633,7 +641,12 @@ export function crmRoutes({
       res.json({
         dueToday,
         overdue,
-        funnel: leadStages.map((stage) => ({
+        funnel: stageKeys(
+          await prisma.businessLine.findMany({
+            orderBy: { sortOrder: "asc" },
+            select: { stages: true },
+          }),
+        ).map((stage) => ({
           stage,
           count: (counts as Record<string, number>)[stage] ?? 0,
         })),
