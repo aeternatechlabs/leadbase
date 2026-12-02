@@ -1,6 +1,6 @@
 "use client";
 
-import type { LineStage, TeamCallBlock, TeamCallOutcome } from "@leadbase/shared";
+import type { CallMode, LineStage, TeamCallBlock, TeamCallOutcome } from "@leadbase/shared";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Ref } from "./crm-api";
@@ -128,6 +128,8 @@ export type ProspectDetail = ProspectRow & {
     outcome: string | null;
     durationSec: number | null;
     hangupCause: string | null;
+    /** "Manual, not recorded" (§11.5 step 11) */
+    manual: boolean;
     createdAt: string;
     agent: Ref | null;
   }[];
@@ -154,6 +156,9 @@ export type SourcingSettings = {
   teamLeadDailyLimit: number;
   refillDays: number;
   areaCooldownDays: number;
+  /** Phase 8A.1 call modes (§11.5 step 11) */
+  defaultCallMode: CallMode;
+  manualFallback: boolean;
 };
 
 export type SourcingAgent = {
@@ -170,6 +175,11 @@ export type SourcingAgent = {
   /** The lines distribution uses: their own, or the default line */
   effectiveLineIds: string[];
   effectiveLimit: number;
+  /** The agent's own call mode; null uses the default */
+  callMode: CallMode | null;
+  /** The mode the agent works in now (Manual while Automatic is locked) */
+  effectiveCallMode: CallMode;
+  canSetCallMode: boolean;
 };
 
 export type PerformanceRow = {
@@ -192,6 +202,7 @@ export type PerformanceRow = {
   talkTimeSec: number;
   avgTalkSec: number;
   recordedCalls: number;
+  manualCalls: number;
   callOutcomes: Record<string, number>;
   avgFirstCallMin: number | null;
   today: { worked: number; limit: number };
@@ -215,6 +226,10 @@ export type ProspectCheck = {
   block: TeamCallBlock | null;
   reason: string | null;
   e164: string | null;
+  mode: CallMode;
+  automaticAvailable: boolean;
+  /** Manual for this call (own mode or the fallback), with its block; null when not open */
+  manual: { block: TeamCallBlock | null; reason: string | null } | null;
 };
 
 export type QueueProspect = {
@@ -308,7 +323,10 @@ export const useProspectCheck = (id: string | null) =>
 export const useSourcingSettings = () =>
   useQuery({
     queryKey: sourcingKeys.settings,
-    queryFn: () => api<{ sourcing: SourcingSettings; apify: boolean }>("/api/settings/sourcing"),
+    queryFn: () =>
+      api<{ sourcing: SourcingSettings; apify: boolean; automaticCalling: boolean }>(
+        "/api/settings/sourcing",
+      ),
   });
 
 export const useSourcingAgents = (enabled = true) =>
@@ -348,6 +366,14 @@ export const sourcingApi = {
     api<{ contactId: string; leadId: string }>(`/api/sourcing/prospects/${id}/convert`, {
       method: "POST",
     }),
+  manualCall: (
+    id: string,
+    body: { outcome: TeamCallOutcome; notes?: string; callbackAt?: string },
+  ) =>
+    api<{ callId: string }>(`/api/sourcing/prospects/${id}/manual-call`, {
+      method: "POST",
+      body,
+    }),
   call: (id: string, callTypeId: string) =>
     api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
   setSettings: (body: SourcingSettings) =>
@@ -355,7 +381,10 @@ export const sourcingApi = {
   updateAgent: (
     id: string,
     body: Partial<
-      Pick<SourcingAgent, "businessLineIds" | "onDuty" | "sourcingPaused" | "dailyLimitOverride">
+      Pick<
+        SourcingAgent,
+        "businessLineIds" | "onDuty" | "sourcingPaused" | "dailyLimitOverride" | "callMode"
+      >
     >,
   ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
   createLine: (body: { name: string; stages: LineStage[]; active: boolean }) =>

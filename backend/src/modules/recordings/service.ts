@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
-import { can, callViews, leadStages } from "@leadbase/shared";
+import { MANUAL_CALL_LABEL, can, callViews, leadStages } from "@leadbase/shared";
 import { z } from "zod";
 import type { ObjectStore } from "../../integrations/r2.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
@@ -158,6 +158,8 @@ export function createRecordingService(
       campaign: row.campaign,
       recordingDecision: row.recordingDecision,
       reviewedAt: row.reviewedAt,
+      /** Phase 8A.1: "Manual, not recorded" (§11.5 step 11) */
+      manual: row.manual,
       segments: segments.map((s) => ({
         id: s.id,
         segmentNo: s.segmentNo,
@@ -280,7 +282,11 @@ export function createRecordingService(
           r.status,
           r.outcome ?? "",
           String(r.durationSec ?? ""),
-          r.recordings.some((s) => s.status === "stored") ? "yes" : "no",
+          r.manual
+            ? MANUAL_CALL_LABEL
+            : r.recordings.some((s) => s.status === "stored")
+              ? "yes"
+              : "no",
           r.language ?? "",
         ]),
       ]);

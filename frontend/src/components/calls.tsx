@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  can,
-  liveTeamCallStatuses,
-  teamCallOutcomeLabels,
-  teamCallOutcomes,
-  teamCallStatusLabels,
-  type TeamCallOutcome,
-} from "@leadbase/shared";
+import { can, liveTeamCallStatuses, teamCallStatusLabels } from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -18,7 +11,6 @@ import {
   DialogHeader,
   DialogTitle,
   Field,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -28,17 +20,13 @@ import {
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, CircleDot, Loader2, Phone, PhoneOff, Square } from "lucide-react";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import {
-  callsApi,
-  useCallCheck,
-  useCallTypes,
-  useCurrentCall,
-  type LiveCall,
-} from "@/lib/calls-api";
-import { formatPhone, fromLocalInput } from "@/lib/format";
+import { callsApi, useCallCheck, useCallTypes, useCurrentCall } from "@/lib/calls-api";
+import { formatPhone } from "@/lib/format";
+import { OutcomeForm } from "./outcome-form";
+import { ProspectCallButton } from "./prospect-call";
 
 // The team dialer's shared parts (MASTER-PLAN §11.4): the Call button with the pre-call check,
 // the live call panel (timer, recording state, Record/Stop, notes) and the mandatory outcome.
@@ -102,6 +90,9 @@ export function CallButton({
   const [typeId, setTypeId] = useState("");
   const [pending, setPending] = useState(false);
   if (!allowed) return null;
+  // A lead converted from a prospect is called as a prospect call, in the agent's call mode
+  // (§11.5 steps 6 and 11).
+  if (check.data?.prospectId) return <ProspectCallButton prospectId={check.data.prospectId} />;
   const outbound = types.data?.callTypes.filter((t) => t.key !== "inbound") ?? [];
   const chosen = typeId || outbound[0]?.id || "";
   const block = check.data?.reason;
@@ -159,102 +150,6 @@ export function CallButton({
         <p className="text-13 text-text-muted">This contact asked not to be recorded.</p>
       ) : null}
     </div>
-  );
-}
-
-/** The outcome form, required before the next call (§11.4 step 7). */
-function OutcomeForm({ call }: { call: LiveCall }) {
-  const invalidate = useInvalidateCalls();
-  const [outcome, setOutcome] = useState<TeamCallOutcome | "">("");
-  const [callbackAt, setCallbackAt] = useState("");
-  const [notes, setNotes] = useState(call.notes ?? "");
-  const [error, setError] = useState<string>();
-  const [pending, setPending] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!outcome) return setError("Choose an outcome.");
-    if (outcome === "callback" && !callbackAt) return setError("Choose when to call back.");
-    setPending(true);
-    try {
-      await callsApi.setOutcome(call.id, {
-        outcome,
-        notes: notes.trim() || undefined,
-        callbackAt: outcome === "callback" ? fromLocalInput(callbackAt) : undefined,
-      });
-      await invalidate();
-      toast.success(`Saved: ${teamCallOutcomeLabels[outcome]}`);
-    } catch (err) {
-      toastError(err);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3" noValidate>
-      <fieldset>
-        <legend className="mb-2 text-sm font-medium text-text">Outcome (required)</legend>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {teamCallOutcomes.map((o) => (
-            <label
-              key={o}
-              className="flex cursor-pointer items-center gap-2 rounded-input border border-border-control px-3 py-2 text-13 has-[:checked]:border-primary has-[:checked]:bg-primary-tint"
-            >
-              <input
-                type="radio"
-                name="outcome"
-                value={o}
-                checked={outcome === o}
-                onChange={() => {
-                  setOutcome(o);
-                  setError(undefined);
-                }}
-                className="accent-primary"
-              />
-              {teamCallOutcomeLabels[o]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {outcome === "callback" ? (
-        <Field id="callback-at" label="Call back at">
-          <Input
-            id="callback-at"
-            type="datetime-local"
-            value={callbackAt}
-            onChange={(e) => setCallbackAt(e.target.value)}
-            className="w-60"
-          />
-        </Field>
-      ) : null}
-      {outcome === "do_not_contact" ? (
-        <p className="text-13 text-warning">
-          This stops every channel for this contact: calls, AI calls, WhatsApp and email.
-        </p>
-      ) : null}
-      <Field id="outcome-notes" label="Notes">
-        <textarea
-          id="outcome-notes"
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          rows={3}
-          maxLength={4000}
-          className="w-full rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
-        />
-      </Field>
-      {error ? (
-        <p role="alert" className="text-13 text-danger">
-          {error}
-        </p>
-      ) : null}
-      <div>
-        <Button type="submit" disabled={pending}>
-          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-          Save outcome
-        </Button>
-      </div>
-    </form>
   );
 }
 
@@ -362,7 +257,15 @@ export function LiveCallPanel() {
         </Field>
       ) : null}
 
-      {call.needsOutcome ? <OutcomeForm call={call} /> : null}
+      {call.needsOutcome ? (
+        <OutcomeForm
+          initialNotes={call.notes ?? ""}
+          onSave={async (body) => {
+            await callsApi.setOutcome(call.id, body);
+            await invalidate();
+          }}
+        />
+      ) : null}
     </section>
   );
 }

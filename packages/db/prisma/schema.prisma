@@ -85,6 +85,8 @@ model User {
   sourcingPaused     Boolean    @default(false)
   /// Overrides the Lead sourcing daily limit for this agent; null uses the setting
   dailyLimitOverride Int?
+  /// Phase 8A.1: "manual" | "automatic" for prospect calls (§11.5 step 11); null uses the default
+  callMode           String?
   prospects          Prospect[] @relation("ProspectOwner")
 
   @@index([roleId])
@@ -452,7 +454,7 @@ model Lead {
   campaignRows       CampaignMember[]
   calls              Call[]
 
-  businessLine       BusinessLine?      @relation(fields: [businessLineId], references: [id])
+  businessLine BusinessLine? @relation(fields: [businessLineId], references: [id])
 
   @@index([stage])
   @@index([ownerId])
@@ -965,6 +967,8 @@ model Call {
   callerId          String?
   /// Vobiz's hangup cause, as reported (§11.5)
   hangupCause       String?
+  /// Phase 8A.1: a Manual call from the agent's own phone, "Manual, not recorded" (§11.5 step 11)
+  manual            Boolean         @default(false)
   prospect          Prospect?       @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
@@ -1043,14 +1047,14 @@ model CallTranscript {
 
 /// A business line with its own pipeline stages (§10). Admins manage them in Settings.
 model BusinessLine {
-  id        String         @id @default(cuid())
-  name      String         @unique
+  id        String        @id @default(cuid())
+  name      String        @unique
   /// [{key, label, kind: "open" | "won" | "lost"}] in pipeline order
   stages    Json
-  sortOrder Int            @default(0)
-  active    Boolean        @default(true)
-  createdAt DateTime       @default(now())
-  updatedAt DateTime       @updatedAt
+  sortOrder Int           @default(0)
+  active    Boolean       @default(true)
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
   leads     Lead[]
   searches  SavedSearch[]
   prospects Prospect[]
@@ -1060,37 +1064,37 @@ model BusinessLine {
 
 /// A saved Apify search (§11.5). Each run uses the next area in `areas` and wraps around.
 model SavedSearch {
-  id                String          @id @default(cuid())
+  id                String        @id @default(cuid())
   name              String
   businessLineId    String
   /// Apify actor id; only "compass/crawler-google-places" for now
-  actor             String          @default("compass/crawler-google-places")
+  actor             String        @default("compass/crawler-google-places")
   searchTerms       String[]
   categories        String[]
   areas             String[]
   /// "all" | "with" | "without"
-  website           String          @default("all")
+  website           String        @default("all")
   maxPlaces         Int
-  skipClosed        Boolean         @default(false)
+  skipClosed        Boolean       @default(false)
   /// Minimum Google rating, 2 to 4.5 in halves; null for any
   minRating         Float?
   /// Company-size enrichment records; always 0 while the admin switch is off
-  enrichmentRecords Int             @default(0)
+  enrichmentRecords Int           @default(0)
   /// "off" | "daily" | "weekly"
-  schedule          String          @default("off")
+  schedule          String        @default("off")
   /// Weekly runs: 0 = Sunday ... 6 = Saturday
-  scheduleDay       Int             @default(1)
+  scheduleDay       Int           @default(1)
   /// IST day (YYYY-MM-DD) of the last scheduled run, so a day's schedule runs once
   lastScheduledDay  String?
-  nextAreaIndex     Int             @default(0)
+  nextAreaIndex     Int           @default(0)
   /// Phase 8A refill: the CRM runs this search when its line's pool is short (§11.5)
-  autoRefill        Boolean         @default(true)
+  autoRefill        Boolean       @default(true)
   /// Area → ISO time its last complete run finished; an area waits the cooldown before rerunning
-  areaSearchedAt    Json            @default("{}")
+  areaSearchedAt    Json          @default("{}")
   createdById       String?
-  createdAt         DateTime        @default(now())
-  updatedAt         DateTime        @updatedAt
-  businessLine      BusinessLine    @relation(fields: [businessLineId], references: [id])
+  createdAt         DateTime      @default(now())
+  updatedAt         DateTime      @updatedAt
+  businessLine      BusinessLine  @relation(fields: [businessLineId], references: [id])
   runs              SourcingRun[]
   prospects         Prospect[]
 
@@ -1136,12 +1140,12 @@ model SourcingRun {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
-  id                 String        @id @default(cuid())
+  id                 String          @id @default(cuid())
   businessLineId     String
   searchId           String?
   runId              String?
   /// Google place ID, for de-duplication
-  placeId            String?       @unique
+  placeId            String?         @unique
   name               String
   category           String?
   categories         String[]
@@ -1157,7 +1161,7 @@ model Prospect {
   reviewCount        Int?
   mapsUrl            String?
   /// "pool" | "assigned" (untouched) | "follow_up" | "retry" | "closed" | "converted"
-  status             String        @default("pool")
+  status             String          @default("pool")
   /// The last outcome logged, a key from @leadbase/shared teamCallOutcomes
   lastOutcome        String?
   /// "not_interested" | "wrong_number" | "do_not_contact" | "unreachable"
@@ -1166,21 +1170,21 @@ model Prospect {
   assignedAt         DateTime?
   /// "distribution" | "get_more" | "manual"
   assignedBy         String?
-  previousOwnerIds   String[]      @default([])
-  recycled           Boolean       @default(false)
-  unansweredAttempts Int           @default(0)
+  previousOwnerIds   String[]        @default([])
+  recycled           Boolean         @default(false)
+  unansweredAttempts Int             @default(0)
   lastActivityAt     DateTime?
   firstCallAt        DateTime?
   /// Set once the prospect said Interested or Booked, which allows conversion
   qualifiedAt        DateTime?
   convertedContactId String?
   convertedLeadId    String?
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
-  businessLine       BusinessLine  @relation(fields: [businessLineId], references: [id])
-  search             SavedSearch?  @relation(fields: [searchId], references: [id], onDelete: SetNull)
-  run                SourcingRun?  @relation(fields: [runId], references: [id], onDelete: SetNull)
-  owner              User?         @relation("ProspectOwner", fields: [ownerId], references: [id])
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  businessLine       BusinessLine    @relation(fields: [businessLineId], references: [id])
+  search             SavedSearch?    @relation(fields: [searchId], references: [id], onDelete: SetNull)
+  run                SourcingRun?    @relation(fields: [runId], references: [id], onDelete: SetNull)
+  owner              User?           @relation("ProspectOwner", fields: [ownerId], references: [id])
   events             ProspectEvent[]
   calls              Call[]
   tasks              Task[]

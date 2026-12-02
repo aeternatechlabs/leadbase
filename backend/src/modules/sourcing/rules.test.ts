@@ -3,16 +3,22 @@ import { defaultHours, defaultSourcing } from "../settings/schema.js";
 import {
   actorInput,
   applyOutcome,
+  canSetCallMode,
   decidePlace,
+  effectiveCallMode,
   estimateMicroUsd,
   getMoreAllowance,
   isWithinProspectHours,
+  manualAllowed,
+  manualCallBlock,
+  manualCallStatus,
   placePhone,
   planDistribution,
   prospectCallBlock,
   runBlock,
   websiteDomain,
   type KnownKeys,
+  type ManualCallFacts,
   type ProspectCallFacts,
 } from "./rules.js";
 
@@ -275,5 +281,95 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
     expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(false);
     // The narrower outbound hours still apply: 19:30 IST is outside the default 10:00–19:00.
     expect(isWithinProspectHours(defaultHours, new Date("2026-12-01T14:00:00Z"))).toBe(false);
+  });
+});
+
+describe("call modes (§11.5 step 11, §8)", () => {
+  it("puts every agent in Manual while no calling provider is connected", () => {
+    expect(effectiveCallMode("automatic", "automatic", false)).toBe("manual");
+    expect(effectiveCallMode(null, "automatic", false)).toBe("manual");
+  });
+
+  it("uses the agent's own mode over the default once a provider is connected", () => {
+    expect(effectiveCallMode(null, "manual", true)).toBe("manual");
+    expect(effectiveCallMode(null, "automatic", true)).toBe("automatic");
+    expect(effectiveCallMode("manual", "automatic", true)).toBe("manual");
+    expect(effectiveCallMode("automatic", "manual", true)).toBe("automatic");
+  });
+
+  it("opens Manual to an Automatic agent only through the fallback, when a call fails", () => {
+    expect(manualAllowed({ mode: "manual", manualFallback: false, automaticFailed: false })).toBe(
+      true,
+    );
+    expect(manualAllowed({ mode: "automatic", manualFallback: true, automaticFailed: false })).toBe(
+      false,
+    );
+    expect(manualAllowed({ mode: "automatic", manualFallback: true, automaticFailed: true })).toBe(
+      true,
+    );
+    expect(manualAllowed({ mode: "automatic", manualFallback: false, automaticFailed: true })).toBe(
+      false,
+    );
+  });
+
+  it("lets managers set anyone, a team lead only their own team, and nobody themselves", () => {
+    const manager = { id: "m", teamId: "t1", scope: "all" as const };
+    const lead = { id: "l", teamId: "t1", scope: "team" as const };
+    expect(canSetCallMode(manager, { id: "a", teamId: "t2" })).toBe(true);
+    expect(canSetCallMode(manager, { id: "m", teamId: "t1" })).toBe(false);
+    expect(canSetCallMode(lead, { id: "a", teamId: "t1" })).toBe(true);
+    expect(canSetCallMode(lead, { id: "b", teamId: "t2" })).toBe(false);
+    expect(canSetCallMode(lead, { id: "l", teamId: "t1" })).toBe(false);
+    expect(
+      canSetCallMode({ id: "x", teamId: null, scope: "team" }, { id: "a", teamId: null }),
+    ).toBe(false);
+    expect(canSetCallMode({ id: "a", teamId: "t1", scope: null }, { id: "b", teamId: "t1" })).toBe(
+      false,
+    );
+  });
+});
+
+describe("Manual prospect call checks (§3.1 'Manual prospect calls')", () => {
+  const ok: ManualCallFacts = {
+    e164: "+919845012345",
+    suppressed: false,
+    isTestNumber: false,
+    manualProspectCallsOn: true,
+    withinHours: true,
+    attemptAllowed: true,
+  };
+
+  it("needs no 140 number and no Prospect calls switch", () => {
+    expect(manualCallBlock(ok)).toBeNull();
+  });
+
+  it("blocks while Manual prospect calls is off, even for a test number", () => {
+    expect(manualCallBlock({ ...ok, manualProspectCallsOn: false })).toBe(
+      "manual_prospect_calls_off",
+    );
+    expect(manualCallBlock({ ...ok, manualProspectCallsOn: false, isTestNumber: true })).toBe(
+      "manual_prospect_calls_off",
+    );
+  });
+
+  it("blocks a suppressed number, outside the hours and at the attempt limit", () => {
+    expect(manualCallBlock({ ...ok, suppressed: true })).toBe("suppressed");
+    expect(manualCallBlock({ ...ok, withinHours: false })).toBe("outside_prospect_hours");
+    expect(manualCallBlock({ ...ok, attemptAllowed: false })).toBe("attempt_limit");
+    expect(manualCallBlock({ ...ok, e164: null })).toBe("invalid_number");
+  });
+
+  it("exempts a listed test number from the hours only", () => {
+    expect(manualCallBlock({ ...ok, isTestNumber: true, withinHours: false })).toBeNull();
+    expect(manualCallBlock({ ...ok, isTestNumber: true, attemptAllowed: false })).toBe(
+      "attempt_limit",
+    );
+  });
+
+  it("counts No answer and Busy as unanswered attempts and the rest as connected", () => {
+    expect(manualCallStatus("no_answer")).toEqual({ status: "no_answer", connected: false });
+    expect(manualCallStatus("busy")).toEqual({ status: "busy", connected: false });
+    expect(manualCallStatus("interested")).toEqual({ status: "completed", connected: true });
+    expect(manualCallStatus("wrong_number")).toEqual({ status: "completed", connected: true });
   });
 });

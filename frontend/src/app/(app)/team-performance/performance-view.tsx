@@ -138,6 +138,7 @@ export function PerformanceView() {
       value: (r) => r.recordedCalls,
       link: (r) => calls(r.agent.id, from, to, "recorded=yes"),
     },
+    { id: "manualCalls", label: "Manual calls", value: (r) => r.manualCalls },
     {
       id: "avgFirstCallMin",
       label: "Minutes to first call",

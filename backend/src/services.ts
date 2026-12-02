@@ -93,6 +93,8 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     apify: integrations.apify,
     logger,
     webhookUrl: deps.apifyWebhookUrl ?? null,
+    // The same test as the dialer's: Vobiz keys and the webhook base URL (§11.5 step 11).
+    automaticAvailable: Boolean(integrations.vobiz && vobizUrls(deps.webhookBaseUrl)),
   });
   return {
     integrations,

@@ -1,4 +1,9 @@
-import type { ProspectClosedReason, ProspectStatus, TeamCallOutcome } from "@leadbase/shared";
+import type {
+  CallMode,
+  ProspectClosedReason,
+  ProspectStatus,
+  TeamCallOutcome,
+} from "@leadbase/shared";
 import type { ApifyPlace } from "../../integrations/apify.js";
 import { toE164 } from "../../lib/phone.js";
 import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
@@ -331,7 +336,8 @@ export type ProspectCallBlockReason =
   | "outside_prospect_hours"
   | "attempt_limit"
   | "no_agent_mobile"
-  | "vobiz_not_configured";
+  | "vobiz_not_configured"
+  | "manual_prospect_calls_off";
 
 /**
  * Why a prospect call cannot be placed, or null (§3.1 "Prospect calls"). It skips the consent
@@ -351,6 +357,79 @@ export function prospectCallBlock(f: ProspectCallFacts): ProspectCallBlockReason
   if (!f.agentHasMobile) return "no_agent_mobile";
   if (!f.vobizConfigured) return "vobiz_not_configured";
   return null;
+}
+
+// ---------- Call modes, Phase 8A.1 (§11.5 step 11) ----------
+
+/**
+ * The mode an agent works in now: their own mode, else the default. Automatic needs a calling
+ * provider connected on the server (keys and the webhook base URL); without one every agent is
+ * in Manual.
+ */
+export function effectiveCallMode(
+  own: CallMode | null,
+  defaultMode: CallMode,
+  automaticAvailable: boolean,
+): CallMode {
+  return automaticAvailable ? (own ?? defaultMode) : "manual";
+}
+
+/**
+ * Whether the agent may save a Manual call now: always in Manual mode; in Automatic only with the
+ * fallback setting on, when the last automatic call to this prospect could not be placed.
+ */
+export function manualAllowed(f: {
+  mode: CallMode;
+  manualFallback: boolean;
+  automaticFailed: boolean;
+}): boolean {
+  return f.mode === "manual" || (f.manualFallback && f.automaticFailed);
+}
+
+export type ManualCallFacts = {
+  e164: string | null;
+  suppressed: boolean;
+  isTestNumber: boolean;
+  manualProspectCallsOn: boolean;
+  withinHours: boolean;
+  attemptAllowed: boolean;
+};
+
+/**
+ * Why a Manual prospect call cannot be made, or null (§3.1 "Manual prospect calls"). The call goes
+ * out from the agent's own number, so the 140-series and "Prospect calls" checks cannot apply;
+ * suppression, the switch, the calling hours and the attempt limit do. Listed test numbers are
+ * exempt from the hours only (§3.1).
+ */
+export function manualCallBlock(f: ManualCallFacts): ProspectCallBlockReason | null {
+  if (!f.e164) return "invalid_number";
+  if (f.suppressed) return "suppressed";
+  if (!f.manualProspectCallsOn) return "manual_prospect_calls_off";
+  if (!f.isTestNumber && !f.withinHours) return "outside_prospect_hours";
+  if (!f.attemptAllowed) return "attempt_limit";
+  return null;
+}
+
+/**
+ * Who may set an agent's call mode (§8): admins and managers anyone, a team lead the agents in
+ * their own team; nobody changes their own.
+ */
+export function canSetCallMode(
+  actor: { id: string; teamId: string | null; scope: "all" | "team" | null },
+  target: { id: string; teamId: string | null },
+): boolean {
+  if (actor.id === target.id || !actor.scope) return false;
+  if (actor.scope === "all") return true;
+  return Boolean(actor.teamId && actor.teamId === target.teamId);
+}
+
+/** The status and connection of a Manual call entry: No answer and Busy are unanswered attempts. */
+export function manualCallStatus(outcome: TeamCallOutcome): {
+  status: "no_answer" | "busy" | "completed";
+  connected: boolean;
+} {
+  if (outcome === "no_answer" || outcome === "busy") return { status: outcome, connected: false };
+  return { status: "completed", connected: true };
 }
 
 /** "HH:MM" in IST now, for the daily schedules. */

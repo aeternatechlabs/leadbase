@@ -281,6 +281,9 @@ beforeEach(async () => {
     })
   ).id;
   await setCompliance();
+  // These tests exercise the dialer (Automatic); Vobiz is connected here, so it can be the
+  // default. The call mode tests set Manual where they need it.
+  await setSourcing({ defaultCallMode: "automatic" });
 });
 
 describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
@@ -1173,5 +1176,203 @@ describe("fixes before handover (2 Dec 2026)", () => {
     expect(home.funnel.map((f) => f.stage)).toEqual(
       expect.arrayContaining(["proposal_sent", "counselling_booked", "enrolled"]),
     );
+  });
+});
+
+describe("call modes (Phase 8A.1, §11.5 step 11)", () => {
+  const meta = () => ({ actorId: adminId, ip: null, userAgent: null });
+  const tuesday11 = new Date("2026-12-01T05:30:00Z");
+  const nine = new Date("2026-12-01T15:30:00Z");
+
+  async function manualAgent() {
+    await setSourcing({ defaultCallMode: "manual" });
+    return member("agent@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+  }
+  async function owned(ownerId: string, e164 = TESTER) {
+    return (
+      await prisma.prospect.create({
+        data: { businessLineId: TECH, name: "Manual", e164, ownerId, status: "assigned" },
+      })
+    ).id;
+  }
+  type Check = { block: string | null; mode: string; e164: string | null };
+
+  it("blocks Manual until the switch is on, then saves an outcome that moves the prospect on", async () => {
+    const a = await manualAgent();
+    const id = await owned(a.id);
+    const off = (await a.agent.get(`/api/sourcing/prospects/${id}/call-check`)).body as Check;
+    expect(off).toMatchObject({ mode: "manual", block: "manual_prospect_calls_off" });
+    expect(
+      (await post(a.agent, `/api/sourcing/prospects/${id}/manual-call`, { outcome: "interested" }))
+        .status,
+    ).toBe(409);
+
+    await setCompliance({ manualProspectCalls: true });
+    const on = (await a.agent.get(`/api/sourcing/prospects/${id}/call-check`)).body as Check;
+    expect(on).toMatchObject({ mode: "manual", block: null, e164: TESTER });
+    // In Manual, Leadbase places no call.
+    const callType = (await prisma.callType.findUniqueOrThrow({ where: { name: "Lead call" } })).id;
+    expect(
+      (await post(a.agent, `/api/sourcing/prospects/${id}/call`, { callTypeId: callType })).status,
+    ).toBe(409);
+    const res = await post(a.agent, `/api/sourcing/prospects/${id}/manual-call`, {
+      outcome: "interested",
+    });
+    expect(res.status).toBe(201);
+    expect(placed).toEqual([]);
+    const p = await prisma.prospect.findUniqueOrThrow({ where: { id } });
+    expect(p.status).toBe("follow_up");
+    expect(p.qualifiedAt).not.toBeNull();
+    const call = await prisma.call.findFirstOrThrow({
+      where: { prospectId: id },
+      include: { recordings: true },
+    });
+    expect(call).toMatchObject({
+      manual: true,
+      channel: "human",
+      direction: "outbound",
+      agentId: a.id,
+      outcome: "interested",
+      status: "completed",
+      durationSec: null,
+    });
+    expect(call.recordings).toHaveLength(0);
+    // Only the prospect's owner saves an outcome.
+    const other = await member("other@aeternatechlabs.com", "Lead gen agent");
+    expect(
+      (await post(other.agent, `/api/sourcing/prospects/${id}/manual-call`, { outcome: "busy" }))
+        .status,
+    ).toBe(404);
+  });
+
+  it("counts No answer twice toward the attempt limit, and Team performance counts the calls", async () => {
+    const a = await manualAgent();
+    await setCompliance({ manualProspectCalls: true });
+    const id = await owned(a.id);
+    for (let i = 0; i < 2; i++)
+      expect(
+        (await post(a.agent, `/api/sourcing/prospects/${id}/manual-call`, { outcome: "no_answer" }))
+          .status,
+      ).toBe(201);
+    const p = await prisma.prospect.findUniqueOrThrow({ where: { id } });
+    expect(p).toMatchObject({ status: "retry", unansweredAttempts: 2 });
+    const check = (await a.agent.get(`/api/sourcing/prospects/${id}/call-check`)).body as Check;
+    expect(check.block).toBe("attempt_limit");
+    expect(
+      (await post(a.agent, `/api/sourcing/prospects/${id}/manual-call`, { outcome: "no_answer" }))
+        .status,
+    ).toBe(409);
+
+    const report = (await admin.get("/api/team-performance")).body as {
+      rows: {
+        agent: { id: string };
+        callsMade: number;
+        connected: number;
+        noAnswer: number;
+        manualCalls: number;
+        talkTimeSec: number;
+        callOutcomes: Record<string, number>;
+      }[];
+    };
+    expect(report.rows.find((r) => r.agent.id === a.id)).toMatchObject({
+      callsMade: 2,
+      connected: 0,
+      noAnswer: 2,
+      manualCalls: 2,
+      talkTimeSec: 0,
+      callOutcomes: { no_answer: 2 },
+    });
+    // The Calls list shows the entries, labelled.
+    const log = (await a.agent.get("/api/call-log")).body as { calls: { manual: boolean }[] };
+    expect(log.calls.map((c) => c.manual)).toEqual([true, true]);
+  });
+
+  it("blocks a suppressed number and a call outside the hours", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    const id = await owned(adminId, "+919845012345");
+    const me = adminAuth();
+    expect((await services.dialer.checkProspect(me, id, tuesday11)).block).toBeNull();
+    expect((await services.dialer.checkProspect(me, id, nine)).block).toBe(
+      "outside_prospect_hours",
+    );
+    await expect(
+      services.dialer.saveManualProspect(me, id, { outcome: "interested" }, meta(), nine),
+    ).rejects.toThrow(/calling hours/);
+    await prisma.suppression.create({
+      data: { e164: "+919845012345", channels: ["call"], reason: "stop" },
+    });
+    expect((await services.dialer.checkProspect(me, id, tuesday11)).block).toBe("suppressed");
+    expect(await prisma.call.count()).toBe(0);
+  });
+
+  it("lets a team lead set an agent in their team, not one outside it or themselves", async () => {
+    const team = await prisma.team.create({ data: { name: "Blr" } });
+    const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead", {
+      teamId: team.id,
+    });
+    const mine = await member("mine@aeternatechlabs.com", "Lead gen agent", { teamId: team.id });
+    const outside = await member("out@aeternatechlabs.com", "Lead gen agent");
+    const mgr = await member("mgr@aeternatechlabs.com", "Manager");
+    const set = (who: Agent, id: string) =>
+      patch(who, `/api/sourcing/agents/${id}`, { callMode: "manual" });
+
+    expect((await set(mine.agent, mine.id)).status).toBe(403);
+    expect((await set(lead.agent, mine.id)).status).toBe(200);
+    expect((await set(lead.agent, outside.id)).status).toBe(403);
+    expect((await set(lead.agent, lead.id)).status).toBe(403);
+    expect((await set(mgr.agent, outside.id)).status).toBe(200);
+    expect((await set(mgr.agent, mgr.id)).status).toBe(403);
+    // Every change is audited.
+    const audits = await prisma.auditLog.findMany({
+      where: { action: "sourcing.agent_updated", entityId: { in: [mine.id, outside.id] } },
+    });
+    expect(audits).toHaveLength(2);
+    expect(audits[0]?.after).toEqual({ callMode: "manual" });
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: mine.id } })).callMode).toBe(
+      "manual",
+    );
+  });
+
+  it("greys out Automatic when no calling provider is connected, so everyone is in Manual", async () => {
+    const noProvider = createServices(prisma, {
+      integrations: { ...integrations, vobiz: null },
+      mailer,
+      logger: silentLogger,
+      webhookBaseUrl: BASE,
+      apifyWebhookUrl: apifyWebhookUrl(BASE, SECRET),
+    });
+    const a = await member("agent@aeternatechlabs.com", "Lead gen agent", {
+      callMode: "automatic",
+    });
+    await expect(
+      noProvider.sourcing.updateAgent(adminAuth(), a.id, { callMode: "automatic" }, meta()),
+    ).rejects.toThrow("Automatic calling isn't set up on this server.");
+    const agents = await noProvider.sourcing.agents(adminAuth());
+    expect(agents.find((x) => x.id === a.id)?.effectiveCallMode).toBe("manual");
+    const id = await owned(adminId);
+    const check = await noProvider.dialer.checkProspect(adminAuth(), id);
+    expect(check).toMatchObject({ mode: "manual", automaticAvailable: false });
+    // With Vobiz connected, Automatic can be chosen.
+    expect(
+      ((await admin.get("/api/settings/sourcing")).body as { automaticCalling: boolean })
+        .automaticCalling,
+    ).toBe(true);
+  });
+
+  it("audits Manual prospect calls as management's decision", async () => {
+    const c = await services.settings.compliance();
+    const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
+    const res = await admin
+      .put("/api/settings/compliance")
+      .set("origin", "http://localhost:3000")
+      .set("x-csrf-token", token)
+      .send({ ...c, manualProspectCalls: true });
+    expect(res.status).toBe(200);
+    const row = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "compliance.manual_prospect_calls" },
+    });
+    expect(row.after).toMatchObject({ manualProspectCalls: true });
+    expect(JSON.stringify(row.after)).toContain("Management decision");
   });
 });

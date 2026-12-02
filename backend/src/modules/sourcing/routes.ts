@@ -13,6 +13,7 @@ import {
   agentInputSchema,
   assignInputSchema,
   lineInputSchema,
+  outcomeInputSchema,
   prospectQuerySchema,
   searchInputSchema,
 } from "./service.js";
@@ -81,6 +82,7 @@ export function sourcingRoutes({
       res.json({
         sourcing: await s.settings.sourcing(),
         apify: Boolean(s.integrations.apify),
+        automaticCalling: s.sourcing.automaticAvailable,
       });
     }),
   );
@@ -267,6 +269,18 @@ export function sourcingRoutes({
     requirePermission("dialer.use"),
     handler(async (req, res) => {
       res.json(await s.dialer.checkProspect(authOf(req), id(req)));
+    }),
+  );
+  // Manual mode (§11.5 step 11): the agent called from their own phone and saves the outcome.
+  // This is the only way to save a prospect outcome outside a dialer call.
+  r.post(
+    "/sourcing/prospects/:id/manual-call",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      const input = outcomeInputSchema.parse(req.body);
+      res
+        .status(201)
+        .json(await s.dialer.saveManualProspect(authOf(req), id(req), input, requestMeta(req)));
     }),
   );
   r.post(

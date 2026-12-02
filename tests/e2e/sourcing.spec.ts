@@ -147,10 +147,10 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await expect(agent.getByRole("button", { name: "Get more" })).toBeVisible();
   await expectAccessible(agent);
 
-  // 6. Calling a prospect is blocked until the 140 number is set and Prospect calls is on.
+  // 6. Agents start in Manual (Phase 8A.1): calling is blocked until Manual prospect calls is on.
   await table.getByRole("link", { name: "Third Wave Coffee" }).click();
   await expect(agent.getByRole("heading", { name: "Third Wave Coffee", level: 1 })).toBeVisible();
-  await expect(agent.getByRole("status").getByText(/Prospect calls are off/)).toBeVisible();
+  await expect(agent.getByRole("status").getByText(/Manual prospect calls are off/)).toBeVisible();
   await expect(agent.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
   await expectAccessible(agent);
   await context.close();

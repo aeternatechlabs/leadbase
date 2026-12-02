@@ -10,6 +10,7 @@ import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { ApiError, api } from "@/lib/api";
+import { useMe } from "@/lib/auth";
 import { crmApi, crmKeys, useCompliance, type Compliance } from "@/lib/crm-api";
 import { formatDateTime, formatPhone } from "@/lib/format";
 
@@ -53,17 +54,24 @@ function Switch({
   label,
   hint,
   checked,
+  disabled = false,
   onChange,
 }: {
   id: string;
   label: string;
   hint: string;
   checked: boolean;
+  disabled?: boolean;
   onChange: (v: boolean) => void;
 }) {
   return (
     <div className="flex items-start gap-3">
-      <Checkbox id={id} checked={checked} onCheckedChange={(v) => onChange(v === true)} />
+      <Checkbox
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={(v) => onChange(v === true)}
+      />
       <div>
         <Label htmlFor={id}>{label}</Label>
         <p className="text-13 text-text-muted">{hint}</p>
@@ -74,6 +82,8 @@ function Switch({
 
 function ComplianceForm({ initial }: { initial: Compliance }) {
   const qc = useQueryClient();
+  // "Manual prospect calls" is admin only (§3.1); the API checks the role too.
+  const isAdmin = useMe().data?.user.role.name === "Admin";
   const [c, setC] = useState<Compliance>(initial);
   const [number, setNumber] = useState("");
   const [error, setError] = useState<string>();
@@ -140,6 +150,14 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
           hint="Human calls to Apify prospects from the 140-series number, 09:00–21:00 IST. Can be turned on only once the 140-series caller ID is set in Settings → Lead sourcing."
           checked={c.prospectCalls}
           onChange={(v) => setC({ ...c, prospectCalls: v })}
+        />
+        <Switch
+          id="manual-prospect-calls"
+          label="Manual prospect calls"
+          hint="Management decision, 2 Dec 2026: agents in Manual mode call prospects from their own phones. These calls don't come from the 140-series number; suppression, the calling hours and the attempt limit still apply. Admin only, recorded in the audit log, and flagged for the Phase 9 lawyer review."
+          checked={c.manualProspectCalls}
+          disabled={!isAdmin}
+          onChange={(v) => setC({ ...c, manualProspectCalls: v })}
         />
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-end gap-2">

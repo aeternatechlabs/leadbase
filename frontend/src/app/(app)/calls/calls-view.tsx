@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  MANUAL_CALL_LABEL,
   aiCallOutcomeLabels,
   callViewLabels,
   callViews,
@@ -175,7 +176,11 @@ function Player({ call }: { call: CallLogRow }) {
     <div className="flex flex-col gap-3 rounded-input bg-subtle p-4">
       {call.summary ? <p className="text-13 text-text">{call.summary}</p> : null}
       {call.notes ? <p className="text-13 text-text-muted">Notes: {call.notes}</p> : null}
-      {call.segments.length === 0 ? (
+      {call.manual ? (
+        <p className="text-13 text-text-muted">
+          {MANUAL_CALL_LABEL}: the agent called from their own phone.
+        </p>
+      ) : call.segments.length === 0 ? (
         <p className="text-13 text-text-muted">
           {call.pendingRecording
             ? "The recording is being saved. It appears here within a few minutes."
@@ -614,7 +619,9 @@ export function CallsView() {
                     ) : null}
                     {cols.isVisible("recording") ? (
                       <TableCell>
-                        {c.segments.length ? (
+                        {c.manual ? (
+                          <Badge>{MANUAL_CALL_LABEL}</Badge>
+                        ) : c.segments.length ? (
                           <Badge tone="success">
                             Recorded{c.segments.some((s) => s.keep) ? " · Kept" : ""}
                           </Badge>

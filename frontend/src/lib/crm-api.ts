@@ -179,6 +179,8 @@ export type Compliance = {
   testNumbers: string[];
   /** Phase 8A: human calls to Apify prospects from the 140-series number (§3.1) */
   prospectCalls: boolean;
+  /** Phase 8A.1: agents call prospects from their own phones (§3.1), admin only */
+  manualProspectCalls: boolean;
 };
 
 export type ImportResult = {

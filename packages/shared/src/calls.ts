@@ -52,6 +52,9 @@ export const teamCallBlocks = [
   "prospect_calls_off",
   "no_140_caller_id",
   "outside_prospect_hours",
+  // Phase 8A.1: call modes (§11.5 step 11)
+  "manual_prospect_calls_off",
+  "automatic_unavailable",
 ] as const;
 export type TeamCallBlock = (typeof teamCallBlocks)[number];
 export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
@@ -74,7 +77,25 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
     "No 140-series caller ID is set. Prospect calls must come from a 140-series number (TRAI TCCCPR); an admin sets it in Settings → Lead sourcing.",
   outside_prospect_hours:
     "Outside the calling hours for prospects (09:00–21:00 IST, within the outbound hours).",
+  manual_prospect_calls_off:
+    "Manual prospect calls are off. An admin turns them on in Settings → Compliance.",
+  automatic_unavailable: "Automatic calling isn't set up on this server.",
 };
+
+/**
+ * How an agent calls prospects (Phase 8A.1, owner decision 2 Dec 2026, §11.5 step 11). Manual:
+ * the agent calls from their own phone and saves the outcome. Automatic: the Phase 5 dialer.
+ */
+export const callModes = ["manual", "automatic"] as const;
+export type CallMode = (typeof callModes)[number];
+export const callModeSchema = z.enum(callModes);
+export const callModeLabels: Record<CallMode, string> = {
+  manual: "Manual",
+  automatic: "Automatic",
+};
+
+/** The label of a call entry saved in Manual mode (§11.5 step 11). */
+export const MANUAL_CALL_LABEL = "Manual, not recorded";
 
 /** Where a team call is in its life, for the live call panel (§11.4 steps 4–6). */
 export const teamCallStatuses = [
