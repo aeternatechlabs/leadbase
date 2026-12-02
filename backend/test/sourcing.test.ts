@@ -944,6 +944,23 @@ describe("automatic refill", () => {
   });
 });
 
+describe("team performance daily limit", () => {
+  it("shows a team lead's own limit, and an override, as distribution uses them", async () => {
+    const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead");
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent", { dailyLimitOverride: 15 });
+    const rows = (
+      (await admin.get("/api/team-performance")).body as {
+        rows: { agent: { id: string }; today: { limit: number } }[];
+      }
+    ).rows;
+    const limit = (id: string) => rows.find((r) => r.agent.id === id)?.today.limit;
+    expect(limit(lead.id)).toBe(10);
+    expect(limit(a.id)).toBe(20);
+    expect(limit(b.id)).toBe(15);
+  });
+});
+
 describe("team lead and default line", () => {
   it("gives a new agent the default line and a team lead the lower limit", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
