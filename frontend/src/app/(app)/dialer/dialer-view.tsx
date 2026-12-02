@@ -1,6 +1,6 @@
 "use client";
 
-import { can } from "@leadbase/shared";
+import { worksProspects } from "@leadbase/shared";
 import { Badge, Button, EmptyState } from "@leadbase/ui";
 import { PhoneCall, Store } from "lucide-react";
 import Link from "next/link";
@@ -145,7 +145,7 @@ function ProspectQueue({ busy }: { busy: boolean }) {
 
 export function DialerView() {
   const me = useMe().data;
-  const canProspects = me ? can(me.permissions, "sourcing.work") : false;
+  const canProspects = me ? worksProspects(me.permissions, me.user.role.name) : false;
   const [tab, setTab] = useState<"leads" | "prospects">("leads");
   const current = useCurrentCall();
   const queue = useQueue();

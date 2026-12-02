@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
-  can,
   isDndHangup,
   liveTeamCallStatuses,
   teamCallBlockLabels,
@@ -117,12 +116,12 @@ export function createDialerService(
 
   type LoadedContact = Awaited<ReturnType<typeof contactFor>>;
 
-  /** A prospect the agent may call: their own, or any with sourcing.manage. */
+  /** A prospect the agent may call: only their own. */
   async function prospectFor(auth: AuthContext, prospectId: string) {
     const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
     if (!p) throw notFound("Prospect");
-    if (p.ownerId !== auth.user.id && !can(auth.permissions, "sourcing.manage"))
-      throw notFound("Prospect");
+    // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026).
+    if (p.ownerId !== auth.user.id) throw notFound("Prospect");
     if (p.status === "closed")
       throw new AppError("conflict", "This prospect is closed and cannot be called.");
     return p;

@@ -579,6 +579,31 @@ describe("distribution (§11.5 step 5)", () => {
   });
 });
 
+describe("who works prospects (owner decision, 2 Dec 2026)", () => {
+  it("gives prospects only to agents: admins and managers supervise", async () => {
+    const mgr = await member("mgr@aeternatechlabs.com", "Manager", { businessLineIds: [TECH] });
+    await prisma.user.update({
+      where: { id: adminId },
+      data: { onDuty: true, businessLineIds: [TECH] },
+    });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await prospects(5);
+    await services.sourcing.distribute();
+    expect(await prisma.prospect.count({ where: { ownerId: { in: [adminId, mgr.id] } } })).toBe(0);
+    expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(5);
+    // Get more is for agents, and a manager cannot assign prospects to an admin or manager.
+    expect((await post(admin, "/api/sourcing/get-more")).status).toBe(403);
+    expect((await post(mgr.agent, "/api/sourcing/get-more")).status).toBe(403);
+    const ids = (await prisma.prospect.findMany({ select: { id: true } })).map((p) => p.id);
+    expect(
+      (await post(admin, "/api/sourcing/prospects/assign", { ids, ownerId: mgr.id })).status,
+    ).toBe(400);
+    // Managers still see every prospect and can reassign; agents see only their own.
+    const all = (await mgr.agent.get("/api/sourcing/prospects")).body as { total: number };
+    expect(all.total).toBe(5);
+  });
+});
+
 describe("convert to lead (§11.5 step 6)", () => {
   it("is allowed only after Interested, and keeps the line, owner and Apify source", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
@@ -749,8 +774,9 @@ describe("team performance scope (§11.5 step 8)", () => {
         .map((r) => r.agent.id)
         .sort();
     expect(await ids(a.agent)).toEqual([a.id]);
-    expect(await ids(mgr.agent)).toEqual([a.id, mgr.id].sort());
-    expect(await ids(admin)).toEqual([a.id, adminId, b.id, mgr.id].sort());
+    // Only agents have rows: admins and managers supervise (owner decision, 2 Dec 2026).
+    expect(await ids(mgr.agent)).toEqual([a.id]);
+    expect(await ids(admin)).toEqual([a.id, b.id].sort());
 
     // A second outcome on the same prospect does not count it as worked twice.
     await post(a.agent, `/api/sourcing/prospects/${p?.id ?? ""}/outcome`, {

@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Team performance" };
 
 export default function TeamPerformancePage() {
   return (
-    <RequirePermission permission="sourcing.work">
+    <RequirePermission anyOf={["sourcing.work", "sourcing.manage"]}>
       <Suspense fallback={<ListSkeleton label="Loading team performance" />}>
         <PerformanceView />
       </Suspense>

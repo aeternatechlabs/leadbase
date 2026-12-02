@@ -2,6 +2,7 @@
 
 import {
   can,
+  worksProspects,
   prospectClosedReasonLabels,
   prospectStatusLabels,
   prospectStatuses,
@@ -125,7 +126,8 @@ export function ProspectsView() {
   const prospects = useProspects(url.query);
   const linesQ = useBusinessLines();
   const canManage = me ? can(me.permissions, "sourcing.manage") : false;
-  const canWork = me ? can(me.permissions, "sourcing.work") : false;
+  // Only agents receive prospects; admins and managers assign them (owner decision, 2 Dec 2026).
+  const canWork = me ? worksProspects(me.permissions, me.user.role.name) : false;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const searches = useSearches(canManage);
   const agents = useSourcingAgents(canManage);

@@ -7,6 +7,7 @@ import {
   lineStageSchema,
   prospectStatuses,
   teamCallOutcomeSchema,
+  worksProspects,
   type TeamCallOutcome,
 } from "@leadbase/shared";
 import { z } from "zod";
@@ -51,6 +52,15 @@ export const APIFY_PROVIDER = "apify";
 /** A run that never reported back is checked with Apify after this long. */
 const POLL_AFTER_MS = 3 * 60 * 1000;
 const MAX_ITEMS = 5_000;
+
+/**
+ * People who receive and work prospects (owner decision, 2 Dec 2026): roles with sourcing.work,
+ * except Admin, which always holds every permission. Admins and managers supervise.
+ */
+export const agentRole = {
+  name: { not: "Admin" },
+  permissions: { some: { permission: "sourcing.work" } },
+} satisfies Prisma.RoleWhereInput;
 
 const usd = (micro: number) => Math.round(micro / 10_000) / 100;
 const istDayStart = (d: string) => new Date(`${d}T00:00:00+05:30`);
@@ -255,7 +265,7 @@ export function createSourcingService(
         onDuty: true,
         sourcingPaused: false,
         isBreakGlass: false,
-        roleRef: { permissions: { some: { permission: "sourcing.work" } } },
+        roleRef: agentRole,
       },
       select: { id: true, businessLineIds: true, dailyLimitOverride: true },
     });
@@ -477,7 +487,7 @@ export function createSourcingService(
         where: {
           status: "active",
           isBreakGlass: false,
-          roleRef: { permissions: { some: { permission: "sourcing.work" } } },
+          roleRef: agentRole,
           ...(scopeTeam ? { teamId: auth.user.teamId } : {}),
         },
         orderBy: { name: "asc" },
@@ -1046,8 +1056,11 @@ export function createSourcingService(
 
     /** "Get more" (§11.5 step 5): an agent with no untouched prospects pulls extra. */
     async getMore(auth: AuthContext, meta: AuditMeta, now = new Date()) {
-      if (!can(auth.permissions, "sourcing.work"))
-        throw new AppError("forbidden", "You do not have permission to do this.");
+      if (!worksProspects(auth.permissions, auth.user.roleName))
+        throw new AppError(
+          "forbidden",
+          "Only lead-generation agents receive prospects. Admins and managers assign them.",
+        );
       const s = await settings.sourcing();
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: auth.user.id },
@@ -1118,7 +1131,7 @@ export function createSourcingService(
           where: {
             id: input.ownerId,
             status: "active",
-            roleRef: { permissions: { some: { permission: "sourcing.work" } } },
+            roleRef: agentRole,
           },
         });
         if (!ok)
@@ -1265,7 +1278,7 @@ export function createSourcingService(
     ) {
       const p = await prisma.prospect.findFirst({ where: { AND: [{ id }, scopeWhere(auth)] } });
       if (!p) throw notFound("Prospect");
-      if (p.ownerId !== auth.user.id && !can(auth.permissions, "sourcing.manage"))
+      if (p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can log an outcome.");
       const s = await settings.sourcing();
       await prisma.$transaction(async (tx) => {
@@ -1296,7 +1309,7 @@ export function createSourcingService(
     async convert(auth: AuthContext, id: string, meta: AuditMeta) {
       const p = await prisma.prospect.findFirst({ where: { AND: [{ id }, scopeWhere(auth)] } });
       if (!p) throw notFound("Prospect");
-      if (p.ownerId !== auth.user.id && !can(auth.permissions, "sourcing.manage"))
+      if (p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can convert it.");
       if (p.status === "converted") throw new AppError("conflict", "Already converted to a lead.");
       if (!p.qualifiedAt)
@@ -1304,7 +1317,7 @@ export function createSourcingService(
           "conflict",
           "Convert a prospect only after it is marked Interested or Booked.",
         );
-      const ownerId = p.ownerId ?? auth.user.id;
+      const ownerId = auth.user.id;
       return prisma.$transaction(async (tx) => {
         if (p.e164) {
           const existing = await tx.contactPhone.findFirst({ where: { e164: p.e164 } });
@@ -1499,7 +1512,7 @@ export function createSourcingService(
           onDuty: true,
           sourcingPaused: false,
           isBreakGlass: false,
-          roleRef: { permissions: { some: { permission: "sourcing.work" } } },
+          roleRef: agentRole,
           ...(teamId ? { teamId } : {}),
         },
         select: { id: true, name: true },

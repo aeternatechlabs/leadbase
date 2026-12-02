@@ -18,6 +18,7 @@ import { LiveCallPanel, formatDuration } from "@/components/calls";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ProspectCallButton } from "@/components/prospect-call";
 import { toastError } from "@/lib/admin-api";
+import { useMe } from "@/lib/auth";
 import { formatDateTime, formatPhone, fromLocalInput } from "@/lib/format";
 import { sourcingApi, useProspect, type ProspectDetail } from "@/lib/sourcing-api";
 import { useIdParam } from "@/lib/url-state";
@@ -121,6 +122,7 @@ function OutcomeForm({ p }: { p: ProspectDetail }) {
 
 export function ProspectDetailView() {
   const id = useIdParam();
+  const me = useMe().data;
   const q = useProspect(id);
   const router = useRouter();
   const qc = useQueryClient();
@@ -146,6 +148,8 @@ export function ProspectDetailView() {
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   const p = q.data.prospect;
   const open = p.status !== "closed" && p.status !== "converted";
+  // Only the agent who owns a prospect calls it, logs outcomes and converts it (2 Dec 2026).
+  const mine = Boolean(me && p.owner?.id === me.user.id);
 
   return (
     <>
@@ -164,7 +168,7 @@ export function ProspectDetailView() {
             <Button asChild variant="secondary">
               <Link href={`/leads/detail/?id=${p.convertedLeadId}`}>Open the lead</Link>
             </Button>
-          ) : p.qualifiedAt ? (
+          ) : p.qualifiedAt && mine ? (
             <Button onClick={() => void convert()} disabled={converting}>
               {converting ? (
                 <Loader2 aria-hidden className="animate-spin" />
@@ -255,7 +259,7 @@ export function ProspectDetailView() {
               </div>
             </dl>
           </section>
-          {open ? (
+          {open && mine ? (
             <section
               aria-label="Call"
               className="flex flex-col gap-5 rounded-card border border-border bg-surface p-5"

@@ -27,7 +27,14 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-export type NavItem = { href: string; label: string; icon: LucideIcon; permission?: PermissionKey };
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  permission?: PermissionKey;
+  /** Shown when the user holds any of these (used instead of `permission`). */
+  anyPermission?: PermissionKey[];
+};
 export type NavSection = { label?: string; items: NavItem[] };
 
 /**
@@ -77,13 +84,14 @@ export const navSections: NavSection[] = [
         href: "/sourcing/prospects/",
         label: "Prospects",
         icon: Store,
-        permission: "sourcing.work",
+        // Agents work their own prospects; managers see and assign everyone's.
+        anyPermission: ["sourcing.work", "sourcing.manage"],
       },
       {
         href: "/team-performance/",
         label: "Team performance",
         icon: ChartColumn,
-        permission: "sourcing.work",
+        anyPermission: ["sourcing.work", "sourcing.manage"],
       },
     ],
   },
@@ -167,7 +175,14 @@ export function visibleNav(
   sections: NavSection[] = navSections,
 ): NavSection[] {
   return sections
-    .map((s) => ({ ...s, items: s.items.filter((i) => !i.permission || can(perms, i.permission)) }))
+    .map((s) => ({
+      ...s,
+      items: s.items.filter((i) =>
+        i.anyPermission
+          ? i.anyPermission.some((p) => can(perms, p))
+          : !i.permission || can(perms, i.permission),
+      ),
+    }))
     .filter((s) => s.items.length > 0);
 }
 

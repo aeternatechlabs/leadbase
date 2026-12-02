@@ -63,6 +63,15 @@ export function can(perms: PermissionMap, key: PermissionKey, min: Scope = "own"
   return granted !== undefined && scopeRank[granted] >= scopeRank[min];
 }
 
+/**
+ * Who works prospects (owner decision, 2 Dec 2026): people whose role holds sourcing.work, except
+ * Admin. The Admin role always holds every permission, so its name is the only way to leave it
+ * out. Admins and managers supervise lead sourcing; they don't receive prospects to call.
+ */
+export function worksProspects(perms: PermissionMap, roleName: string): boolean {
+  return roleName !== "Admin" && can(perms, "sourcing.work");
+}
+
 /** Admin-only permissions; these can never be granted to another role (§8.2). */
 export const adminOnlyPermissions: readonly PermissionKey[] = [
   "users.manage",
@@ -106,8 +115,8 @@ export const defaultRolePermissions: Record<SystemRoleName, PermissionMap> = {
       "recordings.control",
       "campaigns.manage",
       "ai_calls.manage",
+      // Managers supervise lead sourcing; only agents receive prospects (owner decision, 2 Dec 2026).
       "sourcing.manage",
-      "sourcing.work",
       "knowledge.edit",
       "knowledge.approve",
       "templates.manage",

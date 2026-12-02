@@ -5,6 +5,7 @@ import { AppError } from "../../lib/errors.js";
 import type { AuthContext } from "../auth/types.js";
 import type { SettingsService } from "../settings/service.js";
 import { istDay } from "../whatsapp/rules.js";
+import { agentRole } from "./service.js";
 
 // Team performance (MASTER-PLAN §11.5 step 8): per-agent sourcing and calling figures for a date
 // range and business line. Admin sees everyone, a manager their team, an agent only their own.
@@ -46,7 +47,7 @@ export function createPerformanceService(
       const agentWhere: Prisma.UserWhereInput = {
         status: "active",
         isBreakGlass: false,
-        roleRef: { permissions: { some: { permission: "sourcing.work" } } },
+        roleRef: agentRole,
         ...(scope === "own"
           ? { id: auth.user.id }
           : scope === "team"

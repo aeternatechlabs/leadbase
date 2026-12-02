@@ -1,9 +1,17 @@
 import { expect, test, type Page } from "@playwright/test";
-import { API, expectAccessible, signInAsAdmin } from "./support";
+import {
+  API,
+  completeMicrosoft,
+  expectAccessible,
+  latestEmailTo,
+  signInAsAdmin,
+  uniqueEmail,
+} from "./support";
 
 // Phase 8A done check (MASTER-PLAN §20), offline: Apify is a fake in the e2e server
 // (backend/test/fake-integrations.ts) that finishes every run with three places, one with no
 // phone. The spec posts Apify's run webhook itself; the server then fetches the run.
+// Only lead-generation agents receive prospects; the admin supervises (owner decision, 2 Dec 2026).
 
 /** The e2e API's test-only Apify webhook secret (backend/test/e2e-server.ts). */
 const SECRET = "e2e-apify-webhook-secret-0123456789abcdef";
@@ -17,29 +25,53 @@ async function csrf(page: Page) {
   };
 }
 
-test("a search runs, fills the pool, shares it out by line, and calls stay blocked", async ({
+type AgentRow = { id: string; email: string };
+
+test("a search fills the pool, only agents receive prospects, and calls stay blocked", async ({
   page,
+  browser,
 }) => {
   await signInAsAdmin(page);
-  const me = (await (await page.request.get(`${API}/api/me`)).json()) as { user: { id: string } };
-  // The admin works the Tech Labs line, on duty, with a mobile for the dialer.
+
+  // 0. Invite a lead gen agent, who signs in.
+  const email = uniqueEmail("asha");
+  const agentName = `Asha ${Date.now().toString(36)}`;
+  await page.goto("/settings/users/");
+  await page.getByRole("button", { name: "Invite colleague" }).click();
+  const invite = page.getByRole("dialog", { name: "Invite a colleague" });
+  await invite.getByLabel("Office email").fill(email);
+  await invite.getByLabel("Role").click();
+  await page.getByRole("option", { name: "Lead gen agent" }).click();
+  await invite.getByRole("button", { name: "Send invite" }).click();
+  await expect(page.getByText("Invite sent")).toBeVisible();
+  const link = /http:\/\/localhost:3000\/invite\/\?token=[\w%-]+/.exec(
+    (await latestEmailTo(email)).text,
+  )?.[0];
+  const context = await browser.newContext();
+  const agent = await context.newPage();
+  await agent.goto(link ?? "");
+  await agent.getByRole("button", { name: "Sign in with Microsoft" }).click();
+  await completeMicrosoft(agent, { name: agentName });
+  await agent.waitForURL(/localhost:3000\/home\/$/);
+
+  // The admin gives the agent the Tech Labs line and puts them on duty. Agents left by earlier
+  // runs on this server are paused, so the new prospects go to this agent.
   const h = await csrf(page);
-  expect(
-    (
-      await page.request.patch(`${API}/api/users/${me.user.id}`, {
-        headers: h,
-        data: { mobileE164: "+919676223939" },
-      })
-    ).ok(),
-  ).toBe(true);
-  expect(
-    (
-      await page.request.patch(`${API}/api/sourcing/agents/${me.user.id}`, {
-        headers: h,
-        data: { businessLineIds: [TECH], onDuty: true },
-      })
-    ).ok(),
-  ).toBe(true);
+  const agents = (
+    (await (await page.request.get(`${API}/api/sourcing/agents`)).json()) as { agents: AgentRow[] }
+  ).agents;
+  const me = agents.find((a) => a.email === email);
+  expect(me).toBeTruthy();
+  for (const a of agents) {
+    const res = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+      headers: h,
+      data:
+        a.id === me?.id
+          ? { businessLineIds: [TECH], onDuty: true, sourcingPaused: false }
+          : { sourcingPaused: true },
+    });
+    expect(res.ok()).toBe(true);
+  }
 
   // 1. Searches: a new search through the dialog. A unique name keeps the spec repeatable.
   const name = `Koramangala cafes ${Date.now().toString(36)}`;
@@ -53,7 +85,7 @@ test("a search runs, fills the pool, shares it out by line, and calls stay block
   await dialog.getByLabel("Business line").click();
   await page.getByRole("option", { name: "Tech Labs services" }).click();
   await dialog.getByLabel("Search terms").fill("cafe");
-  await dialog.getByLabel("Google categories").fill("Cafe");
+  await dialog.getByLabel("Google categories").fill("cafe");
   await dialog.getByLabel("Areas").fill("Koramangala, Bengaluru, India");
   await dialog.getByLabel("Max places per term").fill("20");
   await expectAccessible(page);
@@ -73,9 +105,9 @@ test("a search runs, fills the pool, shares it out by line, and calls stay block
 
   // 3. Apify reports the run finished; the server fetches it and imports the places.
   const list = (await (await page.request.get(`${API}/api/sourcing/searches`)).json()) as {
-    searches: { lastRun: { providerRunId: string } }[];
+    searches: { name: string; lastRun: { providerRunId: string; status: string } | null }[];
   };
-  const runId = list.searches[0]?.lastRun.providerRunId ?? "";
+  const runId = list.searches.find((s) => s.name === name)?.lastRun?.providerRunId ?? "";
   const hook = await page.request.post(`${API}/webhooks/apify/${SECRET}`, {
     data: { eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: runId } },
   });
@@ -92,41 +124,58 @@ test("a search runs, fills the pool, shares it out by line, and calls stay block
   await page.reload();
   await expect(card.getByText(/3 new, 0 duplicates/)).toBeVisible();
 
-  // 4. The default prospect view shows only places with a phone, shared out to the agent.
+  // 4. The admin sees every prospect and who owns it, but gets none and has no Get more.
   await page.goto("/sourcing/prospects/");
   await expect(page.getByRole("heading", { name: "Prospects", level: 1 })).toBeVisible();
-  const table = page.getByRole("table");
-  await expect(table.getByRole("link", { name: "Third Wave Coffee" }).first()).toBeVisible();
-  await expect(table.getByRole("link", { name: "Koramangala Bakes" }).first()).toBeVisible();
+  const adminRow = page
+    .getByRole("table")
+    .getByRole("row")
+    .filter({ hasText: "Third Wave Coffee" })
+    .filter({ hasText: agentName });
+  await expect(adminRow.first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Get more" })).toHaveCount(0);
+  await expectAccessible(page);
+
+  // 5. The agent's default view shows only their prospects with a phone.
+  await agent.goto("/sourcing/prospects/");
+  await expect(agent.getByRole("heading", { name: "Prospects", level: 1 })).toBeVisible();
+  const table = agent.getByRole("table");
+  await expect(table.getByRole("link", { name: "Third Wave Coffee" })).toBeVisible();
+  await expect(table.getByRole("link", { name: "Koramangala Bakes" })).toBeVisible();
   await expect(table.getByText("No Phone Kitchen")).toHaveCount(0);
   await expect(table.getByText("Untouched").first()).toBeVisible();
-  await expectAccessible(page);
+  await expect(agent.getByRole("button", { name: "Get more" })).toBeVisible();
+  await expectAccessible(agent);
 
-  // 5. Calling a prospect is blocked until the 140 number is set and Prospect calls is on.
-  await table.getByRole("link", { name: "Third Wave Coffee" }).first().click();
-  await expect(page.getByRole("heading", { name: "Third Wave Coffee", level: 1 })).toBeVisible();
-  await expect(page.getByRole("status").getByText(/Prospect calls are off/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
-  await expectAccessible(page);
+  // 6. Calling a prospect is blocked until the 140 number is set and Prospect calls is on.
+  await table.getByRole("link", { name: "Third Wave Coffee" }).click();
+  await expect(agent.getByRole("heading", { name: "Third Wave Coffee", level: 1 })).toBeVisible();
+  await expect(agent.getByRole("status").getByText(/Prospect calls are off/)).toBeVisible();
+  await expect(agent.getByRole("button", { name: "Call", exact: true })).toBeDisabled();
+  await expectAccessible(agent);
+  await context.close();
 
-  // 6. Team performance and Settings → Lead sourcing.
+  // 7. Team performance lists agents only; the admin supervises.
   await page.goto("/team-performance/");
   await expect(page.getByRole("heading", { name: "Team performance", level: 1 })).toBeVisible();
-  // Both seeded admins can work prospects; check the signed-in one's progress card.
   const today = page.getByRole("region", { name: "Today" }).getByRole("listitem");
-  await expect(today.filter({ hasText: "Ravi M" }).getByText("0 of 20 worked")).toBeVisible();
+  await expect(today.filter({ hasText: agentName })).toContainText("0 of 20 worked");
+  await expect(today.filter({ hasText: "Ravi M" })).toHaveCount(0);
   await expectAccessible(page);
 
+  // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
   await page.goto("/settings/sourcing/");
   await expect(page.getByRole("heading", { name: "Lead sourcing", level: 1 })).toBeVisible();
   await expect(page.getByLabel("Daily limit per agent")).toHaveValue("20");
-  // A setting saves from the UI and takes effect: the progress card follows the new limit.
   await page.getByLabel("Daily limit per agent").fill("25");
   await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   await page.goto("/team-performance/");
   await expect(
-    page.getByRole("region", { name: "Today" }).getByRole("listitem").filter({ hasText: "Ravi M" }),
+    page
+      .getByRole("region", { name: "Today" })
+      .getByRole("listitem")
+      .filter({ hasText: agentName }),
   ).toContainText("0 of 25 worked");
   await page.goto("/settings/sourcing/");
   await page.getByLabel("Daily limit per agent").fill("20");

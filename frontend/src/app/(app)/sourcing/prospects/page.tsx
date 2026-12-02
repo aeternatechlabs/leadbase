@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Prospects" };
 
 export default function ProspectsPage() {
   return (
-    <RequirePermission permission="sourcing.work">
+    <RequirePermission anyOf={["sourcing.work", "sourcing.manage"]}>
       <Suspense fallback={<ListSkeleton label="Loading prospects" />}>
         <ProspectsView />
       </Suspense>
