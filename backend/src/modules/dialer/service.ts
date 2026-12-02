@@ -128,25 +128,22 @@ export function createDialerService(
 
   type LoadedContact = Awaited<ReturnType<typeof contactFor>>;
 
-  /** The prospect a contact was converted from, while it has no consent basis yet. */
+  /** The prospect a contact was converted from, if any. */
   async function convertedProspect(contactId: string): Promise<string | null> {
     const p = await prisma.prospect.findFirst({
       where: { convertedContactId: contactId },
       select: { id: true },
     });
-    if (!p) return null;
-    const basis = await prisma.consent.count({
-      where: { contactId, channel: "call", withdrawnAt: null },
-    });
-    return basis ? null : p.id;
+    return p?.id ?? null;
   }
 
   /** A prospect the agent may call: only their own. */
-  async function prospectFor(auth: AuthContext, prospectId: string) {
+  async function prospectFor(auth: AuthContext, prospectId: string, viaLead = false) {
     const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
     if (!p) throw notFound("Prospect");
-    // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026).
-    if (p.ownerId !== auth.user.id) throw notFound("Prospect");
+    // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026). A
+    // converted lead is checked through the lead instead, so its current owner can call it.
+    if (!viaLead && p.ownerId !== auth.user.id) throw notFound("Prospect");
     if (p.status === "closed")
       throw new AppError("conflict", "This prospect is closed and cannot be called.");
     return p;
@@ -238,20 +235,28 @@ export function createDialerService(
           : Promise.resolve([]),
         e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
       ]);
-    const coldLead = contact.source === "apify" || contact.leads.some((l) => l.source === "apify");
+    const hasBasis = hasCallBasis(
+      {
+        existingClient: contact.existingClient,
+        consents,
+        lastInboundCallAt: lastInbound?.createdAt ?? null,
+        enquiryDays: compliance.enquiryDays,
+      },
+      now,
+    );
+    const scraped = contact.source === "apify" || contact.leads.some((l) => l.source === "apify");
+    // A lead converted from a prospect stops being cold once a consent basis is recorded (§11.5
+    // step 6); other scraped contacts stay cold whatever is recorded (§3.1).
+    const converted =
+      scraped && hasBasis
+        ? (await prisma.prospect.count({ where: { convertedContactId: contact.id } })) > 0
+        : false;
+    const coldLead = scraped && !converted;
     const block = callBlock({
       e164,
       suppressed,
       coldLead,
-      hasBasis: hasCallBasis(
-        {
-          existingClient: contact.existingClient,
-          consents,
-          lastInboundCallAt: lastInbound?.createdAt ?? null,
-          enquiryDays: compliance.enquiryDays,
-        },
-        now,
-      ),
+      hasBasis,
       isTestNumber: e164 ? compliance.testNumbers.includes(e164) : false,
       realCustomersEnabled: compliance.teamCallsToCustomers,
       withinOutboundHours: isWithinOutboundHours(hours, now),
@@ -465,9 +470,6 @@ export function createDialerService(
       now = new Date(),
     ) {
       const contact = await contactFor(auth, input.contactId);
-      // A lead converted from a prospect has no consent basis yet: it is a prospect call (§11.5).
-      const from = await convertedProspect(contact.id);
-      if (from) return this.checkProspect(auth, from, now);
       const phone = input.phoneId
         ? contact.phones.find((p) => p.id === input.phoneId)
         : contact.phones[0];
@@ -476,6 +478,11 @@ export function createDialerService(
         select: { mobileE164: true },
       });
       const f = await facts(contact, phone?.e164 ?? null, agent?.mobileE164 ?? null, now);
+      // A lead converted from a prospect with no consent basis yet is a prospect call (§11.5).
+      if (f.block === "cold_lead") {
+        const from = await convertedProspect(contact.id);
+        if (from) return this.checkProspect(auth, from, now, true);
+      }
       return {
         block: f.block,
         reason: f.block ? teamCallBlockLabels[f.block] : null,
@@ -507,14 +514,6 @@ export function createDialerService(
       if (await liveCallOf(auth.user.id))
         throw new AppError("conflict", "You are already on a call.");
       const contact = await contactFor(auth, input.contactId);
-      const from = await convertedProspect(contact.id);
-      if (from)
-        return this.placeProspect(
-          auth,
-          { prospectId: from, callTypeId: input.callTypeId },
-          meta,
-          now,
-        );
       const phone = input.phoneId
         ? contact.phones.find((p) => p.id === input.phoneId)
         : contact.phones[0];
@@ -525,6 +524,17 @@ export function createDialerService(
         select: { mobileE164: true },
       });
       const f = await facts(contact, phone?.e164 ?? null, agent.mobileE164, now);
+      if (f.block === "cold_lead") {
+        const from = await convertedProspect(contact.id);
+        if (from)
+          return this.placeProspect(
+            auth,
+            { prospectId: from, callTypeId: input.callTypeId },
+            meta,
+            now,
+            true,
+          );
+      }
       if (f.block) throw new AppError("conflict", teamCallBlockLabels[f.block], { block: f.block });
       const { vobiz, urls } = requireVobiz();
       const e164 = phone?.e164 ?? "";
@@ -810,8 +820,8 @@ export function createDialerService(
     },
 
     /** What the agent sees before calling a prospect: the block reason, if any. */
-    async checkProspect(auth: AuthContext, prospectId: string, now = new Date()) {
-      const p = await prospectFor(auth, prospectId);
+    async checkProspect(auth: AuthContext, prospectId: string, now = new Date(), viaLead = false) {
+      const p = await prospectFor(auth, prospectId, viaLead);
       const agent = await prisma.user.findUnique({
         where: { id: auth.user.id },
         select: { mobileE164: true },
@@ -836,6 +846,7 @@ export function createDialerService(
       input: { prospectId: string; callTypeId: string },
       meta: AuditMeta,
       now = new Date(),
+      viaLead = false,
     ) {
       const pending = await awaitingOutcome(auth.user.id);
       if (pending)
@@ -848,7 +859,7 @@ export function createDialerService(
         );
       if (await liveCallOf(auth.user.id))
         throw new AppError("conflict", "You are already on a call.");
-      const p = await prospectFor(auth, input.prospectId);
+      const p = await prospectFor(auth, input.prospectId, viaLead);
       const type = await prisma.callType.findUnique({ where: { id: input.callTypeId } });
       if (!type || type.key === "inbound") throw notFound("Call type");
       const agent = await prisma.user.findUniqueOrThrow({
