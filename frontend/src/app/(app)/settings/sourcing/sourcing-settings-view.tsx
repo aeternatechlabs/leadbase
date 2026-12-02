@@ -1,6 +1,13 @@
 "use client";
 
-import { can, type LineStage } from "@leadbase/shared";
+import {
+  callModeLabels,
+  callModes,
+  can,
+  teamCallBlockLabels,
+  type CallMode,
+  type LineStage,
+} from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -85,7 +92,18 @@ const times: { key: TimeKey; label: string }[] = [
   { key: "attentionTime", label: "Needs-attention time (IST)" },
 ];
 
-function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin: boolean }) {
+/** Shown wherever Automatic is greyed out (§11.5 step 11). */
+const LOCKED = teamCallBlockLabels.automatic_unavailable;
+
+function SettingsForm({
+  initial,
+  isAdmin,
+  automaticCalling,
+}: {
+  initial: SourcingSettings;
+  isAdmin: boolean;
+  automaticCalling: boolean;
+}) {
   const qc = useQueryClient();
   const lines = useBusinessLines().data?.lines ?? [];
   const [s, setS] = useState(initial);
@@ -198,6 +216,54 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
           number is set.
         </p>
       </fieldset>
+      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
+        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
+          Call modes
+        </legend>
+        <Field
+          id="ss-mode"
+          label="Default call mode"
+          hint={
+            automaticCalling
+              ? "Agents with no mode of their own work in this mode. A manager or team lead can set each agent’s mode below."
+              : `${LOCKED} Every agent works in Manual until a calling provider is connected.`
+          }
+          error={errors.defaultCallMode?.[0]}
+        >
+          <Select
+            value={s.defaultCallMode}
+            onValueChange={(v) => setS({ ...s, defaultCallMode: v as CallMode })}
+          >
+            <SelectTrigger id="ss-mode" className="w-56" aria-describedby="ss-mode-hint">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {callModes.map((m) => (
+                <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
+                  {callModeLabels[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <div className="flex items-start gap-3">
+          <Checkbox
+            id="ss-fallback"
+            checked={s.manualFallback}
+            onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
+          />
+          <div>
+            <Label htmlFor="ss-fallback">
+              Allow manual calls when automatic calling is unavailable
+            </Label>
+            <p className="text-13 text-text-muted">
+              When the provider isn’t set up or a call can’t be placed, an agent in Automatic can
+              call that prospect from their own phone. Manual prospect calls must be on in Settings
+              → Compliance.
+            </p>
+          </div>
+        </div>
+      </fieldset>
       {isAdmin ? (
         <fieldset className="flex flex-col gap-2 rounded-card border border-border bg-surface p-5">
           <legend className="float-left col-span-full w-full text-base font-semibold text-text">
@@ -232,7 +298,15 @@ function SettingsForm({ initial, isAdmin }: { initial: SourcingSettings; isAdmin
   );
 }
 
-function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
+function AgentRow({
+  a,
+  lines,
+  automaticCalling,
+}: {
+  a: SourcingAgent;
+  lines: BusinessLine[];
+  automaticCalling: boolean;
+}) {
   const qc = useQueryClient();
   const [limit, setLimit] = useState(
     a.dailyLimitOverride === null ? "" : String(a.dailyLimitOverride),
@@ -255,6 +329,9 @@ function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
         <span className="text-13 text-text-muted">{a.role}</span>
         {a.sourcingPaused ? <Badge tone="warning">Paused</Badge> : null}
         {!a.mobileE164 ? <Badge tone="danger">No mobile set</Badge> : null}
+        <Badge tone={a.effectiveCallMode === "manual" ? "neutral" : "primary"}>
+          {callModeLabels[a.effectiveCallMode]}
+        </Badge>
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
         {lines.map((l) => (
@@ -317,12 +394,48 @@ function AgentRow({ a, lines }: { a: SourcingAgent; lines: BusinessLine[] }) {
             className="h-8 w-24"
           />
         </div>
+        <div className="flex items-center gap-2">
+          <Label htmlFor={`am-${a.id}`}>Call mode</Label>
+          <Select
+            value={a.callMode ?? "default"}
+            disabled={!a.canSetCallMode}
+            onValueChange={(v) =>
+              void update(
+                { callMode: v === "default" ? null : (v as CallMode) },
+                `${a.name}: call mode saved`,
+              )
+            }
+          >
+            <SelectTrigger
+              id={`am-${a.id}`}
+              className="h-8 w-40"
+              aria-describedby={`am-${a.id}-hint`}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="default">Default</SelectItem>
+              {callModes.map((m) => (
+                <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
+                  {callModeLabels[m]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span id={`am-${a.id}-hint`} className="text-13 text-text-muted">
+            {!a.canSetCallMode
+              ? "Your manager or team lead sets your call mode."
+              : !automaticCalling
+                ? `Automatic is greyed out: ${LOCKED}`
+                : null}
+          </span>
+        </div>
       </div>
     </li>
   );
 }
 
-function Agents() {
+function Agents({ automaticCalling }: { automaticCalling: boolean }) {
   const agents = useSourcingAgents();
   const lines = useBusinessLines();
   return (
@@ -347,7 +460,12 @@ function Agents() {
       ) : (
         <ul className="divide-y divide-border rounded-card border border-border bg-surface">
           {agents.data.agents.map((a) => (
-            <AgentRow key={a.id} a={a} lines={lines.data?.lines ?? []} />
+            <AgentRow
+              key={a.id}
+              a={a}
+              lines={lines.data?.lines ?? []}
+              automaticCalling={automaticCalling}
+            />
           ))}
         </ul>
       )}
@@ -563,6 +681,7 @@ export function SourcingSettingsView() {
             <SettingsForm
               initial={settings.data.sourcing}
               isAdmin={me?.user.role.name === "Admin"}
+              automaticCalling={settings.data.automaticCalling}
             />
           ) : (
             <p className="max-w-3xl text-13 text-text-muted">
@@ -572,7 +691,7 @@ export function SourcingSettingsView() {
           )}
         </>
       )}
-      <Agents />
+      <Agents automaticCalling={settings.data?.automaticCalling ?? false} />
       {canSettings ? <Lines /> : null}
     </>
   );
