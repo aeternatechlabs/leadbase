@@ -13,7 +13,6 @@ import {
   agentInputSchema,
   assignInputSchema,
   lineInputSchema,
-  outcomeInputSchema,
   prospectQuerySchema,
   searchInputSchema,
 } from "./service.js";
@@ -255,19 +254,6 @@ export function sourcingRoutes({
     "/sourcing/prospects/:id",
     handler(async (req, res) => {
       res.json({ prospect: await s.sourcing.get(authOf(req), id(req)) });
-    }),
-  );
-  r.post(
-    "/sourcing/prospects/:id/outcome",
-    handler(async (req, res) => {
-      res.json({
-        prospect: await s.sourcing.setOutcome(
-          authOf(req),
-          id(req),
-          outcomeInputSchema.parse(req.body),
-          requestMeta(req),
-        ),
-      });
     }),
   );
   r.post(

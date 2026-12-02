@@ -2,25 +2,24 @@
 
 import {
   teamCallOutcomeLabels,
-  teamCallOutcomes,
   teamCallStatusLabels,
   type TeamCallOutcome,
   type TeamCallStatus,
 } from "@leadbase/shared";
-import { Button, EmptyState, Field, Input, toast } from "@leadbase/ui";
+import { Button, EmptyState, toast } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Loader2, Store, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { LiveCallPanel, formatDuration } from "@/components/calls";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ProspectCallButton } from "@/components/prospect-call";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { formatDateTime, formatPhone, fromLocalInput } from "@/lib/format";
-import { sourcingApi, useProspect, type ProspectDetail } from "@/lib/sourcing-api";
+import { formatDateTime, formatPhone } from "@/lib/format";
+import { sourcingApi, useProspect } from "@/lib/sourcing-api";
 import { useIdParam } from "@/lib/url-state";
 import { StatusBadge } from "../prospects-view";
 
@@ -34,91 +33,6 @@ const eventText: Record<string, string> = {
   unassigned: "Taken from its owner",
   converted: "Converted to a lead",
 };
-
-function OutcomeForm({ p }: { p: ProspectDetail }) {
-  const qc = useQueryClient();
-  const [outcome, setOutcome] = useState<TeamCallOutcome | "">("");
-  const [callbackAt, setCallbackAt] = useState("");
-  const [error, setError] = useState<string>();
-  const [pending, setPending] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (!outcome) return setError("Choose an outcome.");
-    if (outcome === "callback" && !callbackAt) return setError("Choose when to call back.");
-    setPending(true);
-    try {
-      await sourcingApi.setOutcome(p.id, {
-        outcome,
-        callbackAt: outcome === "callback" ? fromLocalInput(callbackAt) : undefined,
-      });
-      await qc.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success(`Saved: ${teamCallOutcomeLabels[outcome]}`);
-      setOutcome("");
-      setError(undefined);
-    } catch (err) {
-      toastError(err);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <form onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-3">
-      <fieldset>
-        <legend className="mb-2 text-sm font-medium text-text">Log an outcome</legend>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          {teamCallOutcomes.map((o) => (
-            <label
-              key={o}
-              className="flex cursor-pointer items-center gap-2 rounded-input border border-border-control px-3 py-2 text-13 has-[:checked]:border-primary has-[:checked]:bg-primary-tint"
-            >
-              <input
-                type="radio"
-                name="prospect-outcome"
-                value={o}
-                checked={outcome === o}
-                onChange={() => {
-                  setOutcome(o);
-                  setError(undefined);
-                }}
-                className="accent-primary"
-              />
-              {teamCallOutcomeLabels[o]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-      {outcome === "callback" ? (
-        <Field id="p-callback" label="Call back at">
-          <Input
-            id="p-callback"
-            type="datetime-local"
-            value={callbackAt}
-            onChange={(e) => setCallbackAt(e.target.value)}
-            className="w-60"
-          />
-        </Field>
-      ) : null}
-      {outcome === "do_not_contact" ? (
-        <p className="text-13 text-warning">
-          This closes the prospect and adds the phone to the suppression list.
-        </p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="text-13 text-danger">
-          {error}
-        </p>
-      ) : null}
-      <div>
-        <Button type="submit" variant="secondary" disabled={pending}>
-          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-          Save outcome
-        </Button>
-      </div>
-    </form>
-  );
-}
 
 export function ProspectDetailView() {
   const id = useIdParam();
@@ -265,7 +179,10 @@ export function ProspectDetailView() {
               className="flex flex-col gap-5 rounded-card border border-border bg-surface p-5"
             >
               <ProspectCallButton prospectId={p.id} />
-              <OutcomeForm p={p} />
+              <p className="text-13 text-text-muted">
+                Call from Leadbase: the outcome is chosen when the call ends, and it moves the
+                prospect on.
+              </p>
             </section>
           ) : null}
         </div>

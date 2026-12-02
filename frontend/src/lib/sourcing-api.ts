@@ -344,11 +344,6 @@ export const sourcingApi = {
       body: { ids, ownerId },
     }),
   getMore: () => api<{ assigned: number }>("/api/sourcing/get-more", { method: "POST" }),
-  setOutcome: (id: string, body: { outcome: TeamCallOutcome; callbackAt?: string }) =>
-    api<{ prospect: ProspectDetail }>(`/api/sourcing/prospects/${id}/outcome`, {
-      method: "POST",
-      body,
-    }),
   convert: (id: string) =>
     api<{ contactId: string; leadId: string }>(`/api/sourcing/prospects/${id}/convert`, {
       method: "POST",
