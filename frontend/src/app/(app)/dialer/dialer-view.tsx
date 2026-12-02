@@ -172,12 +172,19 @@ export function DialerView() {
   const callable = leads.filter((l) => !l.block);
   const blocked = leads.filter((l) => l.block);
   const active = callable[Math.min(index, Math.max(callable.length - 1, 0))];
+  // Prospects are called in the agent's call mode (§11.5 step 11); leads always use the dialer.
+  const prospectMode = useProspectQueue(canProspects).data?.mode;
+  const manual = tab === "prospects" && canProspects && prospectMode === "manual";
 
   return (
     <>
       <PageHeader
         title="Dialer"
-        description="Your phone rings first; when you answer, the customer is called from the company number."
+        description={
+          manual
+            ? "Manual: call each prospect from your own phone, then save the outcome."
+            : "Your phone rings first; when you answer, the customer is called from the company number."
+        }
       />
       <div className="flex flex-col gap-5">
         <LiveCallPanel />
