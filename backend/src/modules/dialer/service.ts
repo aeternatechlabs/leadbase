@@ -1146,6 +1146,11 @@ export function createDialerService(
       return this.get(auth, call.id);
     },
 
+    /** The agent's call mode now (§11.5 step 11), for the Dialer page. */
+    async callMode(auth: AuthContext): Promise<CallMode> {
+      return (await modeOf(auth.user.id)).mode;
+    },
+
     /** The power queue on "My prospects" (§11.5 step 7): it loads details and never dials. */
     async prospectQueue(auth: AuthContext, now = new Date()) {
       const rows = await prisma.prospect.findMany({

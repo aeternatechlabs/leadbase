@@ -5,7 +5,7 @@ import { AppError } from "../../lib/errors.js";
 import type { AuthContext } from "../auth/types.js";
 import type { SettingsService } from "../settings/service.js";
 import { istDay } from "../whatsapp/rules.js";
-import { agentRole } from "./service.js";
+import { agentRole, limitFor } from "./service.js";
 
 // Team performance (MASTER-PLAN §11.5 step 8): per-agent sourcing and calling figures for a date
 // range and business line. Admin sees everyone, a manager their team, an agent only their own.
@@ -67,6 +67,7 @@ export function createPerformanceService(
           onDuty: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
         },
       });
       const ids = agents.map((a) => a.id);
@@ -192,7 +193,7 @@ export function createPerformanceService(
           avgFirstCallMin: firsts.length
             ? Math.round(firsts.reduce((n, v) => n + v, 0) / firsts.length / 60_000)
             : null,
-          today: { worked: count(todayWorked, a.id), limit: a.dailyLimitOverride ?? s.dailyLimit },
+          today: { worked: count(todayWorked, a.id), limit: limitFor(a, s) },
         };
       });
       return {

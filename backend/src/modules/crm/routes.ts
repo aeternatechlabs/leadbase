@@ -486,8 +486,12 @@ export function crmRoutes({
               "Management decision, 2 Dec 2026: lead generation calls prospects from their own phones",
           },
         });
-      // Turning "Prospect calls" on fills the pool at once, not at the next 07:00 run.
-      if (input.prospectCalls && !before.prospectCalls)
+      // Turning on "Prospect calls" or "Manual prospect calls" fills the pool at once, not at the
+      // next 07:00 run (owner decision, 2 Dec 2026).
+      if (
+        (input.prospectCalls && !before.prospectCalls) ||
+        (input.manualProspectCalls && !before.manualProspectCalls)
+      )
         await s.sourcing.refill().catch(() => undefined);
       res.json({ compliance });
     }),

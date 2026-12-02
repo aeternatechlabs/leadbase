@@ -345,7 +345,8 @@ export const usePerformance = (q: string) =>
 export const useProspectQueue = (enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.queue,
-    queryFn: () => api<{ prospects: QueueProspect[] }>("/api/dialer/prospect-queue"),
+    queryFn: () =>
+      api<{ prospects: QueueProspect[]; mode: CallMode }>("/api/dialer/prospect-queue"),
     enabled,
   });
 

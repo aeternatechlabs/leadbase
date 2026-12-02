@@ -64,6 +64,30 @@ test.describe("signed-in pages pass axe", () => {
     await expectAccessible(page);
   });
 
+  test("a user's team can be changed and removed, and the empty team deleted", async ({ page }) => {
+    const name = `Blr ${Date.now().toString(36)}`;
+    await page.goto("/settings/teams/");
+    await page.getByLabel("New team").fill(name);
+    await page.getByRole("button", { name: "Add team" }).click();
+    await expect(page.getByText(name)).toBeVisible();
+
+    await page.goto("/settings/users/");
+    const team = page.getByRole("combobox", { name: "Team for Ravi M" });
+    await expect(team).toHaveText("No team");
+    await team.click();
+    await page.getByRole("option", { name }).click();
+    await expect(team).toHaveText(name);
+    await expectAccessible(page);
+
+    // Removing the member lets the team be deleted.
+    await team.click();
+    await page.getByRole("option", { name: "No team" }).click();
+    await expect(team).toHaveText("No team");
+    await page.goto("/settings/teams/");
+    await page.getByRole("button", { name: `Delete ${name}` }).click();
+    await expect(page.getByText(`${name} deleted`)).toBeVisible();
+  });
+
   test("audit log", async ({ page }) => {
     await page.goto("/audit/");
     await expect(page.getByRole("table")).toBeVisible();

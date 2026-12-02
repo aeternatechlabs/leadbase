@@ -64,7 +64,12 @@ export function dialerRoutes({
     "/dialer/prospect-queue",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      res.json({ prospects: await s.dialer.prospectQueue(authOf(req)) });
+      const auth = authOf(req);
+      const [prospects, mode] = await Promise.all([
+        s.dialer.prospectQueue(auth),
+        s.dialer.callMode(auth),
+      ]);
+      res.json({ prospects, mode });
     }),
   );
   r.get(

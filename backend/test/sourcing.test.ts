@@ -888,6 +888,27 @@ describe("automatic refill", () => {
     expect((await services.sourcing.refill()).started).toBe(0);
   });
 
+  it("runs while Manual prospect calls is on, with no 140 number, and at once when it is turned on", async () => {
+    await member("a@aeternatechlabs.com", "Lead gen agent");
+    await refillSearch(["Jayanagar, Bengaluru, India"]);
+    expect((await services.settings.sourcing()).callerId140).toBeNull();
+    // Turning the switch on through Settings → Compliance starts a refill straight away.
+    const c = await services.settings.compliance();
+    const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
+    const res = await admin
+      .put("/api/settings/compliance")
+      .set("origin", "http://localhost:3000")
+      .set("x-csrf-token", token)
+      .send({ ...c, manualProspectCalls: true });
+    expect(res.status).toBe(200);
+    expect(started).toHaveLength(1);
+    expect(started[0]?.input.locationQuery).toBe("Jayanagar, Bengaluru, India");
+    // With both switches off, nothing runs.
+    await setCompliance({ manualProspectCalls: false, prospectCalls: false });
+    await prisma.sourcingRun.deleteMany();
+    expect((await services.sourcing.refill()).started).toBe(0);
+  });
+
   it("does not run when the pool already holds two days for the team", async () => {
     await member("a@aeternatechlabs.com", "Lead gen agent");
     await refillSearch(["Jayanagar, Bengaluru, India"]);
@@ -920,6 +941,23 @@ describe("automatic refill", () => {
     expect((await services.sourcing.refill()).started).toBe(0);
     const alerts = await prisma.notification.findMany({ where: { kind: "sourcing" } });
     expect(alerts.map((x) => x.title)).toContain("The prospect pool could not be refilled");
+  });
+});
+
+describe("team performance daily limit", () => {
+  it("shows a team lead's own limit, and an override, as distribution uses them", async () => {
+    const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead");
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent", { dailyLimitOverride: 15 });
+    const rows = (
+      (await admin.get("/api/team-performance")).body as {
+        rows: { agent: { id: string }; today: { limit: number } }[];
+      }
+    ).rows;
+    const limit = (id: string) => rows.find((r) => r.agent.id === id)?.today.limit;
+    expect(limit(lead.id)).toBe(10);
+    expect(limit(a.id)).toBe(20);
+    expect(limit(b.id)).toBe(15);
   });
 });
 
