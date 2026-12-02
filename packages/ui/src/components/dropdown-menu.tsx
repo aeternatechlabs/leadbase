@@ -35,7 +35,7 @@ export function DropdownMenuItem({
     <MenuPrimitive.Item
       data-slot="dropdown-menu-item"
       className={cn(
-        "flex h-8 cursor-default select-none items-center gap-2 rounded-md px-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle [&_svg]:size-4 [&_svg]:text-text-muted",
+        "flex min-h-8 cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle [&_svg]:size-4 [&_svg]:text-text-muted",
         className,
       )}
       {...props}
@@ -54,7 +54,7 @@ export function DropdownMenuCheckboxItem({
     <MenuPrimitive.CheckboxItem
       data-slot="dropdown-menu-checkbox-item"
       className={cn(
-        "relative flex h-8 cursor-default select-none items-center gap-2 rounded-md pl-8 pr-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
+        "relative flex min-h-8 cursor-default select-none items-center gap-2 rounded-md py-1.5 pl-8 pr-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
         className,
       )}
       onSelect={(e) => {
