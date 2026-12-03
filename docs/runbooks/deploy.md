@@ -16,7 +16,7 @@ Every merge to `main` deploys automatically, and nothing else does (MASTER-PLAN 
 ## What a merge does (`.github/workflows/deploy.yml`)
 
 1. **Gate.** The push must be the merge commit of a PR into `main`, the PR's CI check "Lint, typecheck, test, build" must have passed, and the merged code must be identical to what CI tested. Otherwise nothing deploys and the admins get an email.
-2. **Path filters.** `backend/**`, `packages/**`, the lockfile, `infra/Dockerfile` or `.dockerignore` → backend. `frontend/**`, `packages/**` or the lockfile → frontend. Docs-only changes deploy nothing.
+2. **Path filters.** `backend/**`, `packages/**`, the lockfile, `infra/Dockerfile` or `.dockerignore` → backend. `frontend/**`, `packages/**` or the lockfile → frontend. Docs-only changes deploy nothing. The files are compared with the last merge that deployed successfully, not the previous commit, so a merge whose deploy failed or never ran (for example during a GitHub outage) goes out with the next merged PR.
 3. **Deploy backend (Lightsail).** Build the image in CI and push it to GHCR. Then SSH as `deploy`, whose key can only run `deploy <sha> <actor>` (`/opt/leadbase/bin/deploy-entry.sh`), and run `deploy.sh`:
    - pull the image with the run's short-lived token (never stored)
    - encrypted backup to `leadbase-prod-backups/pre-deploy/` (no backup, no deploy)
