@@ -45,6 +45,19 @@ export type ApifyClient = {
   datasetItems(datasetId: string, limit: number): Promise<ApifyPlace[]>;
   /** Cheap authenticated read, for Settings → Integrations and the input check. */
   me(): Promise<{ username: string; plan: string }>;
+  /**
+   * The account's real usage in its current billing cycle (GET /v2/users/me/limits), which
+   * includes runs started outside Leadbase or from another server on the same account.
+   */
+  limits(): Promise<ApifyLimits>;
+};
+
+export type ApifyLimits = {
+  cycleStart: string;
+  cycleEnd: string;
+  usedUsd: number;
+  /** The account's own monthly hard limit, set in Apify */
+  maxUsd: number;
 };
 
 export class ApifyError extends Error {
@@ -136,6 +149,22 @@ export function createApifyClient(token: string): ApifyClient {
         data: { username?: string; plan?: { id?: string } };
       };
       return { username: res.data.username ?? "", plan: res.data.plan?.id ?? "" };
+    },
+
+    async limits() {
+      const res = (await call("/users/me/limits")) as {
+        data: {
+          monthlyUsageCycle?: { startAt?: string; endAt?: string };
+          limits?: { maxMonthlyUsageUsd?: number };
+          current?: { monthlyUsageUsd?: number };
+        };
+      };
+      return {
+        cycleStart: res.data.monthlyUsageCycle?.startAt ?? "",
+        cycleEnd: res.data.monthlyUsageCycle?.endAt ?? "",
+        usedUsd: res.data.current?.monthlyUsageUsd ?? 0,
+        maxUsd: res.data.limits?.maxMonthlyUsageUsd ?? 0,
+      };
     },
   };
 }

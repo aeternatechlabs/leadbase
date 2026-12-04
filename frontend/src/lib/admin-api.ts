@@ -63,8 +63,12 @@ export const useInvites = () =>
   useQuery({ queryKey: keys.invites, queryFn: () => api<{ invites: Invite[] }>("/api/invites") });
 export const useRoles = () =>
   useQuery({ queryKey: keys.roles, queryFn: () => api<{ roles: Role[] }>("/api/roles") });
-export const useTeams = () =>
-  useQuery({ queryKey: keys.teams, queryFn: () => api<{ teams: Team[] }>("/api/teams") });
+export const useTeams = (enabled = true) =>
+  useQuery({
+    queryKey: keys.teams,
+    queryFn: () => api<{ teams: Team[] }>("/api/teams"),
+    enabled,
+  });
 
 /** Shows an API error as a toast. A stale session for a sensitive change offers to sign in again. */
 export function toastError(err: unknown) {
@@ -100,8 +104,12 @@ export function useApiMutation<TInput, TOutput>(
 }
 
 export const adminApi = {
-  invite: (body: { email: string; roleId: string; teamId?: string | null }) =>
-    api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
+  invite: (body: {
+    email: string;
+    roleId: string;
+    teamId?: string | null;
+    businessLineIds?: string[];
+  }) => api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
   revokeInvite: (id: string) => api(`/api/invites/${id}/revoke`, { method: "POST" }),
   updateUser: ({
     id,
@@ -111,8 +119,12 @@ export const adminApi = {
     roleId?: string;
     teamId?: string | null;
     onDuty?: boolean;
+    /** Who takes the follow-ups when the new role does not work prospects */
+    handOverTo?: string | null;
   }) => api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),
-  deactivate: (id: string) => api(`/api/users/${id}/deactivate`, { method: "POST" }),
+  /** Follow-ups go to `handOverTo`, else the person's team lead, else the pool (4 Dec 2026). */
+  deactivate: ({ id, handOverTo }: { id: string; handOverTo: string | null }) =>
+    api(`/api/users/${id}/deactivate`, { method: "POST", body: { handOverTo } }),
   reactivate: (id: string) => api(`/api/users/${id}/reactivate`, { method: "POST" }),
   createRole: (body: { name: string; description?: string | null; copyFromRoleId?: string }) =>
     api<{ role: Role }>("/api/roles", { method: "POST", body }),

@@ -71,6 +71,7 @@ export function createRequireAuth({
         teamId: user.teamId,
         isBreakGlass: user.isBreakGlass,
         onDuty: user.onDuty,
+        businessLineIds: user.businessLineIds,
       },
       session: {
         id: data.session.id,

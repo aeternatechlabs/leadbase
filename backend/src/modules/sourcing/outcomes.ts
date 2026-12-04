@@ -1,5 +1,18 @@
 import type { Prisma } from "@leadbase/db";
-import { consentChannels, teamCallOutcomeLabels, type TeamCallOutcome } from "@leadbase/shared";
+import {
+  consentChannels,
+  infoChannelLabels,
+  infoChannelSchema,
+  prospectNextStepSchema,
+  teamCallOutcomeLabels,
+  teamCallOutcomeSchema,
+  type InfoChannel,
+  type ProspectNextStep,
+  type ProspectStatus,
+  type TaskType,
+  type TeamCallOutcome,
+} from "@leadbase/shared";
+import { z } from "zod";
 import { applyOutcome } from "./rules.js";
 
 type Tx = Prisma.TransactionClient;
@@ -7,9 +20,70 @@ type Tx = Prisma.TransactionClient;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * The outcome an agent saves for a call (§11.4 step 7), for dialer and Manual calls alike. For a
+ * prospect (owner decision, 4 Dec 2026): Interested takes a next step and its date, Send info the
+ * channel the prospect asked for, Not interested a reason from the line's list. An older CRM tab
+ * that sends none of these still saves: the next step defaults to a call back the next day.
+ */
+export const callOutcomeSchema = z
+  .object({
+    outcome: teamCallOutcomeSchema,
+    notes: z.string().trim().max(4000).optional(),
+    /** Callback: when to call back. Interested, Send info, Booked: when the next step is due. */
+    callbackAt: z.coerce.date().optional(),
+    nextStep: prospectNextStepSchema.optional(),
+    channel: infoChannelSchema.optional(),
+    reason: z.string().trim().min(1).max(80).optional(),
+    /** Manual mode: the call the agent started by tapping Call */
+    attemptId: z.string().min(1).max(64).optional(),
+  })
+  .refine((v) => v.outcome !== "callback" || v.callbackAt, {
+    error: "Choose when to call back.",
+    path: ["callbackAt"],
+  });
+export type CallOutcomeInput = z.infer<typeof callOutcomeSchema>;
+
+/** The follow-up task an outcome creates for a prospect: what it is and when it is due. */
+export function followUpTask(
+  name: string,
+  input: Pick<CallOutcomeInput, "outcome" | "callbackAt" | "nextStep" | "channel">,
+  now: Date,
+): { type: TaskType; title: string; dueAt: Date } | null {
+  const tomorrow = new Date(now.getTime() + DAY_MS);
+  const info = (channel: InfoChannel | undefined) =>
+    `Send info${channel ? ` by ${infoChannelLabels[channel]}` : ""} to ${name}`;
+  const step: ProspectNextStep | "booked" | null =
+    input.outcome === "interested"
+      ? (input.nextStep ?? "callback")
+      : input.outcome === "callback"
+        ? "callback"
+        : input.outcome === "send_info"
+          ? "send_info"
+          : input.outcome === "booked"
+            ? "booked"
+            : null;
+  if (!step) return null;
+  const due = (fallback: Date) => input.callbackAt ?? fallback;
+  switch (step) {
+    case "callback":
+      return { type: "callback", title: `Call back ${name}`, dueAt: due(tomorrow) };
+    case "send_info":
+      return { type: "send_info", title: info(input.channel), dueAt: due(now) };
+    case "meeting":
+    case "booked":
+      return { type: "meeting", title: `Meeting with ${name}`, dueAt: due(tomorrow) };
+  }
+}
+
+/** Outcomes that leave the prospect's current next step in place (an unanswered retry). */
+const keepsTask = (o: TeamCallOutcome) => o === "no_answer" || o === "busy";
+
+/**
  * Applies one outcome to a prospect (§11.5 step 5), inside the caller's transaction. Used by the
- * dialer's mandatory outcome and by the prospect page. Returns false when the prospect is already
- * closed or converted, so a late callback cannot reopen it.
+ * dialer's mandatory outcome and by Manual calls. Every outcome except No answer and Busy closes
+ * the prospect's open tasks and, when it keeps the prospect, opens one new task with the next
+ * step, so a prospect has at most one open next step (owner decision, 4 Dec 2026). Returns false
+ * when the prospect is already closed, converted or discarded, so a late save cannot reopen it.
  */
 export async function applyProspectOutcome(
   tx: Tx,
@@ -19,6 +93,9 @@ export async function applyProspectOutcome(
     actorId: string | null;
     unansweredBeforeClose: number;
     callbackAt?: Date;
+    nextStep?: ProspectNextStep;
+    channel?: InfoChannel;
+    reason?: string;
     /** Set when the outcome comes from a call, so the first call time is recorded */
     calledAt?: Date;
     now?: Date;
@@ -26,8 +103,13 @@ export async function applyProspectOutcome(
 ): Promise<boolean> {
   const now = input.now ?? new Date();
   const p = await tx.prospect.findUnique({ where: { id: input.prospectId } });
-  if (!p || p.status === "closed" || p.status === "converted") return false;
-  const r = applyOutcome(input.outcome, p.unansweredAttempts, input.unansweredBeforeClose);
+  if (!p || ["closed", "converted", "discarded"].includes(p.status)) return false;
+  const r = applyOutcome(
+    input.outcome,
+    p.unansweredAttempts,
+    input.unansweredBeforeClose,
+    p.status as ProspectStatus,
+  );
   await tx.prospect.update({
     where: { id: p.id },
     data: {
@@ -36,6 +118,7 @@ export async function applyProspectOutcome(
       unansweredAttempts: r.unansweredAttempts,
       lastOutcome: input.outcome,
       lastActivityAt: now,
+      lostReason: input.outcome === "not_interested" ? (input.reason ?? null) : p.lostReason,
       ...(r.qualifies && !p.qualifiedAt ? { qualifiedAt: now } : {}),
       ...(input.calledAt && !p.firstCallAt ? { firstCallAt: input.calledAt } : {}),
     },
@@ -50,12 +133,18 @@ export async function applyProspectOutcome(
       result: r.closedReason ?? r.status,
     },
   });
-  if (r.task && p.ownerId)
+  if (!keepsTask(input.outcome) || r.status === "closed")
+    await tx.task.updateMany({
+      where: { prospectId: p.id, status: "open" },
+      data: { status: "done", completedAt: now },
+    });
+  const task = r.task && p.ownerId ? followUpTask(p.name, input, now) : null;
+  if (task && p.ownerId)
     await tx.task.create({
       data: {
-        type: "callback",
-        title: `Call back ${p.name}`.slice(0, 200),
-        dueAt: input.callbackAt ?? new Date(now.getTime() + DAY_MS),
+        type: task.type,
+        title: task.title.slice(0, 200),
+        dueAt: task.dueAt,
         assigneeId: p.ownerId,
         prospectId: p.id,
         createdById: input.actorId,

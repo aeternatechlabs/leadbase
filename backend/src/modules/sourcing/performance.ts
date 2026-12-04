@@ -17,6 +17,8 @@ export const performanceQuerySchema = z.object({
   from: z.iso.date().optional(),
   to: z.iso.date().optional(),
   line: z.string().max(64).optional(),
+  /** Admins and managers without a team pick one (owner decision, 4 Dec 2026) */
+  team: z.string().max(64).optional(),
 });
 export type PerformanceQuery = z.infer<typeof performanceQuerySchema>;
 
@@ -56,7 +58,9 @@ export function createPerformanceService(
           ? { id: auth.user.id }
           : scope === "team"
             ? { teamId: auth.user.teamId }
-            : {}),
+            : q.team
+              ? { teamId: q.team }
+              : {}),
       };
       const agents = await prisma.user.findMany({
         where: agentWhere,
@@ -79,14 +83,20 @@ export function createPerformanceService(
           where: { userId: { in: ids }, kind, createdAt: range, ...line, ...extra },
           _count: true,
         });
-      // "Worked" counts each prospect once, however many outcomes it had (retries, follow-ups).
-      const distinctWorked = async (since: Date, until: Date) => {
+      // Counts each prospect once, however many outcomes it had (retries, follow-ups), so
+      // Worked, Interested and Callbacks match the prospect lists they link to (4 Dec 2026).
+      const distinct = async (
+        since: Date,
+        until: Date,
+        extra: Prisma.ProspectEventWhereInput = {},
+      ) => {
         const rows = await prisma.prospectEvent.findMany({
           where: {
             userId: { in: ids },
             kind: "outcome",
             createdAt: { gte: since, lte: until },
             ...line,
+            ...extra,
           },
           distinct: ["userId", "prospectId"],
           select: { userId: true },
@@ -97,12 +107,12 @@ export function createPerformanceService(
       };
       const [assigned, worked, recycled, converted, interested, callbacks, unreachable, closed] =
         await Promise.all([
-          ev("assigned"),
-          distinctWorked(from, to),
+          distinct(from, to, { kind: "assigned" }),
+          distinct(from, to),
           ev("recycled"),
           ev("converted"),
-          ev("outcome", { detail: { in: ["interested", "booked"] } }),
-          ev("outcome", { detail: "callback" }),
+          distinct(from, to, { detail: { in: ["interested", "booked"] } }),
+          distinct(from, to, { detail: "callback" }),
           ev("outcome", { result: "unreachable" }),
           prisma.prospectEvent.groupBy({
             by: ["userId", "result"],
@@ -133,6 +143,8 @@ export function createPerformanceService(
           direction: "outbound",
           agentId: { in: ids },
           prospectId: { not: null },
+          // A Manual call not saved yet is not a call until its outcome is saved.
+          status: { not: "manual_pending" },
           createdAt: range,
           ...(q.line ? { prospect: { businessLineId: q.line } } : {}),
         },
@@ -149,7 +161,7 @@ export function createPerformanceService(
         },
       });
       // Today's progress: worked today out of the daily limit ("12 of 20 worked").
-      const todayWorked = await distinctWorked(istDayStart(today), istDayEnd(today));
+      const todayWorked = await distinct(istDayStart(today), istDayEnd(today));
       const rows = agents.map((a) => {
         const mine = calls.filter((c) => c.agentId === a.id);
         const connected = mine.filter((c) => c.answeredAt);

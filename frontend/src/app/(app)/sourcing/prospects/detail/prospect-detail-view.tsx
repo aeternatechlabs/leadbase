@@ -19,7 +19,7 @@ import { ListError, ListSkeleton } from "@/components/list-states";
 import { ProspectCallButton } from "@/components/prospect-call";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { formatDateTime, formatPhone } from "@/lib/format";
+import { dueLabel, formatDateTime, formatPhone } from "@/lib/format";
 import { sourcingApi, useProspect } from "@/lib/sourcing-api";
 import { useIdParam } from "@/lib/url-state";
 import { StatusBadge } from "../prospects-view";
@@ -33,6 +33,7 @@ const eventText: Record<string, string> = {
   recycled: "Returned to the pool (no activity)",
   unassigned: "Taken from its owner",
   converted: "Converted to a lead",
+  info_sent: "Info sent",
 };
 
 export function ProspectDetailView() {
@@ -174,14 +175,38 @@ export function ProspectDetailView() {
               </div>
             </dl>
           </section>
+          {p.otherLines.length ? (
+            <section
+              aria-label="Also a prospect in another line"
+              className="rounded-card border border-info/30 bg-info-tint p-4 text-13"
+            >
+              {p.otherLines.map((o) => (
+                <p key={o.id}>
+                  Also a prospect in {o.businessLine.name}
+                  {o.owner ? ` (owner ${o.owner.name})` : " (unassigned)"}:{" "}
+                  {o.lastOutcome
+                    ? (teamCallOutcomeLabels[o.lastOutcome as TeamCallOutcome] ?? o.lastOutcome)
+                    : "not called yet"}
+                  .
+                </p>
+              ))}
+            </section>
+          ) : null}
           {open && mine ? (
             <section
               aria-label="Call"
               className="flex flex-col gap-5 rounded-card border border-border bg-surface p-5"
             >
-              <ProspectCallButton prospectId={p.id} />
+              <ProspectCallButton
+                prospectId={p.id}
+                lostReasons={p.businessLine.lostReasons}
+                saveLabel="Save & next"
+                // The next prospect in the agent's queue, instead of going back to find it.
+                onSaved={() => router.push("/dialer/?queue=prospects")}
+              />
               <p className="text-13 text-text-muted">
-                The outcome moves the prospect on: a follow-up, a callback, a retry or closed.
+                The outcome moves the prospect on: a follow-up with its next step, a retry or
+                closed. Save &amp; next opens your next prospect.
               </p>
             </section>
           ) : null}
@@ -208,10 +233,16 @@ export function ProspectDetailView() {
                         : ""}
                     </Link>
                     <span className="text-text-muted">
-                      {formatDateTime(c.createdAt)} · {c.agent?.name ?? "—"} ·{" "}
+                      {formatDateTime(c.startedAt ?? c.createdAt)} · {c.agent?.name ?? "—"} ·{" "}
                       {c.manual ? MANUAL_CALL_LABEL : formatDuration(c.durationSec)}
                       {c.hangupCause ? ` · ${c.hangupCause}` : ""}
                     </span>
+                    {c.outcomeReason ? (
+                      <span className="text-text-muted">Reason: {c.outcomeReason}</span>
+                    ) : null}
+                    {c.notes ? (
+                      <span className="whitespace-pre-wrap break-words text-text">{c.notes}</span>
+                    ) : null}
                   </li>
                 ))}
               </ul>
@@ -225,14 +256,20 @@ export function ProspectDetailView() {
               className="rounded-card border border-border bg-surface p-5"
             >
               <h2 id="p-tasks" className="mb-3 text-base font-semibold text-text">
-                Callbacks
+                Next step
               </h2>
               <ul className="flex flex-col gap-1 text-13">
-                {p.tasks.map((t) => (
-                  <li key={t.id}>
-                    {t.title} · {formatDateTime(t.dueAt)}
-                  </li>
-                ))}
+                {p.tasks.map((t) => {
+                  const due = dueLabel(t.dueAt);
+                  return (
+                    <li key={t.id}>
+                      {t.title} ·{" "}
+                      <span className={due.overdue ? "font-medium text-danger" : undefined}>
+                        {due.text}
+                      </span>
+                    </li>
+                  );
+                })}
               </ul>
             </section>
           ) : null}

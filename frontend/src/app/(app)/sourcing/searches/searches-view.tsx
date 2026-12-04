@@ -1,6 +1,6 @@
 "use client";
 
-import { runStatusLabels } from "@leadbase/shared";
+import { googleCategories, runReviewLabels, runStatusLabels } from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -23,8 +23,9 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, MapPinned, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { Loader2, MapPinned, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { InlineAlert } from "@/components/inline-alert";
@@ -60,6 +61,111 @@ function runTone(status: string) {
   return "info" as const;
 }
 
+/** Google categories that contain a word of the search terms, as suggestions. */
+function suggestFor(terms: string[], chosen: string[]): string[] {
+  const words = [
+    ...new Set(
+      terms.flatMap((t) =>
+        t
+          .toLowerCase()
+          .split(/\s+/)
+          .filter((w) => w.length > 3),
+      ),
+    ),
+  ];
+  if (!words.length) return [];
+  return googleCategories
+    .filter((c) => !chosen.includes(c) && words.some((w) => c.split(" ").includes(w)))
+    .slice(0, 12);
+}
+
+/**
+ * Google categories (owner decision, 4 Dec 2026): optional, picked from Google's own list of
+ * 4,036 names, with suggestions from the search terms. Nothing is added on its own: a category
+ * is a paid filter and drops places Google filed under a synonym.
+ */
+function CategoryPicker({
+  value,
+  onChange,
+  terms,
+  error,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  terms: string[];
+  error?: string;
+}) {
+  const [q, setQ] = useState("");
+  const query = q.trim().toLowerCase();
+  const matches = query
+    ? googleCategories.filter((c) => c.includes(query) && !value.includes(c)).slice(0, 12)
+    : [];
+  const suggested = suggestFor(terms, value);
+  const add = (c: string) => {
+    onChange([...value, c]);
+    setQ("");
+  };
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="text-sm font-medium text-text">Google categories (optional)</legend>
+      <p id="s-cats-hint" className="text-13 text-text-muted">
+        Leave empty to keep every place the terms find. A category keeps only places Google filed
+        under it, drops places filed under a synonym, and Apify charges $1 more per 1,000 places.
+      </p>
+      {value.length ? (
+        <ul aria-label="Chosen categories" className="flex flex-wrap gap-2">
+          {value.map((c) => (
+            <li key={c}>
+              <Button
+                type="button"
+                size="sm"
+                variant="secondary"
+                aria-label={`Remove ${c}`}
+                onClick={() => onChange(value.filter((x) => x !== c))}
+              >
+                {c}
+                <X aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <Input
+        id="s-cats"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+        placeholder="Search Google's categories, for example: dental clinic"
+        aria-describedby="s-cats-hint"
+        aria-label="Search Google categories"
+      />
+      {matches.length || (!query && suggested.length) ? (
+        <div>
+          <p className="mb-1 text-13 text-text-muted">
+            {query ? "Matching categories" : "Suggested from your search terms"}
+          </p>
+          <ul className="flex flex-wrap gap-2">
+            {(query ? matches : suggested).map((c) => (
+              <li key={c}>
+                <Button type="button" size="sm" variant="ghost" onClick={() => add(c)}>
+                  <Plus aria-hidden />
+                  {c}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : query ? (
+        <p className="text-13 text-text-muted">No Google category matches “{q.trim()}”.</p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="text-13 text-danger">
+          {error}
+        </p>
+      ) : null}
+    </fieldset>
+  );
+}
+
 function SearchDialog({
   search,
   open,
@@ -77,11 +183,18 @@ function SearchDialog({
     search?.businessLineId ?? settings.data?.sourcing.defaultLineId ?? "",
   );
   const [terms, setTerms] = useState(search?.searchTerms.join("\n") ?? "");
-  const [categories, setCategories] = useState(search?.categories.join("\n") ?? "");
+  const [categories, setCategories] = useState<string[]>(search?.categories ?? []);
   const [areas, setAreas] = useState(search?.areas.join("\n") ?? "Bengaluru, India");
   const [website, setWebsite] = useState<SearchInput["website"]>(search?.website ?? "all");
-  const [maxPlaces, setMaxPlaces] = useState(
-    String(search?.maxPlaces ?? settings.data?.sourcing.defaultMaxPlaces ?? 100),
+  // One number for the whole run, split across the terms (owner decision, 4 Dec 2026). An older
+  // search keeps its per-term number until it is saved again.
+  const [totalPlaces, setTotalPlaces] = useState(
+    String(
+      search?.totalPlaces ??
+        (search ? search.maxPlaces * search.searchTerms.length : null) ??
+        settings.data?.sourcing.defaultMaxPlaces ??
+        100,
+    ),
   );
   const [skipClosed, setSkipClosed] = useState(search?.skipClosed ?? false);
   const [autoRefill, setAutoRefill] = useState(search?.autoRefill ?? true);
@@ -96,13 +209,14 @@ function SearchDialog({
       name: name.trim(),
       businessLineId: lineId,
       searchTerms: lines(terms),
-      categories: lines(categories),
+      categories,
       areas: areas
         .split("\n")
         .map((a) => a.trim())
         .filter(Boolean),
       website,
-      maxPlaces: Number(maxPlaces),
+      totalPlaces: Number(totalPlaces),
+      maxPlaces: Math.max(1, Math.ceil(Number(totalPlaces) / Math.max(1, lines(terms).length))),
       skipClosed,
       minRating: minRating === "any" ? null : Number(minRating),
       enrichmentRecords: search?.enrichmentRecords ?? 0,
@@ -184,16 +298,19 @@ function SearchDialog({
               </Select>
             </Field>
           </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {area("s-terms", "Search terms", terms, setTerms, "One per line, for example: cafe")}
-            {area(
-              "s-cats",
-              "Google categories",
-              categories,
-              setCategories,
-              "Google's own names, one per line, for example: cafe, coffee shop, dental clinic",
-            )}
-          </div>
+          {area(
+            "s-terms",
+            "Search terms",
+            terms,
+            setTerms,
+            "What you would type in Google Maps, one per line, for example: manufacturing company. Use different terms, not synonyms.",
+          )}
+          <CategoryPicker
+            value={categories}
+            onChange={setCategories}
+            terms={lines(terms)}
+            error={err("categories")}
+          />
           {area(
             "s-areas",
             "Areas",
@@ -217,14 +334,20 @@ function SearchDialog({
                 </SelectContent>
               </Select>
             </Field>
-            <Field id="s-max" label="Max places per term" error={err("maxPlaces")}>
+            <Field
+              id="s-max"
+              label="Places to search for, per run"
+              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. New callable prospects are fewer: duplicates, closed places and places with no phone are removed.`}
+              error={err("totalPlaces") ?? err("maxPlaces")}
+            >
               <Input
                 id="s-max"
                 type="number"
                 min={1}
-                max={1000}
-                value={maxPlaces}
-                onChange={(e) => setMaxPlaces(e.target.value)}
+                max={5000}
+                value={totalPlaces}
+                aria-describedby="s-max-hint"
+                onChange={(e) => setTotalPlaces(e.target.value)}
               />
             </Field>
             <Field id="s-rating" label="Minimum rating">
@@ -294,16 +417,20 @@ function SearchDialog({
 /** "Run now": the estimate, cap and budget are shown before every run (§11.5 step 2). */
 function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => void }) {
   const qc = useQueryClient();
+  const router = useRouter();
   const est = useEstimate(search.id);
   const [pending, setPending] = useState(false);
 
   async function run() {
     setPending(true);
     try {
-      await sourcingApi.run(search.id);
+      const res = await sourcingApi.run(search.id);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success("Run started. Prospects appear when Apify finishes, usually in a few minutes.");
+      toast.success(
+        "Run started. Review the results when Apify finishes, usually in a few minutes. Nothing goes to agents until you release it.",
+      );
       onClose();
+      router.push(`/sourcing/searches/run/?id=${res.run.id}`);
     } catch (err) {
       toastError(err);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
@@ -330,21 +457,61 @@ function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => vo
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
               <dt className="text-text-muted">Area this run</dt>
               <dd>{est.data.area ?? "—"}</dd>
+              <dt className="text-text-muted">Places asked for</dt>
+              <dd className="tabular-nums">
+                {est.data.placesAsked} ({est.data.placesPerTerm} per term)
+              </dd>
               <dt className="text-text-muted">Estimated cost</dt>
               <dd className="tabular-nums">{usd(est.data.estimateUsd)}</dd>
               <dt className="text-text-muted">Charge cap for this run</dt>
-              <dd className="tabular-nums">{usd(est.data.capUsd)}</dd>
+              <dd className="tabular-nums">
+                {usd(est.data.capUsd)}
+                {est.data.maxPlacesForCap !== null
+                  ? ` (pays for up to ${String(est.data.maxPlacesForCap)} places)`
+                  : ""}
+              </dd>
               <dt className="text-text-muted">Used this month</dt>
               <dd className="tabular-nums">
                 {usd(est.data.spentUsd)} of {usd(est.data.budgetUsd)}
+                {est.data.apifyUsedUsd !== null
+                  ? ` (Apify: ${usd(est.data.apifyUsedUsd)} charged${est.data.heldUsd ? `, ${usd(est.data.heldUsd)} held for runs in progress` : ""})`
+                  : " (Leadbase's own record; Apify could not be reached)"}
               </dd>
+              <dt className="text-text-muted">Left this month</dt>
+              <dd className="tabular-nums">{usd(est.data.remainingUsd)}</dd>
             </dl>
+            {est.data.pastYield !== null ? (
+              <p className="text-13 text-text-muted">
+                In past runs of this search, {Math.round(est.data.pastYield * 100)}% of the places
+                found became new callable prospects. Expect about{" "}
+                {Math.round(
+                  Math.min(est.data.placesAsked, est.data.maxPlacesForCap ?? Infinity) *
+                    est.data.pastYield,
+                )}{" "}
+                this time. Google decides how many places exist, so the number can differ.
+              </p>
+            ) : (
+              <p className="text-13 text-text-muted">
+                Google decides how many places exist, so a run can return fewer places than asked.
+                Duplicates, closed places and places with no phone are then removed.
+              </p>
+            )}
             {est.data.capLimitsRun ? (
               <InlineAlert tone="info">
                 The estimate is above the cap, so Apify stops the run at {usd(est.data.capUsd)} and
                 the places found by then are imported.
               </InlineAlert>
             ) : null}
+            {est.data.areaSearchedAt ? (
+              <InlineAlert tone="info">
+                {est.data.area} was searched {formatDateTime(est.data.areaSearchedAt)}. A new run
+                there mostly finds places you already have, and Apify charges for them too.
+              </InlineAlert>
+            ) : null}
+            <p className="text-13 text-text-muted">
+              Apify charges while it searches, so the cost is spent even if you discard the results.
+              Results wait for your review before anything goes to agents.
+            </p>
             {est.data.reason ? <InlineAlert>{est.data.reason}</InlineAlert> : null}
           </div>
         )}
@@ -469,12 +636,27 @@ export function SearchesView() {
                   <Badge tone={runTone(s.lastRun.status)}>
                     {runStatusLabels[s.lastRun.status] ?? s.lastRun.status}
                   </Badge>
+                  {s.lastRun.review ? (
+                    <Badge tone={s.lastRun.review === "pending" ? "warning" : "neutral"}>
+                      {runReviewLabels[s.lastRun.review] ?? s.lastRun.review}
+                    </Badge>
+                  ) : null}
                   <span className="min-w-0 flex-1 tabular-nums">
                     Last run {formatDateTime(s.lastRun.createdAt)} in {s.lastRun.area}:{" "}
-                    {s.lastRun.created} new, {s.lastRun.duplicates} duplicates,{" "}
-                    {s.lastRun.existingContact} existing contacts, {s.lastRun.closedDropped} closed
+                    {s.lastRun.placesFound} found, {s.lastRun.created} new ({s.lastRun.noPhone} with
+                    no phone), {s.lastRun.duplicates} duplicates, {s.lastRun.existingContact}{" "}
+                    existing contacts, {s.lastRun.closedDropped} closed
+                    {s.lastRun.websiteDropped
+                      ? `, ${String(s.lastRun.websiteDropped)} failed the website filter`
+                      : ""}
                     {s.lastRun.chargedUsd !== null ? `, charged ${usd(s.lastRun.chargedUsd)}` : ""}
                   </span>
+                  <Link
+                    href={`/sourcing/searches/run/?id=${s.lastRun.id}`}
+                    className="text-primary hover:underline"
+                  >
+                    {s.lastRun.review === "pending" ? "Review results" : "See results"}
+                  </Link>
                   {s.lastRun.error ? (
                     <span className="basis-full text-danger">{s.lastRun.error}</span>
                   ) : null}

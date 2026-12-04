@@ -3,10 +3,13 @@
 import {
   can,
   worksProspects,
+  phoneTypeLabels,
+  phoneTypes,
   prospectClosedReasonLabels,
   prospectStatusLabels,
   prospectStatuses,
   teamCallOutcomeLabels,
+  type PhoneType,
   type ProspectClosedReason,
   type ProspectStatus,
   type TeamCallOutcome,
@@ -36,7 +39,7 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download, Search, Sparkles, Store } from "lucide-react";
+import { ChevronDown, Download, Phone, Search, Sparkles, Store } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -91,11 +94,11 @@ const builtIn = [
 export function StatusBadge({
   p,
 }: {
-  p: Pick<ProspectRow, "status" | "closedReason" | "lastOutcome">;
+  p: Pick<ProspectRow, "status" | "closedReason" | "lastOutcome" | "lostReason">;
 }) {
   const label =
     p.status === "closed" && p.closedReason
-      ? `Closed: ${prospectClosedReasonLabels[p.closedReason as ProspectClosedReason] ?? p.closedReason}`
+      ? `Closed: ${prospectClosedReasonLabels[p.closedReason as ProspectClosedReason] ?? p.closedReason}${p.closedReason === "not_interested" && p.lostReason ? ` (${p.lostReason})` : ""}`
       : (prospectStatusLabels[p.status as ProspectStatus] ?? p.status);
   const tone =
     p.status === "converted"
@@ -131,6 +134,10 @@ export function ProspectsView() {
   const canExport = me ? can(me.permissions, "data.export") : false;
   const searches = useSearches(canManage);
   const agents = useSourcingAgents(canManage);
+  // The lines shown as tabs: an agent's own lines, every line for a manager.
+  const myLines = canManage
+    ? linesQ.data?.lines
+    : linesQ.data?.lines.filter((l) => me?.user.businessLineIds?.includes(l.id));
   const cols = useHiddenColumns("leadbase.prospects.columns");
   const selection = useSelection(url.query);
   const q = url.get("q");
@@ -237,6 +244,15 @@ export function ProspectsView() {
         actions={
           <>
             {canWork ? (
+              // The calling queue: due callbacks first, then untouched, retries and follow-ups.
+              <Button asChild>
+                <Link href="/dialer/?queue=prospects">
+                  <Phone aria-hidden />
+                  Start calling
+                </Link>
+              </Button>
+            ) : null}
+            {canWork ? (
               <Button variant="secondary" disabled={pulling} onClick={() => void getMore()}>
                 <Sparkles aria-hidden />
                 Get more
@@ -251,6 +267,23 @@ export function ProspectsView() {
           </>
         }
       />
+      {/* One table for every line, with a tab per line (owner decision, 4 Dec 2026): someone
+          working two lines sees all their prospects together or one line at a time. */}
+      {(myLines?.length ?? 0) > 1 ? (
+        <div role="group" aria-label="Business line" className="mb-3 flex flex-wrap gap-2">
+          {[{ id: "", name: "All lines" }, ...(myLines ?? [])].map((l) => (
+            <Button
+              key={l.id || "all"}
+              size="sm"
+              variant={url.get("line") === l.id ? "primary" : "secondary"}
+              aria-pressed={url.get("line") === l.id}
+              onClick={() => url.set({ line: l.id || null })}
+            >
+              {l.name}
+            </Button>
+          ))}
+        </div>
+      ) : null}
       <ListToolbar
         search={
           <form role="search" onSubmit={onSearch}>
@@ -301,6 +334,10 @@ export function ProspectsView() {
         }
         more={
           <>
+            {sel("phoneType", "Phone type", [
+              { value: "any", label: "Any phone type" },
+              ...phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] })),
+            ])}
             {sel("website", "Website", [
               { value: "any", label: "Any website" },
               { value: "yes", label: "Has website" },
@@ -357,6 +394,7 @@ export function ProspectsView() {
           </>
         }
         moreCount={countSet(url, [
+          "phoneType",
           "website",
           "minRating",
           "minReviews",
@@ -506,7 +544,14 @@ export function ProspectsView() {
                     </Link>
                   </TableCell>
                   {cols.isVisible("phone") ? (
-                    <TableCell className="font-mono text-13">{formatPhone(p.e164)}</TableCell>
+                    <TableCell className="text-13">
+                      <span className="font-mono">{formatPhone(p.e164)}</span>
+                      {p.phoneType && p.phoneType !== "mobile" ? (
+                        <Badge className="ml-2">
+                          {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
+                        </Badge>
+                      ) : null}
+                    </TableCell>
                   ) : null}
                   {cols.isVisible("category") ? <TableCell>{p.category ?? "—"}</TableCell> : null}
                   {cols.isVisible("area") ? (

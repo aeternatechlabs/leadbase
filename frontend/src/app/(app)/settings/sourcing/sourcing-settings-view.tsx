@@ -68,7 +68,7 @@ const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: 
   { key: "recycleDays", label: "Days before recycling", min: 1 },
   { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
   { key: "attentionAgeDays", label: "Needs-attention age (days)", min: 1 },
-  { key: "defaultMaxPlaces", label: "Default max places per run", min: 1 },
+  { key: "defaultMaxPlaces", label: "Default places to search for, per run", min: 1 },
   { key: "pricePer1000Usd", label: "Price per 1,000 places (USD)", step: "0.01", min: 0 },
   {
     key: "filterPricePer1000Usd",
@@ -394,6 +394,28 @@ function AgentRow({
             className="h-8 w-24"
           />
         </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          title="Moves untouched prospects from others in the same lines to this person, up to their daily limit. Follow-ups never move."
+          onClick={() =>
+            void (async () => {
+              try {
+                const res = await sourcingApi.rebalance(a.id);
+                await qc.invalidateQueries({ queryKey: ["sourcing"] });
+                toast.success(
+                  res.moved
+                    ? `${a.name}: ${String(res.moved)} prospects moved to them`
+                    : `${a.name}: nothing to move (they are full, or nobody holds spare prospects)`,
+                );
+              } catch (err) {
+                toastError(err);
+              }
+            })()
+          }
+        >
+          Rebalance
+        </Button>
         <div className="flex items-center gap-2">
           <Label htmlFor={`am-${a.id}`}>Call mode</Label>
           <Select
@@ -444,8 +466,10 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
         Agents
       </h2>
       <p className="mb-3 text-13 text-text-muted">
-        Each agent receives prospects only from their business lines, while on duty and not paused.
-        Mobile numbers are set in Settings → Calls and dialer.
+        Business lines are what each person sells and decide which prospects they receive; a person
+        can have several and sees them in one list with a tab per line. Their reporting team
+        (Settings → Users) only decides which team lead manages them. Prospects go out while on duty
+        and not paused. Mobile numbers are set in Settings → Calls and dialer.
       </p>
       {agents.isPending || lines.isPending ? (
         <ListSkeleton label="Loading agents" rows={3} />
@@ -483,6 +507,18 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
       { key: "lost", label: "Lost", kind: "lost" },
     ],
   );
+  // Reasons an agent picks for "Not interested", one per line (owner decision, 4 Dec 2026).
+  const [reasons, setReasons] = useState(
+    (
+      line?.lostReasons ?? [
+        "Not required",
+        "Company too small",
+        "Uses another product",
+        "Price",
+        "Other",
+      ]
+    ).join("\n"),
+  );
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
 
@@ -497,7 +533,19 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
     e.preventDefault();
     setPending(true);
     try {
-      const body = { name: name.trim(), stages, active: line?.active ?? true };
+      const lostReasons = [
+        ...new Set(
+          reasons
+            .split("\n")
+            .map((r) => r.trim())
+            .filter(Boolean),
+        ),
+      ];
+      if (!lostReasons.length) {
+        setError("Add at least one reason for Not interested.");
+        return;
+      }
+      const body = { name: name.trim(), stages, active: line?.active ?? true, lostReasons };
       if (line) await sourcingApi.updateLine(line.id, body);
       else await sourcingApi.createLine(body);
       await qc.invalidateQueries({ queryKey: ["business-lines"] });
@@ -571,6 +619,20 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
           </li>
         ))}
       </ol>
+      <Field
+        id={`lr-${line?.id ?? "new"}`}
+        label="Reasons for Not interested"
+        hint="One per line. Agents pick one when a prospect says no, for example: Already uses PagarBook."
+      >
+        <textarea
+          id={`lr-${line?.id ?? "new"}`}
+          value={reasons}
+          onChange={(e) => setReasons(e.target.value)}
+          rows={5}
+          aria-describedby={`lr-${line?.id ?? "new"}-hint`}
+          className="w-72 rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
+        />
+      </Field>
       <div className="flex gap-2">
         <Button
           variant="secondary"

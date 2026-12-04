@@ -9,12 +9,14 @@ import type { AuthContext } from "../auth/types.js";
 import { sourcingSchema } from "../settings/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import { performanceQuerySchema } from "./performance.js";
+import { callOutcomeSchema } from "./outcomes.js";
 import {
   agentInputSchema,
   assignInputSchema,
   lineInputSchema,
-  outcomeInputSchema,
   prospectQuerySchema,
+  rebalanceInputSchema,
+  reviewInputSchema,
   searchInputSchema,
 } from "./service.js";
 
@@ -204,6 +206,42 @@ export function sourcingRoutes({
     }),
   );
 
+  // A run's results and its review (owner decision, 4 Dec 2026).
+  r.get(
+    "/sourcing/runs/:id",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.runDetail(authOf(req), id(req)));
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/review",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.reviewRun(
+          authOf(req),
+          id(req),
+          reviewInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/rebalance",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.rebalance(
+          authOf(req),
+          rebalanceInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+
   // ---------- Prospects ----------
   r.get(
     "/sourcing/prospects",
@@ -271,16 +309,39 @@ export function sourcingRoutes({
       res.json(await s.dialer.checkProspect(authOf(req), id(req)));
     }),
   );
-  // Manual mode (§11.5 step 11): the agent called from their own phone and saves the outcome.
-  // This is the only way to save a prospect outcome outside a dialer call.
+  // Manual mode (§11.5 step 11): tapping Call records the attempt; the agent calls from their own
+  // phone, then saves the outcome on it. This is the only way to save a prospect outcome outside
+  // a dialer call.
+  r.post(
+    "/sourcing/prospects/:id/manual-start",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      res.status(201).json(await s.dialer.startManualProspect(authOf(req), id(req)));
+    }),
+  );
   r.post(
     "/sourcing/prospects/:id/manual-call",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      const input = outcomeInputSchema.parse(req.body);
+      const input = callOutcomeSchema.parse(req.body);
       res
         .status(201)
         .json(await s.dialer.saveManualProspect(authOf(req), id(req), input, requestMeta(req)));
+    }),
+  );
+  r.get(
+    "/sourcing/manual-attempt",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      res.json({ attempt: await s.dialer.manualAttempt(authOf(req)) });
+    }),
+  );
+  r.delete(
+    "/sourcing/manual-attempt/:id",
+    requirePermission("dialer.use"),
+    handler(async (req, res) => {
+      await s.dialer.cancelManualProspect(authOf(req), id(req));
+      res.status(204).end();
     }),
   );
   r.post(
@@ -312,7 +373,9 @@ export function sourcingRoutes({
       const attention =
         report.scope === "own"
           ? null
-          : await s.sourcing.needsAttention(report.scope === "team" ? a.user.teamId : null);
+          : await s.sourcing.needsAttention(
+              report.scope === "team" ? a.user.teamId : (q.team ?? null),
+            );
       res.json({ ...report, attention });
     }),
   );

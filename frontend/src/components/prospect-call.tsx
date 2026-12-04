@@ -12,17 +12,24 @@ import {
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, Copy, Loader2, Phone } from "lucide-react";
+import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { OutcomeForm } from "@/components/outcome-form";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { useCallTypes } from "@/lib/calls-api";
-import { formatPhone } from "@/lib/format";
-import { sourcingApi, useProspectCheck, type ProspectCheck } from "@/lib/sourcing-api";
+import { formatDateTime, formatPhone } from "@/lib/format";
+import {
+  sourcingApi,
+  useManualAttempt,
+  useProspectCheck,
+  type ProspectCheck,
+} from "@/lib/sourcing-api";
 
 // Calling a prospect (§11.5 steps 7 and 11). The check runs first and returns the agent's call
 // mode. Automatic: the Phase 5 dialer, blocked with the reason until "Prospect calls" is on and the
-// 140 caller ID is set. Manual: the agent calls from their own phone, then saves the outcome.
+// 140 caller ID is set. Manual: tapping Call records the attempt, the agent calls from their own
+// phone, then saves the outcome on that attempt (owner decision, 4 Dec 2026).
 
 const COARSE = "(pointer: coarse)";
 
@@ -61,23 +68,52 @@ function BlockNote({ reason }: { reason: string }) {
   );
 }
 
+type CallProps = {
+  prospectId: string;
+  /**
+   * The line's reasons for "Not interested". Set for an open prospect; left out for a lead
+   * converted from one, which is called in the agent's mode but saves a lead's outcomes.
+   */
+  lostReasons?: string[];
+  /** After the outcome is saved, for example to move the queue on */
+  onSaved?: () => void;
+  saveLabel?: string;
+};
+
 /**
- * Manual mode (§11.5 step 11): Call opens the phone's dialer, or on a laptop shows the number with
- * Copy. Then the agent picks the outcome and taps Save; the entry is "Manual, not recorded".
+ * Manual mode (§11.5 step 11): Call records the attempt and opens the phone's dialer, or on a
+ * laptop shows the number with Copy. The outcome is saved on that attempt, so a reload, a slow
+ * network or a double tap never loses or doubles it, and it can never land on another prospect.
  */
 function ManualCall({
   prospectId,
   e164,
   reason,
-}: {
-  prospectId: string;
-  e164: string | null;
-  reason: string | null;
-}) {
+  lostReasons,
+  onSaved,
+  saveLabel = "Save",
+}: CallProps & { e164: string | null; reason: string | null }) {
   const isPhone = useIsPhone();
   const invalidate = useInvalidateProspect();
-  const [called, setCalled] = useState(false);
-  const blocked = Boolean(reason) || !e164;
+  const attemptQ = useManualAttempt();
+  const open = attemptQ.data?.attempt ?? null;
+  const [starting, setStarting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const mine = open && open.prospectId === prospectId ? open : null;
+  const other = open && open.prospectId !== prospectId ? open : null;
+  const blocked = Boolean(reason) || !e164 || Boolean(other);
+
+  async function start() {
+    setStarting(true);
+    try {
+      await sourcingApi.manualStart(prospectId);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setStarting(false);
+      await attemptQ.refetch();
+    }
+  }
 
   async function copy() {
     if (!e164) return;
@@ -89,23 +125,52 @@ function ManualCall({
     }
   }
 
+  async function cancel() {
+    if (!mine) return;
+    setCancelling(true);
+    try {
+      await sourcingApi.cancelAttempt(mine.id);
+      await attemptQ.refetch();
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setCancelling(false);
+    }
+  }
+
   return (
     <div className="flex flex-col gap-3">
+      {other ? (
+        <p
+          role="status"
+          className="rounded-input border border-warning/30 bg-warning-tint px-3 py-2 text-13"
+        >
+          Save the outcome of your call to{" "}
+          <Link
+            href={`/sourcing/prospects/detail/?id=${other.prospectId ?? ""}`}
+            className="font-medium text-primary hover:underline"
+          >
+            {other.prospectName ?? "your last prospect"}
+          </Link>{" "}
+          first.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         {isPhone && e164 && !blocked ? (
+          // The dialer opens at once; the attempt is recorded in the background.
           <Button asChild>
-            <a href={`tel:${e164}`} onClick={() => setCalled(true)}>
+            <a href={`tel:${e164}`} onClick={() => void start()}>
               <Phone aria-hidden />
               Call
             </a>
           </Button>
         ) : (
-          <Button onClick={() => setCalled(true)} disabled={blocked}>
-            <Phone aria-hidden />
+          <Button onClick={() => void start()} disabled={blocked || starting || Boolean(mine)}>
+            {starting ? <Loader2 aria-hidden className="animate-spin" /> : <Phone aria-hidden />}
             Call
           </Button>
         )}
-        {called && e164 && !isPhone ? (
+        {mine && e164 && !isPhone ? (
           <>
             <span className="font-mono text-base text-text">{formatPhone(e164)}</span>
             <Button variant="secondary" size="sm" onClick={() => void copy()}>
@@ -119,23 +184,38 @@ function ManualCall({
       <p className="text-13 text-text-muted">
         Manual: call from your own phone, then save the outcome. Saved as “{MANUAL_CALL_LABEL}”.
       </p>
-      {called && !blocked ? (
+      {mine ? (
         <section
           aria-label="Outcome of your call"
           className="rounded-card border border-border bg-subtle p-4"
         >
+          <p className="mb-3 text-13 text-text-muted">
+            Call started {formatDateTime(mine.startedAt)}. Save the outcome by{" "}
+            {formatDateTime(mine.saveBy)}.
+          </p>
           <OutcomeForm
+            key={mine.id}
             idPrefix={`manual-${prospectId}`}
-            submitLabel="Save"
+            submitLabel={saveLabel}
+            prospect={lostReasons ? { lostReasons } : undefined}
             onSave={async (body) => {
               try {
-                await sourcingApi.manualCall(prospectId, body);
-                setCalled(false);
+                await sourcingApi.manualCall(prospectId, { ...body, attemptId: mine.id });
               } finally {
                 await invalidate();
               }
+              onSaved?.();
             }}
           />
+          <Button
+            variant="ghost"
+            size="sm"
+            className="mt-2"
+            disabled={cancelling}
+            onClick={() => void cancel()}
+          >
+            Didn&apos;t call
+          </Button>
         </section>
       ) : null}
     </div>
@@ -143,7 +223,7 @@ function ManualCall({
 }
 
 /** Automatic mode: the Phase 5 dialer rings the agent's mobile, then the prospect. */
-function AutomaticCall({ prospectId, check }: { prospectId: string; check: ProspectCheck }) {
+function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }) {
   const types = useCallTypes();
   const invalidate = useInvalidateProspect();
   const [typeId, setTypeId] = useState("");
@@ -155,7 +235,7 @@ function AutomaticCall({ prospectId, check }: { prospectId: string; check: Prosp
   async function call() {
     setPending(true);
     try {
-      await sourcingApi.call(prospectId, chosen);
+      await sourcingApi.call(props.prospectId, chosen);
       toast.success("Your phone is ringing. Answer it to call the prospect.");
     } catch (err) {
       toastError(err);
@@ -198,16 +278,16 @@ function AutomaticCall({ prospectId, check }: { prospectId: string; check: Prosp
         </div>
       ) : null}
       {check.manual && manual ? (
-        <ManualCall prospectId={prospectId} e164={check.e164} reason={check.manual.reason} />
+        <ManualCall {...props} e164={check.e164} reason={check.manual.reason} />
       ) : null}
     </div>
   );
 }
 
-export function ProspectCallButton({ prospectId }: { prospectId: string }) {
+export function ProspectCallButton(props: CallProps) {
   const me = useMe().data;
   const allowed = me ? can(me.permissions, "dialer.use") : false;
-  const check = useProspectCheck(allowed ? prospectId : null);
+  const check = useProspectCheck(allowed ? props.prospectId : null);
   if (!allowed) return null;
   if (check.isPending)
     return (
@@ -219,8 +299,8 @@ export function ProspectCallButton({ prospectId }: { prospectId: string }) {
   if (check.isError) return <BlockNote reason="Couldn't check this call. Reload the page." />;
   const c = check.data;
   return c.mode === "manual" ? (
-    <ManualCall prospectId={prospectId} e164={c.e164} reason={c.reason} />
+    <ManualCall {...props} e164={c.e164} reason={c.reason} />
   ) : (
-    <AutomaticCall prospectId={prospectId} check={c} />
+    <AutomaticCall {...props} check={c} />
   );
 }

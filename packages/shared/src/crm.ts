@@ -99,13 +99,14 @@ export const channelsForChoice: Record<ReplyChoice, ConsentChannel[]> = {
   email: ["email"],
 };
 
-export const taskTypes = ["follow_up", "callback", "meeting", "other"] as const;
+export const taskTypes = ["follow_up", "callback", "meeting", "send_info", "other"] as const;
 export type TaskType = (typeof taskTypes)[number];
 export const taskTypeSchema = z.enum(taskTypes);
 export const taskTypeLabels: Record<TaskType, string> = {
   follow_up: "Follow-up",
   callback: "Callback",
   meeting: "Meeting",
+  send_info: "Send info",
   other: "Other",
 };
 

@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { recordingRuleSchema, teamCallOutcomeSchema } from "@leadbase/shared";
+import { recordingRuleSchema } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
@@ -10,6 +10,7 @@ import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
 import { callQuerySchema } from "../recordings/service.js";
 import { dialerSchema, recordingSchema } from "../settings/schema.js";
+import { callOutcomeSchema } from "../sourcing/outcomes.js";
 import { idParamSchema } from "../users/schema.js";
 
 function authOf(req: Request): AuthContext {
@@ -136,17 +137,7 @@ export function dialerRoutes({
     "/dialer/calls/:id/outcome",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      const input = z
-        .object({
-          outcome: teamCallOutcomeSchema,
-          notes: z.string().max(4000).optional(),
-          callbackAt: z.coerce.date().optional(),
-        })
-        .refine((v) => v.outcome !== "callback" || v.callbackAt, {
-          error: "Choose when to call back.",
-          path: ["callbackAt"],
-        })
-        .parse(req.body);
+      const input = callOutcomeSchema.parse(req.body);
       res.json({ call: await s.dialer.setOutcome(authOf(req), id(req), input, requestMeta(req)) });
     }),
   );

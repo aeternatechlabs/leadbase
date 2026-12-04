@@ -42,6 +42,57 @@ export const updateTaskSchema = z
   .strict()
   .refine((v) => Object.keys(v).length > 0, "Nothing to update.");
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A prospect's call back or meeting is finished by saving the call's outcome on the prospect, so
+ * the prospect always moves on with it (owner decision, 4 Dec 2026). Only "Send info" is ticked
+ * done here, once the agent has sent it from their own WhatsApp or email.
+ */
+function assertCompletable(task: { prospectId: string | null; type: string }) {
+  if (task.prospectId && task.type !== "send_info")
+    throw new AppError(
+      "conflict",
+      "Open the prospect and save the call's outcome. That finishes this task and sets the next step.",
+    );
+}
+
+/**
+ * Info sent: the prospect keeps its owner and gets the natural next step, a call back in 2 days
+ * to hear what they think, so it is never left with no next step and recycled.
+ */
+async function afterInfoSent(
+  tx: Prisma.TransactionClient,
+  task: { prospectId: string | null; type: string; assigneeId: string },
+) {
+  if (!task.prospectId || task.type !== "send_info") return;
+  const p = await tx.prospect.findUnique({
+    where: { id: task.prospectId },
+    select: { id: true, name: true, status: true, ownerId: true },
+  });
+  if (!p || p.status !== "follow_up" || !p.ownerId) return;
+  const now = new Date();
+  await tx.prospect.update({ where: { id: p.id }, data: { lastActivityAt: now } });
+  await tx.prospectEvent.create({
+    data: {
+      prospectId: p.id,
+      userId: p.ownerId,
+      actorId: task.assigneeId,
+      kind: "info_sent",
+    },
+  });
+  await tx.task.create({
+    data: {
+      type: "callback",
+      title: `Call back ${p.name} about the info sent`.slice(0, 200),
+      dueAt: new Date(now.getTime() + 2 * DAY_MS),
+      assigneeId: p.ownerId,
+      prospectId: p.id,
+      createdById: task.assigneeId,
+    },
+  });
+}
+
 /** A comma-separated query value, such as ?type=callback,meeting, read as a list of known values. */
 const csv = <T extends z.ZodType>(item: T) =>
   z.preprocess(
@@ -250,7 +301,9 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
         !(task.contact && inScope(auth, requireScope(auth, "contacts.write"), task.contact))
       )
         throw new AppError("forbidden", "You do not have permission to do this.");
+      if (input.status === "done" && task.status === "open") assertCompletable(task);
       return prisma.$transaction(async (tx) => {
+        if (input.status === "done" && task.status === "open") await afterInfoSent(tx, task);
         const after = await tx.task.update({
           where: { id },
           data: {
@@ -335,6 +388,9 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
         for (const t of allowed) {
           if (input.action === "complete") {
             if (t.status === "done") continue;
+            // A prospect's call or meeting is finished by saving the call's outcome instead.
+            if (t.prospectId && t.type !== "send_info") continue;
+            await afterInfoSent(tx, t);
             await tx.task.update({
               where: { id: t.id },
               data: { status: "done", completedAt: now },

@@ -7,17 +7,23 @@ import {
   type CallMode,
   googleCategories,
   lineStageSchema,
+  phoneTypes,
   prospectStatuses,
   teamCallBlockLabels,
-  teamCallOutcomeSchema,
   worksProspects,
 } from "@leadbase/shared";
 import { z } from "zod";
-import { ApifyError, type ApifyClient, type ApifyPlace } from "../../integrations/apify.js";
+import {
+  ApifyError,
+  type ApifyClient,
+  type ApifyLimits,
+  type ApifyPlace,
+} from "../../integrations/apify.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
+import { phoneType } from "../../lib/phone.js";
 import type { AuthContext } from "../auth/types.js";
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
@@ -38,7 +44,9 @@ import {
   planDistribution,
   runBlock,
   websiteDomain,
+  type DedupKeys,
   type KnownKeys,
+  type MatchedOn,
 } from "./rules.js";
 
 // Lead sourcing (MASTER-PLAN §11.5, owner decision 1 Dec 2026): business lines, saved searches,
@@ -127,8 +135,10 @@ export const searchInputSchema = z.object({
   businessLineId: z.string().min(1, "Choose a business line.").max(64),
   searchTerms: trimmedList(20, 80).min(1, "Add at least one search term."),
   // Apify accepts only Google's own category names, lowercase (the actor's input schema).
-  categories: trimmedList(20, 80)
-    .min(1, "Add at least one Google category.")
+  // Optional (owner decision, 4 Dec 2026): a category is a paid filter that drops places Google
+  // filed under a synonym, so search terms alone are the default.
+  categories: trimmedList(50, 80)
+    .default([])
     .transform((list) => [...new Set(list.map((c) => c.toLowerCase()))])
     .superRefine((list, ctx) => {
       const known = new Set(googleCategories);
@@ -142,6 +152,8 @@ export const searchInputSchema = z.object({
   areas: trimmedList(50, 120).min(1, "Add at least one area.").default(["Bengaluru, India"]),
   website: z.enum(["all", "with", "without"]).default("all"),
   maxPlaces: z.number().int().min(1).max(1000).optional(),
+  /** Places to search for in one run, split evenly across the terms (owner decision, 4 Dec 2026) */
+  totalPlaces: z.number().int().min(1).max(5000).nullable().optional(),
   // The import drops closed places for free, so Apify's paid filter is off by default.
   skipClosed: z.boolean().default(false),
   /** Used by the automatic refill (owner decision, 2 Dec 2026) */
@@ -173,6 +185,8 @@ const csv = <T extends z.ZodType>(item: T) =>
 export const prospectQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   phone: z.enum(["yes", "no", "any"]).default("yes"),
+  /** Mobile, landline, toll-free (owner decision, 4 Dec 2026) */
+  phoneType: z.enum(phoneTypes).optional(),
   website: z.enum(["yes", "no"]).optional(),
   minRating: z.coerce.number().min(0).max(5).optional(),
   minReviews: z.coerce.number().int().min(0).max(1_000_000).optional(),
@@ -187,6 +201,19 @@ export const prospectQuerySchema = z.object({
   outcome: z.string().max(40).optional(),
   reason: z.string().max(40).optional(),
   view: z.enum(["mine", "pool", "follow_ups"]).optional(),
+  /**
+   * Prospects a person worked in a date range (owner decision, 4 Dec 2026), so every Team
+   * performance number opens exactly the prospects it counts: assigned to them, any outcome,
+   * Interested or Booked, or Callback, between actFrom and actTo (IST days).
+   */
+  act: z
+    .enum(["assigned", "worked", "interested", "callback", "closed", "unreachable", "converted"])
+    .optional(),
+  actBy: z.string().max(64).optional(),
+  actFrom: z.iso.date().optional(),
+  actTo: z.iso.date().optional(),
+  /** Assigned before this IST day, for "Needs attention" */
+  assignedBefore: z.iso.date().optional(),
   sort: z
     .enum(["-createdAt", "createdAt", "name", "-rating", "-reviewCount", "-lastActivityAt"])
     .default("-createdAt"),
@@ -206,6 +233,8 @@ export const lineInputSchema = z.object({
       error: "Keep at least one won and one lost stage.",
     }),
   active: z.boolean().default(true),
+  /** Reasons an agent picks for "Not interested" (owner decision, 4 Dec 2026) */
+  lostReasons: z.array(z.string().trim().min(1).max(80)).min(1).max(20).optional(),
 });
 
 export const agentInputSchema = z.object({
@@ -217,22 +246,56 @@ export const agentInputSchema = z.object({
   callMode: callModeSchema.nullable().optional(),
 });
 
-/** A Manual call's outcome (§11.5 step 11). */
-export const outcomeInputSchema = z
-  .object({
-    outcome: teamCallOutcomeSchema,
-    notes: z.string().trim().max(4000).optional(),
-    callbackAt: z.coerce.date().optional(),
-  })
-  .refine((v) => v.outcome !== "callback" || v.callbackAt, {
-    error: "Choose when to call back.",
-    path: ["callbackAt"],
-  });
-
 export const assignInputSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(500),
   ownerId: z.string().min(1).max(64).nullable(),
 });
+
+/** What happens to a reviewed "Run now" (owner decision, 4 Dec 2026). */
+export const reviewInputSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("release") }),
+  z.object({ action: z.literal("assign"), ownerId: z.string().min(1).max(64) }),
+  z.object({ action: z.literal("discard") }),
+]);
+
+/** Moves untouched prospects from others to one person, up to their daily limit. */
+export const rebalanceInputSchema = z.object({ userId: z.string().min(1).max(64) });
+
+/**
+ * The event behind each Team performance number, so its prospect list shows exactly what it
+ * counts (owner decision, 4 Dec 2026). Kept in step with performance.ts.
+ */
+export function actEvent(act: NonNullable<ProspectQuery["act"]>): Prisma.ProspectEventWhereInput {
+  switch (act) {
+    case "assigned":
+      return { kind: "assigned" };
+    case "worked":
+      return { kind: "outcome" };
+    case "interested":
+      return { kind: "outcome", detail: { in: ["interested", "booked"] } };
+    case "callback":
+      return { kind: "outcome", detail: "callback" };
+    case "closed":
+      return {
+        kind: "outcome",
+        result: { in: ["not_interested", "wrong_number", "do_not_contact", "unreachable"] },
+      };
+    case "unreachable":
+      return { kind: "outcome", result: "unreachable" };
+    case "converted":
+      return { kind: "converted" };
+  }
+}
+
+/** Places per search term for a run: the total split evenly across the terms, or maxPlaces. */
+export function placesPerTerm(s: {
+  searchTerms: string[];
+  maxPlaces: number;
+  totalPlaces: number | null;
+}): number {
+  if (!s.totalPlaces) return s.maxPlaces;
+  return Math.max(1, Math.ceil(s.totalPlaces / Math.max(1, s.searchTerms.length)));
+}
 
 const blockLabels = {
   budget_reached: "The monthly Apify budget is used up. No run starts until next month.",
@@ -258,6 +321,40 @@ export function createSourcingService(
   const { settings, notifications, logger } = deps;
 
   // ---------- Helpers ----------
+
+  /** Apify's real usage this billing cycle, or null when Apify cannot be reached now. */
+  async function realUsage(): Promise<ApifyLimits | null> {
+    if (!deps.apify) return null;
+    try {
+      return await deps.apify.limits();
+    } catch (err) {
+      logger.warn({ err }, "apify usage could not be read; using Leadbase's own ledger");
+      return null;
+    }
+  }
+
+  /**
+   * The month's Apify spend checked against the budget (owner decision, 4 Dec 2026): Apify's real
+   * usage in its billing cycle, which includes runs started outside Leadbase or from another server
+   * on the same account, plus the caps still held by runs in progress. Leadbase's own ledger is
+   * the floor, and the only figure when Apify cannot be reached.
+   */
+  async function spend(db: Db, now: Date, real: ApifyLimits | null) {
+    const ledgerMicro = await monthSpentMicro(db, now);
+    const held = await db.sourcingRun.aggregate({
+      where: { status: { in: ["starting", "running", "importing"] } },
+      _sum: { ledgerMicroUsd: true },
+    });
+    const heldMicro = held._sum.ledgerMicroUsd ?? 0;
+    const apifyMicro = real ? Math.round(real.usedUsd * MICRO) : null;
+    return {
+      ledgerMicro,
+      heldMicro,
+      apifyMicro,
+      spentMicro: Math.max(ledgerMicro, apifyMicro === null ? 0 : apifyMicro + heldMicro),
+      cycleEnd: real?.cycleEnd ?? null,
+    };
+  }
 
   async function monthSpentMicro(db: Db, now: Date): Promise<number> {
     const month = istMonth(now);
@@ -290,7 +387,7 @@ export function createSourcingService(
   async function budgetAlerts(now: Date) {
     const s = await settings.sourcing();
     const budget = Math.round(s.monthlyBudgetUsd * MICRO);
-    const spent = await monthSpentMicro(prisma, now);
+    const spent = (await spend(prisma, now, await realUsage())).spentMicro;
     const key = `sourcing.budget_alerts.${istMonth(now)}`;
     const row = await prisma.setting.findUnique({ where: { key } });
     const sent = (row?.value ?? {}) as { a80?: boolean; a100?: boolean };
@@ -498,8 +595,12 @@ export function createSourcingService(
     q: Partial<ProspectQuery>,
   ): Promise<Prisma.ProspectWhereInput> {
     const and: Prisma.ProspectWhereInput[] = [await scopeWhere(auth)];
+    // Places waiting for review or discarded are shown only when asked for by status.
+    if (!q.status?.some((st) => st === "review" || st === "discarded"))
+      and.push({ status: { notIn: ["review", "discarded"] } });
     if (q.phone === "yes") and.push({ e164: { not: null } });
     if (q.phone === "no") and.push({ e164: null });
+    if (q.phoneType) and.push({ phoneType: q.phoneType });
     if (q.website === "yes") and.push({ domain: { not: null } });
     if (q.website === "no") and.push({ domain: null });
     if (q.minRating !== undefined) and.push({ rating: { gte: q.minRating } });
@@ -532,6 +633,17 @@ export function createSourcingService(
     if (q.view === "mine")
       and.push({ ownerId: auth.user.id, status: { in: ["assigned", "follow_up", "retry"] } });
     if (q.view === "pool") and.push({ status: "pool" });
+    if (q.assignedBefore) and.push({ assignedAt: { lt: istDayStart(q.assignedBefore) } });
+    if (q.act && q.actBy && q.actFrom && q.actTo)
+      and.push({
+        events: {
+          some: {
+            userId: q.actBy,
+            createdAt: { gte: istDayStart(q.actFrom), lte: istDayEnd(q.actTo) },
+            ...actEvent(q.act),
+          },
+        },
+      });
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
     if (q.q) {
       const digits = q.q.replace(/\D/g, "");
@@ -576,9 +688,11 @@ export function createSourcingService(
     rating: true,
     reviewCount: true,
     mapsUrl: true,
+    phoneType: true,
     status: true,
     lastOutcome: true,
     closedReason: true,
+    lostReason: true,
     assignedAt: true,
     lastActivityAt: true,
     unansweredAttempts: true,
@@ -903,20 +1017,49 @@ export function createSourcingService(
       const search = await prisma.savedSearch.findUnique({ where: { id } });
       if (!search) throw notFound("Search");
       const s = await settings.sourcing();
-      const spent = await monthSpentMicro(prisma, now);
+      const sp = await spend(prisma, now, await realUsage());
       const block = !deps.apify
         ? "apify_not_configured"
         : !deps.webhookUrl
           ? "webhook_not_configured"
-          : runBlock(spent, s);
-      const estimate = estimateMicroUsd(search, s);
+          : runBlock(sp.spentMicro, s);
+      const perTerm = placesPerTerm(search);
+      const sized = { ...search, maxPlaces: perTerm };
+      const estimate = estimateMicroUsd(sized, s);
+      const perPlace = estimateMicroUsd({ ...sized, maxPlaces: 1 }, s) / search.searchTerms.length;
+      const capMicro = Math.max(s.runCapUsd, APIFY_MIN_RUN_CAP_USD) * MICRO;
+      const area = search.areas.length
+        ? (search.areas[search.nextAreaIndex % search.areas.length] ?? null)
+        : null;
+      const searchedAt = area
+        ? ((search.areaSearchedAt ?? {}) as Record<string, string>)[area]
+        : undefined;
+      // What past runs of this search kept: the share of places that became callable prospects.
+      const past = await prisma.sourcingRun.aggregate({
+        where: { searchId: id, status: { in: ["succeeded", "aborted"] } },
+        _sum: { placesFound: true, created: true, noPhone: true },
+      });
+      const found = past._sum.placesFound ?? 0;
+      const callable = (past._sum.created ?? 0) - (past._sum.noPhone ?? 0);
       return {
         estimateUsd: usd(estimate),
         capUsd: s.runCapUsd,
-        capLimitsRun: estimate > s.runCapUsd * MICRO,
-        spentUsd: usd(spent),
+        capLimitsRun: estimate > capMicro,
+        /** The most places the per-run cap pays for */
+        maxPlacesForCap: perPlace > 0 ? Math.floor(capMicro / perPlace) : null,
+        placesAsked: perTerm * search.searchTerms.length,
+        placesPerTerm: perTerm,
+        /** Share of places found that became callable prospects in past runs, or null */
+        pastYield: found ? Math.max(0, callable) / found : null,
+        spentUsd: usd(sp.spentMicro),
+        apifyUsedUsd: sp.apifyMicro === null ? null : usd(sp.apifyMicro),
+        heldUsd: usd(sp.heldMicro),
+        cycleEnd: sp.cycleEnd,
         budgetUsd: s.monthlyBudgetUsd,
-        area: search.areas.length ? search.areas[search.nextAreaIndex % search.areas.length] : null,
+        remainingUsd: Math.max(0, usd(Math.round(s.monthlyBudgetUsd * MICRO) - sp.spentMicro)),
+        area,
+        /** When this area was last searched to completion, to warn about paying for duplicates */
+        areaSearchedAt: searchedAt ?? null,
         block,
         reason: block ? blockLabels[block] : null,
       };
@@ -942,12 +1085,14 @@ export function createSourcingService(
         throw new AppError("service_unavailable", blockLabels.webhook_not_configured);
       const s = await settings.sourcing();
       const capMicro = Math.round(Math.max(s.runCapUsd, APIFY_MIN_RUN_CAP_USD) * MICRO);
+      // Read outside the lock: an HTTP call must not hold the database lock.
+      const real = await realUsage();
       const run = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
         const search = await tx.savedSearch.findUnique({ where: { id: searchId } });
         if (!search) throw notFound("Search");
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
-        const block = runBlock(await monthSpentMicro(tx, now), s);
+        const block = runBlock((await spend(tx, now, real)).spentMicro, s);
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
         const index = at >= 0 ? at : search.nextAreaIndex % search.areas.length;
@@ -957,7 +1102,7 @@ export function createSourcingService(
           data: { nextAreaIndex: (index + 1) % search.areas.length },
         });
         // A refill run fits under the cap, so it finishes and its area counts as searched.
-        let maxPlaces = search.maxPlaces;
+        let maxPlaces = placesPerTerm(search);
         if (refillAreaName) {
           const perPlace = estimateMicroUsd({ ...search, maxPlaces: 1 }, s);
           const fit = perPlace > 0 ? Math.floor((capMicro * 0.95) / perPlace) : maxPlaces;
@@ -969,10 +1114,12 @@ export function createSourcingService(
             searchId,
             area,
             trigger,
-            estimateMicroUsd: estimateMicroUsd(search, s),
+            estimateMicroUsd: estimateMicroUsd({ ...search, maxPlaces }, s),
             capMicroUsd: capMicro,
             ledgerMicroUsd: capMicro,
             startedById: actorId,
+            // "Run now" waits for review before its prospects go out; the refill does not.
+            review: trigger === "manual" ? "pending" : null,
           },
           include: { search: true },
         });
@@ -1138,7 +1285,8 @@ export function createSourcingService(
         }
       });
       await budgetAlerts(now);
-      if (counts.created) await this.distribute(now);
+      // A reviewed "Run now" goes out only when someone releases it.
+      if (counts.created && run.review !== "pending") await this.distribute(now);
       // A refill run that left its line short starts the next area.
       if (run.trigger === "schedule")
         await this.refill(now).catch((err: unknown) => {
@@ -1154,8 +1302,9 @@ export function createSourcingService(
     async importPlaces(runId: string, items: ApifyPlace[]) {
       const run = await prisma.sourcingRun.findUniqueOrThrow({
         where: { id: runId },
-        include: { search: { select: { id: true, businessLineId: true } } },
+        include: { search: { select: { id: true, businessLineId: true, website: true } } },
       });
+      const line = run.search.businessLineId;
       const rows = items.map((p) => ({
         place: p,
         keys: {
@@ -1167,15 +1316,28 @@ export function createSourcingService(
       const ids = rows.flatMap((r) => (r.keys.placeId ? [r.keys.placeId] : []));
       const phones = rows.flatMap((r) => (r.keys.e164 ? [r.keys.e164] : []));
       const domains = rows.flatMap((r) => (r.keys.domain ? [r.keys.domain] : []));
+      // Duplicates are checked within the run's business line only (owner decision, 4 Dec 2026):
+      // a place one line closed can still be a prospect for another. Discarded places count, so
+      // a reviewed run that was thrown away is never imported again.
+      const sel = { id: true, placeId: true, e164: true, domain: true } as const;
       const [byPlace, byPhone, byDomain, contactPhones, companies, suppressions] =
         await Promise.all([
-          prisma.prospect.findMany({ where: { placeId: { in: ids } }, select: { placeId: true } }),
-          prisma.prospect.findMany({ where: { e164: { in: phones } }, select: { e164: true } }),
           prisma.prospect.findMany({
-            where: { domain: { in: domains } },
-            select: { domain: true },
+            where: { businessLineId: line, placeId: { in: ids } },
+            select: sel,
           }),
-          prisma.contactPhone.findMany({ where: { e164: { in: phones } }, select: { e164: true } }),
+          prisma.prospect.findMany({
+            where: { businessLineId: line, e164: { in: phones } },
+            select: sel,
+          }),
+          prisma.prospect.findMany({
+            where: { businessLineId: line, domain: { in: domains } },
+            select: sel,
+          }),
+          prisma.contactPhone.findMany({
+            where: { e164: { in: phones } },
+            select: { e164: true, contactId: true },
+          }),
           prisma.company.findMany({ where: { website: { not: null } }, select: { website: true } }),
           prisma.suppression.findMany({ where: { e164: { in: phones } }, select: { e164: true } }),
         ]);
@@ -1186,6 +1348,15 @@ export function createSourcingService(
         contactPhones: new Set(contactPhones.map((x) => x.e164)),
         contactDomains: new Set(companies.flatMap((c) => websiteDomain(c.website) ?? [])),
       };
+      const existing = [...byPlace, ...byPhone, ...byDomain];
+      const matchOf = (keys: DedupKeys, on: MatchedOn) =>
+        existing.find((x) =>
+          on === "place"
+            ? x.placeId === keys.placeId
+            : on === "phone"
+              ? x.e164 === keys.e164
+              : x.domain === keys.domain,
+        )?.id ?? null;
       const suppressed = new Set(suppressions.flatMap((x) => (x.e164 ? [x.e164] : [])));
       const counts = {
         placesFound: items.length,
@@ -1195,28 +1366,63 @@ export function createSourcingService(
         closedDropped: 0,
         suppressed: 0,
         noPhone: 0,
+        websiteDropped: 0,
       };
+      // A "Run now" waits for review before anything goes out (owner decision, 4 Dec 2026).
+      const reviewing = run.review === "pending";
       const data: Prisma.ProspectCreateManyInput[] = [];
+      const record: Prisma.SourcingRunPlaceCreateManyInput[] = [];
       for (const { place, keys } of rows) {
-        const d = decidePlace(place, keys, known, suppressed);
-        if (d.action === "drop_closed") counts.closedDropped++;
-        else if (d.action === "existing_contact") counts.existingContact++;
-        else if (d.action === "duplicate") counts.duplicates++;
-        else {
+        const d = decidePlace(place, keys, known, suppressed, run.search.website);
+        const base = {
+          runId: run.id,
+          placeId: keys.placeId,
+          name: (place.title ?? "Unnamed place").slice(0, 200),
+          e164: keys.e164,
+          website: place.website?.slice(0, 500) ?? null,
+          category: place.categoryName?.slice(0, 120) ?? null,
+        };
+        if (d.action === "drop_closed") {
+          counts.closedDropped++;
+          record.push({ ...base, decision: "closed" });
+        } else if (d.action === "website_filter") {
+          counts.websiteDropped++;
+          record.push({ ...base, decision: "website_filter" });
+        } else if (d.action === "existing_contact") {
+          counts.existingContact++;
+          record.push({
+            ...base,
+            decision: "existing_contact",
+            matchedOn: d.matchedOn,
+            contactId:
+              contactPhones.find((c) => c.e164 === keys.e164 && d.matchedOn === "phone")
+                ?.contactId ?? null,
+          });
+        } else if (d.action === "duplicate") {
+          counts.duplicates++;
+          record.push({
+            ...base,
+            decision: "duplicate",
+            matchedOn: d.matchedOn,
+            prospectId: matchOf(keys, d.matchedOn),
+          });
+        } else {
           counts.created++;
           if (d.suppressed) counts.suppressed++;
           if (!keys.e164) counts.noPhone++;
+          record.push({ ...base, decision: "created" });
           data.push({
-            businessLineId: run.search.businessLineId,
+            businessLineId: line,
             searchId: run.search.id,
             runId: run.id,
             placeId: keys.placeId,
-            name: (place.title ?? "Unnamed place").slice(0, 200),
-            category: place.categoryName?.slice(0, 120) ?? null,
+            name: base.name,
+            category: base.category,
             categories: (place.categories ?? []).slice(0, 10),
             phoneRaw: (place.phone ?? place.phoneUnformatted)?.slice(0, 40) ?? null,
             e164: keys.e164,
-            website: place.website?.slice(0, 500) ?? null,
+            phoneType: keys.e164 ? phoneType(keys.e164) : null,
+            website: base.website,
             domain: keys.domain,
             address: place.address?.slice(0, 300) ?? null,
             area: (place.neighborhood ?? run.area).slice(0, 120),
@@ -1226,13 +1432,212 @@ export function createSourcingService(
             mapsUrl: place.url?.slice(0, 500) ?? null,
             ...(d.suppressed
               ? { status: "closed", closedReason: "do_not_contact", lastOutcome: "do_not_contact" }
-              : {}),
+              : reviewing
+                ? { status: "review" }
+                : {}),
           });
         }
       }
-      // skipDuplicates covers a place ID another import stored at the same moment.
+      // skipDuplicates covers a place ID another import stored in the same line at the same moment.
       if (data.length) await prisma.prospect.createMany({ data, skipDuplicates: true });
+      if (record.length) await prisma.sourcingRunPlace.createMany({ data: record });
       return counts;
+    },
+
+    /** One run with every place it returned and what the import did, for the review page. */
+    async runDetail(auth: AuthContext, runId: string) {
+      const run = await prisma.sourcingRun.findUnique({
+        where: { id: runId },
+        include: {
+          search: { select: { id: true, name: true, businessLineId: true, website: true } },
+          places: { orderBy: [{ decision: "asc" }, { name: "asc" }], take: 2_000 },
+        },
+      });
+      if (!run) throw notFound("Run");
+      await this.assertSearch(auth, run.searchId);
+      const duplicateIds = run.places.flatMap((p) => (p.prospectId ? [p.prospectId] : []));
+      const owners = await prisma.prospect.findMany({
+        where: { id: { in: duplicateIds } },
+        select: {
+          id: true,
+          status: true,
+          owner: { select: { id: true, name: true } },
+          businessLine: { select: { name: true } },
+        },
+      });
+      const prospects = await prisma.prospect.findMany({
+        where: { runId: run.id },
+        select: {
+          id: true,
+          placeId: true,
+          name: true,
+          e164: true,
+          phoneType: true,
+          status: true,
+          website: true,
+        },
+        orderBy: { name: "asc" },
+        take: 2_000,
+      });
+      return {
+        run: runView(run),
+        search: run.search,
+        review: run.review,
+        reviewedAt: run.reviewedAt,
+        places: run.places.map((p) => ({
+          ...p,
+          existing: owners.find((o) => o.id === p.prospectId) ?? null,
+        })),
+        prospects,
+      };
+    },
+
+    /**
+     * Release, assign to one person, or discard a reviewed "Run now" (owner decision, 4 Dec
+     * 2026). Apify charged for every place already, so discarding saves nothing; discarded places
+     * are kept so they are never bought and imported again. Places with no phone go to the pool
+     * either way, where the default view hides them.
+     */
+    async reviewRun(
+      auth: AuthContext,
+      runId: string,
+      input: z.infer<typeof reviewInputSchema>,
+      meta: AuditMeta,
+    ) {
+      const run = await prisma.sourcingRun.findUnique({ where: { id: runId } });
+      if (!run) throw notFound("Run");
+      await this.assertSearch(auth, run.searchId);
+      if (run.review !== "pending")
+        throw new AppError("conflict", "This run has been reviewed already.");
+      if (!["succeeded", "aborted", "failed", "timed_out"].includes(run.status))
+        throw new AppError("conflict", "Wait for the run to finish before reviewing it.");
+      const now = new Date();
+      if (input.action === "assign") {
+        const m = manageScope(auth);
+        const ok = await prisma.user.count({
+          where: {
+            id: input.ownerId,
+            status: "active",
+            roleRef: agentRole,
+            ...(m === "all" || !m ? {} : { teamId: m.teamId }),
+          },
+        });
+        if (!ok)
+          throw new AppError("validation_failed", "Some fields are invalid.", {
+            ownerId: ["Choose an active colleague who works prospects."],
+          });
+      }
+      const result = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.sourcingRun.updateMany({
+          where: { id: runId, review: "pending" },
+          data: {
+            review:
+              input.action === "release"
+                ? "released"
+                : input.action === "assign"
+                  ? "assigned"
+                  : "discarded",
+            reviewedById: auth.user.id,
+            reviewedAt: now,
+          },
+        });
+        if (!claimed.count) throw new AppError("conflict", "This run has been reviewed already.");
+        const waiting = await tx.prospect.findMany({
+          where: { runId, status: "review" },
+          select: { id: true, e164: true },
+        });
+        if (input.action === "discard") {
+          await tx.prospect.updateMany({
+            where: { id: { in: waiting.map((p) => p.id) } },
+            data: { status: "discarded" },
+          });
+        } else {
+          await tx.prospect.updateMany({
+            where: { id: { in: waiting.map((p) => p.id) } },
+            data: { status: "pool" },
+          });
+          if (input.action === "assign") {
+            const callable = waiting.filter((p) => p.e164).map((p) => p.id);
+            await assignTo(tx, callable, input.ownerId, "manual", auth.user.id, now);
+          }
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: `sourcing.run_${input.action === "release" ? "released" : input.action === "assign" ? "assigned" : "discarded"}`,
+          entity: "sourcing_run",
+          entityId: runId,
+          after: {
+            prospects: waiting.length,
+            ...(input.action === "assign" ? { ownerId: input.ownerId } : {}),
+          },
+        });
+        return waiting.length;
+      });
+      if (input.action === "assign" && input.ownerId !== auth.user.id && result)
+        await notifications.notify(prisma, {
+          userId: input.ownerId,
+          kind: "sourcing",
+          title: `${String(result)} prospect${result === 1 ? "" : "s"} assigned to you`,
+          link: "/sourcing/prospects/?view=mine",
+        });
+      if (input.action === "release") await this.distribute(now);
+      return { prospects: result };
+    },
+
+    /**
+     * Apify's first report after a run can still be preliminary (its API docs). A few minutes
+     * after a run finishes, its charge is read once more and the ledger corrected.
+     */
+    async settleCharges(now = new Date()) {
+      const apify = deps.apify;
+      if (!apify) return;
+      const runs = await prisma.sourcingRun.findMany({
+        where: {
+          providerRunId: { not: null },
+          chargeCheckedAt: null,
+          finishedAt: { lt: new Date(now.getTime() - POLL_AFTER_MS) },
+          status: { in: ["succeeded", "aborted", "failed", "timed_out"] },
+        },
+        take: 5,
+      });
+      for (const r of runs) {
+        try {
+          const remote = await apify.getRun(r.providerRunId ?? "");
+          const charged =
+            remote.usageTotalUsd === null
+              ? r.ledgerMicroUsd
+              : Math.round(remote.usageTotalUsd * MICRO);
+          await prisma.$transaction(async (tx) => {
+            await tx.sourcingRun.update({
+              where: { id: r.id },
+              data: { chargedMicroUsd: charged, ledgerMicroUsd: charged, chargeCheckedAt: now },
+            });
+            await ledger(tx, charged - r.ledgerMicroUsd, r.finishedAt ?? now);
+          });
+        } catch (err) {
+          logger.warn({ err, runId: r.providerRunId }, "apify charge check failed; retried later");
+        }
+      }
+    },
+
+    /**
+     * Prospects imported before phone types existed get theirs (owner decision, 4 Dec 2026). The
+     * type needs libphonenumber's metadata, so it cannot be set in the migration's SQL; the
+     * worker fills a batch each minute until none is left.
+     */
+    async backfillPhoneTypes(batch = 500) {
+      const rows = await prisma.prospect.findMany({
+        where: { e164: { not: null }, phoneType: null },
+        select: { id: true, e164: true },
+        take: batch,
+      });
+      for (const r of rows)
+        await prisma.prospect.update({
+          where: { id: r.id },
+          // A number that no longer parses still gets a value, so it is not picked again.
+          data: { phoneType: (r.e164 ? phoneType(r.e164) : null) ?? "other" },
+        });
+      return rows.length;
     },
 
     /** Runs still waiting for Apify's webhook are checked directly (a missed webhook). */
@@ -1314,8 +1719,9 @@ export function createSourcingService(
         where: {
           status: { in: ["assigned", "follow_up", "retry"] },
           lastActivityAt: { lt: new Date(now.getTime() - s.recycleDays * DAY_MS) },
-          // A callback booked for later keeps the prospect with its agent.
-          NOT: { tasks: { some: { status: "open", dueAt: { gt: now } } } },
+          // An open next step (callback, send info, meeting), due or overdue, keeps the prospect
+          // with its agent; an overdue one shows in "Needs attention" instead (4 Dec 2026).
+          NOT: { tasks: { some: { status: "open" } } },
         },
         select: { id: true, ownerId: true, previousOwnerIds: true },
         take: 5_000,
@@ -1536,6 +1942,8 @@ export function createSourcingService(
           ...prospectSelect,
           categories: true,
           phoneRaw: true,
+          domain: true,
+          placeId: true,
           previousOwnerIds: true,
           recycled: true,
           convertedContactId: true,
@@ -1553,27 +1961,59 @@ export function createSourcingService(
             },
           },
           calls: {
+            // A Manual call not saved yet is not a call until its outcome is saved.
+            where: { status: { not: "manual_pending" } },
             orderBy: { createdAt: "desc" },
             take: 20,
             select: {
               id: true,
               status: true,
               outcome: true,
+              outcomeReason: true,
+              nextStep: true,
+              notes: true,
               durationSec: true,
               hangupCause: true,
               manual: true,
+              startedAt: true,
               createdAt: true,
               agent: { select: { id: true, name: true } },
             },
           },
           tasks: {
             where: { status: "open" },
-            select: { id: true, title: true, dueAt: true },
+            orderBy: { dueAt: "asc" },
+            select: { id: true, type: true, title: true, dueAt: true },
           },
+          businessLine: { select: { id: true, name: true, lostReasons: true } },
         },
       });
       if (!p) throw notFound("Prospect");
-      return p;
+      // The same business in another line (owner decision, 4 Dec 2026): allowed, and shown, so
+      // two agents calling it for different products know about each other.
+      const ors: Prisma.ProspectWhereInput[] = [];
+      if (p.e164) ors.push({ e164: p.e164 });
+      if (p.domain) ors.push({ domain: p.domain });
+      if (p.placeId) ors.push({ placeId: p.placeId });
+      const otherLines = ors.length
+        ? await prisma.prospect.findMany({
+            where: {
+              id: { not: p.id },
+              businessLineId: { not: p.businessLine.id },
+              status: { notIn: ["review", "discarded"] },
+              OR: ors,
+            },
+            take: 5,
+            select: {
+              id: true,
+              status: true,
+              lastOutcome: true,
+              businessLine: { select: { name: true } },
+              owner: { select: { name: true } },
+            },
+          })
+        : [];
+      return { ...p, otherLines };
     },
 
     /**
@@ -1842,7 +2282,11 @@ export function createSourcingService(
           m.roleRef.name === "Admin" || !m.teamId ? null : m.teamId,
           now,
         );
-        const n = list.noActivity.length + list.oldUntouched + list.recycledThisWeek;
+        const n =
+          list.noActivity.length +
+          list.oldUntouched +
+          list.recycledThisWeek +
+          list.overdueFollowUps;
         if (!n) continue;
         await notifications.notify(prisma, {
           userId: m.id,
@@ -1857,6 +2301,9 @@ export function createSourcingService(
               : "",
             list.recycledThisWeek
               ? `${String(list.recycledThisWeek)} lost to recycling this week.`
+              : "",
+            list.overdueFollowUps
+              ? `${String(list.overdueFollowUps)} callbacks and next steps overdue.`
               : "",
           ]
             .filter(Boolean)
@@ -1905,13 +2352,213 @@ export function createSourcingService(
           },
         }),
       ]);
+      // Only agents who had something to call count as "no activity" (owner decision, 4 Dec
+      // 2026): an agent with an empty queue is not a problem to chase.
+      const withWork = await prisma.prospect.groupBy({
+        by: ["ownerId"],
+        where: {
+          ownerId: { in: ids },
+          status: { in: ["assigned", "retry", "follow_up"] },
+          e164: { not: null },
+        },
+        _count: true,
+      });
+      const workIds = new Set(withWork.map((w) => w.ownerId));
+      // A next step overdue by more than a day: the prospect stays with its agent, so a
+      // manager sees it here instead of losing it to recycling.
+      const overdueFollowUps = await prisma.task.count({
+        where: {
+          status: "open",
+          assigneeId: { in: ids },
+          prospectId: { not: null },
+          dueAt: { lt: today },
+        },
+      });
       return {
-        noActivity: late ? agents.filter((a) => !activeIds.has(a.id)) : [],
+        noActivity: late ? agents.filter((a) => !activeIds.has(a.id) && workIds.has(a.id)) : [],
         oldUntouched,
         oldUntouchedDays: s.attentionAgeDays,
         recycledThisWeek,
+        overdueFollowUps,
         attentionTime: s.attentionTime,
       };
+    },
+
+    /**
+     * Rebalance (owner decision, 4 Dec 2026): moves untouched prospects from others in the same
+     * lines to one person, up to their daily limit, taking from whoever holds the most first. For
+     * someone who joined, came back, or was given a new line. Follow-ups and retries never move.
+     */
+    async rebalance(
+      auth: AuthContext,
+      input: z.infer<typeof rebalanceInputSchema>,
+      meta: AuditMeta,
+    ) {
+      const m = manageScope(auth);
+      if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
+      const s = await settings.sourcing();
+      const target = await prisma.user.findFirst({
+        where: {
+          id: input.userId,
+          status: "active",
+          isBreakGlass: false,
+          roleRef: agentRole,
+          ...(m === "all" ? {} : { teamId: m.teamId ?? "none" }),
+        },
+        select: {
+          id: true,
+          businessLineIds: true,
+          dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
+        },
+      });
+      if (!target)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          userId: ["Choose an active colleague who works prospects."],
+        });
+      const lines = linesOf(target, s);
+      const now = new Date();
+      const moved = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+        const holding = await tx.prospect.count({
+          where: { ownerId: target.id, status: "assigned" },
+        });
+        let room = Math.max(0, limitFor(target, s) - holding);
+        if (!room) return 0;
+        // A team lead takes only from their own team.
+        const donors = await tx.prospect.groupBy({
+          by: ["ownerId"],
+          where: {
+            status: "assigned",
+            businessLineId: { in: lines },
+            ownerId: { not: target.id },
+            ...(m === "all" ? {} : { owner: { teamId: m.teamId ?? "none" } }),
+          },
+          _count: true,
+          orderBy: { _count: { ownerId: "desc" } },
+        });
+        let total = 0;
+        for (const d of donors) {
+          if (!room || !d.ownerId) break;
+          // Leave each donor at least half of what they hold, so nobody is emptied.
+          const give = Math.min(room, Math.floor(d._count / 2));
+          if (!give) continue;
+          const picked = await tx.prospect.findMany({
+            where: {
+              ownerId: d.ownerId,
+              status: "assigned",
+              businessLineId: { in: lines },
+              NOT: { previousOwnerIds: { has: target.id } },
+            },
+            orderBy: { assignedAt: "desc" },
+            take: give,
+            select: { id: true },
+          });
+          if (!picked.length) continue;
+          const pids = picked.map((p) => p.id);
+          await tx.prospect.updateMany({
+            where: { id: { in: pids } },
+            data: { previousOwnerIds: { push: d.ownerId } },
+          });
+          await tx.prospectEvent.createMany({
+            data: pids.map((prospectId) => ({
+              prospectId,
+              userId: d.ownerId,
+              actorId: auth.user.id,
+              kind: "unassigned",
+            })),
+          });
+          await assignTo(tx, pids, target.id, "manual", auth.user.id, now);
+          room -= pids.length;
+          total += pids.length;
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.rebalanced",
+          entity: "user",
+          entityId: target.id,
+          after: { moved: total },
+        });
+        return total;
+      });
+      if (moved && target.id !== auth.user.id)
+        await notifications.notify(prisma, {
+          userId: target.id,
+          kind: "sourcing",
+          title: `${String(moved)} prospect${moved === 1 ? "" : "s"} assigned to you`,
+          link: "/sourcing/prospects/?view=mine",
+        });
+      return { moved };
+    },
+
+    /**
+     * Someone stops working prospects (deactivated, or a role without them) (owner decision, 4
+     * Dec 2026): untouched prospects and retries go back to the pool; follow-ups, with their open
+     * tasks, go to the person chosen, else the person's team lead, else the pool. Warm prospects
+     * and agreed callback times are never lost.
+     */
+    async handOver(tx: Tx, userId: string, toId: string | null, actorId: string | null) {
+      const held = await tx.prospect.findMany({
+        where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
+        select: { id: true, status: true, previousOwnerIds: true },
+      });
+      if (!held.length) return { pool: 0, handedOver: 0, to: null };
+      let to = toId;
+      if (!to) {
+        const user = await tx.user.findUnique({ where: { id: userId }, select: { teamId: true } });
+        const lead = user?.teamId
+          ? await tx.user.findFirst({
+              where: {
+                teamId: user.teamId,
+                id: { not: userId },
+                status: "active",
+                roleRef: { name: TEAM_LEAD },
+              },
+              select: { id: true },
+            })
+          : null;
+        to = lead?.id ?? null;
+      }
+      const follow = to ? held.filter((p) => p.status === "follow_up") : [];
+      const back = held.filter((p) => !follow.includes(p));
+      await unassign(
+        tx,
+        back.map((p) => p.id),
+        userId,
+        actorId,
+      );
+      const now = new Date();
+      if (to && follow.length) {
+        for (const p of follow) {
+          await tx.prospect.update({
+            where: { id: p.id },
+            data: {
+              ownerId: to,
+              assignedAt: now,
+              assignedBy: "manual",
+              lastActivityAt: now,
+              previousOwnerIds: [...new Set([...p.previousOwnerIds, userId])],
+            },
+          });
+        }
+        await tx.prospectEvent.createMany({
+          data: follow.flatMap((p) => [
+            { prospectId: p.id, userId, actorId, kind: "unassigned" },
+            { prospectId: p.id, userId: to, actorId, kind: "assigned", detail: "manual" },
+          ]),
+        });
+        await tx.task.updateMany({
+          where: { prospectId: { in: follow.map((p) => p.id) }, status: "open" },
+          data: { assigneeId: to, dueNotifiedAt: null },
+        });
+        await notifications.notify(tx, {
+          userId: to,
+          kind: "sourcing",
+          title: `${String(follow.length)} follow-up${follow.length === 1 ? "" : "s"} handed over to you`,
+          link: "/sourcing/prospects/?view=follow_ups",
+        });
+      }
+      return { pool: back.length, handedOver: follow.length, to };
     },
   };
   return service;
@@ -1933,6 +2580,9 @@ function runView(r: {
   closedDropped: number;
   suppressed: number;
   noPhone: number;
+  websiteDropped: number;
+  review: string | null;
+  chargeCheckedAt: Date | null;
   error: string | null;
   createdAt: Date;
   finishedAt: Date | null;
@@ -1947,6 +2597,8 @@ function runView(r: {
     estimateUsd: usd(r.estimateMicroUsd),
     capUsd: usd(r.capMicroUsd),
     chargedUsd: r.chargedMicroUsd === null ? null : usd(r.chargedMicroUsd),
+    /** Apify settled the charge (read again after the run) */
+    chargeFinal: Boolean(r.chargeCheckedAt),
     placesFound: r.placesFound,
     created: r.created,
     duplicates: r.duplicates,
@@ -1954,6 +2606,8 @@ function runView(r: {
     closedDropped: r.closedDropped,
     suppressed: r.suppressed,
     noPhone: r.noPhone,
+    websiteDropped: r.websiteDropped,
+    review: r.review,
     error: r.error,
     createdAt: r.createdAt,
     finishedAt: r.finishedAt,

@@ -182,7 +182,16 @@ export function createApp(deps: AppDeps): Express {
 
   app.use("/api", meRoutes(requireAuth));
   app.use("/api", inviteRoutes({ service: invites, requireAuth, inviteCookie: cookies.invite }));
-  app.use("/api", userRoutes({ service: createUserService(prisma), requireAuth }));
+  app.use(
+    "/api",
+    userRoutes({
+      service: createUserService(prisma, {
+        handOver: (tx, userId, toId, actorId) =>
+          services.sourcing.handOver(tx, userId, toId, actorId),
+      }),
+      requireAuth,
+    }),
+  );
   app.use("/api", roleRoutes({ service: createRoleService(prisma), requireAuth }));
   app.use("/api", teamRoutes({ service: createTeamService(prisma), requireAuth }));
   app.use("/api", auditRoutes({ prisma, requireAuth }));
