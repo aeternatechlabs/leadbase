@@ -243,7 +243,12 @@ export function RunView() {
                     {list.map((p) => {
                       const created =
                         d === "created"
-                          ? q.data.prospects.find((x) => x.name === p.name && x.e164 === p.e164)
+                          ? // Google's place ID is unique per line; name and phone only without one.
+                            q.data.prospects.find((x) =>
+                              p.placeId
+                                ? x.placeId === p.placeId
+                                : x.name === p.name && x.e164 === p.e164,
+                            )
                           : null;
                       return (
                         <TableRow key={p.id}>

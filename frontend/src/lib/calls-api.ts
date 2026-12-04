@@ -9,6 +9,7 @@ import type {
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Ref } from "./crm-api";
+import type { CallOutcomeBody as OutcomeBody } from "./sourcing-api";
 
 // Types and calls for the Phase 5 API: the team dialer, Calls and recordings, and call settings
 // (MASTER-PLAN §10, §11.4, §12, §13).
@@ -43,6 +44,8 @@ export type LiveCall = {
   failureReason: string | null;
   segments: { id: string; segmentNo: number; status: string; durationSec: number | null }[];
   needsOutcome: boolean;
+  /** An open prospect: its outcome form has next steps and reasons (4 Dec 2026) */
+  prospect?: { id: string; name: string; lostReasons: string[] } | null;
 };
 
 export type QueueLead = {
@@ -199,10 +202,8 @@ export const callsApi = {
     api<{ call: LiveCall }>(`/api/dialer/calls/${id}/hangup`, { method: "POST" }),
   saveNotes: (id: string, notes: string) =>
     api<{ call: LiveCall }>(`/api/dialer/calls/${id}/notes`, { method: "PATCH", body: { notes } }),
-  setOutcome: (
-    id: string,
-    body: { outcome: TeamCallOutcome; notes?: string; callbackAt?: string },
-  ) => api<{ call: LiveCall }>(`/api/dialer/calls/${id}/outcome`, { method: "POST", body }),
+  setOutcome: (id: string, body: OutcomeBody) =>
+    api<{ call: LiveCall }>(`/api/dialer/calls/${id}/outcome`, { method: "POST", body }),
   link: (segmentId: string, kind: "play" | "download") =>
     api<{ url: string; expiresInSec: number; mime: string }>(`/api/recordings/${segmentId}/link`, {
       method: "POST",

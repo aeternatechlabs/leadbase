@@ -70,6 +70,7 @@ export type RunDetail = {
   places: RunPlace[];
   prospects: {
     id: string;
+    placeId: string | null;
     name: string;
     e164: string | null;
     phoneType: string | null;

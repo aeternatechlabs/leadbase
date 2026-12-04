@@ -119,6 +119,8 @@ export const adminApi = {
     roleId?: string;
     teamId?: string | null;
     onDuty?: boolean;
+    /** Who takes the follow-ups when the new role does not work prospects */
+    handOverTo?: string | null;
   }) => api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),
   /** Follow-ups go to `handOverTo`, else the person's team lead, else the pool (4 Dec 2026). */
   deactivate: ({ id, handOverTo }: { id: string; handOverTo: string | null }) =>

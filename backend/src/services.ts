@@ -170,6 +170,7 @@ export function jobHandlers(s: Services): JobHandlers {
     [jobNames.sourcingTick]: async () => {
       await s.sourcing.tick();
       await s.sourcing.settleCharges();
+      await s.sourcing.backfillPhoneTypes();
       await s.dialer.expireManualAttempts();
     },
   };

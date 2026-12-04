@@ -887,6 +887,14 @@ export function createDialerService(
             orderBy: { segmentNo: "asc" },
             select: { id: true, segmentNo: true, status: true, durationSec: true },
           },
+          prospect: {
+            select: {
+              id: true,
+              name: true,
+              status: true,
+              businessLine: { select: { lostReasons: true } },
+            },
+          },
         },
       });
       if (!call) throw notFound("Call");
@@ -916,6 +924,16 @@ export function createDialerService(
         failureReason: call.failureReason,
         segments: call.recordings,
         needsOutcome: call.outcome === null && call.answeredAt !== null && call.endedAt !== null,
+        // An open prospect gets the prospect outcomes, next steps and reasons (4 Dec 2026); a
+        // converted one is a lead now and keeps the lead outcomes.
+        prospect:
+          call.prospect && !["closed", "converted", "discarded"].includes(call.prospect.status)
+            ? {
+                id: call.prospect.id,
+                name: call.prospect.name,
+                lostReasons: call.prospect.businessLine.lostReasons,
+              }
+            : null,
       };
     },
 

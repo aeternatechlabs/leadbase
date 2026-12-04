@@ -67,9 +67,15 @@ export function PerformanceView() {
   const from = report.data?.from ?? "";
   const to = report.data?.to ?? "";
 
-  // Prospects the agent acted on in this range: the list behind a number shows the same rows.
+  // Every number opens exactly what it counts (owner decision, 4 Dec 2026): the same agent,
+  // dates and business line.
+  const line = url.get("line");
+  const lineQ = line ? `&line=${line}` : "";
   const acted = (r: PerformanceRow, act: string) =>
-    `/sourcing/prospects/?phone=any&act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}`;
+    `/sourcing/prospects/?phone=any&act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}${lineQ}`;
+  // Calls counted here are outbound calls to prospects.
+  const prospectCalls = (r: PerformanceRow, q = "") =>
+    calls(r.agent.id, from, to, `direction=outbound&prospects=yes${lineQ}${q ? `&${q}` : ""}`);
   const cols: Col[] = [
     {
       id: "assigned",
@@ -88,15 +94,18 @@ export function PerformanceView() {
     {
       id: "carriedOver",
       label: "Carried over",
+      hint: "Open prospects the agent holds now that were assigned before these dates.",
       value: (r) => r.carriedOver,
-      link: (r) => prospects(r.agent.id, "status=assigned,follow_up,retry"),
+      link: (r) =>
+        prospects(r.agent.id, `status=assigned,follow_up,retry&assignedBefore=${from}${lineQ}`),
     },
     { id: "lostToRecycling", label: "Lost to recycling", value: (r) => r.lostToRecycling },
     {
       id: "closed",
       label: "Closed",
+      hint: "Prospects closed in these dates: Not interested, Wrong number, Do not contact or Unreachable.",
       value: (r) => r.closed,
-      link: (r) => prospects(r.agent.id, "status=closed"),
+      link: (r) => acted(r, "closed"),
     },
     {
       id: "interested",
@@ -115,40 +124,42 @@ export function PerformanceView() {
     {
       id: "unreachable",
       label: "Unreachable",
+      hint: "Prospects closed in these dates after the set number of unanswered calls.",
       value: (r) => r.unreachable,
-      link: (r) => prospects(r.agent.id, "reason=unreachable"),
+      link: (r) => acted(r, "unreachable"),
     },
     {
       id: "converted",
       label: "Converted",
+      hint: "Prospects converted to a lead in these dates.",
       value: (r) => r.converted,
-      link: (r) => prospects(r.agent.id, "status=converted"),
+      link: (r) => acted(r, "converted"),
     },
     {
       id: "callsMade",
       label: "Calls",
       hint: "Every call attempt, so one prospect called three times counts three.",
       value: (r) => r.callsMade,
-      link: (r) => calls(r.agent.id, from, to),
+      link: (r) => prospectCalls(r),
     },
     {
       id: "connected",
       label: "Connected",
       hint: "Calls where someone answered (any outcome except No answer and Busy).",
       value: (r) => r.connected,
-      link: (r) => calls(r.agent.id, from, to),
+      link: (r) => prospectCalls(r, "connected=yes"),
     },
     {
       id: "noAnswer",
       label: "No answer",
       value: (r) => r.noAnswer,
-      link: (r) => calls(r.agent.id, from, to, "outcome=no_answer"),
+      link: (r) => prospectCalls(r, "outcome=no_answer"),
     },
     {
       id: "busy",
       label: "Busy",
       value: (r) => r.busy,
-      link: (r) => calls(r.agent.id, from, to, "outcome=busy"),
+      link: (r) => prospectCalls(r, "outcome=busy"),
     },
     { id: "dndBlocked", label: "DND blocked", value: (r) => r.dndBlocked },
     // Manual calls run on the agent's own phone, so Leadbase cannot time them.
@@ -172,7 +183,7 @@ export function PerformanceView() {
       id: "recordedCalls",
       label: "Recorded",
       value: (r) => r.recordedCalls,
-      link: (r) => calls(r.agent.id, from, to, "recorded=yes"),
+      link: (r) => prospectCalls(r, "recorded=yes"),
     },
     { id: "manualCalls", label: "Manual calls", value: (r) => r.manualCalls },
     {

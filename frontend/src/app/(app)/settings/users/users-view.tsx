@@ -1,5 +1,6 @@
 "use client";
 
+import { worksProspects } from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -75,11 +76,34 @@ function StatusBadge({ user }: { user: User }) {
   );
 }
 
-function RoleCell({ user, roles, isSelf }: { user: User; roles: Role[]; isSelf: boolean }) {
+const roleWorks = (r: Role | undefined) => (r ? worksProspects(r.permissions, r.name) : false);
+
+/** Who can take someone's follow-ups: other active people whose role works prospects. */
+const takersFor = (user: User, users: User[], roles: Role[]) =>
+  users.filter(
+    (u) =>
+      u.status === "active" && u.id !== user.id && roleWorks(roles.find((r) => r.id === u.role.id)),
+  );
+
+function RoleCell({
+  user,
+  users,
+  roles,
+  isSelf,
+}: {
+  user: User;
+  users: User[];
+  roles: Role[];
+  isSelf: boolean;
+}) {
   const update = useApiMutation(adminApi.updateUser, {
     invalidate: [keys.users, keys.roles],
     success: "Role updated",
   });
+  // A role without prospects hands the person's follow-ups over (owner decision, 4 Dec 2026),
+  // so the admin picks who takes them first.
+  const [pendingRole, setPendingRole] = useState<string | null>(null);
+  const [to, setTo] = useState(TEAM_LEAD_DEFAULT);
   if (user.isBreakGlass) {
     return (
       <Badge tone="warning">
@@ -88,26 +112,88 @@ function RoleCell({ user, roles, isSelf }: { user: User; roles: Role[]; isSelf: 
       </Badge>
     );
   }
+  const current = roles.find((r) => r.id === user.role.id);
+  const takers = takersFor(user, users, roles);
   return (
-    <Select
-      value={user.role.id}
-      disabled={update.isPending || user.status !== "active"}
-      onValueChange={(roleId) => update.mutate({ id: user.id, roleId })}
-    >
-      <SelectTrigger
-        className="h-8 w-44"
-        aria-label={`Role for ${user.name}${isSelf ? " (you)" : ""}`}
+    <>
+      <Select
+        value={user.role.id}
+        disabled={update.isPending || user.status !== "active"}
+        onValueChange={(roleId) => {
+          const next = roles.find((r) => r.id === roleId);
+          if (roleWorks(current) && !roleWorks(next)) {
+            setTo(TEAM_LEAD_DEFAULT);
+            setPendingRole(roleId);
+          } else update.mutate({ id: user.id, roleId });
+        }}
       >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {roles.map((r) => (
-          <SelectItem key={r.id} value={r.id}>
-            {r.name}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+        <SelectTrigger
+          className="h-8 w-44"
+          aria-label={`Role for ${user.name}${isSelf ? " (you)" : ""}`}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {roles.map((r) => (
+            <SelectItem key={r.id} value={r.id}>
+              {r.name}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {pendingRole ? (
+        <Dialog open onOpenChange={(v) => !v && setPendingRole(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>
+                Make {user.name} {roles.find((r) => r.id === pendingRole)?.name}?
+              </DialogTitle>
+              <DialogDescription>
+                This role does not work prospects. Their untouched prospects go back to the pool;
+                their follow-ups go to the person you choose, with their callback times.
+              </DialogDescription>
+            </DialogHeader>
+            <Field id={`role-handover-${user.id}`} label="Follow-ups go to">
+              <Select value={to} onValueChange={setTo}>
+                <SelectTrigger id={`role-handover-${user.id}`}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={TEAM_LEAD_DEFAULT}>
+                    Their team lead (the pool if there is none)
+                  </SelectItem>
+                  {takers.map((u) => (
+                    <SelectItem key={u.id} value={u.id}>
+                      {u.name} ({u.role.name})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => setPendingRole(null)}>
+                Cancel
+              </Button>
+              <Button
+                disabled={update.isPending}
+                onClick={() =>
+                  update.mutate(
+                    {
+                      id: user.id,
+                      roleId: pendingRole,
+                      handOverTo: to === TEAM_LEAD_DEFAULT ? null : to,
+                    },
+                    { onSuccess: () => setPendingRole(null) },
+                  )
+                }
+              >
+                Change role
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
+    </>
   );
 }
 
@@ -154,11 +240,13 @@ const TEAM_LEAD_DEFAULT = "default";
 function DeactivateDialog({
   user,
   users,
+  roles,
   open,
   onOpenChange,
 }: {
   user: User;
   users: User[];
+  roles: Role[];
   open: boolean;
   onOpenChange: (v: boolean) => void;
 }) {
@@ -167,7 +255,7 @@ function DeactivateDialog({
     invalidate: [keys.users],
     success: `${user.name} deactivated and signed out`,
   });
-  const takers = users.filter((u) => u.status === "active" && u.id !== user.id);
+  const takers = takersFor(user, users, roles);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -218,7 +306,17 @@ function DeactivateDialog({
   );
 }
 
-function UserActions({ user, users, isSelf }: { user: User; users: User[]; isSelf: boolean }) {
+function UserActions({
+  user,
+  users,
+  roles,
+  isSelf,
+}: {
+  user: User;
+  users: User[];
+  roles: Role[];
+  isSelf: boolean;
+}) {
   const [confirm, setConfirm] = useState(false);
   const reactivate = useApiMutation(adminApi.reactivate, {
     invalidate: [keys.users],
@@ -251,7 +349,13 @@ function UserActions({ user, users, isSelf }: { user: User; users: User[]; isSel
         </DropdownMenuContent>
       </DropdownMenu>
       {confirm ? (
-        <DeactivateDialog user={user} users={users} open={confirm} onOpenChange={setConfirm} />
+        <DeactivateDialog
+          user={user}
+          users={users}
+          roles={roles}
+          open={confirm}
+          onOpenChange={setConfirm}
+        />
       ) : null}
     </>
   );
@@ -284,7 +388,7 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
                 <div className="text-13 text-text-muted">{u.email}</div>
               </TableCell>
               <TableCell>
-                <RoleCell user={u} roles={roles} isSelf={isSelf} />
+                <RoleCell user={u} users={users} roles={roles} isSelf={isSelf} />
               </TableCell>
               <TableCell>
                 <TeamCell user={u} teams={teams} />
@@ -296,7 +400,7 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
                 {formatDateTime(u.lastSignInAt)}
               </TableCell>
               <TableCell>
-                <UserActions user={u} users={users} isSelf={isSelf} />
+                <UserActions user={u} users={users} roles={roles} isSelf={isSelf} />
               </TableCell>
             </TableRow>
           );

@@ -206,7 +206,9 @@ export const prospectQuerySchema = z.object({
    * performance number opens exactly the prospects it counts: assigned to them, any outcome,
    * Interested or Booked, or Callback, between actFrom and actTo (IST days).
    */
-  act: z.enum(["assigned", "worked", "interested", "callback"]).optional(),
+  act: z
+    .enum(["assigned", "worked", "interested", "callback", "closed", "unreachable", "converted"])
+    .optional(),
   actBy: z.string().max(64).optional(),
   actFrom: z.iso.date().optional(),
   actTo: z.iso.date().optional(),
@@ -258,6 +260,32 @@ export const reviewInputSchema = z.discriminatedUnion("action", [
 
 /** Moves untouched prospects from others to one person, up to their daily limit. */
 export const rebalanceInputSchema = z.object({ userId: z.string().min(1).max(64) });
+
+/**
+ * The event behind each Team performance number, so its prospect list shows exactly what it
+ * counts (owner decision, 4 Dec 2026). Kept in step with performance.ts.
+ */
+export function actEvent(act: NonNullable<ProspectQuery["act"]>): Prisma.ProspectEventWhereInput {
+  switch (act) {
+    case "assigned":
+      return { kind: "assigned" };
+    case "worked":
+      return { kind: "outcome" };
+    case "interested":
+      return { kind: "outcome", detail: { in: ["interested", "booked"] } };
+    case "callback":
+      return { kind: "outcome", detail: "callback" };
+    case "closed":
+      return {
+        kind: "outcome",
+        result: { in: ["not_interested", "wrong_number", "do_not_contact", "unreachable"] },
+      };
+    case "unreachable":
+      return { kind: "outcome", result: "unreachable" };
+    case "converted":
+      return { kind: "converted" };
+  }
+}
 
 /** Places per search term for a run: the total split evenly across the terms, or maxPlaces. */
 export function placesPerTerm(s: {
@@ -612,13 +640,7 @@ export function createSourcingService(
           some: {
             userId: q.actBy,
             createdAt: { gte: istDayStart(q.actFrom), lte: istDayEnd(q.actTo) },
-            ...(q.act === "assigned"
-              ? { kind: "assigned" }
-              : q.act === "worked"
-                ? { kind: "outcome" }
-                : q.act === "interested"
-                  ? { kind: "outcome", detail: { in: ["interested", "booked"] } }
-                  : { kind: "outcome", detail: "callback" }),
+            ...actEvent(q.act),
           },
         },
       });
@@ -1445,7 +1467,15 @@ export function createSourcingService(
       });
       const prospects = await prisma.prospect.findMany({
         where: { runId: run.id },
-        select: { id: true, name: true, e164: true, phoneType: true, status: true, website: true },
+        select: {
+          id: true,
+          placeId: true,
+          name: true,
+          e164: true,
+          phoneType: true,
+          status: true,
+          website: true,
+        },
         orderBy: { name: "asc" },
         take: 2_000,
       });
@@ -1588,6 +1618,26 @@ export function createSourcingService(
           logger.warn({ err, runId: r.providerRunId }, "apify charge check failed; retried later");
         }
       }
+    },
+
+    /**
+     * Prospects imported before phone types existed get theirs (owner decision, 4 Dec 2026). The
+     * type needs libphonenumber's metadata, so it cannot be set in the migration's SQL; the
+     * worker fills a batch each minute until none is left.
+     */
+    async backfillPhoneTypes(batch = 500) {
+      const rows = await prisma.prospect.findMany({
+        where: { e164: { not: null }, phoneType: null },
+        select: { id: true, e164: true },
+        take: batch,
+      });
+      for (const r of rows)
+        await prisma.prospect.update({
+          where: { id: r.id },
+          // A number that no longer parses still gets a value, so it is not picked again.
+          data: { phoneType: (r.e164 ? phoneType(r.e164) : null) ?? "other" },
+        });
+      return rows.length;
     },
 
     /** Runs still waiting for Apify's webhook are checked directly (a missed webhook). */

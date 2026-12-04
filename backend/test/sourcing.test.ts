@@ -1786,6 +1786,71 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     ]);
   });
 
+  it("saves a line's reasons for Not interested", async () => {
+    const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: TECH } });
+    const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
+    const res = await admin
+      .put(`/api/business-lines/${TECH}`)
+      .set("origin", "http://localhost:3000")
+      .set("x-csrf-token", token)
+      .send({
+        name: line.name,
+        stages: line.stages,
+        active: true,
+        lostReasons: ["Already uses PagarBook", "Too small"],
+      });
+    expect(res.status).toBe(200);
+    expect(
+      (await prisma.businessLine.findUniqueOrThrow({ where: { id: TECH } })).lostReasons,
+    ).toEqual(["Already uses PagarBook", "Too small"]);
+  });
+
+  it("fills in the phone type of prospects imported before it existed", async () => {
+    const [mobile] = await prospects(1);
+    const landline = (
+      await prisma.prospect.create({
+        data: { businessLineId: TECH, name: "Office", e164: "+918041234567" },
+      })
+    ).id;
+    expect(await services.sourcing.backfillPhoneTypes()).toBe(2);
+    expect(
+      (await prisma.prospect.findUniqueOrThrow({ where: { id: mobile ?? "" } })).phoneType,
+    ).toBe("mobile");
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: landline } })).phoneType).toBe(
+      "landline",
+    );
+    expect(await services.sourcing.backfillPhoneTypes()).toBe(0);
+  });
+
+  it("gives a dialer call to an open prospect the prospect outcomes", async () => {
+    const id = await mine();
+    const call = await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: adminId,
+        prospectId: id,
+        providerCallId: "auto-1",
+        e164: REAL,
+        status: "completed",
+        answeredAt: new Date(),
+        endedAt: new Date(),
+      },
+    });
+    const live = await services.dialer.get(adminAuth(), call.id);
+    expect(live.prospect?.lostReasons).toContain("Uses another product");
+    await services.dialer.setOutcome(
+      adminAuth(),
+      call.id,
+      { outcome: "not_interested", reason: "Price" },
+      meta(),
+    );
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: "closed",
+      lostReason: "Price",
+    });
+  });
+
   it("counts each prospect once in Team performance, matching the list it links to", async () => {
     const a = await member("agent@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
