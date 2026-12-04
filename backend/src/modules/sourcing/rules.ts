@@ -60,37 +60,44 @@ export type KnownKeys = {
   contactDomains: Set<string>;
 };
 
+export type MatchedOn = "place" | "phone" | "website";
+
 export type ImportDecision =
   | { action: "drop_closed" }
-  | { action: "existing_contact" }
-  | { action: "duplicate" }
+  | { action: "website_filter" }
+  | { action: "existing_contact"; matchedOn: MatchedOn }
+  | { action: "duplicate"; matchedOn: MatchedOn }
   | { action: "create"; suppressed: boolean };
 
 /**
- * What to do with one scraped place (§11.5 step 3): drop closed places; skip a place matching an
- * existing contact (counted as "existing contact"); skip one matching an existing prospect on
- * Google place ID, phone or website domain; otherwise create it, closed as "Do not contact" when
- * its phone is suppressed. `known` is updated as places are accepted, so duplicates inside the
- * same run are caught too.
+ * What to do with one scraped place (§11.5 step 3): drop closed places; drop a place the search's
+ * website filter should have excluded (Apify's filter is not checked again otherwise, owner
+ * decision 4 Dec 2026); skip a place matching an existing contact (counted as "existing
+ * contact"); skip one matching a prospect of the same business line on Google place ID, phone or
+ * website domain; otherwise create it, closed as "Do not contact" when its phone is suppressed.
+ * `known` holds the run's line only and is updated as places are accepted, so duplicates inside
+ * the same run are caught too.
  */
 export function decidePlace(
   place: ApifyPlace,
   keys: DedupKeys,
   known: KnownKeys,
   suppressedPhones: Set<string>,
+  websiteFilter: string = "all",
 ): ImportDecision {
   if (isClosedPlace(place)) return { action: "drop_closed" };
-  if (
-    (keys.e164 && known.contactPhones.has(keys.e164)) ||
-    (keys.domain && known.contactDomains.has(keys.domain))
-  )
-    return { action: "existing_contact" };
-  if (
-    (keys.placeId && known.prospectPlaceIds.has(keys.placeId)) ||
-    (keys.e164 && known.prospectPhones.has(keys.e164)) ||
-    (keys.domain && known.prospectDomains.has(keys.domain))
-  )
-    return { action: "duplicate" };
+  if (websiteFilter === "without" && place.website?.trim()) return { action: "website_filter" };
+  if (websiteFilter === "with" && !place.website?.trim()) return { action: "website_filter" };
+  if (keys.e164 && known.contactPhones.has(keys.e164))
+    return { action: "existing_contact", matchedOn: "phone" };
+  if (keys.domain && known.contactDomains.has(keys.domain))
+    return { action: "existing_contact", matchedOn: "website" };
+  if (keys.placeId && known.prospectPlaceIds.has(keys.placeId))
+    return { action: "duplicate", matchedOn: "place" };
+  if (keys.e164 && known.prospectPhones.has(keys.e164))
+    return { action: "duplicate", matchedOn: "phone" };
+  if (keys.domain && known.prospectDomains.has(keys.domain))
+    return { action: "duplicate", matchedOn: "website" };
   if (keys.placeId) known.prospectPlaceIds.add(keys.placeId);
   if (keys.e164) known.prospectPhones.add(keys.e164);
   if (keys.domain) known.prospectDomains.add(keys.domain);
@@ -203,15 +210,17 @@ export type OutcomeResult = {
 };
 
 /**
- * What an outcome does to a prospect. Callback and Interested keep it as a follow-up (Callback
- * also creates a task); No answer and Busy keep it for a retry and close it as Unreachable after
- * the set number of unanswered attempts; Not interested, Wrong number and Do not contact close it
- * for good (Do not contact also suppresses the phone).
+ * What an outcome does to a prospect. Interested, Booked, Callback and Send info keep it as a
+ * follow-up with a task, so it stays with its agent until the next step is done (owner decision,
+ * 4 Dec 2026); No answer and Busy keep it for a retry (a follow-up stays a follow-up) and close it
+ * as Unreachable after the set number of unanswered attempts; Not interested, Wrong number and Do
+ * not contact close it for good (Do not contact also suppresses the phone).
  */
 export function applyOutcome(
   outcome: TeamCallOutcome,
   unansweredSoFar: number,
   unansweredBeforeClose: number,
+  current: ProspectStatus = "assigned",
 ): OutcomeResult {
   const base = {
     unansweredAttempts: unansweredSoFar,
@@ -223,15 +232,20 @@ export function applyOutcome(
   switch (outcome) {
     case "interested":
     case "booked":
-      return { ...base, status: "follow_up", qualifies: true };
+      return { ...base, status: "follow_up", qualifies: true, task: true };
     case "callback":
+    case "send_info":
       return { ...base, status: "follow_up", task: true };
     case "no_answer":
     case "busy": {
       const n = unansweredSoFar + 1;
-      return n >= unansweredBeforeClose
-        ? { ...base, unansweredAttempts: n, status: "closed", closedReason: "unreachable" }
-        : { ...base, unansweredAttempts: n, status: "retry" };
+      if (n >= unansweredBeforeClose)
+        return { ...base, unansweredAttempts: n, status: "closed", closedReason: "unreachable" };
+      return {
+        ...base,
+        unansweredAttempts: n,
+        status: current === "follow_up" ? "follow_up" : "retry",
+      };
     }
     case "not_interested":
       return { ...base, status: "closed", closedReason: "not_interested" };

@@ -135,12 +135,46 @@ describe("cost, charge cap and budget (§11.5 step 2)", () => {
 });
 
 describe("outcomes (§11.5 step 5)", () => {
-  it("keeps Callback and Interested as follow-ups; Callback creates a task", () => {
+  it("keeps Callback, Send info and Interested as follow-ups, each with a next-step task", () => {
     expect(applyOutcome("callback", 0, 3)).toMatchObject({ status: "follow_up", task: true });
+    expect(applyOutcome("send_info", 0, 3)).toMatchObject({ status: "follow_up", task: true });
+    // Interested always gets a next step, so it is never recycled away (owner decision, 4 Dec 2026).
     expect(applyOutcome("interested", 0, 3)).toMatchObject({
       status: "follow_up",
       qualifies: true,
-      task: false,
+      task: true,
+    });
+  });
+
+  it("keeps a follow-up a follow-up when a later call goes unanswered", () => {
+    expect(applyOutcome("no_answer", 0, 3, "follow_up")).toMatchObject({
+      status: "follow_up",
+      unansweredAttempts: 1,
+    });
+    expect(applyOutcome("busy", 2, 3, "follow_up")).toMatchObject({
+      status: "closed",
+      closedReason: "unreachable",
+    });
+  });
+
+  it("drops a place that fails the website filter and names what a duplicate matched", () => {
+    const k = {
+      prospectPlaceIds: new Set(["p1"]),
+      prospectPhones: new Set<string>(),
+      prospectDomains: new Set<string>(),
+      contactPhones: new Set<string>(),
+      contactDomains: new Set<string>(),
+    };
+    const keys = { placeId: "p2", e164: null, domain: null };
+    expect(decidePlace({ website: "https://a.in" }, keys, k, new Set(), "without").action).toBe(
+      "website_filter",
+    );
+    expect(decidePlace({ website: null }, keys, k, new Set(), "with").action).toBe(
+      "website_filter",
+    );
+    expect(decidePlace({}, { ...keys, placeId: "p1" }, k, new Set())).toEqual({
+      action: "duplicate",
+      matchedOn: "place",
     });
   });
 

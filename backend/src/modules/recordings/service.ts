@@ -72,7 +72,8 @@ export function createRecordingService(
   }
 
   function filters(auth: AuthContext, q: CallQuery, now: Date): Prisma.CallWhereInput {
-    const and: Prisma.CallWhereInput[] = [scopeWhere(auth)];
+    // A Manual call the agent has not saved yet is not a call until its outcome is saved.
+    const and: Prisma.CallWhereInput[] = [scopeWhere(auth), { status: { not: "manual_pending" } }];
     if (q.view === "mine_today")
       and.push({ agentId: auth.user.id, createdAt: { gte: istStart(istDay(now)) } });
     if (q.view === "unreviewed_lead_calls")
