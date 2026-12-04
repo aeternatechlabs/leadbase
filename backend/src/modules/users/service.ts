@@ -66,28 +66,16 @@ async function assertAnotherAdmin(tx: Tx, excludingUserId: string) {
 }
 
 /**
- * Someone who stops working prospects (deactivated, or moved to a role without them) returns
- * their open prospects to the pool, and their prospect callback tasks close (§11.5).
+ * Hands over the prospects of someone who stops working them (deactivated, or moved to a role
+ * without them): untouched prospects and retries go back to the pool; follow-ups and their open
+ * tasks go to `toId`, else the person's team lead, else the pool (owner decision, 4 Dec 2026).
  */
-async function releaseProspects(tx: Tx, userId: string) {
-  const held = await tx.prospect.findMany({
-    where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
-    select: { id: true },
-  });
-  if (!held.length) return;
-  const ids = held.map((p) => p.id);
-  await tx.prospect.updateMany({
-    where: { id: { in: ids } },
-    data: { ownerId: null, status: "pool", assignedAt: null },
-  });
-  await tx.prospectEvent.createMany({
-    data: ids.map((prospectId) => ({ prospectId, userId, kind: "unassigned" })),
-  });
-  await tx.task.updateMany({
-    where: { prospectId: { in: ids }, status: "open" },
-    data: { status: "done", completedAt: new Date() },
-  });
-}
+export type HandOver = (
+  tx: Tx,
+  userId: string,
+  toId: string | null,
+  actorId: string | null,
+) => Promise<{ pool: number; handedOver: number; to: string | null }>;
 
 /** True when the role receives prospects: it holds sourcing.work and is not Admin. */
 async function roleWorksProspects(tx: Tx, roleId: string) {
@@ -98,7 +86,24 @@ async function roleWorksProspects(tx: Tx, roleId: string) {
   return Boolean(role && role.name !== ADMIN && role.permissions.length);
 }
 
-export function createUserService(prisma: PrismaClient) {
+export function createUserService(prisma: PrismaClient, deps: { handOver: HandOver }) {
+  /** Checks the person chosen to take over follow-ups: active and working prospects. */
+  async function assertTaker(tx: Tx, toId: string, fromId: string) {
+    const to = await tx.user.findUnique({
+      where: { id: toId },
+      select: { status: true, roleId: true },
+    });
+    if (
+      !to ||
+      toId === fromId ||
+      to.status !== "active" ||
+      !(await roleWorksProspects(tx, to.roleId))
+    )
+      throw new AppError("validation_failed", "Some fields are invalid.", {
+        handOverTo: ["Choose an active colleague who works prospects."],
+      });
+  }
+
   async function load(tx: Tx, id: string) {
     const user = await tx.user.findUnique({ where: { id }, include });
     if (!user) throw notFound("User");
@@ -114,8 +119,9 @@ export function createUserService(prisma: PrismaClient) {
       return users.map(serialize);
     },
 
-    async update(id: string, input: UpdateUserInput, meta: Meta) {
+    async update(id: string, { handOverTo, ...input }: UpdateUserInput, meta: Meta) {
       return prisma.$transaction(async (tx) => {
+        if (handOverTo) await assertTaker(tx, handOverTo, id);
         const before = await load(tx, id);
         if (input.roleId !== undefined && input.roleId !== before.roleId) {
           const role = await tx.role.findUnique({ where: { id: input.roleId } });
@@ -140,8 +146,8 @@ export function createUserService(prisma: PrismaClient) {
           input.roleId !== before.roleId &&
           !(await roleWorksProspects(tx, input.roleId))
         )
-          await releaseProspects(tx, id);
-        const changed = Object.keys(input) as (keyof UpdateUserInput)[];
+          await deps.handOver(tx, id, handOverTo ?? null, meta.actorId ?? null);
+        const changed = Object.keys(input) as Exclude<keyof UpdateUserInput, "handOverTo">[];
         const pick = (u: UserRow) =>
           Object.fromEntries(
             changed.map((k) => [
@@ -165,25 +171,32 @@ export function createUserService(prisma: PrismaClient) {
     },
 
     /** Deactivation ends every session at once (MASTER-PLAN §8.1). Users are never hard-deleted. */
-    async deactivate(id: string, meta: Meta) {
+    async deactivate(id: string, meta: Meta, handOverTo: string | null = null) {
       return prisma.$transaction(async (tx) => {
         const before = await load(tx, id);
         if (before.status === "deactivated") return serialize(before);
         if (before.roleRef.name === ADMIN && !before.isBreakGlass) await assertAnotherAdmin(tx, id);
+        if (handOverTo) await assertTaker(tx, handOverTo, id);
         const after = await tx.user.update({
           where: { id },
           data: { status: "deactivated", deactivatedAt: new Date(), onDuty: false },
           include,
         });
         const { count } = await tx.session.deleteMany({ where: { userId: id } });
-        await releaseProspects(tx, id);
+        const handed = await deps.handOver(tx, id, handOverTo, meta.actorId ?? null);
         await writeAudit(tx, {
           ...meta,
           action: "user.deactivated",
           entity: "user",
           entityId: id,
           before: { status: "active" },
-          after: { status: "deactivated", sessionsEnded: count },
+          after: {
+            status: "deactivated",
+            sessionsEnded: count,
+            prospectsToPool: handed.pool,
+            followUpsHandedOver: handed.handedOver,
+            followUpsTo: handed.to,
+          },
         });
         return serialize(after);
       });

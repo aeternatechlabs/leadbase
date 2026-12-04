@@ -236,6 +236,13 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
                 where: { id: invite.id, acceptedAt: null },
                 data: { acceptedAt: new Date() },
               });
+              // The business lines chosen on the invite (owner decision, 4 Dec 2026). Better
+              // Auth writes only the fields it knows, so they are set once the user exists.
+              if (invite.businessLineIds.length)
+                await prisma.user.update({
+                  where: { id: user.id },
+                  data: { businessLineIds: invite.businessLineIds },
+                });
               await writeAudit(prisma, {
                 actorId: user.id,
                 action: "invite.accepted",
@@ -255,6 +262,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
                 name: user.name,
                 roleId: invite?.roleId,
                 teamId: invite?.teamId,
+                businessLineIds: invite?.businessLineIds,
               },
               ...meta,
             });

@@ -11,6 +11,8 @@ export type AuthUser = {
   isBreakGlass: boolean;
   /** Round-robin assignment reads it (MASTER-PLAN §10). */
   onDuty: boolean;
+  /** The business lines the person works (§11.5), for the CRM's line tabs */
+  businessLineIds?: string[];
 };
 
 export type AuthSession = {

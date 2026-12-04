@@ -18,6 +18,7 @@ type InviteRow = {
   email: string;
   roleId: string;
   teamId: string | null;
+  businessLineIds: string[];
   expiresAt: Date;
   acceptedAt: Date | null;
   revokedAt: Date | null;
@@ -42,6 +43,7 @@ function serialize(invite: InviteRow) {
     email: invite.email,
     role: invite.role,
     teamId: invite.teamId,
+    businessLineIds: invite.businessLineIds,
     invitedBy: invite.invitedBy,
     status: inviteStatus(invite),
     expiresAt: invite.expiresAt,
@@ -107,6 +109,14 @@ export function createInviteService(deps: {
           teamId: ["Team not found."],
         });
       }
+      const lineIds = [...new Set(input.businessLineIds)];
+      if (
+        lineIds.length &&
+        (await prisma.businessLine.count({ where: { id: { in: lineIds } } })) !== lineIds.length
+      )
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          businessLineIds: ["Business line not found."],
+        });
       const existing = await prisma.user.findUnique({ where: { email } });
       if (existing) {
         throw new AppError(
@@ -129,6 +139,7 @@ export function createInviteService(deps: {
             email,
             roleId: role.id,
             teamId: input.teamId ?? null,
+            businessLineIds: lineIds,
             tokenHash: sha256(token),
             expiresAt: new Date(Date.now() + INVITE_TTL_MS),
             invitedById: actor.user.id,
@@ -140,7 +151,7 @@ export function createInviteService(deps: {
           action: "invite.created",
           entity: "invite",
           entityId: created.id,
-          after: { email, role: role.name, teamId: created.teamId },
+          after: { email, role: role.name, teamId: created.teamId, businessLineIds: lineIds },
         });
         return created;
       });
