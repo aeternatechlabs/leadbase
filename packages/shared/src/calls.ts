@@ -18,6 +18,7 @@ export const teamCallOutcomes = [
   "interested",
   "not_interested",
   "callback",
+  "send_info",
   "booked",
   "no_answer",
   "busy",
@@ -30,12 +31,40 @@ export const teamCallOutcomeLabels: Record<TeamCallOutcome, string> = {
   interested: "Interested",
   not_interested: "Not interested",
   callback: "Callback",
+  send_info: "Send info",
   booked: "Booked",
   no_answer: "No answer",
   busy: "Busy",
   wrong_number: "Wrong number",
   do_not_contact: "Do not contact",
 };
+/** "Send info" is for prospects only (owner decision, 4 Dec 2026); leads keep the other outcomes. */
+export const leadCallOutcomes = teamCallOutcomes.filter((o) => o !== "send_info");
+
+/** The next step an agent sets with "Interested" (owner decision, 4 Dec 2026). */
+export const prospectNextSteps = ["callback", "send_info", "meeting"] as const;
+export type ProspectNextStep = (typeof prospectNextSteps)[number];
+export const prospectNextStepSchema = z.enum(prospectNextSteps);
+export const prospectNextStepLabels: Record<ProspectNextStep, string> = {
+  callback: "Call back",
+  send_info: "Send info",
+  meeting: "Meeting",
+};
+
+/**
+ * How the prospect asked to get information. The agent sends it from their own WhatsApp or email
+ * and marks the task done; Leadbase sends nothing to prospects (§3.1, §3.2).
+ */
+export const infoChannels = ["whatsapp", "email"] as const;
+export type InfoChannel = (typeof infoChannels)[number];
+export const infoChannelSchema = z.enum(infoChannels);
+export const infoChannelLabels: Record<InfoChannel, string> = {
+  whatsapp: "WhatsApp",
+  email: "Email",
+};
+
+/** How long after tapping Call the outcome can still be saved, so a late save is never lost. */
+export const MANUAL_SAVE_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 /** Why a team call cannot be placed (§11.4 step 2), shown to the agent before they click Call. */
 export const teamCallBlocks = [
@@ -111,6 +140,8 @@ export const teamCallStatuses = [
   "missed",
   /** The operator refused the call for DND (Phase 8A, §11.5) */
   "dnd_blocked",
+  /** A Manual call the agent tapped Call for and has not saved yet (owner decision, 4 Dec 2026) */
+  "manual_pending",
 ] as const;
 export type TeamCallStatus = (typeof teamCallStatuses)[number];
 export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
@@ -125,6 +156,7 @@ export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
   ringing_agents: "Ringing agents",
   missed: "Missed",
   dnd_blocked: "DND blocked",
+  manual_pending: "Outcome not saved yet",
 };
 
 /** Statuses that mean the call is still live. */

@@ -136,21 +136,23 @@ model Team {
 }
 
 model Invite {
-  id          String    @id @default(cuid())
-  email       String
-  roleId      String
-  teamId      String?
+  id              String    @id @default(cuid())
+  email           String
+  roleId          String
+  teamId          String?
   /// SHA-256 of the token sent by email; the token itself is never stored.
-  tokenHash   String    @unique
-  expiresAt   DateTime
-  acceptedAt  DateTime?
-  revokedAt   DateTime?
-  invitedById String
-  createdAt   DateTime  @default(now())
-  updatedAt   DateTime  @updatedAt
-  role        Role      @relation(fields: [roleId], references: [id])
-  team        Team?     @relation(fields: [teamId], references: [id])
-  invitedBy   User      @relation("InvitedBy", fields: [invitedById], references: [id])
+  tokenHash       String    @unique
+  expiresAt       DateTime
+  acceptedAt      DateTime?
+  revokedAt       DateTime?
+  invitedById     String
+  /// The business lines the person works once they accept (owner decision, 4 Dec 2026)
+  businessLineIds String[]  @default([])
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  role            Role      @relation(fields: [roleId], references: [id])
+  team            Team?     @relation(fields: [teamId], references: [id])
+  invitedBy       User      @relation("InvitedBy", fields: [invitedById], references: [id])
 
   @@index([email])
   @@map("invites")
@@ -969,6 +971,9 @@ model Call {
   hangupCause       String?
   /// Phase 8A.1: a Manual call from the agent's own phone, "Manual, not recorded" (§11.5 step 11)
   manual            Boolean         @default(false)
+  /// The reason picked with the outcome (Not interested), and the next step (Interested)
+  outcomeReason     String?
+  nextStep          String?
   prospect          Prospect?       @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   createdAt         DateTime        @default(now())
   updatedAt         DateTime        @updatedAt
@@ -1047,17 +1052,19 @@ model CallTranscript {
 
 /// A business line with its own pipeline stages (§10). Admins manage them in Settings.
 model BusinessLine {
-  id        String        @id @default(cuid())
-  name      String        @unique
+  id          String        @id @default(cuid())
+  name        String        @unique
   /// [{key, label, kind: "open" | "won" | "lost"}] in pipeline order
-  stages    Json
-  sortOrder Int           @default(0)
-  active    Boolean       @default(true)
-  createdAt DateTime      @default(now())
-  updatedAt DateTime      @updatedAt
-  leads     Lead[]
-  searches  SavedSearch[]
-  prospects Prospect[]
+  stages      Json
+  sortOrder   Int           @default(0)
+  active      Boolean       @default(true)
+  /// Reasons an agent picks for "Not interested" (owner decision, 4 Dec 2026)
+  lostReasons String[]      @default(["Not required", "Company too small", "Uses another product", "Price", "Other"])
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+  leads       Lead[]
+  searches    SavedSearch[]
+  prospects   Prospect[]
 
   @@map("business_lines")
 }
@@ -1074,7 +1081,10 @@ model SavedSearch {
   areas             String[]
   /// "all" | "with" | "without"
   website           String        @default("all")
+  /// Places per search term per run; kept as ceil(totalPlaces ÷ terms) when totalPlaces is set
   maxPlaces         Int
+  /// Places to search for in one run, split evenly across the terms (owner decision, 4 Dec 2026)
+  totalPlaces       Int?
   skipClosed        Boolean       @default(false)
   /// Minimum Google rating, 2 to 4.5 in halves; null for any
   minRating         Float?
@@ -1125,6 +1135,14 @@ model SourcingRun {
   closedDropped    Int         @default(0)
   suppressed       Int         @default(0)
   noPhone          Int         @default(0)
+  /// Places that still had a website on a "without website" search, dropped at import
+  websiteDropped   Int         @default(0)
+  /// A "Run now" waits for review: "pending" | "released" | "assigned" | "discarded"; null skips it
+  review           String?
+  reviewedById     String?
+  reviewedAt       DateTime?
+  /// When the charge was read again after Apify settled it
+  chargeCheckedAt  DateTime?
   error            String?
   startedById      String?
   finishedAt       DateTime?
@@ -1132,10 +1150,35 @@ model SourcingRun {
   updatedAt        DateTime    @updatedAt
   search           SavedSearch @relation(fields: [searchId], references: [id], onDelete: Cascade)
   prospects        Prospect[]
+  places           SourcingRunPlace[]
 
   @@index([searchId, createdAt])
   @@index([status])
   @@map("sourcing_runs")
+}
+
+/// Every place one run returned and what the import did with it (owner decision, 4 Dec 2026).
+model SourcingRunPlace {
+  id         String      @id @default(cuid())
+  runId      String
+  placeId    String?
+  name       String
+  e164       String?
+  website    String?
+  category   String?
+  /// "created" | "duplicate" | "existing_contact" | "closed" | "website_filter"
+  decision   String
+  /// For a duplicate or existing contact: "place" | "phone" | "website"
+  matchedOn  String?
+  /// The existing prospect a duplicate matched, when it was already stored
+  prospectId String?
+  contactId  String?
+  createdAt  DateTime    @default(now())
+  updatedAt  DateTime    @updatedAt
+  run        SourcingRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, decision])
+  @@map("sourcing_run_places")
 }
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
@@ -1144,13 +1187,15 @@ model Prospect {
   businessLineId     String
   searchId           String?
   runId              String?
-  /// Google place ID, for de-duplication
-  placeId            String?         @unique
+  /// Google place ID, for de-duplication within a business line
+  placeId            String?
   name               String
   category           String?
   categories         String[]
   phoneRaw           String?
   e164               String?
+  /// "mobile" | "landline" | "toll_free" | "other", from libphonenumber (owner decision, 4 Dec 2026)
+  phoneType          String?
   website            String?
   /// Lower-cased website host without "www.", for de-duplication
   domain             String?
@@ -1160,12 +1205,15 @@ model Prospect {
   rating             Float?
   reviewCount        Int?
   mapsUrl            String?
-  /// "pool" | "assigned" (untouched) | "follow_up" | "retry" | "closed" | "converted"
+  /// "review" | "pool" | "assigned" (untouched) | "follow_up" | "retry" | "closed" | "converted" |
+  /// "discarded" (a reviewed run thrown away; kept so the place is never imported again)
   status             String          @default("pool")
   /// The last outcome logged, a key from @leadbase/shared teamCallOutcomes
   lastOutcome        String?
   /// "not_interested" | "wrong_number" | "do_not_contact" | "unreachable"
   closedReason       String?
+  /// The agent's reason for "Not interested", from the line's list
+  lostReason         String?
   ownerId            String?
   assignedAt         DateTime?
   /// "distribution" | "get_more" | "manual"
@@ -1189,6 +1237,8 @@ model Prospect {
   calls              Call[]
   tasks              Task[]
 
+  @@unique([businessLineId, placeId])
+  @@index([placeId])
   @@index([status, businessLineId])
   @@index([ownerId, status])
   @@index([e164])

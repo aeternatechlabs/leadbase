@@ -11,22 +11,66 @@ export const APIFY_MIN_RUN_CAP_USD = 0.5;
 
 /** Where a prospect is in distribution (§11.5 step 5). */
 export const prospectStatuses = [
+  "review",
   "pool",
   "assigned",
   "follow_up",
   "retry",
   "closed",
   "converted",
+  "discarded",
 ] as const;
 export type ProspectStatus = (typeof prospectStatuses)[number];
 export const prospectStatusSchema = z.enum(prospectStatuses);
 export const prospectStatusLabels: Record<ProspectStatus, string> = {
+  review: "Waiting for review",
   pool: "In the pool",
   assigned: "Untouched",
   follow_up: "Follow-up",
   retry: "Retry",
   closed: "Closed",
   converted: "Converted to lead",
+  discarded: "Discarded",
+};
+
+/** The kind of phone number, from libphonenumber (owner decision, 4 Dec 2026). */
+export const phoneTypes = ["mobile", "landline", "toll_free", "other"] as const;
+export type PhoneType = (typeof phoneTypes)[number];
+export const phoneTypeLabels: Record<PhoneType, string> = {
+  mobile: "Mobile",
+  landline: "Landline",
+  toll_free: "Toll-free",
+  other: "Other",
+};
+
+/** What the import did with one place a run returned (owner decision, 4 Dec 2026). */
+export const runPlaceDecisions = [
+  "created",
+  "duplicate",
+  "existing_contact",
+  "closed",
+  "website_filter",
+] as const;
+export type RunPlaceDecision = (typeof runPlaceDecisions)[number];
+export const runPlaceDecisionLabels: Record<RunPlaceDecision, string> = {
+  created: "New",
+  duplicate: "Duplicate",
+  existing_contact: "Existing contact",
+  closed: "Closed place",
+  website_filter: "Failed the website filter",
+};
+export const matchedOnLabels: Record<string, string> = {
+  place: "same Google place",
+  phone: "same phone",
+  website: "same website",
+};
+
+/** A "Run now" waits for review before its prospects go out (owner decision, 4 Dec 2026). */
+export const runReviewLabels: Record<string, string> = {
+  pending: "Waiting for review",
+  released: "Released to the pool",
+  assigned: "Assigned to one person",
+  discarded: "Discarded",
 };
 
 export const prospectClosedReasons = [
