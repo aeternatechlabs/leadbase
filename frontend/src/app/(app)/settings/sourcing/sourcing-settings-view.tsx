@@ -394,6 +394,28 @@ function AgentRow({
             className="h-8 w-24"
           />
         </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          title="Moves untouched prospects from others in the same lines to this person, up to their daily limit. Follow-ups never move."
+          onClick={() =>
+            void (async () => {
+              try {
+                const res = await sourcingApi.rebalance(a.id);
+                await qc.invalidateQueries({ queryKey: ["sourcing"] });
+                toast.success(
+                  res.moved
+                    ? `${a.name}: ${String(res.moved)} prospects moved to them`
+                    : `${a.name}: nothing to move (they are full, or nobody holds spare prospects)`,
+                );
+              } catch (err) {
+                toastError(err);
+              }
+            })()
+          }
+        >
+          Rebalance
+        </Button>
         <div className="flex items-center gap-2">
           <Label htmlFor={`am-${a.id}`}>Call mode</Label>
           <Select
@@ -444,8 +466,10 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
         Agents
       </h2>
       <p className="mb-3 text-13 text-text-muted">
-        Each agent receives prospects only from their business lines, while on duty and not paused.
-        Mobile numbers are set in Settings → Calls and dialer.
+        Business lines are what each person sells and decide which prospects they receive; a person
+        can have several and sees them in one list with a tab per line. Their reporting team
+        (Settings → Users) only decides which team lead manages them. Prospects go out while on duty
+        and not paused. Mobile numbers are set in Settings → Calls and dialer.
       </p>
       {agents.isPending || lines.isPending ? (
         <ListSkeleton label="Loading agents" rows={3} />

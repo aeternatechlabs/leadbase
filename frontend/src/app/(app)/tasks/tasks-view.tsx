@@ -87,6 +87,14 @@ function DoneToggle({ task }: { task: Task }) {
   const qc = useQueryClient();
   const [pending, setPending] = useState(false);
   const done = task.status === "done";
+  // A prospect's call back or meeting is finished by saving the call's outcome on the prospect,
+  // so the prospect moves on with it (owner decision, 4 Dec 2026). "Send info" is ticked here.
+  if (!done && task.prospect && task.type !== "send_info")
+    return (
+      <Button asChild variant="ghost" size="sm">
+        <Link href={`/sourcing/prospects/detail/?id=${task.prospect.id}`}>Open prospect</Link>
+      </Button>
+    );
 
   async function toggle() {
     setPending(true);

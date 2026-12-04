@@ -14,6 +14,8 @@ export type Me = {
     teamId: string | null;
     isBreakGlass: boolean;
     onDuty: boolean;
+    /** The business lines the person works; empty means the default line */
+    businessLineIds?: string[];
     role: { id: string; name: string };
   };
   permissions: PermissionMap;

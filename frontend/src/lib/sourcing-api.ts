@@ -13,6 +13,8 @@ export type BusinessLine = {
   stages: LineStage[];
   sortOrder: number;
   active: boolean;
+  /** Reasons an agent picks for "Not interested" */
+  lostReasons: string[];
 };
 
 export type Run = {
@@ -30,9 +32,50 @@ export type Run = {
   closedDropped: number;
   suppressed: number;
   noPhone: number;
+  /** Places that still had a website on a "without website" search, dropped at import */
+  websiteDropped: number;
+  /** "pending" while a "Run now" waits for review; null for the automatic refill */
+  review: "pending" | "released" | "assigned" | "discarded" | null;
+  /** Apify settled the charge (read again after the run) */
+  chargeFinal: boolean;
   error: string | null;
   createdAt: string;
   finishedAt: string | null;
+};
+
+export type RunPlace = {
+  id: string;
+  placeId: string | null;
+  name: string;
+  e164: string | null;
+  website: string | null;
+  category: string | null;
+  decision: "created" | "duplicate" | "existing_contact" | "closed" | "website_filter";
+  matchedOn: "place" | "phone" | "website" | null;
+  prospectId: string | null;
+  contactId: string | null;
+  existing: {
+    id: string;
+    status: string;
+    owner: Ref | null;
+    businessLine: { name: string };
+  } | null;
+};
+
+export type RunDetail = {
+  run: Run;
+  search: { id: string; name: string; businessLineId: string; website: string };
+  review: Run["review"];
+  reviewedAt: string | null;
+  places: RunPlace[];
+  prospects: {
+    id: string;
+    name: string;
+    e164: string | null;
+    phoneType: string | null;
+    status: string;
+    website: string | null;
+  }[];
 };
 
 export type SavedSearch = {
@@ -45,6 +88,8 @@ export type SavedSearch = {
   areas: string[];
   website: "all" | "with" | "without";
   maxPlaces: number;
+  /** Places to search for in one run, split evenly across the terms */
+  totalPlaces: number | null;
   skipClosed: boolean;
   minRating: number | null;
   enrichmentRecords: number;
@@ -76,9 +121,23 @@ export type Estimate = {
   estimateUsd: number;
   capUsd: number;
   capLimitsRun: boolean;
+  /** The most places the per-run cap pays for */
+  maxPlacesForCap: number | null;
+  placesAsked: number;
+  placesPerTerm: number;
+  /** Share of places found that became callable prospects in past runs, or null */
+  pastYield: number | null;
+  /** What counts against the budget: Apify's real usage plus held caps, or Leadbase's ledger */
   spentUsd: number;
+  /** Apify's own figure for this billing cycle; null when Apify could not be reached */
+  apifyUsedUsd: number | null;
+  /** Caps held by runs still in progress */
+  heldUsd: number;
+  cycleEnd: string | null;
   budgetUsd: number;
+  remainingUsd: number;
   area: string | null;
+  areaSearchedAt: string | null;
   block: string | null;
   reason: string | null;
 };
@@ -95,9 +154,13 @@ export type ProspectRow = {
   rating: number | null;
   reviewCount: number | null;
   mapsUrl: string | null;
+  /** "mobile" | "landline" | "toll_free" | "other" */
+  phoneType: string | null;
   status: string;
   lastOutcome: TeamCallOutcome | null;
   closedReason: string | null;
+  /** The reason picked with "Not interested" */
+  lostReason: string | null;
   assignedAt: string | null;
   lastActivityAt: string | null;
   unansweredAttempts: number;
@@ -126,14 +189,47 @@ export type ProspectDetail = ProspectRow & {
     id: string;
     status: string;
     outcome: string | null;
+    outcomeReason: string | null;
+    nextStep: string | null;
+    notes: string | null;
     durationSec: number | null;
     hangupCause: string | null;
     /** "Manual, not recorded" (§11.5 step 11) */
     manual: boolean;
+    startedAt: string | null;
     createdAt: string;
     agent: Ref | null;
   }[];
-  tasks: { id: string; title: string; dueAt: string }[];
+  tasks: { id: string; type: string; title: string; dueAt: string }[];
+  businessLine: Ref & { lostReasons: string[] };
+  /** The same business as a prospect in another business line */
+  otherLines: {
+    id: string;
+    status: string;
+    lastOutcome: string | null;
+    businessLine: { name: string };
+    owner: { name: string } | null;
+  }[];
+};
+
+/** A Manual call the agent tapped Call for and has not saved yet. */
+export type ManualAttempt = {
+  id: string;
+  prospectId: string | null;
+  prospectName: string | null;
+  e164: string;
+  startedAt: string;
+  saveBy: string;
+};
+
+export type CallOutcomeBody = {
+  outcome: TeamCallOutcome;
+  notes?: string;
+  callbackAt?: string;
+  nextStep?: "callback" | "send_info" | "meeting";
+  channel?: "whatsapp" | "email";
+  reason?: string;
+  attemptId?: string;
 };
 
 export type SourcingSettings = {
@@ -218,6 +314,8 @@ export type Performance = {
     oldUntouched: number;
     oldUntouchedDays: number;
     recycledThisWeek: number;
+    /** Next steps overdue by more than a day */
+    overdueFollowUps: number;
     attentionTime: string;
   } | null;
 };
@@ -242,11 +340,13 @@ export type QueueProspect = {
   lastOutcome: string | null;
   rating: number | null;
   website: string | null;
-  businessLine: { name: string };
+  businessLine: { name: string; lostReasons: string[] };
   callbackDueAt: string | null;
   block: TeamCallBlock | null;
   reason: string | null;
 };
+
+type LineBody = { name: string; stages: LineStage[]; active: boolean; lostReasons?: string[] };
 
 const withQuery = (path: string, q: string) => (q ? `${path}?${q}` : path);
 
@@ -262,6 +362,8 @@ export const sourcingKeys = {
   agents: ["sourcing", "agents"] as const,
   performance: (q: string) => ["team-performance", q] as const,
   queue: ["dialer", "prospect-queue"] as const,
+  attempt: ["sourcing", "manual-attempt"] as const,
+  run: (id: string) => ["sourcing", "run", id] as const,
 };
 
 export const useBusinessLines = () =>
@@ -342,6 +444,26 @@ export const usePerformance = (q: string) =>
     queryFn: () => api<Performance>(withQuery("/api/team-performance", q)),
   });
 
+/** The agent's Manual call still waiting for its outcome, so a reload never loses it. */
+export const useManualAttempt = (enabled = true) =>
+  useQuery({
+    queryKey: sourcingKeys.attempt,
+    queryFn: () => api<{ attempt: ManualAttempt | null }>("/api/sourcing/manual-attempt"),
+    enabled,
+  });
+
+export const useRun = (id: string) =>
+  useQuery({
+    queryKey: sourcingKeys.run(id),
+    queryFn: () => api<RunDetail>(`/api/sourcing/runs/${id}`),
+    enabled: Boolean(id),
+    // A run still going refreshes until Apify finishes.
+    refetchInterval: (q) =>
+      q.state.data && ["starting", "running", "importing"].includes(q.state.data.run.status)
+        ? 10_000
+        : false,
+  });
+
 export const useProspectQueue = (enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.queue,
@@ -367,14 +489,25 @@ export const sourcingApi = {
     api<{ contactId: string; leadId: string }>(`/api/sourcing/prospects/${id}/convert`, {
       method: "POST",
     }),
-  manualCall: (
-    id: string,
-    body: { outcome: TeamCallOutcome; notes?: string; callbackAt?: string },
-  ) =>
+  /** Tapping Call in Manual mode records the attempt before the phone's dialer opens. */
+  manualStart: (id: string) =>
+    api<{ attempt: ManualAttempt }>(`/api/sourcing/prospects/${id}/manual-start`, {
+      method: "POST",
+    }),
+  manualCall: (id: string, body: CallOutcomeBody) =>
     api<{ callId: string }>(`/api/sourcing/prospects/${id}/manual-call`, {
       method: "POST",
       body,
     }),
+  /** "Didn't call": removes an attempt the agent did not make */
+  cancelAttempt: (attemptId: string) =>
+    api(`/api/sourcing/manual-attempt/${attemptId}`, { method: "DELETE" }),
+  reviewRun: (
+    runId: string,
+    body: { action: "release" } | { action: "discard" } | { action: "assign"; ownerId: string },
+  ) => api<{ prospects: number }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
+  rebalance: (userId: string) =>
+    api<{ moved: number }>("/api/sourcing/rebalance", { method: "POST", body: { userId } }),
   call: (id: string, callTypeId: string) =>
     api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
   setSettings: (body: SourcingSettings) =>
@@ -388,8 +521,8 @@ export const sourcingApi = {
       >
     >,
   ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
-  createLine: (body: { name: string; stages: LineStage[]; active: boolean }) =>
+  createLine: (body: LineBody) =>
     api<{ line: BusinessLine }>("/api/business-lines", { method: "POST", body }),
-  updateLine: (id: string, body: { name: string; stages: LineStage[]; active: boolean }) =>
+  updateLine: (id: string, body: LineBody) =>
     api<{ line: BusinessLine }>(`/api/business-lines/${id}`, { method: "PUT", body }),
 };

@@ -3,11 +3,18 @@
 import {
   Badge,
   Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
+  Field,
   Select,
   SelectContent,
   SelectItem,
@@ -34,6 +41,7 @@ import {
   ShieldAlert,
   UserPlus,
 } from "lucide-react";
+import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
@@ -136,40 +144,116 @@ function TeamCell({ user, teams }: { user: User; teams: Team[] }) {
   );
 }
 
-function UserActions({ user, isSelf }: { user: User; isSelf: boolean }) {
+const TEAM_LEAD_DEFAULT = "default";
+
+/**
+ * Deactivating someone (owner decision, 4 Dec 2026): their untouched prospects and retries go
+ * back to the pool; their follow-ups, with the agreed callback times, go to the person chosen
+ * here, else their team lead, else the pool. Warm prospects are never lost.
+ */
+function DeactivateDialog({
+  user,
+  users,
+  open,
+  onOpenChange,
+}: {
+  user: User;
+  users: User[];
+  open: boolean;
+  onOpenChange: (v: boolean) => void;
+}) {
+  const [to, setTo] = useState(TEAM_LEAD_DEFAULT);
   const deactivate = useApiMutation(adminApi.deactivate, {
     invalidate: [keys.users],
     success: `${user.name} deactivated and signed out`,
   });
+  const takers = users.filter((u) => u.status === "active" && u.id !== user.id);
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Deactivate {user.name}?</DialogTitle>
+          <DialogDescription>
+            They are signed out at once. Their untouched prospects go back to the pool. Their
+            follow-ups (interested prospects and callbacks) go to the person you choose, with their
+            callback times.
+          </DialogDescription>
+        </DialogHeader>
+        <Field id="handover" label="Follow-ups go to">
+          <Select value={to} onValueChange={setTo}>
+            <SelectTrigger id="handover">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={TEAM_LEAD_DEFAULT}>
+                Their team lead (the pool if there is none)
+              </SelectItem>
+              {takers.map((u) => (
+                <SelectItem key={u.id} value={u.id}>
+                  {u.name} ({u.role.name})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <DialogFooter>
+          <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            disabled={deactivate.isPending}
+            onClick={() =>
+              deactivate.mutate(
+                { id: user.id, handOverTo: to === TEAM_LEAD_DEFAULT ? null : to },
+                { onSuccess: () => onOpenChange(false) },
+              )
+            }
+          >
+            Deactivate and sign out
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function UserActions({ user, users, isSelf }: { user: User; users: User[]; isSelf: boolean }) {
+  const [confirm, setConfirm] = useState(false);
   const reactivate = useApiMutation(adminApi.reactivate, {
     invalidate: [keys.users],
     success: `${user.name} reactivated`,
   });
   if (isSelf) return <span className="text-13 text-text-muted">You</span>;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" aria-label={`Actions for ${user.name}`}>
-          <MoreHorizontal aria-hidden />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        {user.status === "active" ? (
-          <DropdownMenuItem
-            onSelect={() => deactivate.mutate(user.id)}
-            className="text-danger [&_svg]:text-danger"
-          >
-            <CircleOff aria-hidden />
-            Deactivate and sign out
-          </DropdownMenuItem>
-        ) : (
-          <DropdownMenuItem onSelect={() => reactivate.mutate(user.id)}>
-            <CircleCheck aria-hidden />
-            Reactivate
-          </DropdownMenuItem>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label={`Actions for ${user.name}`}>
+            <MoreHorizontal aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          {user.status === "active" ? (
+            <DropdownMenuItem
+              onSelect={() => setConfirm(true)}
+              className="text-danger [&_svg]:text-danger"
+            >
+              <CircleOff aria-hidden />
+              Deactivate and sign out
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem onSelect={() => reactivate.mutate(user.id)}>
+              <CircleCheck aria-hidden />
+              Reactivate
+            </DropdownMenuItem>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {confirm ? (
+        <DeactivateDialog user={user} users={users} open={confirm} onOpenChange={setConfirm} />
+      ) : null}
+    </>
   );
 }
 
@@ -212,7 +296,7 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
                 {formatDateTime(u.lastSignInAt)}
               </TableCell>
               <TableCell>
-                <UserActions user={u} isSelf={isSelf} />
+                <UserActions user={u} users={users} isSelf={isSelf} />
               </TableCell>
             </TableRow>
           );

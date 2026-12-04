@@ -4,6 +4,7 @@ import { worksProspects } from "@leadbase/shared";
 import { Badge, Button, EmptyState } from "@leadbase/ui";
 import { PhoneCall, Store } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { CallButton, LiveCallPanel } from "@/components/calls";
@@ -69,6 +70,12 @@ function ProspectQueue({ busy }: { busy: boolean }) {
   const [index, setIndex] = useState(0);
   const list = queue.data?.prospects ?? [];
   const active = list[Math.min(index, Math.max(list.length - 1, 0))];
+  // After Save the queue moves on (owner decision, 4 Dec 2026): the saved prospect leaves the
+  // list or moves back behind the untouched ones, so the same position shows the next one. It
+  // never dials; the agent taps Call for each prospect.
+  async function next() {
+    await queue.refetch();
+  }
   if (queue.isPending) return <ListSkeleton label="Loading your prospects" rows={3} />;
   if (queue.isError) return <ListError error={queue.error} onRetry={() => void queue.refetch()} />;
   if (!active)
@@ -140,7 +147,16 @@ function ProspectQueue({ busy }: { busy: boolean }) {
             <dd className="inline tabular-nums">{active.rating?.toFixed(1) ?? "—"}</dd>
           </div>
         </dl>
-        {busy ? null : <ProspectCallButton prospectId={active.id} />}
+        {/* Keyed by prospect, so Skip or Previous never carries a call or outcome across. */}
+        {busy ? null : (
+          <ProspectCallButton
+            key={active.id}
+            prospectId={active.id}
+            lostReasons={active.businessLine.lostReasons}
+            saveLabel="Save & next"
+            onSaved={() => void next()}
+          />
+        )}
       </article>
     </section>
   );
@@ -149,7 +165,9 @@ function ProspectQueue({ busy }: { busy: boolean }) {
 export function DialerView() {
   const me = useMe().data;
   const canProspects = me ? worksProspects(me.permissions, me.user.role.name) : false;
-  const [tab, setTab] = useState<"leads" | "prospects">("leads");
+  // "Start calling" on the Prospects page opens this queue directly (?queue=prospects).
+  const startOn = useSearchParams().get("queue") === "prospects" ? "prospects" : "leads";
+  const [tab, setTab] = useState<"leads" | "prospects">(startOn);
   const current = useCurrentCall();
   const queue = useQueue();
   const dialer = useDialerSettings();

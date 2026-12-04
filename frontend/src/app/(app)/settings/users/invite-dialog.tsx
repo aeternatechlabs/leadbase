@@ -2,6 +2,7 @@
 
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -11,6 +12,7 @@ import {
   DialogTrigger,
   Field,
   Input,
+  Label,
   Select,
   SelectContent,
   SelectItem,
@@ -21,6 +23,7 @@ import { Loader2, UserPlus } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { ApiError } from "@/lib/api";
 import { adminApi, keys, useApiMutation, type Role, type Team } from "@/lib/admin-api";
+import { useBusinessLines } from "@/lib/sourcing-api";
 
 const NO_TEAM = "none";
 
@@ -28,6 +31,9 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
   const [open, setOpen] = useState(false);
   const [roleId, setRoleId] = useState("");
   const [teamId, setTeamId] = useState(NO_TEAM);
+  // The lines the person sells (owner decision, 4 Dec 2026); none means the default line.
+  const [lineIds, setLineIds] = useState<string[]>([]);
+  const lines = useBusinessLines();
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const invite = useApiMutation(adminApi.invite, {
     invalidate: [keys.invites],
@@ -40,6 +46,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     if (!next) {
       setRoleId("");
       setTeamId(NO_TEAM);
+      setLineIds([]);
       setErrors({});
       invite.reset();
     }
@@ -54,7 +61,12 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     setErrors(next);
     if (Object.keys(next).length) return;
     try {
-      await invite.mutateAsync({ email, roleId, teamId: teamId === NO_TEAM ? null : teamId });
+      await invite.mutateAsync({
+        email,
+        roleId,
+        teamId: teamId === NO_TEAM ? null : teamId,
+        businessLineIds: lineIds,
+      });
       reset(false);
     } catch (err) {
       if (err instanceof ApiError && err.details) {
@@ -124,6 +136,33 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
               </SelectContent>
             </Select>
           </Field>
+          {lines.data?.lines.length ? (
+            <fieldset className="flex flex-col gap-2">
+              <legend className="text-sm font-medium text-text">
+                Business lines (for lead generation roles)
+              </legend>
+              <p className="text-13 text-text-muted">
+                What they sell. They receive prospects from these lines once they accept and go on
+                duty. None chosen means the default line.
+              </p>
+              <div className="flex flex-wrap gap-x-6 gap-y-2">
+                {lines.data.lines.map((l) => (
+                  <div key={l.id} className="flex items-center gap-2">
+                    <Checkbox
+                      id={`invite-line-${l.id}`}
+                      checked={lineIds.includes(l.id)}
+                      onCheckedChange={(v) =>
+                        setLineIds((cur) =>
+                          v === true ? [...cur, l.id] : cur.filter((x) => x !== l.id),
+                        )
+                      }
+                    />
+                    <Label htmlFor={`invite-line-${l.id}`}>{l.name}</Label>
+                  </div>
+                ))}
+              </div>
+            </fieldset>
+          ) : null}
           <DialogFooter>
             <Button variant="secondary" onClick={() => reset(false)}>
               Cancel
