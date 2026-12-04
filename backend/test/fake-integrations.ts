@@ -148,6 +148,13 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
       ]);
     },
     me: () => Promise.resolve({ username: "e2e", plan: "FREE" }),
+    limits: () =>
+      Promise.resolve({
+        cycleStart: "2026-12-01T00:00:00.000Z",
+        cycleEnd: "2026-12-31T23:59:59.999Z",
+        usedUsd: 0,
+        maxUsd: 5,
+      }),
   };
   return {
     meta,

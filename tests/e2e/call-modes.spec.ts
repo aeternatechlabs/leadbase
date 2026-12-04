@@ -90,19 +90,28 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
       name: `Manual calls ${Date.now().toString(36)}`,
       businessLineId: TECH,
       searchTerms: ["cafe"],
-      categories: ["cafe"],
       areas: ["Koramangala, Bengaluru, India"],
-      maxPlaces: 20,
+      totalPlaces: 20,
     },
   });
   const searchId = ((await search.json()) as { search: { id: string } }).search.id;
   const run = await page.request.post(`${API}/api/sourcing/searches/${searchId}/run`, {
     headers: h,
   });
-  const runId = ((await run.json()) as { run: { providerRunId: string } }).run.providerRunId;
+  const started = ((await run.json()) as { run: { id: string; providerRunId: string } }).run;
   await page.request.post(`${API}/webhooks/apify/${SECRET}`, {
-    data: { eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: runId } },
+    data: { eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: started.providerRunId } },
   });
+  // A "Run now" waits for review; release it so the places go out to agents.
+  await expect
+    .poll(async () => {
+      const r = await page.request.post(`${API}/api/sourcing/runs/${started.id}/review`, {
+        headers: h,
+        data: { action: "release" },
+      });
+      return r.status();
+    })
+    .toBe(200);
   type Row = { id: string; name: string; e164: string };
   let mine: Row[] = [];
   await expect
@@ -148,17 +157,31 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     );
     await call.click();
 
-    // 3. After the call the agent picks the outcome and taps Save; the prospect moves on.
+    // 3. After the call the agent picks the outcome, its next step and when, and taps Save &
+    //    next; Leadbase opens the next prospect in the queue.
     const form = agent.getByRole("region", { name: "Outcome of your call" });
     await expect(form).toBeVisible();
     await expectAccessible(agent);
     await form.getByRole("radio", { name: "Interested", exact: true }).check();
-    await form.getByRole("button", { name: "Save", exact: true }).click();
+    await form.getByRole("radio", { name: "Call back", exact: true }).check();
+    await form.getByRole("button", { name: "Tomorrow" }).click();
+    await form.getByLabel("Notes").fill("Owner wants a demo next week");
+    await expectAccessible(agent);
+    await form.getByRole("button", { name: "Save & next" }).click();
     await expect(agent.getByText("Saved: Interested")).toBeVisible();
+    await agent.waitForURL(/\/dialer\/\?queue=prospects/);
+    await expect(
+      agent.getByRole("heading", { name: /Next prospect|No prospects to call/ }),
+    ).toBeVisible();
+
+    // 4. The saved prospect is a follow-up with its next step and the call's notes.
+    await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
     await expect(agent.getByText("Follow-up").first()).toBeVisible();
     await expect(agent.getByRole("button", { name: "Convert to lead" })).toBeVisible();
+    await expect(agent.getByRole("heading", { name: "Next step" })).toBeVisible();
     const calls = agent.getByRole("region", { name: "Calls" });
     await expect(calls.getByText(/Manual, not recorded/)).toBeVisible();
+    await expect(calls.getByText("Owner wants a demo next week")).toBeVisible();
     await expectAccessible(agent);
   } finally {
     await phone.close();

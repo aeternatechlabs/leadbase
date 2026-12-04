@@ -85,9 +85,12 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await dialog.getByLabel("Business line").click();
   await page.getByRole("option", { name: "Tech Labs services" }).click();
   await dialog.getByLabel("Search terms").fill("cafe");
-  await dialog.getByLabel("Google categories").fill("cafe");
+  // Categories are optional and picked from Google's own list.
+  await dialog.getByLabel("Search Google categories").fill("cafe");
+  await dialog.getByRole("button", { name: "cafe", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Remove cafe" })).toBeVisible();
   await dialog.getByLabel("Areas").fill("Koramangala, Bengaluru, India");
-  await dialog.getByLabel("Max places per term").fill("20");
+  await dialog.getByLabel("Places to search for, per run").fill("20");
   await expectAccessible(page);
   await dialog.getByRole("button", { name: "Save search" }).click();
   const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
@@ -98,10 +101,13 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await card.getByRole("button", { name: "Run now" }).click();
   const run = page.getByRole("dialog", { name: `Run “${name}” now?` });
   await expect(run.getByText("Charge cap for this run")).toBeVisible();
-  await expect(run.getByText("$1.00")).toBeVisible();
+  await expect(run.getByText(/\$1\.00/).first()).toBeVisible();
+  await expect(run.getByText("Places asked for")).toBeVisible();
   await expectAccessible(page);
   await run.getByRole("button", { name: "Run now" }).click();
   await expect(run).toBeHidden();
+  // Run now opens the run's results page, where it waits for review.
+  await page.waitForURL(/\/sourcing\/searches\/run\/\?id=/);
 
   // 3. Apify reports the run finished; the server fetches it and imports the places.
   const list = (await (await page.request.get(`${API}/api/sourcing/searches`)).json()) as {
@@ -121,8 +127,16 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
       return r.searches.find((s) => s.name === name)?.lastRun?.status;
     })
     .toBe("succeeded");
+  // 4. Review: every place and what the import did, then release to the pool.
   await page.reload();
-  await expect(card.getByText(/3 new, 0 duplicates/)).toBeVisible();
+  const review = page.getByRole("region", { name: "Review" });
+  await expect(review).toBeVisible();
+  await expect(page.getByRole("heading", { name: "New (3)" })).toBeVisible();
+  await expectAccessible(page);
+  await review.getByRole("button", { name: "Release to the pool" }).click();
+  await expect(page.getByText("Released to the pool").first()).toBeVisible();
+  await page.goto("/sourcing/searches/");
+  await expect(card.getByText(/3 new \(1 with no phone\), 0 duplicates/)).toBeVisible();
 
   // 4. The admin sees every prospect and who owns it, but gets none and has no Get more.
   await page.goto("/sourcing/prospects/");
