@@ -178,6 +178,8 @@ async function search(line = TECH) {
     categories: ["Cafe"],
     areas: ["Koramangala, Bengaluru, India", "Indiranagar, Bengaluru, India"],
     maxPlaces: 20,
+    // Explicit, so these tests keep every place; the line's default is tested on its own.
+    website: "all",
   });
   expect(res.status).toBe(201);
   return (res.body as { search: { id: string } }).search.id;
@@ -1629,7 +1631,9 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
       await webhook(remote.id);
       return (res.body as { run: { id: string } }).run.id;
     };
-    const r1 = await run([place(1), place(2)]);
+    // Tech Labs hands out only places without their own website (owner decision, 5 Dec 2026).
+    const site = { website: null };
+    const r1 = await run([place(1, site), place(2, site)]);
     expect(await prisma.prospect.count({ where: { status: "review" } })).toBe(2);
     expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(0);
     // Waiting places stay out of the prospect list.
@@ -1648,12 +1652,12 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
       (await post(admin, `/api/sourcing/runs/${r1}/review`, { action: "release" })).status,
     ).toBe(409);
 
-    const r2 = await run([place(3)]);
+    const r2 = await run([place(3, site)]);
     await post(admin, `/api/sourcing/runs/${r2}/review`, { action: "discard" });
     expect((await prisma.prospect.findFirstOrThrow({ where: { placeId: "place-3" } })).status).toBe(
       "discarded",
     );
-    const r3 = await run([place(3), place(1)]);
+    const r3 = await run([place(3, site), place(1, site)]);
     expect(await prisma.sourcingRun.findUniqueOrThrow({ where: { id: r3 } })).toMatchObject({
       created: 0,
       duplicates: 2,

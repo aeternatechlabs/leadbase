@@ -208,6 +208,8 @@ export const defaultBusinessLines = [
   {
     id: "bl_tech_services",
     name: "Tech Labs services",
+    // Tech Labs sells websites, so only businesses without their own are handed out (5 Dec 2026).
+    websiteRule: "without",
     stages: [
       { key: "new", label: "New", kind: "open" },
       { key: "contacted", label: "Contacted", kind: "open" },
@@ -223,6 +225,7 @@ export const defaultBusinessLines = [
   {
     id: "bl_study_abroad",
     name: "Aeterna Overseas",
+    websiteRule: "any",
     stages: [
       { key: "new", label: "New", kind: "open" },
       { key: "contacted", label: "Contacted", kind: "open" },
