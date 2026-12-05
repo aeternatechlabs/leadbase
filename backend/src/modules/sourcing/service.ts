@@ -212,6 +212,14 @@ export const prospectQuerySchema = z.object({
   outcome: z.string().max(40).optional(),
   reason: z.string().max(40).optional(),
   view: z.enum(["mine", "pool", "follow_ups"]).optional(),
+  /** List tabs with counts (owner decision, 5 Dec 2026); follow-ups sort by the next step's date */
+  tab: z.enum(["to_call", "retry", "follow_ups", "closed"]).optional(),
+  /**
+   * Team performance "Pending now" (owner decision, 5 Dec 2026): a person's untouched prospects,
+   * retries, or open prospects whose next step is due by today or later. Live, not by dates.
+   */
+  pending: z.enum(["untouched", "retry", "due", "later", "total"]).optional(),
+  pendingBy: z.string().max(64).optional(),
   /**
    * Prospects a person worked in a date range (owner decision, 4 Dec 2026), so every Team
    * performance number opens exactly the prospects it counts: assigned to them, any outcome,
@@ -226,8 +234,17 @@ export const prospectQuerySchema = z.object({
   /** Assigned before this IST day, for "Needs attention" */
   assignedBefore: z.iso.date().optional(),
   sort: z
-    .enum(["-createdAt", "createdAt", "name", "-rating", "-reviewCount", "-lastActivityAt"])
-    .default("-createdAt"),
+    .enum([
+      "-createdAt",
+      "createdAt",
+      "name",
+      "-rating",
+      "-reviewCount",
+      "-lastActivityAt",
+      "nextStep",
+    ])
+    // Left out: newest first, or by the next step's due date on the Follow-ups tab.
+    .optional(),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
   pageSize: z.coerce.number().int().min(1).max(200).default(25),
 });
@@ -327,6 +344,48 @@ export function actEvent(act: NonNullable<ProspectQuery["act"]>): Prisma.Prospec
     case "converted":
       return { kind: "converted" };
   }
+}
+
+/** The prospect list tabs (owner decision, 5 Dec 2026). */
+export function tabWhere(tab: NonNullable<ProspectQuery["tab"]>): Prisma.ProspectWhereInput {
+  switch (tab) {
+    case "to_call":
+      return { status: "assigned" };
+    case "retry":
+      return { status: "retry" };
+    case "follow_ups":
+      return { status: "follow_up" };
+    case "closed":
+      return { status: { in: ["closed", "converted"] } };
+  }
+}
+
+/**
+ * Team performance "Pending now" (owner decision, 5 Dec 2026), each group exclusive so the total
+ * is their sum and every number opens exactly what it counts: untouched and retries with no open
+ * next step, then open prospects whose next step is due by the end of today (IST), or later.
+ */
+export function pendingWhere(
+  group: NonNullable<ProspectQuery["pending"]>,
+  userId: string,
+  now: Date,
+): Prisma.ProspectWhereInput {
+  const endOfToday = new Date(`${istDay(now)}T23:59:59.999+05:30`);
+  const open = { ownerId: userId, status: { in: ["assigned", "retry", "follow_up"] } };
+  const groups = {
+    untouched: { ownerId: userId, status: "assigned", tasks: { none: { status: "open" } } },
+    retry: { ownerId: userId, status: "retry", tasks: { none: { status: "open" } } },
+    due: { ...open, tasks: { some: { status: "open", dueAt: { lte: endOfToday } } } },
+    later: {
+      ...open,
+      AND: [
+        { tasks: { some: { status: "open", dueAt: { gt: endOfToday } } } },
+        { tasks: { none: { status: "open", dueAt: { lte: endOfToday } } } },
+      ],
+    },
+  } satisfies Record<string, Prisma.ProspectWhereInput>;
+  if (group === "total") return { OR: [groups.untouched, groups.retry, groups.due, groups.later] };
+  return groups[group];
 }
 
 /** Places per search term for a run: the total split evenly across the terms, or maxPlaces. */
@@ -777,6 +836,8 @@ export function createSourcingService(
         },
       });
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
+    if (q.tab) and.push(tabWhere(q.tab));
+    if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
     if (q.q) {
       const digits = q.q.replace(/\D/g, "");
       and.push({
@@ -791,7 +852,9 @@ export function createSourcingService(
     return { AND: and };
   }
 
-  function prospectOrder(sort: ProspectQuery["sort"]): Prisma.ProspectOrderByWithRelationInput[] {
+  function prospectOrder(
+    sort: ProspectQuery["sort"] = "-createdAt",
+  ): Prisma.ProspectOrderByWithRelationInput[] {
     switch (sort) {
       case "createdAt":
         return [{ createdAt: "asc" }, { id: "asc" }];
@@ -834,6 +897,18 @@ export function createSourcingService(
     owner: { select: { id: true, name: true } },
     businessLine: { select: { id: true, name: true } },
     search: { select: { id: true, name: true } },
+  } as const;
+
+  /** The list's extra columns: the next step, and follow-ups outside the owner's lines. */
+  const listSelect = {
+    ...prospectSelect,
+    owner: { select: { id: true, name: true, businessLineIds: true } },
+    tasks: {
+      where: { status: "open" },
+      orderBy: { dueAt: "asc" },
+      take: 1,
+      select: { type: true, dueAt: true },
+    },
   } as const;
 
   const service = {
@@ -2518,17 +2593,71 @@ export function createSourcingService(
 
     async list(auth: AuthContext, q: ProspectQuery) {
       const where = await prospectWhere(auth, q);
-      const [rows, total] = await Promise.all([
-        prisma.prospect.findMany({
+      // Follow-ups sort by their next step's due date (owner decision, 5 Dec 2026). Prisma
+      // cannot order by a related row, so the ids are sorted here; follow-ups per person are few.
+      const sort = q.sort ?? (q.tab === "follow_ups" ? "nextStep" : "-createdAt");
+      let rows;
+      if (sort === "nextStep") {
+        const all = await prisma.prospect.findMany({
           where,
-          select: prospectSelect,
-          orderBy: prospectOrder(q.sort),
+          take: 10_000,
+          select: {
+            id: true,
+            tasks: {
+              where: { status: "open" },
+              orderBy: { dueAt: "asc" },
+              take: 1,
+              select: { dueAt: true },
+            },
+          },
+        });
+        const due = (x: (typeof all)[number]) => x.tasks[0]?.dueAt.getTime() ?? Infinity;
+        const ids = all
+          .sort((a, b) => due(a) - due(b) || (a.id < b.id ? -1 : 1))
+          .slice((q.page - 1) * q.pageSize, q.page * q.pageSize)
+          .map((x) => x.id);
+        const page = await prisma.prospect.findMany({
+          where: { id: { in: ids } },
+          select: listSelect,
+        });
+        rows = ids.flatMap((id) => page.filter((p) => p.id === id));
+      } else
+        rows = await prisma.prospect.findMany({
+          where,
+          select: listSelect,
+          orderBy: prospectOrder(sort),
           skip: (q.page - 1) * q.pageSize,
           take: q.pageSize,
-        }),
+        });
+      const s = await settings.sourcing();
+      // The counts on the tabs: the same filters without the tab itself.
+      const base = await prospectWhere(auth, { ...q, tab: undefined, status: undefined });
+      const [total, ...counts] = await Promise.all([
         prisma.prospect.count({ where }),
+        ...(["to_call", "retry", "follow_ups", "closed"] as const).map((t) =>
+          prisma.prospect.count({ where: { AND: [base, tabWhere(t)] } }),
+        ),
       ]);
-      return { prospects: rows, total };
+      return {
+        prospects: rows.map(({ tasks, owner, ...p }) => ({
+          ...p,
+          owner: owner ? { id: owner.id, name: owner.name } : null,
+          /** The open next step: its type and due date (owner decision, 5 Dec 2026) */
+          nextStep: tasks[0] ? { type: tasks[0].type, dueAt: tasks[0].dueAt } : null,
+          /** A follow-up its owner keeps after their line was taken away (5 Dec 2026) */
+          notTheirLine:
+            Boolean(owner) &&
+            p.status === "follow_up" &&
+            !linesOf(owner ?? { businessLineIds: [] }, s).includes(p.businessLine.id),
+        })),
+        total,
+        tabs: {
+          to_call: counts[0] ?? 0,
+          retry: counts[1] ?? 0,
+          follow_ups: counts[2] ?? 0,
+          closed: counts[3] ?? 0,
+        },
+      };
     },
 
     async get(auth: AuthContext, id: string) {

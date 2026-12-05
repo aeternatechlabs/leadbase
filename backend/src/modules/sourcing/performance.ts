@@ -162,6 +162,41 @@ export function createPerformanceService(
       });
       // Today's progress: worked today out of the daily limit ("12 of 20 worked").
       const todayWorked = await distinct(istDayStart(today), istDayEnd(today));
+      // "Pending now" (owner decision, 5 Dec 2026): live, not tied to the dates, following the
+      // line and team filters. The same groups as pendingWhere(), so each number opens exactly
+      // the prospects it counts.
+      const endOfToday = istDayEnd(today);
+      const open = await prisma.prospect.findMany({
+        where: {
+          ownerId: { in: ids },
+          status: { in: ["assigned", "retry", "follow_up"] },
+          ...(q.line ? { businessLineId: q.line } : {}),
+        },
+        select: {
+          ownerId: true,
+          status: true,
+          tasks: {
+            where: { status: "open" },
+            orderBy: { dueAt: "asc" },
+            take: 1,
+            select: { dueAt: true },
+          },
+        },
+      });
+      const pendingOf = (id: string) => {
+        const p = { untouched: 0, retry: 0, due: 0, later: 0, total: 0 };
+        for (const x of open) {
+          if (x.ownerId !== id) continue;
+          const next = x.tasks[0]?.dueAt;
+          if (next && next.getTime() <= endOfToday.getTime()) p.due++;
+          else if (next) p.later++;
+          else if (x.status === "assigned") p.untouched++;
+          else if (x.status === "retry") p.retry++;
+          else continue;
+          p.total++;
+        }
+        return p;
+      };
       const rows = agents.map((a) => {
         const mine = calls.filter((c) => c.agentId === a.id);
         const connected = mine.filter((c) => c.answeredAt);
@@ -196,6 +231,7 @@ export function createPerformanceService(
           connected: connected.length,
           noAnswer: mine.filter((c) => c.status === "no_answer").length,
           busy: mine.filter((c) => c.status === "busy").length,
+          declined: mine.filter((c) => c.status === "declined").length,
           dndBlocked: mine.filter((c) => c.status === "dnd_blocked").length,
           talkTimeSec: talk,
           avgTalkSec: timed.length ? Math.round(talk / timed.length) : 0,
@@ -206,6 +242,7 @@ export function createPerformanceService(
             ? Math.round(firsts.reduce((n, v) => n + v, 0) / firsts.length / 60_000)
             : null,
           today: { worked: count(todayWorked, a.id), limit: limitFor(a, s) },
+          pending: pendingOf(a.id),
         };
       });
       return {
