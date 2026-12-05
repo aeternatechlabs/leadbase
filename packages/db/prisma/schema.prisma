@@ -1060,6 +1060,8 @@ model BusinessLine {
   active      Boolean       @default(true)
   /// Reasons an agent picks for "Not interested" (owner decision, 4 Dec 2026)
   lostReasons String[]      @default(["Not required", "Company too small", "Uses another product", "Price", "Other"])
+  /// Which prospects are handed out automatically: "any" | "without" | "with" an own website (5 Dec 2026)
+  websiteRule String        @default("any")
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
   leads       Lead[]
@@ -1113,30 +1115,30 @@ model SavedSearch {
 
 /// One Apify actor run of a saved search, with its cost and import counts.
 model SourcingRun {
-  id               String      @id @default(cuid())
+  id               String             @id @default(cuid())
   searchId         String
   area             String
   /// "manual" | "schedule"
   trigger          String
   /// "starting" | "running" | "importing" | "succeeded" | "failed" | "aborted" | "timed_out"
-  status           String      @default("starting")
-  providerRunId    String?     @unique
+  status           String             @default("starting")
+  providerRunId    String?            @unique
   datasetId        String?
   estimateMicroUsd Int
   capMicroUsd      Int
   /// What Apify charged, once known
   chargedMicroUsd  Int?
   /// The amount held against the monthly budget: the cap until the charge is known
-  ledgerMicroUsd   Int         @default(0)
-  placesFound      Int         @default(0)
-  created          Int         @default(0)
-  duplicates       Int         @default(0)
-  existingContact  Int         @default(0)
-  closedDropped    Int         @default(0)
-  suppressed       Int         @default(0)
-  noPhone          Int         @default(0)
+  ledgerMicroUsd   Int                @default(0)
+  placesFound      Int                @default(0)
+  created          Int                @default(0)
+  duplicates       Int                @default(0)
+  existingContact  Int                @default(0)
+  closedDropped    Int                @default(0)
+  suppressed       Int                @default(0)
+  noPhone          Int                @default(0)
   /// Places that still had a website on a "without website" search, dropped at import
-  websiteDropped   Int         @default(0)
+  websiteDropped   Int                @default(0)
   /// A "Run now" waits for review: "pending" | "released" | "assigned" | "discarded"; null skips it
   review           String?
   reviewedById     String?
@@ -1146,9 +1148,9 @@ model SourcingRun {
   error            String?
   startedById      String?
   finishedAt       DateTime?
-  createdAt        DateTime    @default(now())
-  updatedAt        DateTime    @updatedAt
-  search           SavedSearch @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  search           SavedSearch        @relation(fields: [searchId], references: [id], onDelete: Cascade)
   prospects        Prospect[]
   places           SourcingRunPlace[]
 
@@ -1254,12 +1256,16 @@ model ProspectEvent {
   /// The agent it concerns: the new owner, the one who logged the outcome, or the one it was taken from
   userId     String?
   actorId    String?
-  /// "assigned" | "outcome" | "recycled" | "unassigned" | "converted"
+  /// "assigned" | "outcome" | "recycled" | "unassigned" | "converted" | "closed" | "line_changed" |
+  /// "referred_to" | "referred_from" | "note"
   kind       String
   /// For "assigned": distribution | get_more | manual. For "outcome": the outcome key.
   detail     String?
   /// For "outcome": the status it left the prospect in
   result     String?
+  /// Details: "line_changed" {fromLineId, toLineId, tasksClosed}; "referred_to"/"referred_from"/"note"
+  /// {lineId, prospectId, note}; "closed" by another line's outcome {fromProspectId} (5 Dec 2026)
+  data       Json?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   prospect   Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
