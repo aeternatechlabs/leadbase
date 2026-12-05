@@ -2,6 +2,9 @@
 
 import {
   can,
+  listWebsiteForRule,
+  moveSkipReasonLabels,
+  taskTypeLabels,
   worksProspects,
   phoneTypeLabels,
   phoneTypes,
@@ -9,9 +12,11 @@ import {
   prospectStatusLabels,
   prospectStatuses,
   teamCallOutcomeLabels,
+  type MoveSkipReason,
   type PhoneType,
   type ProspectClosedReason,
   type ProspectStatus,
+  type TaskType,
   type TeamCallOutcome,
 } from "@leadbase/shared";
 import {
@@ -43,6 +48,7 @@ import { ChevronDown, Download, Phone, Search, Sparkles, Store } from "lucide-re
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { ChangeLineDialog } from "@/components/change-line";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
@@ -56,7 +62,7 @@ import {
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { formatDate, formatPhone } from "@/lib/format";
+import { dueLabel, formatDate, formatPhone } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
 import {
   sourcingApi,
@@ -82,6 +88,7 @@ const columns = [
   { id: "line", label: "Business line" },
   { id: "owner", label: "Owner" },
   { id: "status", label: "Status" },
+  { id: "nextStep", label: "Next step" },
   { id: "imported", label: "Imported" },
 ] as const;
 
@@ -144,6 +151,7 @@ export function ProspectsView() {
   const [search, setSearch] = useState(q);
   const [seenQ, setSeenQ] = useState(q);
   const [pulling, setPulling] = useState(false);
+  const [changing, setChanging] = useState(false);
   if (seenQ !== q) {
     setSeenQ(q);
     setSearch(q);
@@ -155,6 +163,15 @@ export function ProspectsView() {
   const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
   const allIds = rows.map((p) => p.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
+
+  // Picking a line sets the Website filter to that line's rule, which the user can change
+  // (owner decision, 5 Dec 2026).
+  function setLine(id: string | null) {
+    const rule = linesQ.data?.lines.find((l) => l.id === id)?.websiteRule ?? "any";
+    url.set({ line: id, website: id ? listWebsiteForRule[rule] || null : null });
+  }
+  const tabs = prospects.data?.tabs;
+  const tab = url.get("tab");
 
   function onSearch(e: FormEvent) {
     e.preventDefault();
@@ -190,9 +207,12 @@ export function ProspectsView() {
     try {
       const res = await sourcingApi.assign(selection.ids, ownerId);
       await refresh();
+      const why = Object.entries(res.skippedBy ?? {})
+        .map(([k, n]) => `${moveSkipReasonLabels[k as MoveSkipReason]} ${String(n)}`)
+        .join(", ");
       toast.success(
         res.skipped
-          ? `${label} ${String(res.updated)}. ${String(res.skipped)} closed or converted were skipped.`
+          ? `${label} ${String(res.updated)}. Skipped ${String(res.skipped)}${why ? `: ${why}` : ""}.`
           : `${label} ${String(res.updated)}.`,
       );
       selection.clear();
@@ -277,13 +297,38 @@ export function ProspectsView() {
               size="sm"
               variant={url.get("line") === l.id ? "primary" : "secondary"}
               aria-pressed={url.get("line") === l.id}
-              onClick={() => url.set({ line: l.id || null })}
+              onClick={() => setLine(l.id || null)}
             >
               {l.name}
             </Button>
           ))}
         </div>
       ) : null}
+      {/* Work tabs with counts (owner decision, 5 Dec 2026). */}
+      <div role="group" aria-label="Work" className="mb-3 flex flex-wrap gap-2">
+        {(
+          [
+            ["", "All", null],
+            ["to_call", "To call", tabs?.to_call],
+            ["retry", "Retry", tabs?.retry],
+            ["follow_ups", "Follow-ups", tabs?.follow_ups],
+            ["closed", "Closed / converted", tabs?.closed],
+          ] as const
+        ).map(([id, label, n]) => (
+          <Button
+            key={id || "all"}
+            size="sm"
+            variant={tab === id ? "primary" : "secondary"}
+            aria-pressed={tab === id}
+            onClick={() => url.set({ tab: id || null, status: null, sort: null })}
+          >
+            {label}
+            {n === null || n === undefined ? null : (
+              <span className="tabular-nums opacity-80">{String(n)}</span>
+            )}
+          </Button>
+        ))}
+      </div>
       <ListToolbar
         search={
           <form role="search" onSubmit={onSearch}>
@@ -319,10 +364,22 @@ export function ProspectsView() {
               { value: "any", label: "Any status" },
               ...prospectStatuses.map((s) => ({ value: s, label: prospectStatusLabels[s] })),
             ])}
-            {sel("line", "Business line", [
-              { value: "any", label: "Any line" },
-              ...(linesQ.data?.lines.map((l) => ({ value: l.id, label: l.name })) ?? []),
-            ])}
+            <Select
+              value={url.get("line") || "any"}
+              onValueChange={(v) => setLine(v === "any" ? null : v)}
+            >
+              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="any">Any line</SelectItem>
+                {linesQ.data?.lines.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {canManage
               ? sel("owner", "Owner", [
                   { value: "any", label: "Any owner" },
@@ -340,8 +397,8 @@ export function ProspectsView() {
             ])}
             {sel("website", "Website", [
               { value: "any", label: "Any website" },
-              { value: "yes", label: "Has website" },
-              { value: "no", label: "No website" },
+              { value: "yes", label: "Has its own website" },
+              { value: "no", label: "No own website" },
             ])}
             {sel("minRating", "Minimum rating", [
               { value: "any", label: "Any rating" },
@@ -433,6 +490,7 @@ export function ProspectsView() {
                 { value: "-rating", label: "Highest rated" },
                 { value: "-reviewCount", label: "Most reviews" },
                 { value: "-lastActivityAt", label: "Recent activity" },
+                { value: "nextStep", label: "Next step due" },
               ],
               "-createdAt",
             )}
@@ -495,6 +553,9 @@ export function ProspectsView() {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
+              <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>
+                Change line
+              </Button>
               <Button variant="ghost" size="sm" onClick={selection.clear} className="ml-auto">
                 Clear selection
               </Button>
@@ -592,6 +653,25 @@ export function ProspectsView() {
                   {cols.isVisible("status") ? (
                     <TableCell>
                       <StatusBadge p={p} />
+                      {p.notTheirLine ? (
+                        <Badge tone="warning" className="mt-1">
+                          Not your line any more
+                        </Badge>
+                      ) : null}
+                    </TableCell>
+                  ) : null}
+                  {cols.isVisible("nextStep") ? (
+                    <TableCell className="text-13">
+                      {p.nextStep ? (
+                        <span className="flex flex-col">
+                          <span>
+                            {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
+                          </span>
+                          <span className="text-text-muted">{dueLabel(p.nextStep.dueAt).text}</span>
+                        </span>
+                      ) : (
+                        "—"
+                      )}
                     </TableCell>
                   ) : null}
                   {cols.isVisible("imported") ? (
@@ -601,6 +681,18 @@ export function ProspectsView() {
               ))}
             </TableBody>
           </Table>
+          {canManage ? (
+            <ChangeLineDialog
+              open={changing}
+              onOpenChange={setChanging}
+              ids={selection.ids}
+              lines={linesQ.data?.lines ?? []}
+              onDone={async () => {
+                await refresh();
+                selection.clear();
+              }}
+            />
+          ) : null}
           <Pager
             page={page}
             pageSize={PAGE_SIZE}
