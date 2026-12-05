@@ -15,6 +15,7 @@ import { Ban, Copy, Loader2, Phone } from "lucide-react";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
 import { OutcomeForm } from "@/components/outcome-form";
+import { ReferButton } from "@/components/refer-line";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { useCallTypes } from "@/lib/calls-api";
@@ -78,6 +79,8 @@ type CallProps = {
   /** After the outcome is saved, for example to move the queue on */
   onSaved?: () => void;
   saveLabel?: string;
+  /** The prospect's line: Refer to another line sits under the outcome form (5 Dec 2026) */
+  lineId?: string;
 };
 
 /**
@@ -92,6 +95,7 @@ function ManualCall({
   lostReasons,
   onSaved,
   saveLabel = "Save",
+  lineId,
 }: CallProps & { e164: string | null; reason: string | null }) {
   const isPhone = useIsPhone();
   const invalidate = useInvalidateProspect();
@@ -216,6 +220,11 @@ function ManualCall({
           >
             Didn&apos;t call
           </Button>
+          {lineId ? (
+            <div className="mt-2">
+              <ReferButton prospectId={prospectId} lineId={lineId} size="sm" />
+            </div>
+          ) : null}
         </section>
       ) : null}
     </div>

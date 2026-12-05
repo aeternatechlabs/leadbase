@@ -2,6 +2,9 @@
 
 import {
   MANUAL_CALL_LABEL,
+  can,
+  noReferReasons,
+  type ProspectClosedReason,
   teamCallOutcomeLabels,
   teamCallStatusLabels,
   type TeamCallOutcome,
@@ -17,6 +20,7 @@ import { PageHeader } from "@/components/app-shell";
 import { LiveCallPanel, formatDuration } from "@/components/calls";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ProspectCallButton } from "@/components/prospect-call";
+import { ReferButton } from "@/components/refer-line";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { dueLabel, formatDateTime, formatPhone } from "@/lib/format";
@@ -34,6 +38,11 @@ const eventText: Record<string, string> = {
   unassigned: "Taken from its owner",
   converted: "Converted to a lead",
   info_sent: "Info sent",
+  closed: "Closed for the same phone in another line",
+  line_changed: "Moved to another business line",
+  referred_to: "Referred to another line",
+  referred_from: "Referred from another line",
+  note: "Note from another line",
 };
 
 export function ProspectDetailView() {
@@ -66,6 +75,12 @@ export function ProspectDetailView() {
   const open = p.status !== "closed" && p.status !== "converted";
   // Only the agent who owns a prospect calls it, logs outcomes and converts it (2 Dec 2026).
   const mine = Boolean(me && p.owner?.id === me.user.id);
+  // Refer (owner decision, 5 Dec 2026): the owner, or a manager or team lead in scope; never for
+  // a business closed as Wrong number, DND blocked or Do not contact.
+  const canRefer =
+    (mine || Boolean(me && can(me.permissions, "sourcing.manage"))) &&
+    !["review", "discarded"].includes(p.status) &&
+    !(p.closedReason && noReferReasons.includes(p.closedReason as ProspectClosedReason));
 
   return (
     <>
@@ -80,20 +95,23 @@ export function ProspectDetailView() {
         title={p.name}
         description={[p.category, p.businessLine.name].filter(Boolean).join(" · ")}
         actions={
-          p.convertedLeadId ? (
-            <Button asChild variant="secondary">
-              <Link href={`/leads/detail/?id=${p.convertedLeadId}`}>Open the lead</Link>
-            </Button>
-          ) : p.qualifiedAt && mine ? (
-            <Button onClick={() => void convert()} disabled={converting}>
-              {converting ? (
-                <Loader2 aria-hidden className="animate-spin" />
-              ) : (
-                <UserPlus aria-hidden />
-              )}
-              Convert to lead
-            </Button>
-          ) : null
+          <>
+            {canRefer ? <ReferButton prospectId={p.id} lineId={p.businessLine.id} /> : null}
+            {p.convertedLeadId ? (
+              <Button asChild variant="secondary">
+                <Link href={`/leads/detail/?id=${p.convertedLeadId}`}>Open the lead</Link>
+              </Button>
+            ) : p.qualifiedAt && mine ? (
+              <Button onClick={() => void convert()} disabled={converting}>
+                {converting ? (
+                  <Loader2 aria-hidden className="animate-spin" />
+                ) : (
+                  <UserPlus aria-hidden />
+                )}
+                Convert to lead
+              </Button>
+            ) : null}
+          </>
         }
       />
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
@@ -200,6 +218,7 @@ export function ProspectDetailView() {
               <ProspectCallButton
                 prospectId={p.id}
                 lostReasons={p.businessLine.lostReasons}
+                lineId={canRefer ? p.businessLine.id : undefined}
                 saveLabel="Save & next"
                 // The next prospect in the agent's queue, instead of going back to find it.
                 onSaved={() => router.push("/dialer/?queue=prospects")}

@@ -1,6 +1,12 @@
 "use client";
 
-import { can, liveTeamCallStatuses, teamCallStatusLabels } from "@leadbase/shared";
+import {
+  can,
+  liveTeamCallStatuses,
+  prospectStatusLabels,
+  teamCallStatusLabels,
+  type ProspectStatus,
+} from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -20,6 +26,7 @@ import {
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, CircleDot, Loader2, Phone, PhoneOff, Square } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
@@ -204,6 +211,27 @@ export function LiveCallPanel() {
           </span>
         ) : null}
       </div>
+
+      {/* An inbound call lists every line the caller is a prospect in (owner decision, 5 Dec 2026). */}
+      {call.direction === "inbound" && call.prospectLines?.length ? (
+        <ul aria-label="Prospect in these lines" className="flex flex-wrap gap-x-4 gap-y-1 text-13">
+          {call.prospectLines.map((x) => (
+            <li key={x.prospectId}>
+              <Link
+                href={`/sourcing/prospects/detail/?id=${x.prospectId}`}
+                className="text-primary hover:underline"
+              >
+                {x.line}
+              </Link>
+              <span className="text-text-muted">
+                {" "}
+                · {prospectStatusLabels[x.status as ProspectStatus] ?? x.status}
+                {x.owner ? ` · ${x.owner}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <div className="flex flex-wrap items-center gap-3">
         <span

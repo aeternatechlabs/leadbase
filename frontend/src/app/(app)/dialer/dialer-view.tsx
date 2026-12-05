@@ -153,6 +153,7 @@ function ProspectQueue({ busy }: { busy: boolean }) {
             key={active.id}
             prospectId={active.id}
             lostReasons={active.businessLine.lostReasons}
+            lineId={active.businessLineId}
             saveLabel="Save & next"
             onSaved={() => void next()}
           />

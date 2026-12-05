@@ -359,6 +359,7 @@ export type QueueProspect = {
   lastOutcome: string | null;
   rating: number | null;
   website: string | null;
+  businessLineId: string;
   businessLine: { name: string; lostReasons: string[] };
   callbackDueAt: string | null;
   nextStep: string | null;
