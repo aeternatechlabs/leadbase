@@ -47,6 +47,13 @@ export const callQuerySchema = z.object({
   connected: z.enum(["yes", "no"]).optional(),
   /** Calls to prospects only, as Team performance counts them */
   prospects: z.enum(["yes"]).optional(),
+  /**
+   * The call's status (5 Dec 2026): Team performance counts No answer, Busy, Declined and DND
+   * blocked by status, so its links filter by status, and a DND-blocked call has no outcome.
+   */
+  status: list(z.string().max(400)),
+  /** "Manual, not recorded" calls only */
+  manual: z.enum(["yes", "no"]).optional(),
   /** Calls to prospects of one business line */
   line: z.string().max(64).optional(),
   language: z.string().max(8).optional(),
@@ -74,7 +81,15 @@ export function createRecordingService(
   function scopeWhere(auth: AuthContext): Prisma.CallWhereInput {
     const scope = requireScope(auth, "calls.read");
     if (scope === "all") return {};
-    return { OR: [{ agentId: auth.user.id }, { contact: contactOwnerWhere(auth, scope) }] };
+    // Team scope covers the team's own calls too (5 Dec 2026): a prospect call has no contact, so
+    // without this a team lead opening an agent's Calls number saw fewer calls than it counted.
+    return {
+      OR: [
+        { agentId: auth.user.id },
+        { contact: contactOwnerWhere(auth, scope) },
+        ...(scope === "team" && auth.user.teamId ? [{ agent: { teamId: auth.user.teamId } }] : []),
+      ],
+    };
   }
 
   function filters(auth: AuthContext, q: CallQuery, now: Date): Prisma.CallWhereInput {
@@ -113,6 +128,9 @@ export function createRecordingService(
     if (q.connected === "yes") and.push({ answeredAt: { not: null } });
     if (q.connected === "no") and.push({ answeredAt: null });
     if (q.prospects === "yes") and.push({ prospectId: { not: null } });
+    if (q.status?.length) and.push({ status: { in: q.status } });
+    if (q.manual === "yes") and.push({ manual: true });
+    if (q.manual === "no") and.push({ manual: false });
     if (q.line) and.push({ prospect: { businessLineId: q.line } });
     if (q.language) and.push({ language: q.language });
     if (q.tag) and.push({ contact: { tags: { some: { tagId: q.tag } } } });

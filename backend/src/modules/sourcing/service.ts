@@ -220,13 +220,25 @@ export const prospectQuerySchema = z.object({
    */
   pending: z.enum(["untouched", "retry", "due", "later", "total"]).optional(),
   pendingBy: z.string().max(64).optional(),
+  /** A "Needs attention" item; `attentionTeam` picks the team (admins and managers only) */
+  attention: z.enum(["old_untouched", "recycled", "overdue"]).optional(),
+  attentionTeam: z.string().max(64).optional(),
   /**
    * Prospects a person worked in a date range (owner decision, 4 Dec 2026), so every Team
    * performance number opens exactly the prospects it counts: assigned to them, any outcome,
    * Interested or Booked, or Callback, between actFrom and actTo (IST days).
    */
   act: z
-    .enum(["assigned", "worked", "interested", "callback", "closed", "unreachable", "converted"])
+    .enum([
+      "assigned",
+      "worked",
+      "interested",
+      "callback",
+      "closed",
+      "unreachable",
+      "converted",
+      "recycled",
+    ])
     .optional(),
   actBy: z.string().max(64).optional(),
   actFrom: z.iso.date().optional(),
@@ -343,6 +355,45 @@ export function actEvent(act: NonNullable<ProspectQuery["act"]>): Prisma.Prospec
       return { kind: "outcome", result: "unreachable" };
     case "converted":
       return { kind: "converted" };
+    case "recycled":
+      return { kind: "recycled" };
+  }
+}
+
+/**
+ * "Needs attention" (5 Dec 2026): one query per item, used both to count it and to list it, so a
+ * number never disagrees with the list it opens. Each prospect counts once.
+ */
+export function attentionWhere(
+  kind: "old_untouched" | "recycled" | "overdue",
+  ownerIds: string[],
+  now: Date,
+  attentionAgeDays: number,
+): Prisma.ProspectWhereInput {
+  switch (kind) {
+    case "old_untouched":
+      return {
+        ownerId: { in: ownerIds },
+        status: "assigned",
+        assignedAt: { lt: new Date(now.getTime() - attentionAgeDays * DAY_MS) },
+      };
+    case "recycled":
+      return {
+        events: {
+          some: {
+            userId: { in: ownerIds },
+            kind: "recycled",
+            createdAt: { gte: new Date(now.getTime() - 7 * DAY_MS) },
+          },
+        },
+      };
+    case "overdue":
+      // A next step overdue since before today: it stays with its agent instead of recycling.
+      return {
+        ownerId: { in: ownerIds },
+        status: { in: ["assigned", "retry", "follow_up"] },
+        tasks: { some: { status: "open", dueAt: { lt: istDayStart(istDay(now)) } } },
+      };
   }
 }
 
@@ -686,6 +737,19 @@ export function createSourcingService(
     };
   }
 
+  /** Everyone "Needs attention" watches: people who work prospects, in a team or everyone. */
+  async function attentionPeople(teamId: string | null) {
+    return prisma.user.findMany({
+      where: {
+        status: "active",
+        isBreakGlass: false,
+        roleRef: agentRole,
+        ...(teamId ? { teamId } : {}),
+      },
+      select: { id: true, name: true, onDuty: true, sourcingPaused: true },
+    });
+  }
+
   /** The skipped prospects of a bulk action, counted by reason. */
   function tally(skipped: { id: string; reason: MoveSkipReason }[]) {
     const out: Partial<Record<MoveSkipReason, number>> = {};
@@ -838,6 +902,18 @@ export function createSourcingService(
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
     if (q.tab) and.push(tabWhere(q.tab));
     if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
+    // "Needs attention" opens exactly what it counts (5 Dec 2026): the same query, for the same
+    // people. A team lead sees their own team; admins and managers pick a team or everyone.
+    if (q.attention) {
+      const m = manageScope(auth);
+      const teamId = m === "all" ? (q.attentionTeam ?? null) : m?.teamId ? m.teamId : null;
+      const people =
+        m === "all" || m?.teamId
+          ? (await attentionPeople(teamId)).map((u) => u.id)
+          : [auth.user.id];
+      const s = await settings.sourcing();
+      and.push(attentionWhere(q.attention, people, new Date(), s.attentionAgeDays));
+    }
     if (q.q) {
       const digits = q.q.replace(/\D/g, "");
       and.push({
@@ -3091,18 +3167,12 @@ export function createSourcingService(
     /** The "Needs attention" list for a team (null: everyone). */
     async needsAttention(teamId: string | null, now = new Date()) {
       const s = await settings.sourcing();
-      const agents = await prisma.user.findMany({
-        where: {
-          status: "active",
-          onDuty: true,
-          sourcingPaused: false,
-          isBreakGlass: false,
-          roleRef: agentRole,
-          ...(teamId ? { teamId } : {}),
-        },
-        select: { id: true, name: true },
-      });
+      const all = await attentionPeople(teamId);
+      const agents = all.filter((a) => a.onDuty && !a.sourcingPaused);
       const ids = agents.map((a) => a.id);
+      // Old untouched, recycled and overdue cover everyone who works prospects, on duty or not:
+      // an off-duty agent's overdue callback still needs someone (owner decision, 5 Dec 2026).
+      const everyone = all.map((a) => a.id);
       const today = istDayStart(istDay(now));
       const active = await prisma.prospectEvent.groupBy({
         by: ["userId"],
@@ -3111,21 +3181,14 @@ export function createSourcingService(
       });
       const activeIds = new Set(active.map((a) => a.userId));
       const late = istTime(now) >= s.attentionTime;
-      const [oldUntouched, recycledThisWeek] = await Promise.all([
+      const count = (kind: Parameters<typeof attentionWhere>[0]) =>
         prisma.prospect.count({
-          where: {
-            ownerId: { in: ids },
-            status: "assigned",
-            assignedAt: { lt: new Date(now.getTime() - s.attentionAgeDays * DAY_MS) },
-          },
-        }),
-        prisma.prospectEvent.count({
-          where: {
-            userId: { in: ids },
-            kind: "recycled",
-            createdAt: { gte: new Date(now.getTime() - 7 * DAY_MS) },
-          },
-        }),
+          where: attentionWhere(kind, everyone, now, s.attentionAgeDays),
+        });
+      const [oldUntouched, recycledThisWeek, overdueFollowUps] = await Promise.all([
+        count("old_untouched"),
+        count("recycled"),
+        count("overdue"),
       ]);
       // Only agents who had something to call count as "no activity" (owner decision, 4 Dec
       // 2026): an agent with an empty queue is not a problem to chase.
@@ -3139,16 +3202,6 @@ export function createSourcingService(
         _count: true,
       });
       const workIds = new Set(withWork.map((w) => w.ownerId));
-      // A next step overdue by more than a day: the prospect stays with its agent, so a
-      // manager sees it here instead of losing it to recycling.
-      const overdueFollowUps = await prisma.task.count({
-        where: {
-          status: "open",
-          assigneeId: { in: ids },
-          prospectId: { not: null },
-          dueAt: { lt: today },
-        },
-      });
       return {
         noActivity: late ? agents.filter((a) => !activeIds.has(a.id) && workIds.has(a.id)) : [],
         oldUntouched,
