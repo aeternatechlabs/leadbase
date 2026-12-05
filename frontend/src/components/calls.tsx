@@ -262,6 +262,7 @@ export function LiveCallPanel() {
           key={call.id}
           initialNotes={call.notes ?? ""}
           prospect={call.prospect ? { lostReasons: call.prospect.lostReasons } : undefined}
+          leadReasons={call.prospect ? undefined : call.lead?.lostReasons}
           onSave={async (body) => {
             await callsApi.setOutcome(call.id, body);
             await invalidate();

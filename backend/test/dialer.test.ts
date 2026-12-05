@@ -493,6 +493,79 @@ describe("mandatory outcome (§11.4 step 7)", () => {
     expect((await place(contactId)).status).toBe(201);
   });
 
+  /** One connected call to the contact, ended, waiting for its outcome. */
+  async function connectedCall(contactId: string) {
+    const res = await place(contactId);
+    expect(res.status).toBe(201);
+    const callId = (res.body as { call: { id: string } }).call.id;
+    const uuid = placed.at(-1)?.uuid ?? "";
+    await connect(uuid);
+    await hangup(uuid);
+    return callId;
+  }
+  const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
+
+  it("a second Callback replaces the first, so a lead has one open callback (5 Dec 2026)", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    for (let i = 0; i < 2; i++) {
+      const callId = await connectedCall(contactId);
+      const r = await post(admin, `/api/dialer/calls/${callId}/outcome`, {
+        outcome: "callback",
+        callbackAt: inAnHour(),
+      });
+      expect(r.status).toBe(200);
+    }
+    expect(await prisma.task.count({ where: { leadId, status: "open" } })).toBe(1);
+  });
+
+  it("Not interested on the call back needs a reason, closes the callback and loses the lead (5 Dec 2026)", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    const first = await connectedCall(contactId);
+    await post(admin, `/api/dialer/calls/${first}/outcome`, {
+      outcome: "callback",
+      callbackAt: inAnHour(),
+    });
+    const second = await connectedCall(contactId);
+    // A lost lead needs its reason (§10).
+    const noReason = await post(admin, `/api/dialer/calls/${second}/outcome`, {
+      outcome: "not_interested",
+    });
+    expect(noReason.status).toBe(400);
+    const ok = await post(admin, `/api/dialer/calls/${second}/outcome`, {
+      outcome: "not_interested",
+      reason: "Price",
+    });
+    expect(ok.status).toBe(200);
+    expect(await prisma.task.count({ where: { leadId, status: "open" } })).toBe(0);
+    const lead = await prisma.lead.findUniqueOrThrow({ where: { id: leadId } });
+    expect(lead).toMatchObject({ stage: "lost", lostReason: "Price", nextActionAt: null });
+    expect(await prisma.leadStageHistory.count({ where: { leadId, toStage: "lost" } })).toBe(1);
+  });
+
+  it("Wrong number loses the lead with that reason; No answer keeps the callback", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    const first = await connectedCall(contactId);
+    await post(admin, `/api/dialer/calls/${first}/outcome`, {
+      outcome: "callback",
+      callbackAt: inAnHour(),
+    });
+    // An unanswered call back leaves the callback where it is.
+    await place(contactId);
+    const unanswered = placed.at(-1)?.uuid ?? "";
+    await vobiz("/webhooks/vobiz/answer", { CallUUID: unanswered, Direction: "outbound" });
+    await hangup(unanswered);
+    expect(await prisma.task.count({ where: { leadId, status: "open" } })).toBe(1);
+    const third = await connectedCall(contactId);
+    expect(
+      (await post(admin, `/api/dialer/calls/${third}/outcome`, { outcome: "wrong_number" })).status,
+    ).toBe(200);
+    expect(await prisma.task.count({ where: { leadId, status: "open" } })).toBe(0);
+    expect(await prisma.lead.findUniqueOrThrow({ where: { id: leadId } })).toMatchObject({
+      stage: "lost",
+      lostReason: "Wrong number",
+    });
+  });
+
   it("Do not contact suppresses the contact on every channel", async () => {
     const { contactId } = await contact("Tester", TESTER);
     const res = await place(contactId);

@@ -5,6 +5,7 @@ import {
   MANUAL_SAVE_WINDOW_MS,
   calledTodayReason,
   isDndHangup,
+  isUnansweredOutcome,
   liveTeamCallStatuses,
   unansweredCallStatuses,
   type CallMode,
@@ -88,6 +89,13 @@ export type WebhookPaths = {
   recording: string;
   notice: string;
 };
+
+/** Outcomes that end a lead (owner decision, 5 Dec 2026). */
+const closingOutcomes = new Set<TeamCallOutcome>([
+  "not_interested",
+  "wrong_number",
+  "do_not_contact",
+]);
 
 const startsOn = (reason: string | null) =>
   reason === "record_all" || reason === "always" || reason === "agent_on";
@@ -452,6 +460,42 @@ export function createDialerService(
     });
   }
 
+  /**
+   * Ends a lead after a call (owner decision, 5 Dec 2026): Not interested and Wrong number move it
+   * to its line's Lost stage with the reason; Do not contact to the line's "Do not contact" stage,
+   * else Lost. A lead already won or lost is left as it is.
+   */
+  async function closeLead(
+    tx: Tx,
+    leadId: string,
+    outcome: TeamCallOutcome,
+    reason: string | undefined,
+    by: string,
+  ) {
+    const lead = await tx.lead.findUnique({
+      where: { id: leadId },
+      select: { stage: true, businessLine: { select: { stages: true } } },
+    });
+    if (!lead) return;
+    const stages = (lead.businessLine?.stages ?? []) as { key: string; kind: string }[];
+    if (stages.find((s) => s.key === lead.stage)?.kind !== "open") return;
+    const lost = stages.find((s) => s.key === "lost") ?? stages.find((s) => s.kind === "lost");
+    const dnc = stages.find((s) => s.key === "do_not_contact");
+    const to = outcome === "do_not_contact" ? (dnc ?? lost) : lost;
+    if (!to) return;
+    const lostReason =
+      outcome === "not_interested"
+        ? (reason ?? teamCallOutcomeLabels.not_interested)
+        : teamCallOutcomeLabels[outcome];
+    await tx.lead.update({
+      where: { id: leadId },
+      data: { stage: to.key, lostReason, nextActionAt: null },
+    });
+    await tx.leadStageHistory.create({
+      data: { leadId, fromStage: lead.stage, toStage: to.key, changedById: by },
+    });
+  }
+
   /** Who gets a missed call's callback task: the owner, the next on-duty agent, else an admin. */
   async function callbackAssignee(tx: Tx, ownerId: string | null) {
     if (ownerId) return ownerId;
@@ -614,6 +658,11 @@ export function createDialerService(
       throw new AppError("validation_failed", "Some fields are invalid.", {
         outcome: ["Send info is for prospects. Choose Callback and add a note instead."],
       });
+    // A lost lead needs its reason (§10), so Not interested on a lead asks for one.
+    if (input.outcome === "not_interested" && call.leadId && !prospectApplied && !input.reason)
+      throw new AppError("validation_failed", "Some fields are invalid.", {
+        reason: ["Choose why they are not interested."],
+      });
     const notes = input.notes ?? call.notes;
     await tx.call.update({
       where: { id: call.id },
@@ -640,7 +689,18 @@ export function createDialerService(
         },
       });
     }
-    if (call.leadId && call.answeredAt && input.outcome !== "wrong_number")
+    // A lead's outcome moves the lead as a prospect's does (owner decision, 5 Dec 2026): every
+    // outcome except an unanswered one closes its open callbacks, so a lead has at most one;
+    // Not interested, Wrong number and Do not contact end it, with the reason.
+    const leadOutcome = Boolean(call.leadId) && !prospectApplied;
+    if (leadOutcome && call.leadId && !isUnansweredOutcome(input.outcome))
+      await tx.task.updateMany({
+        where: { leadId: call.leadId, status: "open", type: "callback" },
+        data: { status: "done", completedAt: new Date() },
+      });
+    if (leadOutcome && call.leadId && closingOutcomes.has(input.outcome))
+      await closeLead(tx, call.leadId, input.outcome, input.reason, actorId);
+    else if (call.leadId && call.answeredAt && input.outcome !== "wrong_number")
       await advanceLead(
         tx,
         call.leadId,
@@ -971,7 +1031,13 @@ export function createDialerService(
               owner: { select: { teamId: true } },
             },
           },
-          lead: { select: { id: true, stage: true } },
+          lead: {
+            select: {
+              id: true,
+              stage: true,
+              businessLine: { select: { lostReasons: true } },
+            },
+          },
           recordings: {
             orderBy: { segmentNo: "asc" },
             select: { id: true, segmentNo: true, status: true, durationSec: true },
@@ -1021,7 +1087,14 @@ export function createDialerService(
         callType: call.callType,
         e164: call.e164,
         contact: call.contact ? { id: call.contact.id, name: call.contact.name } : null,
-        lead: call.lead,
+        // The lead's line reasons, so Not interested on a lead asks why (owner decision, 5 Dec 2026).
+        lead: call.lead
+          ? {
+              id: call.lead.id,
+              stage: call.lead.stage,
+              lostReasons: call.lead.businessLine?.lostReasons ?? [],
+            }
+          : null,
         startedAt: call.startedAt,
         answeredAt: call.answeredAt,
         endedAt: call.endedAt,

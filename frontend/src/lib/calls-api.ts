@@ -31,7 +31,10 @@ export type LiveCall = {
   callType: string | null;
   e164: string;
   contact: Ref | null;
-  lead: { id: string; stage: string } | null;
+  /** lostReasons: the lead's line reasons, asked for with Not interested (5 Dec 2026) */
+  lead: { id: string; stage: string; lostReasons: string[] } | null;
+  /** An inbound call: every line the caller is a prospect in (5 Dec 2026) */
+  prospectLines?: { prospectId: string; line: string; status: string; owner: string | null }[];
   startedAt: string | null;
   answeredAt: string | null;
   endedAt: string | null;
