@@ -1904,3 +1904,667 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     expect(list.total).toBe(1);
   });
 });
+
+describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)", () => {
+  const meta = () => ({ actorId: adminId, ip: null, userAgent: null });
+  // Tuesday 1 Dec 2026, 18:58 IST: inside the calling hours.
+  const tap = new Date("2026-12-01T13:28:00Z");
+  const REAL = "+919845012345";
+  let k = 0;
+  async function make(
+    over: {
+      businessLineId?: string;
+      e164?: string | null;
+      domain?: string | null;
+      website?: string | null;
+      ownerId?: string | null;
+      status?: string;
+      placeId?: string;
+      closedReason?: string;
+      lastOutcome?: string;
+      qualifiedAt?: Date;
+      assignedAt?: Date;
+      lastActivityAt?: Date;
+      unansweredAttempts?: number;
+    } = {},
+  ) {
+    const p = await prisma.prospect.create({
+      data: {
+        businessLineId: TECH,
+        name: `P${String(++k)}`,
+        e164: `+9198451${String(20000 + k)}`,
+        ...over,
+      },
+    });
+    return p.id;
+  }
+  const task = (prospectId: string, assigneeId: string, dueAt: Date) =>
+    prisma.task.create({
+      data: { type: "callback", title: "Call back", dueAt, assigneeId, prospectId },
+    });
+  const liveCall = (agentId: string, prospectId: string | null, status = "connected") =>
+    prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId,
+        prospectId,
+        providerCallId: `live-${String(++k)}`,
+        e164: REAL,
+        status,
+        manual: status === "manual_pending",
+        startedAt: new Date(),
+      },
+    });
+
+  it("hands out only prospects matching the line's website rule; a manager can still assign them", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    const own = await make({ domain: "cafe.example.in", website: "https://cafe.example.in" });
+    const social = await make({ domain: null, website: "https://facebook.com/cafe" });
+    await services.sourcing.distribute();
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: social } })).ownerId).toBe(a.id);
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: own } })).ownerId).toBeNull();
+    const res = await post(admin, "/api/sourcing/prospects/assign", { ids: [own], ownerId: a.id });
+    expect((res.body as { updated: number }).updated).toBe(1);
+  });
+
+  it("applies the website rule to Get more, the refill count and Rebalance", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      onDuty: false,
+    });
+    await make({ domain: "x.example.in" });
+    const plain = await make({ domain: null });
+    const more = await post(a.agent, "/api/sourcing/get-more");
+    expect((more.body as { assigned: number }).assigned).toBe(1);
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: plain } })).ownerId).toBe(a.id);
+
+    // Refill: pool prospects with their own website do not count toward Tech Labs supply.
+    await prisma.prospect.deleteMany();
+    for (let i = 0; i < 40; i++) await make({ domain: `s${String(i)}.example.in` });
+    const s = await post(admin, "/api/sourcing/searches", {
+      name: "Tech refill",
+      businessLineId: TECH,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      maxPlaces: 20,
+    });
+    expect(s.status).toBe(201);
+    await setSourcing({ callerId140: NUMBER_140 });
+    await setCompliance({ prospectCalls: true });
+    expect((await services.sourcing.refill()).started).toBe(1);
+
+    // Rebalance moves only prospects matching the target's line rule.
+    await prisma.prospect.deleteMany();
+    const donor = await member("d@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    for (const domain of ["a.in", "b.in", null, null])
+      await make({ ownerId: donor.id, status: "assigned", domain });
+    const r = await post(admin, "/api/sourcing/rebalance", { userId: a.id });
+    expect((r.body as { moved: number }).moved).toBe(1);
+    const got = await prisma.prospect.findMany({ where: { ownerId: a.id } });
+    expect(got.every((x) => x.domain === null)).toBe(true);
+  });
+
+  it("starts a new search with its line's rule, and admins edit the rule", async () => {
+    const create = (businessLineId: string) =>
+      post(admin, "/api/sourcing/searches", {
+        name: "Default",
+        businessLineId,
+        searchTerms: ["cafe"],
+        areas: ["Koramangala, Bengaluru, India"],
+      });
+    const site = async (line: string) =>
+      ((await create(line)).body as { search: { website: string } }).search.website;
+    expect(await site(TECH)).toBe("without");
+    expect(await site(STUDY)).toBe("all");
+    const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: STUDY } });
+    const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
+    const put = await admin
+      .put(`/api/business-lines/${STUDY}`)
+      .set("origin", "http://localhost:3000")
+      .set("x-csrf-token", token)
+      .send({ name: line.name, stages: line.stages, active: true, websiteRule: "with" });
+    expect(put.status).toBe(200);
+    expect(await site(STUDY)).toBe("with");
+  });
+
+  it("gives a shared host no domain: not a duplicate, and no own website at import", async () => {
+    const s = await post(admin, "/api/sourcing/searches", {
+      name: "No website",
+      businessLineId: TECH,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      maxPlaces: 20,
+    });
+    const id = (s.body as { search: { id: string } }).search.id;
+    await post(admin, `/api/sourcing/searches/${id}/run`);
+    dataset = [
+      place(1, { website: "https://www.facebook.com/cafe1" }),
+      place(2, { website: "https://facebook.com/cafe2" }),
+      place(3),
+    ];
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
+    await webhook(remote.id);
+    expect(await prisma.sourcingRun.findFirstOrThrow()).toMatchObject({
+      created: 2,
+      duplicates: 0,
+      websiteDropped: 1,
+    });
+    const rows = await prisma.prospect.findMany({ orderBy: { placeId: "asc" } });
+    expect(rows.map((r) => r.domain)).toEqual([null, null]);
+    expect(rows[0]?.website).toBe("https://www.facebook.com/cafe1");
+  });
+
+  it("changes the line of prospects: skips with reasons, resets them and splits round-robin", async () => {
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
+    const c = await member("c@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
+    const worked = await make({
+      ownerId: adminId,
+      status: "follow_up",
+      lastOutcome: "callback",
+      qualifiedAt: new Date(),
+      unansweredAttempts: 2,
+    });
+    await task(worked, adminId, new Date(Date.now() + 86_400_000));
+    const other = await make();
+    const closed = await make({ status: "closed", closedReason: "not_interested" });
+    const dup = await make({ e164: "+919845099999" });
+    await make({ businessLineId: STUDY, e164: "+919845099999", status: "closed" });
+    const noPhone = await make({ e164: null });
+    const inCall = await make({ ownerId: adminId, status: "assigned" });
+    await liveCall(adminId, inCall, "manual_pending");
+    const res = await post(admin, "/api/sourcing/prospects/change-line", {
+      mode: "split",
+      ids: [worked, other, closed, dup, noPhone, inCall],
+      toLineId: STUDY,
+      memberIds: [b.id, c.id],
+    });
+    expect(res.status).toBe(200);
+    const body = res.body as {
+      moved: number;
+      assigned: { id: string; count: number }[];
+      skipped: Record<string, number>;
+    };
+    expect(body.moved).toBe(3);
+    expect(body.skipped).toEqual({ closed: 1, duplicate: 1, in_call: 1 });
+    // Split evenly: one each.
+    expect(body.assigned.map((x) => x.count).sort()).toEqual([1, 1]);
+    const moved = await prisma.prospect.findUniqueOrThrow({ where: { id: worked } });
+    expect(moved).toMatchObject({
+      businessLineId: STUDY,
+      status: "assigned",
+      lastOutcome: null,
+      qualifiedAt: null,
+      firstCallAt: null,
+      unansweredAttempts: 2,
+    });
+    expect([b.id, c.id]).toContain(moved.ownerId);
+    expect(await prisma.task.count({ where: { prospectId: worked, status: "open" } })).toBe(0);
+    const ev = await prisma.prospectEvent.findFirstOrThrow({
+      where: { prospectId: worked, kind: "line_changed" },
+    });
+    expect(ev.data).toMatchObject({ fromLineId: TECH, toLineId: STUDY, tasksClosed: 1 });
+    // No phone: it moves but stays in the pool.
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: noPhone } })).toMatchObject({
+      businessLineId: STUDY,
+      status: "pool",
+      ownerId: null,
+    });
+    expect(
+      await prisma.notification.count({
+        where: { userId: { in: [b.id, c.id] }, kind: "sourcing" },
+      }),
+    ).toBe(2);
+    expect(await prisma.auditLog.count({ where: { action: "sourcing.line_changed" } })).toBe(1);
+
+    // Kept in the pool for a line whose rule blocks it: reported, not handed out.
+    const site = await make({ businessLineId: STUDY, domain: "own.example.in" });
+    const toTech = await post(admin, "/api/sourcing/prospects/change-line", {
+      mode: "pool",
+      ids: [site],
+      toLineId: TECH,
+    });
+    expect(toTech.body).toMatchObject({ moved: 1, websiteBlocked: 1, websiteRule: "without" });
+  });
+
+  it("lets a team lead move only to lines their team works", async () => {
+    const team = await prisma.team.create({ data: { name: "Overseas" } });
+    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", {
+      teamId: team.id,
+      businessLineIds: [STUDY],
+    });
+    const p = await make({ businessLineId: STUDY, ownerId: tl.id, status: "assigned" });
+    const res = await post(tl.agent, "/api/sourcing/prospects/change-line", {
+      mode: "pool",
+      ids: [p],
+      toLineId: TECH,
+    });
+    expect(res.status).toBe(403);
+  });
+
+  it("checks the line on Assign and skips a prospect in a call now", async () => {
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
+    const tech = await make();
+    const study = await make({ businessLineId: STUDY, ownerId: adminId, status: "assigned" });
+    await liveCall(adminId, study);
+    const res = await post(admin, "/api/sourcing/prospects/assign", {
+      ids: [tech, study],
+      ownerId: b.id,
+    });
+    expect(res.body).toMatchObject({
+      updated: 0,
+      skippedBy: { not_their_line: 1, in_call: 1 },
+    });
+  });
+
+  it("refers a prospect to another line, or notes the one already there", async () => {
+    const p = await make({ ownerId: adminId, status: "closed", closedReason: "not_interested" });
+    const first = await post(admin, `/api/sourcing/prospects/${p}/refer`, { toLineId: STUDY });
+    expect(first.status).toBe(201);
+    const made = first.body as { prospectId: string; created: boolean };
+    expect(made.created).toBe(true);
+    const copy = await prisma.prospect.findUniqueOrThrow({ where: { id: made.prospectId } });
+    expect(copy).toMatchObject({ businessLineId: STUDY, status: "pool", ownerId: null });
+    // The original keeps its status.
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: p } })).status).toBe("closed");
+    const kinds = async (prospectId: string, kind: string) =>
+      prisma.prospectEvent.count({ where: { prospectId, kind } });
+    expect(await kinds(p, "referred_to")).toBe(1);
+    expect(await kinds(copy.id, "referred_from")).toBe(1);
+    const again = await post(admin, `/api/sourcing/prospects/${p}/refer`, { toLineId: STUDY });
+    expect(again.body).toMatchObject({ prospectId: copy.id, created: false });
+    expect(await kinds(copy.id, "note")).toBe(1);
+    const wrong = await make({ ownerId: adminId, status: "closed", closedReason: "wrong_number" });
+    const refused = await post(admin, `/api/sourcing/prospects/${wrong}/refer`, {
+      toLineId: STUDY,
+    });
+    expect(refused.status).toBe(409);
+  });
+
+  it("closes the phone in every line on Wrong number, with an event and its tasks closed", async () => {
+    const p = await make({ ownerId: adminId, status: "assigned", e164: REAL });
+    const there = await make({
+      businessLineId: STUDY,
+      ownerId: adminId,
+      status: "follow_up",
+      e164: REAL,
+    });
+    await task(there, adminId, new Date(Date.now() + 86_400_000));
+    await logOutcome(p, { outcome: "wrong_number" });
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: there } })).toMatchObject({
+      status: "closed",
+      closedReason: "wrong_number",
+    });
+    expect(await prisma.task.count({ where: { prospectId: there, status: "open" } })).toBe(0);
+    expect(await prisma.prospectEvent.count({ where: { prospectId: there, kind: "closed" } })).toBe(
+      1,
+    );
+  });
+
+  it("closes the phone in every line when the operator blocks it for DND", async () => {
+    const p = await make({ ownerId: adminId, status: "assigned", e164: TESTER });
+    const there = await make({ businessLineId: STUDY, status: "pool", e164: TESTER });
+    const type = await prisma.callType.findUniqueOrThrow({ where: { name: "Lead call" } });
+    expect(
+      (await post(admin, `/api/sourcing/prospects/${p}/call`, { callTypeId: type.id })).status,
+    ).toBe(201);
+    const call = await prisma.call.findFirstOrThrow({ where: { prospectId: p } });
+    await prisma.call.update({ where: { id: call.id }, data: { status: "dialing_customer" } });
+    await vobizPost("/webhooks/vobiz/hangup", {
+      CallUUID: call.providerCallId,
+      Event: "Hangup",
+      Direction: "outbound",
+      HangupCause: "DND_BLOCKED",
+    });
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: there } })).toMatchObject({
+      status: "closed",
+      closedReason: "dnd_blocked",
+    });
+  });
+
+  it("allows one connected call per phone per day across lines", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    const ravi = await member("ravi@aeternatechlabs.com", "Lead gen agent");
+    const mine = await make({ ownerId: adminId, status: "assigned", e164: REAL });
+    const theirs = await make({
+      businessLineId: STUDY,
+      ownerId: ravi.id,
+      status: "assigned",
+      e164: REAL,
+    });
+    const call = await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: ravi.id,
+        prospectId: theirs,
+        providerCallId: "ravi-1",
+        e164: REAL,
+        status: "completed",
+        manual: true,
+        startedAt: new Date(tap.getTime() - 30 * 60_000),
+        answeredAt: new Date(tap.getTime() - 30 * 60_000),
+        endedAt: new Date(tap.getTime() - 29 * 60_000),
+      },
+    });
+    const reason = "Called today for Aeterna Overseas by ravi";
+    await expect(services.dialer.startManualProspect(adminAuth(), mine, tap)).rejects.toThrow(
+      reason,
+    );
+    expect(await services.dialer.checkProspect(adminAuth(), mine, tap)).toMatchObject({
+      block: "called_today",
+      reason,
+    });
+    // A connected call in the same line is allowed.
+    await prisma.call.update({
+      where: { id: call.id },
+      data: { prospectId: await make({ e164: REAL }) },
+    });
+    const started = await services.dialer.startManualProspect(adminAuth(), mine, tap);
+    expect(started.attempt.prospectId).toBe(mine);
+    // A listed test number is exempt.
+    await prisma.call.deleteMany();
+    const test = await make({ ownerId: adminId, status: "assigned", e164: TESTER });
+    await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: ravi.id,
+        prospectId: await make({ businessLineId: STUDY, e164: TESTER }),
+        providerCallId: "ravi-2",
+        e164: TESTER,
+        status: "completed",
+        answeredAt: new Date(tap.getTime() - 60_000),
+      },
+    });
+    expect((await services.dialer.checkProspect(adminAuth(), test, tap)).block).toBeNull();
+  });
+
+  it("treats Declined like Busy and counts it toward the attempt limit", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    const p = await make({ ownerId: adminId, status: "assigned", e164: REAL });
+    const saved = await services.dialer.saveManualProspect(
+      adminAuth(),
+      p,
+      { outcome: "declined" },
+      meta(),
+      tap,
+    );
+    expect((await prisma.call.findUniqueOrThrow({ where: { id: saved.callId } })).status).toBe(
+      "declined",
+    );
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: p } })).toMatchObject({
+      status: "retry",
+      unansweredAttempts: 1,
+    });
+    await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: adminId,
+        prospectId: p,
+        providerCallId: "declined-2",
+        e164: REAL,
+        status: "declined",
+        manual: true,
+        createdAt: new Date(tap.getTime() - 60 * 60_000),
+      },
+    });
+    await expect(services.dialer.startManualProspect(adminAuth(), p, tap)).rejects.toThrow(
+      /attempt limit/,
+    );
+  });
+
+  it("converts onto a contact who already has the phone, linking their open lead in the line", async () => {
+    const known = await prisma.contact.create({
+      data: {
+        name: "Known",
+        source: "website",
+        phones: { create: { e164: REAL, primary: true } },
+        leads: { create: { source: "website", serviceInterest: [], businessLineId: TECH } },
+      },
+      include: { leads: true },
+    });
+    const p = await make({
+      ownerId: adminId,
+      status: "follow_up",
+      e164: REAL,
+      qualifiedAt: new Date(),
+    });
+    const res = await post(admin, `/api/sourcing/prospects/${p}/convert`);
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      contactId: known.id,
+      leadId: known.leads[0]?.id,
+      linkedToOpenLead: true,
+    });
+    expect(await prisma.lead.count()).toBe(1);
+    // No open lead in the prospect's line: a new lead on the same contact.
+    const q = await make({
+      businessLineId: STUDY,
+      ownerId: adminId,
+      status: "follow_up",
+      e164: REAL,
+      qualifiedAt: new Date(),
+    });
+    const second = (await post(admin, `/api/sourcing/prospects/${q}/convert`)).body as {
+      contactId: string;
+      leadId: string;
+    };
+    expect(second.contactId).toBe(known.id);
+    expect(await prisma.lead.findUniqueOrThrow({ where: { id: second.leadId } })).toMatchObject({
+      businessLineId: STUDY,
+      source: "apify",
+      ownerId: adminId,
+    });
+    expect(await prisma.contact.count()).toBe(1);
+  });
+
+  it("matches an inbound call to an open prospect with an owner first and lists every line", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const recent = new Date();
+    await make({ status: "closed", e164: REAL, lastActivityAt: recent, placeId: "c1" });
+    await make({
+      businessLineId: STUDY,
+      status: "pool",
+      e164: REAL,
+      lastActivityAt: recent,
+      placeId: "s1",
+    });
+    const owned = await make({
+      status: "follow_up",
+      ownerId: a.id,
+      e164: REAL,
+      lastActivityAt: new Date(Date.now() - 86_400_000),
+      placeId: "owned",
+    });
+    await make({ status: "discarded", e164: REAL, lastActivityAt: recent, placeId: "gone" });
+    await vobizPost("/webhooks/vobiz/answer", {
+      CallUUID: "in-5dec",
+      Direction: "inbound",
+      From: REAL,
+    });
+    const call = await prisma.call.findUniqueOrThrow({ where: { providerCallId: "in-5dec" } });
+    expect(call.prospectId).toBe(owned);
+    const live = await services.dialer.get(adminAuth(), call.id);
+    expect(live.prospectLines.map((x) => x.line).sort()).toEqual([
+      "Aeterna Overseas",
+      "Tech Labs services",
+      "Tech Labs services",
+    ]);
+  });
+
+  it("refuses to deactivate someone on a live call, and cancels their open Manual attempt", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const live = await liveCall(a.id, null);
+    const refused = await post(admin, `/api/users/${a.id}/deactivate`);
+    expect(refused.status).toBe(409);
+    expect((refused.body as { error: { message: string } }).error.message).toBe(
+      "Wait until their call ends.",
+    );
+    await prisma.call.delete({ where: { id: live.id } });
+    await liveCall(a.id, await make({ ownerId: a.id, status: "assigned" }), "manual_pending");
+    expect((await post(admin, `/api/users/${a.id}/deactivate`)).status).toBe(200);
+    expect(await prisma.call.count({ where: { agentId: a.id } })).toBe(0);
+  });
+
+  it("returns untouched prospects and retries in a removed line; follow-ups stay, badged", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH, STUDY],
+    });
+    const untouched = await make({ businessLineId: STUDY, ownerId: a.id, status: "assigned" });
+    const retry = await make({ businessLineId: STUDY, ownerId: a.id, status: "retry" });
+    const follow = await make({ businessLineId: STUDY, ownerId: a.id, status: "follow_up" });
+    const res = await patch(admin, `/api/sourcing/agents/${a.id}`, { businessLineIds: [TECH] });
+    expect(res.status).toBe(200);
+    for (const id of [untouched, retry])
+      expect(await prisma.prospect.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        ownerId: null,
+        status: "pool",
+      });
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: follow } })).ownerId).toBe(a.id);
+    const list = (await admin.get(`/api/sourcing/prospects?phone=any&owner=${a.id}`)).body as {
+      prospects: { id: string; notTheirLine: boolean }[];
+    };
+    expect(list.prospects.find((x) => x.id === follow)?.notTheirLine).toBe(true);
+  });
+
+  it("counts the tabs and sorts follow-ups by their next step", async () => {
+    await make({ ownerId: adminId, status: "assigned" });
+    await make({ ownerId: adminId, status: "assigned" });
+    await make({ ownerId: adminId, status: "retry" });
+    const later = await make({ ownerId: adminId, status: "follow_up" });
+    const sooner = await make({ ownerId: adminId, status: "follow_up" });
+    await task(later, adminId, new Date(Date.now() + 2 * 86_400_000));
+    await task(sooner, adminId, new Date(Date.now() + 3_600_000));
+    await make({ status: "closed" });
+    await make({ status: "converted" });
+    const res = (await admin.get("/api/sourcing/prospects?phone=any&tab=follow_ups")).body as {
+      total: number;
+      tabs: Record<string, number>;
+      prospects: { id: string; nextStep: { type: string } | null }[];
+    };
+    expect(res.tabs).toEqual({ to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
+    expect(res.total).toBe(2);
+    expect(res.prospects.map((x) => x.id)).toEqual([sooner, later]);
+    expect(res.prospects[0]?.nextStep?.type).toBe("callback");
+  });
+
+  it("loads due next steps first in the queue, with the one-call-a-day reason", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    await prisma.prospect.createMany({
+      data: Array.from({ length: 210 }, (_, i) => ({
+        businessLineId: TECH,
+        name: `U${String(i)}`,
+        e164: `+91984${String(5_100_000 + i)}`,
+        ownerId: adminId,
+        status: "assigned",
+        assignedAt: new Date(tap.getTime() - 86_400_000 - i * 1000),
+      })),
+    });
+    const due = await make({ ownerId: adminId, status: "follow_up", e164: REAL, assignedAt: tap });
+    await task(due, adminId, new Date(tap.getTime() - 3_600_000));
+    const ravi = await member("ravi@aeternatechlabs.com", "Lead gen agent");
+    await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: ravi.id,
+        prospectId: await make({ businessLineId: STUDY, e164: REAL }),
+        providerCallId: "ravi-q",
+        e164: REAL,
+        status: "completed",
+        answeredAt: new Date(tap.getTime() - 30 * 60_000),
+      },
+    });
+    const queue = await services.dialer.prospectQueue(adminAuth(), tap);
+    expect(queue[0]?.id).toBe(due);
+    expect(queue[0]?.reason).toBe("Called today for Aeterna Overseas by ravi");
+    expect(queue).toHaveLength(25);
+  });
+
+  it("shows Pending now and Needs attention numbers that equal the lists they open", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const now = Date.now();
+    await make({ ownerId: a.id, status: "assigned", assignedAt: new Date(now - 10 * 86_400_000) });
+    await make({ ownerId: a.id, status: "retry" });
+    const due = await make({ ownerId: a.id, status: "follow_up" });
+    await task(due, a.id, new Date(now - 30 * 3_600_000));
+    const later = await make({ ownerId: a.id, status: "follow_up" });
+    await task(later, a.id, new Date(now + 2 * 86_400_000));
+    const gone = await make({ status: "pool" });
+    await prisma.prospectEvent.create({
+      data: { prospectId: gone, userId: a.id, kind: "recycled" },
+    });
+    const report = (await admin.get("/api/team-performance")).body as {
+      rows: { agent: { id: string }; pending: Record<string, number> }[];
+      attention: { oldUntouched: number; recycledThisWeek: number; overdueFollowUps: number };
+    };
+    const row = report.rows.find((r) => r.agent.id === a.id);
+    expect(row?.pending).toEqual({ untouched: 1, retry: 1, due: 1, later: 1, total: 4 });
+    for (const [group, n] of Object.entries(row?.pending ?? {})) {
+      const list = (
+        await admin.get(`/api/sourcing/prospects?phone=any&pending=${group}&pendingBy=${a.id}`)
+      ).body as { total: number };
+      expect(list.total, group).toBe(n);
+    }
+    expect(report.attention).toMatchObject({
+      oldUntouched: 1,
+      recycledThisWeek: 1,
+      overdueFollowUps: 1,
+    });
+    const items = [
+      ["old_untouched", report.attention.oldUntouched],
+      ["recycled", report.attention.recycledThisWeek],
+      ["overdue", report.attention.overdueFollowUps],
+    ] as const;
+    for (const [kind, n] of items) {
+      const list = (await admin.get(`/api/sourcing/prospects?phone=any&attention=${kind}`))
+        .body as { total: number };
+      expect(list.total, kind).toBe(n);
+    }
+  });
+
+  it("counts Declined, Connected and DND blocked calls as the calls list shows them", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const p = await make({ ownerId: a.id, status: "retry" });
+    const kinds = [
+      ["no_answer", false],
+      ["declined", false],
+      ["completed", true],
+      ["dnd_blocked", false],
+    ] as const;
+    for (const [status, answered] of kinds)
+      await prisma.call.create({
+        data: {
+          channel: "human",
+          direction: "outbound",
+          agentId: a.id,
+          prospectId: p,
+          providerCallId: `perf-${status}`,
+          e164: REAL,
+          status,
+          answeredAt: answered ? new Date() : null,
+          endedAt: new Date(),
+        },
+      });
+    const report = (await admin.get("/api/team-performance")).body as {
+      from: string;
+      to: string;
+      rows: { agent: { id: string }; declined: number; connected: number; dndBlocked: number }[];
+    };
+    const row = report.rows.find((r) => r.agent.id === a.id);
+    expect(row).toMatchObject({ declined: 1, connected: 1, dndBlocked: 1 });
+    const base = `/api/call-log?agent=${a.id}&channel=human&direction=outbound&prospects=yes&from=${report.from}&to=${report.to}`;
+    const total = async (q: string) =>
+      ((await admin.get(`${base}&${q}`)).body as { total: number }).total;
+    expect(await total("status=declined")).toBe(1);
+    expect(await total("status=dnd_blocked")).toBe(1);
+    expect(await total("connected=yes")).toBe(1);
+  });
+});
