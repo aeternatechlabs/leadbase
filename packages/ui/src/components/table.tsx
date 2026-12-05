@@ -29,7 +29,12 @@ export function Table({ className, ...props }: ComponentProps<"table">) {
   return (
     // relative: sr-only header text is absolutely positioned; without a positioned box here it is
     // placed against the page and widens it, instead of scrolling inside the table.
-    <div className="relative w-full overflow-x-auto rounded-card border border-border bg-surface">
+    // tabIndex: a wide table scrolls sideways, and keyboard users must reach it even when no cell
+    // holds a link (WCAG 2.1.1, axe scrollable-region-focusable).
+    <div
+      tabIndex={0}
+      className="relative w-full overflow-x-auto rounded-card border border-border bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    >
       <table
         data-slot="table"
         className={cn("w-full caption-bottom text-sm tabular-nums", className)}

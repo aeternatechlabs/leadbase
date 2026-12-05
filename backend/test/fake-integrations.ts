@@ -123,7 +123,8 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
           title: "Third Wave Coffee",
           categoryName: "Cafe",
           phone: `080 4112 ${k}`,
-          website: `https://thirdwave-${k}.example.in`,
+          // A social page is not its own website (5 Dec 2026), so a "without website" search keeps it.
+          website: `https://www.facebook.com/thirdwave${k}`,
           address: "80 Feet Road, Koramangala, Bengaluru 560034",
           totalScore: 4.4,
           reviewsCount: 812,
