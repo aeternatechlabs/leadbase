@@ -559,6 +559,74 @@ export function createSourcingService(
     return new Map(rows.map((u) => [u.id, new Set(linesOf(u, s))]));
   }
 
+  /**
+   * Where a leaver's prospects go (owner decision, 5 Dec 2026). Untouched prospects and retries
+   * return to the pool. Each follow-up goes to the chosen person if they have its line, else to a
+   * team lead in the same team who has it, else to the pool. A prospect in a call now stays put.
+   */
+  async function planHandOver(db: Db, userId: string, toId: string | null, now: Date) {
+    const s = await settings.sourcing();
+    const held = await db.prospect.findMany({
+      where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
+      select: { id: true, status: true, businessLineId: true },
+    });
+    const busy = await inCallIds(
+      db,
+      held.map((p) => p.id),
+      now,
+    );
+    const user = await db.user.findUnique({ where: { id: userId }, select: { teamId: true } });
+    const leads = user?.teamId
+      ? await db.user.findMany({
+          where: {
+            teamId: user.teamId,
+            id: { notIn: [userId, ...(toId ? [toId] : [])] },
+            status: "active",
+            roleRef: { name: TEAM_LEAD },
+          },
+          orderBy: { name: "asc" },
+          select: { id: true, businessLineIds: true },
+        })
+      : [];
+    const chosen = toId
+      ? await db.user.findUnique({ where: { id: toId }, select: { businessLineIds: true } })
+      : null;
+    const chosenLines = chosen ? new Set(linesOf(chosen, s)) : null;
+    const back: string[] = [];
+    const byTaker = new Map<string, string[]>();
+    const counts = { pool: 0, toChosen: 0, toTeamLead: 0, inCall: 0, handedOver: 0 };
+    for (const p of held) {
+      if (busy.has(p.id)) {
+        counts.inCall++;
+        continue;
+      }
+      let to: string | null = null;
+      if (p.status === "follow_up") {
+        if (toId && chosenLines?.has(p.businessLineId)) {
+          to = toId;
+          counts.toChosen++;
+        } else {
+          to = leads.find((l) => linesOf(l, s).includes(p.businessLineId))?.id ?? null;
+          if (to) counts.toTeamLead++;
+        }
+      }
+      if (to) byTaker.set(to, [...(byTaker.get(to) ?? []), p.id]);
+      else {
+        back.push(p.id);
+        counts.pool++;
+      }
+    }
+    counts.handedOver = counts.toChosen + counts.toTeamLead;
+    return {
+      back,
+      byTaker,
+      counts: {
+        ...counts,
+        to: toId && counts.toChosen ? toId : (byTaker.keys().next().value ?? null),
+      },
+    };
+  }
+
   /** The skipped prospects of a bulk action, counted by reason. */
   function tally(skipped: { id: string; reason: MoveSkipReason }[]) {
     const out: Partial<Record<MoveSkipReason, number>> = {};
@@ -937,13 +1005,20 @@ export function createSourcingService(
       const s = await settings.sourcing();
       await prisma.$transaction(async (tx) => {
         await tx.user.update({ where: { id }, data: input });
-        // A line taken away: the agent's untouched prospects in it go back to the pool.
+        // A line taken away (owner decision, 5 Dec 2026): the person's untouched prospects and
+        // retries in it go back to the pool; their follow-ups stay with them, shown with a "Not
+        // your line any more" badge. A prospect in a call now stays until the call ends.
         if (input.businessLineIds) {
           const keep = new Set(linesOf({ businessLineIds: input.businessLineIds }, s));
           const removed = linesOf(before, s).filter((l) => !keep.has(l));
           if (removed.length) {
             const back = await tx.prospect.findMany({
-              where: { ownerId: id, status: "assigned", businessLineId: { in: removed } },
+              where: {
+                ownerId: id,
+                status: { in: ["assigned", "retry"] },
+                businessLineId: { in: removed },
+                NOT: { calls: { some: inCallWhere(new Date()) } },
+              },
               select: { id: true },
             });
             await unassign(
@@ -2557,36 +2632,68 @@ export function createSourcingService(
         );
       const ownerId = auth.user.id;
       return prisma.$transaction(async (tx) => {
-        if (p.e164) {
-          const existing = await tx.contactPhone.findFirst({ where: { e164: p.e164 } });
-          if (existing)
-            throw new AppError("conflict", "A contact with this phone already exists.", {
-              contactId: existing.contactId,
-            });
-        }
-        const company = p.website
-          ? await tx.company.create({ data: { name: p.name, website: p.website } })
+        // A contact who already has this phone gets the lead (owner decision, 5 Dec 2026); if
+        // they already have an open lead in the same line, the prospect is linked to it instead.
+        const known = p.e164
+          ? await tx.contactPhone.findFirst({
+              where: { e164: p.e164, contact: { mergedIntoId: null } },
+              orderBy: [{ primary: "desc" }, { createdAt: "asc" }],
+              select: { contactId: true },
+            })
           : null;
-        const contact = await tx.contact.create({
-          data: {
-            name: p.name,
-            source: "apify",
-            ownerId,
-            companyId: company?.id ?? null,
-            phones: p.e164 ? { create: { e164: p.e164, primary: true, label: "work" } } : undefined,
-          },
-        });
-        const lead = await tx.lead.create({
-          data: {
-            contactId: contact.id,
-            source: "apify",
-            ownerId,
-            businessLineId: p.businessLineId,
-            serviceInterest: [],
-            message: [p.category, p.address].filter(Boolean).join(" · ").slice(0, 5000) || null,
-            stageHistory: { create: { toStage: "new", changedById: auth.user.id } },
-          },
-        });
+        let contactId: string;
+        let leadId: string | null = null;
+        let linked = false;
+        if (known) {
+          contactId = known.contactId;
+          const line = await tx.businessLine.findUnique({
+            where: { id: p.businessLineId },
+            select: { stages: true },
+          });
+          const ended = ((line?.stages ?? []) as { key: string; kind: string }[])
+            .filter((x) => x.kind !== "open")
+            .map((x) => x.key);
+          const open = await tx.lead.findFirst({
+            where: { contactId, businessLineId: p.businessLineId, stage: { notIn: ended } },
+            orderBy: { createdAt: "desc" },
+            select: { id: true },
+          });
+          if (open) {
+            leadId = open.id;
+            linked = true;
+          }
+        } else {
+          const company = p.domain
+            ? await tx.company.create({ data: { name: p.name, website: p.website } })
+            : null;
+          const contact = await tx.contact.create({
+            data: {
+              name: p.name,
+              source: "apify",
+              ownerId,
+              companyId: company?.id ?? null,
+              phones: p.e164
+                ? { create: { e164: p.e164, primary: true, label: "work" } }
+                : undefined,
+            },
+          });
+          contactId = contact.id;
+        }
+        const lead = leadId
+          ? { id: leadId }
+          : await tx.lead.create({
+              data: {
+                contactId,
+                // No consent basis: called only as a prospect call until one is recorded.
+                source: "apify",
+                ownerId,
+                businessLineId: p.businessLineId,
+                serviceInterest: [],
+                message: [p.category, p.address].filter(Boolean).join(" · ").slice(0, 5000) || null,
+                stageHistory: { create: { toStage: "new", changedById: auth.user.id } },
+              },
+            });
+        const contact = { id: contactId };
         await tx.prospect.update({
           where: { id },
           data: {
@@ -2605,9 +2712,20 @@ export function createSourcingService(
           action: "sourcing.prospect_converted",
           entity: "prospect",
           entityId: id,
-          after: { contactId: contact.id, leadId: lead.id, ownerId },
+          after: {
+            contactId: contact.id,
+            leadId: lead.id,
+            ownerId,
+            existingContact: Boolean(known),
+            linkedToOpenLead: linked,
+          },
         });
-        return { contactId: contact.id, leadId: lead.id };
+        return {
+          contactId: contact.id,
+          leadId: lead.id,
+          existingContact: Boolean(known),
+          linkedToOpenLead: linked,
+        };
       });
     },
 
@@ -3030,38 +3148,15 @@ export function createSourcingService(
      * and agreed callback times are never lost.
      */
     async handOver(tx: Tx, userId: string, toId: string | null, actorId: string | null) {
-      const held = await tx.prospect.findMany({
-        where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
-        select: { id: true, status: true, previousOwnerIds: true },
-      });
-      if (!held.length) return { pool: 0, handedOver: 0, to: null };
-      let to = toId;
-      if (!to) {
-        const user = await tx.user.findUnique({ where: { id: userId }, select: { teamId: true } });
-        const lead = user?.teamId
-          ? await tx.user.findFirst({
-              where: {
-                teamId: user.teamId,
-                id: { not: userId },
-                status: "active",
-                roleRef: { name: TEAM_LEAD },
-              },
-              select: { id: true },
-            })
-          : null;
-        to = lead?.id ?? null;
-      }
-      const follow = to ? held.filter((p) => p.status === "follow_up") : [];
-      const back = held.filter((p) => !follow.includes(p));
-      await unassign(
-        tx,
-        back.map((p) => p.id),
-        userId,
-        actorId,
-      );
       const now = new Date();
-      if (to && follow.length) {
-        for (const p of follow) {
+      const plan = await planHandOver(tx, userId, toId, now);
+      await unassign(tx, plan.back, userId, actorId);
+      for (const [to, ids] of plan.byTaker) {
+        const rows = await tx.prospect.findMany({
+          where: { id: { in: ids } },
+          select: { id: true, previousOwnerIds: true },
+        });
+        for (const p of rows)
           await tx.prospect.update({
             where: { id: p.id },
             data: {
@@ -3072,25 +3167,29 @@ export function createSourcingService(
               previousOwnerIds: [...new Set([...p.previousOwnerIds, userId])],
             },
           });
-        }
         await tx.prospectEvent.createMany({
-          data: follow.flatMap((p) => [
-            { prospectId: p.id, userId, actorId, kind: "unassigned" },
-            { prospectId: p.id, userId: to, actorId, kind: "assigned", detail: "manual" },
+          data: ids.flatMap((id) => [
+            { prospectId: id, userId, actorId, kind: "unassigned" },
+            { prospectId: id, userId: to, actorId, kind: "assigned", detail: "manual" },
           ]),
         });
         await tx.task.updateMany({
-          where: { prospectId: { in: follow.map((p) => p.id) }, status: "open" },
+          where: { prospectId: { in: ids }, status: "open" },
           data: { assigneeId: to, dueNotifiedAt: null },
         });
         await notifications.notify(tx, {
           userId: to,
           kind: "sourcing",
-          title: `${String(follow.length)} follow-up${follow.length === 1 ? "" : "s"} handed over to you`,
+          title: `${String(ids.length)} follow-up${ids.length === 1 ? "" : "s"} handed over to you`,
           link: "/sourcing/prospects/?view=follow_ups",
         });
       }
-      return { pool: back.length, handedOver: follow.length, to };
+      return plan.counts;
+    },
+
+    /** What a hand-over would do, for the confirm dialog (owner decision, 5 Dec 2026). */
+    async handOverPreview(userId: string, toId: string | null) {
+      return (await planHandOver(prisma, userId, toId, new Date())).counts;
     },
   };
   return service;

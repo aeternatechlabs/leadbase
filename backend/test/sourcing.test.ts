@@ -1721,8 +1721,10 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   it("hands follow-ups to the team lead when an agent is deactivated, untouched ones to the pool", async () => {
     const team = await prisma.team.create({ data: { name: "North" } });
     const a = await member("agent@aeternatechlabs.com", "Lead gen agent", { teamId: team.id });
+    // The team lead takes a follow-up only in a line they have (owner decision, 5 Dec 2026).
     const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead", {
       teamId: team.id,
+      businessLineIds: [TECH],
     });
     const follow = (
       await prisma.prospect.create({
@@ -1730,6 +1732,17 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
           businessLineId: TECH,
           name: "Warm",
           e164: REAL,
+          ownerId: a.id,
+          status: "follow_up",
+        },
+      })
+    ).id;
+    const otherLine = (
+      await prisma.prospect.create({
+        data: {
+          businessLineId: STUDY,
+          name: "Warm abroad",
+          e164: "+919845077777",
           ownerId: a.id,
           status: "follow_up",
         },
@@ -1752,6 +1765,11 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     });
     expect((await openTasks(follow)).map((t) => t.assigneeId)).toEqual([lead.id]);
     expect(await prisma.prospect.findUniqueOrThrow({ where: { id: fresh ?? "" } })).toMatchObject({
+      ownerId: null,
+      status: "pool",
+    });
+    // Nobody in the team has Aeterna Overseas, so that follow-up goes to the pool.
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: otherLine } })).toMatchObject({
       ownerId: null,
       status: "pool",
     });

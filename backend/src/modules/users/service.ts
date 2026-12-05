@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { writeAudit, type AuditEntry } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
+import { liveCallOfWhere } from "../sourcing/in-call.js";
 import type { UpdateUserInput } from "./schema.js";
 
 type Meta = Pick<AuditEntry, "actorId" | "ip" | "userAgent">;
@@ -75,7 +76,14 @@ export type HandOver = (
   userId: string,
   toId: string | null,
   actorId: string | null,
-) => Promise<{ pool: number; handedOver: number; to: string | null }>;
+) => Promise<{
+  pool: number;
+  handedOver: number;
+  toChosen: number;
+  toTeamLead: number;
+  inCall: number;
+  to: string | null;
+}>;
 
 /** True when the role receives prospects: it holds sourcing.work and is not Admin. */
 async function roleWorksProspects(tx: Tx, roleId: string) {
@@ -177,6 +185,14 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
         if (before.status === "deactivated") return serialize(before);
         if (before.roleRef.name === ADMIN && !before.isBreakGlass) await assertAnotherAdmin(tx, id);
         if (handOverTo) await assertTaker(tx, handOverTo, id);
+        // Someone on a live call is not deactivated mid-call (owner decision, 5 Dec 2026); an open
+        // Manual attempt is cancelled the way "Didn't call" does it.
+        const now = new Date();
+        if (await tx.call.findFirst({ where: liveCallOfWhere(id, now), select: { id: true } }))
+          throw new AppError("conflict", "Wait until their call ends.");
+        await tx.call.deleteMany({
+          where: { agentId: id, manual: true, status: "manual_pending", outcome: null },
+        });
         const after = await tx.user.update({
           where: { id },
           data: { status: "deactivated", deactivatedAt: new Date(), onDuty: false },

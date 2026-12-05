@@ -13,9 +13,11 @@ import { callOutcomeSchema } from "./outcomes.js";
 import {
   agentInputSchema,
   assignInputSchema,
+  changeLineInputSchema,
   lineInputSchema,
   prospectQuerySchema,
   rebalanceInputSchema,
+  referInputSchema,
   reviewInputSchema,
   searchInputSchema,
 } from "./service.js";
@@ -274,6 +276,52 @@ export function sourcingRoutes({
       res.json(
         await s.sourcing.assign(authOf(req), assignInputSchema.parse(req.body), requestMeta(req)),
       );
+    }),
+  );
+  // What deactivating or moving someone does to their prospects, for the confirm dialog.
+  r.get(
+    "/sourcing/hand-over-preview/:id",
+    requirePermission("users.manage"),
+    handler(async (req, res) => {
+      const to = typeof req.query.to === "string" && req.query.to ? req.query.to : null;
+      res.json(await s.sourcing.handOverPreview(id(req), to));
+    }),
+  );
+  // Change business line and the people a split can go to (owner decision, 5 Dec 2026).
+  r.get(
+    "/sourcing/lines/:id/members",
+    manage,
+    handler(async (req, res) => {
+      res.json({ members: await s.sourcing.lineMembers(authOf(req), id(req)) });
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/change-line",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.changeLine(
+          authOf(req),
+          changeLineInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/:id/refer",
+    handler(async (req, res) => {
+      anyWork(req);
+      res
+        .status(201)
+        .json(
+          await s.sourcing.refer(
+            authOf(req),
+            id(req),
+            referInputSchema.parse(req.body),
+            requestMeta(req),
+          ),
+        );
     }),
   );
   r.post(

@@ -519,6 +519,22 @@ export function createDialerService(
   }
 
   /**
+   * The prospect an inbound call from this number belongs to (owner decision, 5 Dec 2026): only
+   * prospects in the pool, untouched, retry, follow-up or closed; open ones with an owner first,
+   * then the most recent activity. Converted, waiting-for-review and discarded ones never match.
+   */
+  async function inboundProspect(e164: string) {
+    const rows = await prisma.prospect.findMany({
+      where: { e164, status: { in: ["pool", "assigned", "retry", "follow_up", "closed"] } },
+      orderBy: [{ lastActivityAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      take: 20,
+      select: { id: true, ownerId: true, status: true },
+    });
+    const openOwned = (r: (typeof rows)[number]) => r.status !== "closed" && Boolean(r.ownerId);
+    return rows.find(openOwned) ?? rows[0] ?? null;
+  }
+
+  /**
    * On-duty agents' mobiles in ring order. `firstId` (a prospect's owner) rings first: alone in
    * "in order", and also first when ringing simultaneously is the setting (see answer()).
    */
@@ -975,7 +991,28 @@ export function createDialerService(
       const mine = call.agentId === auth.user.id;
       if (!mine && !(call.contact && inScope(auth, scope, call.contact)) && scope !== "all")
         throw notFound("Call");
+      // An inbound call lists every line the caller is a prospect in (owner decision, 5 Dec 2026).
+      const prospectLines =
+        call.direction === "inbound" && call.e164
+          ? await prisma.prospect.findMany({
+              where: { e164: call.e164, status: { notIn: ["review", "discarded"] } },
+              orderBy: { createdAt: "asc" },
+              take: 10,
+              select: {
+                id: true,
+                status: true,
+                businessLine: { select: { name: true } },
+                owner: { select: { name: true } },
+              },
+            })
+          : [];
       return {
+        prospectLines: prospectLines.map((x) => ({
+          prospectId: x.id,
+          line: x.businessLine.name,
+          status: x.status,
+          owner: x.owner?.name ?? null,
+        })),
         id: call.id,
         /** The Vobiz call UUID, for support with Vobiz */
         providerCallId: call.providerCallId,
@@ -1591,13 +1628,7 @@ export function createDialerService(
       const existing = await prisma.call.findUnique({ where: { providerCallId: uuid } });
       // A call from a prospect's phone is matched to the prospect and rings its owner first
       // (§11.4 step 8, §11.5): 140-series numbers cannot receive calls.
-      const prospect = toE164(from)
-        ? await prisma.prospect.findFirst({
-            where: { e164: from, status: { not: "converted" } },
-            orderBy: { lastActivityAt: { sort: "desc", nulls: "last" } },
-            select: { id: true, ownerId: true },
-          })
-        : null;
+      const prospect = toE164(from) ? await inboundProspect(from) : null;
       const call =
         existing ??
         (await prisma.$transaction(async (tx) => {
