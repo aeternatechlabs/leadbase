@@ -5,8 +5,11 @@ import {
   callModes,
   can,
   teamCallBlockLabels,
+  websiteRuleLabels,
+  websiteRules,
   type CallMode,
   type LineStage,
+  type WebsiteRule,
 } from "@leadbase/shared";
 import {
   Badge,
@@ -519,6 +522,8 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
       ]
     ).join("\n"),
   );
+  // Which prospects are handed out automatically (owner decision, 5 Dec 2026).
+  const [websiteRule, setWebsiteRule] = useState<WebsiteRule>(line?.websiteRule ?? "any");
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
 
@@ -545,7 +550,13 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
         setError("Add at least one reason for Not interested.");
         return;
       }
-      const body = { name: name.trim(), stages, active: line?.active ?? true, lostReasons };
+      const body = {
+        name: name.trim(),
+        stages,
+        active: line?.active ?? true,
+        lostReasons,
+        websiteRule,
+      };
       if (line) await sourcingApi.updateLine(line.id, body);
       else await sourcingApi.createLine(body);
       await qc.invalidateQueries({ queryKey: ["business-lines"] });
@@ -572,6 +583,28 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
           onChange={(e) => setName(e.target.value)}
           className="w-72"
         />
+      </Field>
+      <Field
+        id={`lw-${line?.id ?? "new"}`}
+        label="Prospects handed out automatically"
+        hint="Distribution, Get more, Rebalance and the automatic refill only use prospects that match. Managers can still assign any prospect by hand."
+      >
+        <Select value={websiteRule} onValueChange={(v) => setWebsiteRule(v as WebsiteRule)}>
+          <SelectTrigger
+            id={`lw-${line?.id ?? "new"}`}
+            className="w-72"
+            aria-describedby={`lw-${line?.id ?? "new"}-hint`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {websiteRules.map((r) => (
+              <SelectItem key={r} value={r}>
+                {websiteRuleLabels[r]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
       </Field>
       <ol className="flex flex-col gap-2">
         {stages.map((s, i) => (
@@ -699,6 +732,7 @@ function Lines() {
                 <span className="text-13 text-text-muted">
                   {l.stages.map((s) => s.label).join(" → ")}
                 </span>
+                {l.websiteRule !== "any" ? <Badge>{websiteRuleLabels[l.websiteRule]}</Badge> : null}
                 <Button
                   variant="ghost"
                   size="sm"
