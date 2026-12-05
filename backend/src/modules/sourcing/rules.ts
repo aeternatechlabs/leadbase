@@ -1,9 +1,12 @@
-import type {
-  CallMode,
-  ProspectClosedReason,
-  ProspectStatus,
-  TeamCallOutcome,
+import {
+  websiteDomain,
+  type CallMode,
+  type ProspectClosedReason,
+  type ProspectStatus,
+  type TeamCallOutcome,
+  type WebsiteRule,
 } from "@leadbase/shared";
+import type { Prisma } from "@leadbase/db";
 import type { ApifyPlace } from "../../integrations/apify.js";
 import { toE164 } from "../../lib/phone.js";
 import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
@@ -15,17 +18,36 @@ import { isWithinOutboundHours } from "../ai-calls/rules.js";
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const MICRO = 1_000_000;
 
-/** The website's host, lower-cased and without "www.", for de-duplication. Null if not a URL. */
-export function websiteDomain(website: string | null | undefined): string | null {
-  const raw = website?.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
-    const host = url.hostname.toLowerCase().replace(/^www\./, "");
-    return host.includes(".") ? host : null;
-  } catch {
-    return null;
-  }
+/** The business's own website host; shared hosts (social pages, listings) give null (5 Dec 2026). */
+export { websiteDomain };
+
+/**
+ * A line's website rule as a prospect filter (owner decision, 5 Dec 2026): a prospect has its own
+ * website when its domain is set. Used inside the queries of distribution, Get more, the refill
+ * pool count and Rebalance, so the rule is applied by the database, not after loading.
+ */
+export function websiteRuleWhere(rule: WebsiteRule): Prisma.ProspectWhereInput {
+  if (rule === "without") return { domain: null };
+  if (rule === "with") return { domain: { not: null } };
+  return {};
+}
+
+/** Prospects in any of the lines, each line with its own website rule. */
+export function linesWhere(
+  lines: string[],
+  rules: Map<string, WebsiteRule>,
+): Prisma.ProspectWhereInput {
+  return {
+    OR: lines.map((id) => ({
+      businessLineId: id,
+      ...websiteRuleWhere(rules.get(id) ?? "any"),
+    })),
+  };
+}
+
+/** Whether a prospect matches its line's website rule. */
+export function matchesWebsiteRule(domain: string | null, rule: WebsiteRule): boolean {
+  return rule === "any" || (rule === "with") === Boolean(domain);
 }
 
 /** A 6-digit Indian pincode from the place's postal code or address. */
@@ -86,8 +108,9 @@ export function decidePlace(
   websiteFilter: string = "all",
 ): ImportDecision {
   if (isClosedPlace(place)) return { action: "drop_closed" };
-  if (websiteFilter === "without" && place.website?.trim()) return { action: "website_filter" };
-  if (websiteFilter === "with" && !place.website?.trim()) return { action: "website_filter" };
+  // Its own website is a domain: a social page or listing is no website (5 Dec 2026).
+  if (websiteFilter === "without" && keys.domain) return { action: "website_filter" };
+  if (websiteFilter === "with" && !keys.domain) return { action: "website_filter" };
   if (keys.e164 && known.contactPhones.has(keys.e164))
     return { action: "existing_contact", matchedOn: "phone" };
   if (keys.domain && known.contactDomains.has(keys.domain))
@@ -236,8 +259,10 @@ export function applyOutcome(
     case "callback":
     case "send_info":
       return { ...base, status: "follow_up", task: true };
+    // Declined behaves like Busy (owner decision, 5 Dec 2026).
     case "no_answer":
-    case "busy": {
+    case "busy":
+    case "declined": {
       const n = unansweredSoFar + 1;
       if (n >= unansweredBeforeClose)
         return { ...base, unansweredAttempts: n, status: "closed", closedReason: "unreachable" };
@@ -437,13 +462,37 @@ export function canSetCallMode(
   return Boolean(actor.teamId && actor.teamId === target.teamId);
 }
 
-/** The status and connection of a Manual call entry: No answer and Busy are unanswered attempts. */
+/**
+ * The status and connection of a Manual call entry: No answer, Busy and Declined are unanswered
+ * attempts; any other outcome means the agent talked to someone (connected, 5 Dec 2026).
+ */
 export function manualCallStatus(outcome: TeamCallOutcome): {
-  status: "no_answer" | "busy" | "completed";
+  status: "no_answer" | "busy" | "declined" | "completed";
   connected: boolean;
 } {
-  if (outcome === "no_answer" || outcome === "busy") return { status: outcome, connected: false };
+  if (outcome === "no_answer" || outcome === "busy" || outcome === "declined")
+    return { status: outcome, connected: false };
   return { status: "completed", connected: true };
+}
+
+/**
+ * Splits prospects evenly among people, fewest untouched first (owner decision, 5 Dec 2026). Daily
+ * limits are ignored. Pure: returns prospect id → person id.
+ */
+export function planSplit(
+  prospectIds: string[],
+  people: { id: string; untouched: number }[],
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!people.length) return out;
+  const load = new Map(people.map((p) => [p.id, p.untouched]));
+  for (const pid of prospectIds) {
+    let best = people[0]?.id ?? "";
+    for (const p of people) if ((load.get(p.id) ?? 0) < (load.get(best) ?? 0)) best = p.id;
+    out.set(pid, best);
+    load.set(best, (load.get(best) ?? 0) + 1);
+  }
+  return out;
 }
 
 /** "HH:MM" in IST now, for the daily schedules. */

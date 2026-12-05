@@ -22,10 +22,18 @@ export const teamCallOutcomes = [
   "booked",
   "no_answer",
   "busy",
+  /** The person rejected the call (owner decision, 5 Dec 2026): treated like Busy */
+  "declined",
   "wrong_number",
   "do_not_contact",
 ] as const;
 export type TeamCallOutcome = (typeof teamCallOutcomes)[number];
+/** Outcomes that mean nobody talked: a retry, counted toward the unanswered-attempt limit. */
+export const unansweredOutcomes: readonly TeamCallOutcome[] = ["no_answer", "busy", "declined"];
+export const isUnansweredOutcome = (o: string | null | undefined) =>
+  (unansweredOutcomes as readonly string[]).includes(o ?? "");
+/** Call statuses counted as unanswered attempts by the attempt limit. */
+export const unansweredCallStatuses = ["no_answer", "busy", "declined"] as const;
 export const teamCallOutcomeSchema = z.enum(teamCallOutcomes);
 export const teamCallOutcomeLabels: Record<TeamCallOutcome, string> = {
   interested: "Interested",
@@ -35,6 +43,7 @@ export const teamCallOutcomeLabels: Record<TeamCallOutcome, string> = {
   booked: "Booked",
   no_answer: "No answer",
   busy: "Busy",
+  declined: "Declined",
   wrong_number: "Wrong number",
   do_not_contact: "Do not contact",
 };
@@ -84,6 +93,8 @@ export const teamCallBlocks = [
   // Phase 8A.1: call modes (§11.5 step 11)
   "manual_prospect_calls_off",
   "automatic_unavailable",
+  // 5 Dec 2026: one connected call per phone per IST day across lines (§3.1)
+  "called_today",
 ] as const;
 export type TeamCallBlock = (typeof teamCallBlocks)[number];
 export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
@@ -109,7 +120,13 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
   manual_prospect_calls_off:
     "Manual prospect calls are off. An admin turns them on in Settings → Compliance.",
   automatic_unavailable: "Automatic calling isn't set up on this server.",
+  // The API replaces this with "Called today for <line> by <name>".
+  called_today: "This number was already called today for another business line.",
 };
+
+/** The reason shown for "called_today", with the line and the person who called. */
+export const calledTodayReason = (line: string, name: string) =>
+  `Called today for ${line} by ${name}`;
 
 /**
  * How an agent calls prospects (Phase 8A.1, owner decision 2 Dec 2026, §11.5 step 11). Manual:
@@ -135,6 +152,8 @@ export const teamCallStatuses = [
   "agent_no_answer",
   "no_answer",
   "busy",
+  /** The person rejected the call (5 Dec 2026); Vobiz results map to it after the Plivo switch */
+  "declined",
   "failed",
   "ringing_agents",
   "missed",
@@ -152,6 +171,7 @@ export const teamCallStatusLabels: Record<TeamCallStatus, string> = {
   agent_no_answer: "You did not answer",
   no_answer: "No answer",
   busy: "Busy",
+  declined: "Declined",
   failed: "Did not connect",
   ringing_agents: "Ringing agents",
   missed: "Missed",

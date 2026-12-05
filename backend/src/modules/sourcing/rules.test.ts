@@ -12,11 +12,14 @@ import {
   manualAllowed,
   manualCallBlock,
   manualCallStatus,
+  matchesWebsiteRule,
   placePhone,
   planDistribution,
+  planSplit,
   prospectCallBlock,
   runBlock,
   websiteDomain,
+  websiteRuleWhere,
   type KnownKeys,
   type ManualCallFacts,
   type ProspectCallFacts,
@@ -50,6 +53,62 @@ describe("phone normalisation", () => {
     expect(websiteDomain("example.com")).toBe("example.com");
     expect(websiteDomain("not a url")).toBeNull();
     expect(websiteDomain(null)).toBeNull();
+  });
+
+  it("gives no domain for a shared host, so it is not used for duplicates (5 Dec 2026)", () => {
+    for (const w of [
+      "https://www.facebook.com/cafe1",
+      "https://m.facebook.com/cafe1",
+      "instagram.com/cafe1",
+      "https://wa.me/919845010001",
+      "https://api.whatsapp.com/send?phone=91",
+      "https://linktr.ee/cafe1",
+      "https://www.justdial.com/Bangalore/Cafe",
+      "https://sites.google.com/view/cafe1",
+      "https://g.page/cafe1",
+      "https://cafe1.business.site",
+    ])
+      expect(websiteDomain(w), w).toBeNull();
+    // A business's own site that merely contains a shared name is still its own.
+    expect(websiteDomain("https://notfacebook.com")).toBe("notfacebook.com");
+  });
+
+  it("puts a line's website rule into the query (5 Dec 2026)", () => {
+    expect(websiteRuleWhere("any")).toEqual({});
+    expect(websiteRuleWhere("without")).toEqual({ domain: null });
+    expect(websiteRuleWhere("with")).toEqual({ domain: { not: null } });
+    expect(matchesWebsiteRule(null, "without")).toBe(true);
+    expect(matchesWebsiteRule("a.in", "without")).toBe(false);
+    expect(matchesWebsiteRule(null, "with")).toBe(false);
+    expect(matchesWebsiteRule("a.in", "any")).toBe(true);
+  });
+
+  it("treats Declined like Busy (5 Dec 2026)", () => {
+    expect(applyOutcome("declined", 0, 3)).toMatchObject({
+      status: "retry",
+      unansweredAttempts: 1,
+    });
+    expect(applyOutcome("declined", 0, 3, "follow_up")).toMatchObject({ status: "follow_up" });
+    expect(applyOutcome("declined", 2, 3)).toMatchObject({
+      status: "closed",
+      closedReason: "unreachable",
+    });
+    expect(manualCallStatus("declined")).toEqual({ status: "declined", connected: false });
+  });
+
+  it("splits evenly, fewest untouched first, ignoring limits (5 Dec 2026)", () => {
+    const plan = planSplit(
+      ["a", "b", "c", "d", "e"],
+      [
+        { id: "x", untouched: 3 },
+        { id: "y", untouched: 0 },
+      ],
+    );
+    const count = (id: string) => [...plan.values()].filter((v) => v === id).length;
+    // y catches up to x first, then they alternate: x 1, y 4.
+    expect(count("y")).toBe(4);
+    expect(count("x")).toBe(1);
+    expect(planSplit(["a"], [])).toEqual(new Map());
   });
 });
 
@@ -166,12 +225,19 @@ describe("outcomes (§11.5 step 5)", () => {
       contactDomains: new Set<string>(),
     };
     const keys = { placeId: "p2", e164: null, domain: null };
-    expect(decidePlace({ website: "https://a.in" }, keys, k, new Set(), "without").action).toBe(
-      "website_filter",
-    );
+    // The filter reads the own-website domain, not the raw text (5 Dec 2026).
+    expect(
+      decidePlace({ website: "https://a.in" }, { ...keys, domain: "a.in" }, k, new Set(), "without")
+        .action,
+    ).toBe("website_filter");
     expect(decidePlace({ website: null }, keys, k, new Set(), "with").action).toBe(
       "website_filter",
     );
+    // A social page is no own website: it passes "without" and fails "with".
+    const fb = { website: "https://facebook.com/cafe" };
+    const fbKeys = { ...keys, placeId: "p3", domain: websiteDomain(fb.website) };
+    expect(decidePlace(fb, fbKeys, k, new Set(), "with").action).toBe("website_filter");
+    expect(decidePlace(fb, fbKeys, k, new Set(), "without").action).toBe("create");
     expect(decidePlace({}, { ...keys, placeId: "p1" }, k, new Set())).toEqual({
       action: "duplicate",
       matchedOn: "place",
