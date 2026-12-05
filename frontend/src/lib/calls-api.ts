@@ -48,7 +48,12 @@ export type LiveCall = {
   segments: { id: string; segmentNo: number; status: string; durationSec: number | null }[];
   needsOutcome: boolean;
   /** An open prospect: its outcome form has next steps and reasons (4 Dec 2026) */
-  prospect?: { id: string; name: string; lostReasons: string[] } | null;
+  prospect?: {
+    id: string;
+    name: string;
+    lostReasons: string[];
+    businessLineId: string;
+  } | null;
 };
 
 export type QueueLead = {

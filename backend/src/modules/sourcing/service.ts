@@ -1158,7 +1158,7 @@ export function createSourcingService(
         await tx.user.update({ where: { id }, data: input });
         // A line taken away (owner decision, 5 Dec 2026): the person's untouched prospects and
         // retries in it go back to the pool; their follow-ups stay with them, shown with a "Not
-        // your line any more" badge. A prospect in a call now stays until the call ends.
+        // your line any more" badge.
         if (input.businessLineIds) {
           const keep = new Set(linesOf({ businessLineIds: input.businessLineIds }, s));
           const removed = linesOf(before, s).filter((l) => !keep.has(l));
@@ -1168,7 +1168,6 @@ export function createSourcingService(
                 ownerId: id,
                 status: { in: ["assigned", "retry"] },
                 businessLineId: { in: removed },
-                NOT: { calls: { some: inCallWhere(new Date()) } },
               },
               select: { id: true },
             });
@@ -2868,7 +2867,7 @@ export function createSourcingService(
             linked = true;
           }
         } else {
-          const company = p.domain
+          const company = p.website
             ? await tx.company.create({ data: { name: p.name, website: p.website } })
             : null;
           const contact = await tx.contact.create({
@@ -3320,7 +3319,17 @@ export function createSourcingService(
           title: `${String(moved)} prospect${moved === 1 ? "" : "s"} assigned to you`,
           link: "/sourcing/prospects/?view=mine",
         });
-      return { moved };
+      // Prospects that would have moved but are in a call now are reported (rule 11, 5 Dec 2026).
+      const inCall = await prisma.prospect.count({
+        where: {
+          status: "assigned",
+          ownerId: { not: target.id },
+          ...linesWhere(lines, await lineRules()),
+          calls: { some: inCallWhere(now) },
+          ...(m === "all" ? {} : { owner: { teamId: m.teamId ?? "none" } }),
+        },
+      });
+      return { moved, inCall };
     },
 
     /**

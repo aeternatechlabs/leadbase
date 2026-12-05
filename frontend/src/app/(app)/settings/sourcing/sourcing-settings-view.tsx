@@ -407,9 +407,12 @@ function AgentRow({
                 const res = await sourcingApi.rebalance(a.id);
                 await qc.invalidateQueries({ queryKey: ["sourcing"] });
                 toast.success(
-                  res.moved
-                    ? `${a.name}: ${String(res.moved)} prospects moved to them`
-                    : `${a.name}: nothing to move (they are full, or nobody holds spare prospects)`,
+                  (res.moved
+                    ? `${a.name}: ${String(res.moved)} prospects moved to them.`
+                    : `${a.name}: nothing to move (they are full, or nobody holds spare prospects).`) +
+                    (res.inCall
+                      ? ` ${String(res.inCall)} left with their owner: in a call now.`
+                      : ""),
                 );
               } catch (err) {
                 toastError(err);

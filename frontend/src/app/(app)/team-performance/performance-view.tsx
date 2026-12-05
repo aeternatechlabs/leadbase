@@ -156,10 +156,15 @@ export function PerformanceView() {
   // Outbound calls to prospects, as they are counted here.
   const calls = (r: PerformanceRow, q = "") =>
     `/calls/?agent=${r.agent.id}&channel=human&direction=outbound&prospects=yes&from=${from}&to=${to}${lineQ}${q ? `&${q}` : ""}`;
+  // The same team the counts cover: the viewer's team, or the team picked by an admin.
+  const attentionTeam =
+    report.data?.scope === "team"
+      ? (me?.user.teamId ?? "")
+      : report.data?.scope === "all"
+        ? team
+        : "";
   const attention = (kind: string) =>
-    prospects(
-      `attention=${kind}${report.data?.scope === "all" && team ? `&attentionTeam=${team}` : ""}`,
-    );
+    prospects(`attention=${kind}${attentionTeam ? `&attentionTeam=${attentionTeam}` : ""}`);
   const untimed = (r: PerformanceRow) => r.callsMade > 0 && r.manualCalls === r.callsMade;
 
   const pendingCols: Col[] = [

@@ -132,8 +132,12 @@ export function ChangeLineDialog({
             ) : null}
             {result.websiteBlocked ? (
               <p className="text-warning">
-                {String(result.websiteBlocked)} have their own website and won&apos;t be handed out
-                automatically ({websiteRuleLabels[result.websiteRule].toLowerCase()}).
+                {String(result.websiteBlocked)}{" "}
+                {result.websiteRule === "with"
+                  ? "have no website of their own"
+                  : "have their own website"}{" "}
+                and won&apos;t be handed out automatically. {target?.name ?? "This line"} hands out
+                only prospects {websiteRuleLabels[result.websiteRule].toLowerCase()}.
               </p>
             ) : null}
             <DialogFooter>

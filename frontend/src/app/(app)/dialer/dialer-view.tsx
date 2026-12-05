@@ -68,7 +68,11 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
 function ProspectQueue({ busy }: { busy: boolean }) {
   const queue = useProspectQueue();
   const [index, setIndex] = useState(0);
-  const list = queue.data?.prospects ?? [];
+  // Callable prospects are worked one at a time; blocked ones are listed with their reason, the
+  // one-call-a-day rule included (owner decision, 5 Dec 2026).
+  const all = queue.data?.prospects ?? [];
+  const list = all.filter((p) => !p.block);
+  const blocked = all.filter((p) => p.block);
   const active = list[Math.min(index, Math.max(list.length - 1, 0))];
   // After Save the queue moves on (owner decision, 4 Dec 2026): the saved prospect leaves the
   // list or moves back behind the untouched ones, so the same position shows the next one. It
@@ -78,88 +82,113 @@ function ProspectQueue({ busy }: { busy: boolean }) {
   }
   if (queue.isPending) return <ListSkeleton label="Loading your prospects" rows={3} />;
   if (queue.isError) return <ListError error={queue.error} onRetry={() => void queue.refetch()} />;
+  const blockedList = blocked.length ? (
+    <section aria-label="Blocked prospects" className="flex flex-col gap-2">
+      <h2 className="text-base font-semibold text-text">Can&apos;t be called now</h2>
+      <ul className="flex flex-col divide-y divide-border rounded-card border border-border bg-surface">
+        {blocked.map((p) => (
+          <li key={p.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3">
+            <Link
+              href={`/sourcing/prospects/detail/?id=${p.id}`}
+              className="font-medium text-text hover:text-primary hover:underline"
+            >
+              {p.name}
+            </Link>
+            <span className="font-mono text-13 text-text-muted">{formatPhone(p.e164)}</span>
+            <span className="basis-full text-13 text-danger">{p.reason}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  ) : null;
   if (!active)
     return (
-      <EmptyState
-        icon={Store}
-        title="No prospects to call"
-        description="Prospects assigned to you appear here. When you have worked them all, use Get more on the Prospects page."
-      />
+      <div className="flex flex-col gap-5">
+        <EmptyState
+          icon={Store}
+          title="No prospects to call"
+          description="Prospects assigned to you appear here. When you have worked them all, use Get more on the Prospects page."
+        />
+        {blockedList}
+      </div>
     );
   return (
-    <section aria-label="Next prospect" className="flex flex-col gap-3">
-      <div className="flex items-center justify-between">
-        <h2 className="text-base font-semibold text-text">
-          Next prospect ({String(Math.min(index, list.length - 1) + 1)} of {String(list.length)})
-        </h2>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
-            disabled={index === 0}
-            onClick={() => setIndex(Math.max(0, index - 1))}
-          >
-            Previous
-          </button>
-          <button
-            type="button"
-            className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
-            disabled={index >= list.length - 1}
-            onClick={() => setIndex(index + 1)}
-          >
-            Skip
-          </button>
+    <div className="flex flex-col gap-5">
+      <section aria-label="Next prospect" className="flex flex-col gap-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-base font-semibold text-text">
+            Next prospect ({String(Math.min(index, list.length - 1) + 1)} of {String(list.length)})
+          </h2>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+              disabled={index === 0}
+              onClick={() => setIndex(Math.max(0, index - 1))}
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+              disabled={index >= list.length - 1}
+              onClick={() => setIndex(index + 1)}
+            >
+              Skip
+            </button>
+          </div>
         </div>
-      </div>
-      <article
-        aria-label={active.name}
-        className="flex flex-col gap-3 rounded-card border border-primary bg-surface p-5"
-      >
-        <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href={`/sourcing/prospects/detail/?id=${active.id}`}
-            className="text-base font-semibold text-text hover:text-primary hover:underline"
-          >
-            {active.name}
-          </Link>
-          <Badge>{active.businessLine.name}</Badge>
-          {active.status === "retry" ? <Badge tone="warning">Retry</Badge> : null}
-          {active.status === "follow_up" ? <Badge tone="primary">Follow-up</Badge> : null}
-          {active.callbackDueAt && new Date(active.callbackDueAt) <= new Date() ? (
-            <Badge tone="warning">Callback due</Badge>
-          ) : null}
-        </div>
-        <dl className="grid gap-x-6 gap-y-1 text-13 sm:grid-cols-2">
-          <div>
-            <dt className="inline text-text-muted">Phone: </dt>
-            <dd className="inline font-mono">{formatPhone(active.e164)}</dd>
+        <article
+          aria-label={active.name}
+          className="flex flex-col gap-3 rounded-card border border-primary bg-surface p-5"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/sourcing/prospects/detail/?id=${active.id}`}
+              className="text-base font-semibold text-text hover:text-primary hover:underline"
+            >
+              {active.name}
+            </Link>
+            <Badge>{active.businessLine.name}</Badge>
+            {active.status === "retry" ? <Badge tone="warning">Retry</Badge> : null}
+            {active.status === "follow_up" ? <Badge tone="primary">Follow-up</Badge> : null}
+            {active.callbackDueAt && new Date(active.callbackDueAt) <= new Date() ? (
+              <Badge tone="warning">Callback due</Badge>
+            ) : null}
           </div>
-          <div>
-            <dt className="inline text-text-muted">Category: </dt>
-            <dd className="inline">{active.category ?? "—"}</dd>
-          </div>
-          <div>
-            <dt className="inline text-text-muted">Area: </dt>
-            <dd className="inline">{active.area ?? "—"}</dd>
-          </div>
-          <div>
-            <dt className="inline text-text-muted">Rating: </dt>
-            <dd className="inline tabular-nums">{active.rating?.toFixed(1) ?? "—"}</dd>
-          </div>
-        </dl>
-        {/* Keyed by prospect, so Skip or Previous never carries a call or outcome across. */}
-        {busy ? null : (
-          <ProspectCallButton
-            key={active.id}
-            prospectId={active.id}
-            lostReasons={active.businessLine.lostReasons}
-            lineId={active.businessLineId}
-            saveLabel="Save & next"
-            onSaved={() => void next()}
-          />
-        )}
-      </article>
-    </section>
+          <dl className="grid gap-x-6 gap-y-1 text-13 sm:grid-cols-2">
+            <div>
+              <dt className="inline text-text-muted">Phone: </dt>
+              <dd className="inline font-mono">{formatPhone(active.e164)}</dd>
+            </div>
+            <div>
+              <dt className="inline text-text-muted">Category: </dt>
+              <dd className="inline">{active.category ?? "—"}</dd>
+            </div>
+            <div>
+              <dt className="inline text-text-muted">Area: </dt>
+              <dd className="inline">{active.area ?? "—"}</dd>
+            </div>
+            <div>
+              <dt className="inline text-text-muted">Rating: </dt>
+              <dd className="inline tabular-nums">{active.rating?.toFixed(1) ?? "—"}</dd>
+            </div>
+          </dl>
+          {/* Keyed by prospect, so Skip or Previous never carries a call or outcome across. */}
+          {busy ? null : (
+            <ProspectCallButton
+              key={active.id}
+              prospectId={active.id}
+              lostReasons={active.businessLine.lostReasons}
+              lineId={active.businessLineId}
+              saveLabel="Save & next"
+              onSaved={() => void next()}
+            />
+          )}
+        </article>
+      </section>
+      {blockedList}
+    </div>
   );
 }
 

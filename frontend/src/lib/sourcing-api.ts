@@ -592,7 +592,10 @@ export const sourcingApi = {
     body: { action: "release" } | { action: "discard" } | { action: "assign"; ownerId: string },
   ) => api<{ prospects: number }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
   rebalance: (userId: string) =>
-    api<{ moved: number }>("/api/sourcing/rebalance", { method: "POST", body: { userId } }),
+    api<{ moved: number; inCall: number }>("/api/sourcing/rebalance", {
+      method: "POST",
+      body: { userId },
+    }),
   call: (id: string, callTypeId: string) =>
     api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
   setSettings: (body: SourcingSettings) =>

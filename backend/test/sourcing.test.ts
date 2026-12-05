@@ -1784,7 +1784,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     await prospects(10, TECH, { ownerId: a.id, status: "assigned", assignedAt: new Date() });
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     const res = await post(admin, "/api/sourcing/rebalance", { userId: b.id });
-    expect(res.body).toEqual({ moved: 5 });
+    expect(res.body).toEqual({ moved: 5, inCall: 0 });
     expect(await prisma.prospect.count({ where: { ownerId: b.id } })).toBe(5);
     expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(5);
   });
@@ -2001,8 +2001,14 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     });
     for (const domain of ["a.in", "b.in", null, null])
       await make({ ownerId: donor.id, status: "assigned", domain });
+    // One that would move is in a call now: it stays and is reported (rule 11).
+    const busy = await make({ ownerId: donor.id, status: "assigned", domain: null });
+    await liveCall(donor.id, busy);
     const r = await post(admin, "/api/sourcing/rebalance", { userId: a.id });
-    expect((r.body as { moved: number }).moved).toBe(1);
+    expect(r.body).toMatchObject({ moved: 1, inCall: 1 });
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: busy } })).ownerId).toBe(
+      donor.id,
+    );
     const got = await prisma.prospect.findMany({ where: { ownerId: a.id } });
     expect(got.every((x) => x.domain === null)).toBe(true);
   });

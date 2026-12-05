@@ -1047,6 +1047,9 @@ export function createDialerService(
               id: true,
               name: true,
               status: true,
+              ownerId: true,
+              closedReason: true,
+              businessLineId: true,
               businessLine: { select: { lostReasons: true } },
             },
           },
@@ -1115,6 +1118,7 @@ export function createDialerService(
                 id: call.prospect.id,
                 name: call.prospect.name,
                 lostReasons: call.prospect.businessLine.lostReasons,
+                businessLineId: call.prospect.businessLineId,
               }
             : null,
       };

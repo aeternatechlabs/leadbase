@@ -33,6 +33,7 @@ import { useMe } from "@/lib/auth";
 import { callsApi, useCallCheck, useCallTypes, useCurrentCall } from "@/lib/calls-api";
 import { formatPhone } from "@/lib/format";
 import { OutcomeForm } from "./outcome-form";
+import { ReferButton } from "./refer-line";
 import { ProspectCallButton } from "./prospect-call";
 
 // The team dialer's shared parts (MASTER-PLAN §11.4): the Call button with the pre-call check,
@@ -296,6 +297,16 @@ export function LiveCallPanel() {
             await invalidate();
           }}
         />
+      ) : null}
+      {/* Refer to another line from the outcome form (owner decision, 5 Dec 2026). */}
+      {call.needsOutcome && call.prospect ? (
+        <div>
+          <ReferButton
+            prospectId={call.prospect.id}
+            lineId={call.prospect.businessLineId}
+            size="sm"
+          />
+        </div>
       ) : null}
     </section>
   );
