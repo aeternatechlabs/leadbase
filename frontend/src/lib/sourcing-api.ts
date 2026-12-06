@@ -193,6 +193,8 @@ export type ProspectDetail = ProspectRow & {
   phoneRaw: string | null;
   recycled: boolean;
   convertedContactId: string | null;
+  /** Whether the user can open the converted lead, and its owner (5 Dec 2026 linking rule) */
+  convertedLead: { canOpen: boolean; owner: { name: string } | null } | null;
   run: { id: string; area: string; createdAt: string } | null;
   events: {
     id: string;
@@ -571,7 +573,14 @@ export const sourcingApi = {
     }),
   getMore: () => api<{ assigned: number }>("/api/sourcing/get-more", { method: "POST" }),
   convert: (id: string) =>
-    api<{ contactId: string; leadId: string }>(`/api/sourcing/prospects/${id}/convert`, {
+    api<{
+      contactId: string;
+      leadId: string;
+      linkedToOpenLead: boolean;
+      /** False when the lead linked is someone else's, outside the user's lead access */
+      canOpenLead: boolean;
+      leadOwner: { name: string } | null;
+    }>(`/api/sourcing/prospects/${id}/convert`, {
       method: "POST",
     }),
   /** Tapping Call in Manual mode records the attempt before the phone's dialer opens. */

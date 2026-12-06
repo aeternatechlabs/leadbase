@@ -390,7 +390,8 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
 export function LeadDetailView() {
   const id = useSearchParams().get("id") ?? "";
   const lead = useLead(id);
-  const contact = useContact(lead.data?.lead.contact.id ?? "");
+  const readable = lead.data?.lead.contactAccess.canRead ?? false;
+  const contact = useContact(readable ? (lead.data?.lead.contact.id ?? "") : "");
 
   if (!id)
     return (
@@ -408,6 +409,14 @@ export function LeadDetailView() {
   if (lead.isPending) return <ListSkeleton label="Loading the lead" rows={6} />;
   if (lead.isError) return <ListError error={lead.error} onRetry={() => void lead.refetch()} />;
   const l = lead.data.lead;
+  // A lead converted onto someone else's contact (5 Dec 2026): the sections that read or write
+  // the contact name its owner instead of failing.
+  const notMine = (
+    <p className="text-13 text-text-muted">
+      This contact belongs to {l.contactAccess.owner?.name ?? "another person"}. Ask them or a
+      manager.
+    </p>
+  );
 
   return (
     <>
@@ -440,7 +449,7 @@ export function LeadDetailView() {
             <LiveCallPanel />
           </div>
           <Section title="Call" className="order-2 lg:order-none">
-            <CallButton contactId={l.contact.id} leadId={l.id} />
+            {readable ? <CallButton contactId={l.contact.id} leadId={l.id} /> : notMine}
           </Section>
           <Section title="Lead" className="order-4 lg:order-none">
             <LeadFields key={l.updatedAt} lead={l} />
@@ -451,13 +460,13 @@ export function LeadDetailView() {
             </Section>
           ) : null}
           <Section title="Notes" className="order-7 lg:order-none">
-            <NoteForm contactId={l.contact.id} leadId={l.id} />
+            {readable ? <NoteForm contactId={l.contact.id} leadId={l.id} /> : notMine}
           </Section>
           <Section title="AI calls" className="order-8 lg:order-none">
             <LeadCalls leadId={l.id} />
           </Section>
           <Section title="Timeline" className="order-9 lg:order-none">
-            <Timeline contactId={l.contact.id} />
+            {readable ? <Timeline contactId={l.contact.id} /> : notMine}
           </Section>
         </div>
         <div className="contents lg:flex lg:flex-col lg:gap-5">
@@ -500,7 +509,9 @@ export function LeadDetailView() {
               </Detail>
             </dl>
             <h3 className="mb-2 mt-4 text-13 font-medium text-text">Consent</h3>
-            {contact.data ? (
+            {!readable ? (
+              notMine
+            ) : contact.data ? (
               <>
                 <ConsentBadges consent={contact.data.contact.consent} />
                 {contact.data.contact.suppressed ? (
@@ -514,10 +525,14 @@ export function LeadDetailView() {
             )}
           </Section>
           <Section title="Tasks" className="order-6 lg:order-none">
-            <div className="flex flex-col gap-4">
-              <ContactTasks contactId={l.contact.id} />
-              <TaskForm contactId={l.contact.id} leadId={l.id} />
-            </div>
+            {readable ? (
+              <div className="flex flex-col gap-4">
+                <ContactTasks contactId={l.contact.id} />
+                <TaskForm contactId={l.contact.id} leadId={l.id} />
+              </div>
+            ) : (
+              notMine
+            )}
           </Section>
           <Section title="Stage history" className="order-10 lg:order-none">
             <ol className="flex flex-col gap-2">

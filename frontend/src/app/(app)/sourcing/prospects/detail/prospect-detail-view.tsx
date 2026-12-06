@@ -58,8 +58,18 @@ export function ProspectDetailView() {
     try {
       const res = await sourcingApi.convert(id);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
+      // Linked to an open lead someone else owns (5 Dec 2026): the agent can't open it, so the
+      // page stays here and names the owner instead of opening a page that refuses them.
+      if (!res.canOpenLead) {
+        toast.success(
+          `Converted. Linked to ${res.leadOwner?.name ?? "another person"}'s open lead for this business.`,
+        );
+        return;
+      }
       toast.success(
-        "Converted. It has no consent basis yet, so it is called only as a prospect call.",
+        res.linkedToOpenLead
+          ? "Converted. Linked to the open lead for this business."
+          : "Converted. It has no consent basis yet, so it is called only as a prospect call.",
       );
       router.push(`/leads/detail/?id=${res.leadId}`);
     } catch (err) {
@@ -97,7 +107,11 @@ export function ProspectDetailView() {
         actions={
           <>
             {canRefer ? <ReferButton prospectId={p.id} lineId={p.businessLine.id} /> : null}
-            {p.convertedLeadId ? (
+            {p.convertedLeadId && p.convertedLead?.canOpen === false ? (
+              <span className="self-center text-13 text-text-muted">
+                Linked to {p.convertedLead.owner?.name ?? "another person"}&apos;s lead
+              </span>
+            ) : p.convertedLeadId ? (
               <Button asChild variant="secondary">
                 <Link href={`/leads/detail/?id=${p.convertedLeadId}`}>Open the lead</Link>
               </Button>

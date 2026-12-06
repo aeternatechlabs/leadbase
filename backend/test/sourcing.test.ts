@@ -2370,6 +2370,75 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     expect(await prisma.contact.count()).toBe(1);
   });
 
+  it("tells an agent when the convert linked someone else's lead or contact, instead of refusing the page", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    // The admin's contact, with an open lead in Tech Labs services only.
+    const known = await prisma.contact.create({
+      data: {
+        name: "Known",
+        source: "whatsapp",
+        ownerId: adminId,
+        phones: { create: { e164: REAL, primary: true } },
+        leads: {
+          create: {
+            source: "whatsapp",
+            serviceInterest: [],
+            businessLineId: TECH,
+            ownerId: adminId,
+          },
+        },
+      },
+    });
+    const adminName = (await prisma.user.findUniqueOrThrow({ where: { id: adminId } })).name;
+    const p = await make({
+      ownerId: a.id,
+      status: "follow_up",
+      e164: REAL,
+      qualifiedAt: new Date(),
+    });
+    // Linked onto the admin's lead: the agent can't open it, so the response says whose it is.
+    const res = await post(a.agent, `/api/sourcing/prospects/${p}/convert`);
+    expect(res.status).toBe(201);
+    expect(res.body).toMatchObject({
+      linkedToOpenLead: true,
+      canOpenLead: false,
+      leadOwner: { name: adminName },
+    });
+    expect(
+      (await a.agent.get(`/api/leads/${(res.body as { leadId: string }).leadId}`)).status,
+    ).toBe(403);
+    // The prospect page stays readable and carries the same answer for "Open the lead".
+    const page = await a.agent.get(`/api/sourcing/prospects/${p}`);
+    expect(page.status).toBe(200);
+    expect((page.body as { prospect: { convertedLead: unknown } }).prospect.convertedLead).toEqual({
+      canOpen: false,
+      owner: { name: adminName },
+    });
+    // No open lead in Study abroad: a new lead for the agent on the admin's contact. The lead
+    // opens, and says the contact is not theirs, so the page skips what it can't read.
+    const q = await make({
+      businessLineId: STUDY,
+      ownerId: a.id,
+      status: "follow_up",
+      e164: REAL,
+      qualifiedAt: new Date(),
+    });
+    const second = await post(a.agent, `/api/sourcing/prospects/${q}/convert`);
+    expect(second.body).toMatchObject({ linkedToOpenLead: false, canOpenLead: true });
+    const lead = await a.agent.get(`/api/leads/${(second.body as { leadId: string }).leadId}`);
+    expect(lead.status).toBe(200);
+    expect((lead.body as { lead: { contactAccess: unknown } }).lead.contactAccess).toEqual({
+      canRead: false,
+      owner: { name: adminName },
+    });
+    expect((await a.agent.get(`/api/contacts/${known.id}`)).status).toBe(403);
+    // The admin reads both, as before.
+    const own = await admin.get(`/api/leads/${(second.body as { leadId: string }).leadId}`);
+    expect(
+      (own.body as { lead: { contactAccess: { canRead: boolean } } }).lead.contactAccess.canRead,
+    ).toBe(true);
+  });
+
   it("matches an inbound call to an open prospect with an owner first and lists every line", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
     const recent = new Date();

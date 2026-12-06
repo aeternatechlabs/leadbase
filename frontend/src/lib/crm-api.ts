@@ -43,6 +43,8 @@ export type LeadRow = {
 
 export type LeadDetail = LeadRow & {
   stageHistory: { id: string; fromStage: string | null; toStage: string; createdAt: string }[];
+  /** False when the contact is someone else's, as after a convert onto their contact */
+  contactAccess: { canRead: boolean; owner: { name: string } | null };
 };
 
 export type ConsentStatus = "active" | "expired" | "withdrawn" | "none";

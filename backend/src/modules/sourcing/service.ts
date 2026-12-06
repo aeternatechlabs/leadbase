@@ -29,6 +29,7 @@ import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
 import { phoneType } from "../../lib/phone.js";
+import { inScope, scopeFor } from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
@@ -843,6 +844,23 @@ export function createSourcingService(
     }
     if (m || can(auth.permissions, "sourcing.work")) return { ownerId: auth.user.id };
     throw new AppError("forbidden", "You do not have permission to do this.");
+  }
+
+  /**
+   * Whether the user may open a converted prospect's lead, and who owns it. A convert can link an
+   * open lead someone else owns (owner decision, 5 Dec 2026), which an agent with "own" lead
+   * access cannot open, so the page names the owner instead of sending them to an error.
+   */
+  async function leadAccess(auth: AuthContext, leadId: string) {
+    const lead = await prisma.lead.findUnique({
+      where: { id: leadId },
+      select: { ownerId: true, owner: { select: { name: true, teamId: true } } },
+    });
+    const scope = scopeFor(auth, "leads.read");
+    return {
+      canOpen: Boolean(lead && scope && inScope(auth, scope, lead)),
+      owner: lead?.owner ? { name: lead.owner.name } : null,
+    };
   }
 
   async function prospectWhere(
@@ -2813,7 +2831,8 @@ export function createSourcingService(
             },
           })
         : [];
-      return { ...p, otherLines };
+      const convertedLead = p.convertedLeadId ? await leadAccess(auth, p.convertedLeadId) : null;
+      return { ...p, otherLines, convertedLead };
     },
 
     /**
@@ -2835,7 +2854,7 @@ export function createSourcingService(
           "Convert a prospect only after it is marked Interested or Booked.",
         );
       const ownerId = auth.user.id;
-      return prisma.$transaction(async (tx) => {
+      const result = await prisma.$transaction(async (tx) => {
         // A contact who already has this phone gets the lead (owner decision, 5 Dec 2026); if
         // they already have an open lead in the same line, the prospect is linked to it instead.
         const known = p.e164
@@ -2931,6 +2950,8 @@ export function createSourcingService(
           linkedToOpenLead: linked,
         };
       });
+      const access = await leadAccess(auth, result.leadId);
+      return { ...result, canOpenLead: access.canOpen, leadOwner: access.owner };
     },
 
     async exportCsv(auth: AuthContext, q: ProspectQuery, meta: AuditMeta) {
