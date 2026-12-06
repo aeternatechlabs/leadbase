@@ -1,11 +1,6 @@
 "use client";
 
-import {
-  can,
-  prospectClosedReasonLabels,
-  teamCallOutcomeLabels,
-  type TeamCallOutcome,
-} from "@leadbase/shared";
+import { can, prospectClosedReasonLabels, type ProspectClosedReason } from "@leadbase/shared";
 import {
   Badge,
   EmptyState,
@@ -34,26 +29,108 @@ import { useMe } from "@/lib/auth";
 import { useBusinessLines, usePerformance, type PerformanceRow } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
 
-// Team performance (MASTER-PLAN §11.5 step 8). Admin sees everyone, a manager their team, an
-// agent only their own row. Every number links to its list.
+// Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
+// team, an agent only their own row. Three groups (owner decision, 5 Dec 2026): Pending now is
+// live, Results and Calls cover the chosen dates. Every number opens exactly the prospects or
+// calls it counts, and each group says what its columns mean.
 
 type Col = {
-  id: keyof PerformanceRow | "progress";
+  id: string;
   label: string;
-  /** What the number counts, shown on the column heading */
-  hint?: string;
-  /** Prospect list filters behind the number, for the agent; null when it has no list */
-  link?: (r: PerformanceRow) => string | null;
+  /** What the number counts, shown under the group */
+  meaning: string;
   value: (r: PerformanceRow) => number | string;
+  /** The list behind the number; null when it has none */
+  link?: (r: PerformanceRow) => string | null;
+  /** Numeric value used to rank, when the shown value is text */
+  rank?: (r: PerformanceRow) => number;
 };
 
-const prospects = (owner: string, q: string) =>
-  `/sourcing/prospects/?owner=${owner}&phone=any${q ? `&${q}` : ""}`;
-/** The IST date `days` ago, for "assigned more than N days ago". */
-const olderThan = (days: number) =>
-  new Date(Date.now() + 5.5 * 3_600_000 - days * 86_400_000).toISOString().slice(0, 10);
-const calls = (agent: string, from: string, to: string, q = "") =>
-  `/calls/?agent=${agent}&channel=human&from=${from}&to=${to}${q ? `&${q}` : ""}`;
+const closedReasons: ProspectClosedReason[] = [
+  "not_interested",
+  "wrong_number",
+  "do_not_contact",
+  "unreachable",
+];
+
+function Group({
+  id,
+  title,
+  intro,
+  caption,
+  cols,
+  rows,
+}: {
+  id: string;
+  title: string;
+  intro: string;
+  caption: string;
+  cols: Col[];
+  rows: PerformanceRow[];
+}) {
+  return (
+    <section aria-labelledby={id} className="flex flex-col gap-2">
+      <div>
+        <h2 id={id} className="text-base font-semibold text-text">
+          {title}
+        </h2>
+        <p className="text-13 text-text-muted">{intro}</p>
+      </div>
+      <Table>
+        <TableCaption>{caption}</TableCaption>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead pin="lead">Agent</TableHead>
+            {cols.map((c) => (
+              <TableHead key={c.id} className="text-right">
+                {c.label}
+              </TableHead>
+            ))}
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {rows.map((r) => (
+            <TableRow key={r.agent.id}>
+              <TableCell pin="lead" className="font-medium">
+                {r.agent.name}
+              </TableCell>
+              {cols.map((c) => {
+                const href = c.link?.(r);
+                const v = c.value(r);
+                return (
+                  <TableCell key={c.id} className="text-right tabular-nums">
+                    {href && v !== 0 ? (
+                      <Link
+                        href={href}
+                        className="text-primary hover:underline"
+                        aria-label={`${r.agent.name}, ${c.label}: ${String(v)}`}
+                      >
+                        {v}
+                      </Link>
+                    ) : (
+                      v
+                    )}
+                  </TableCell>
+                );
+              })}
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+      <details className="text-13 text-text-muted">
+        <summary className="cursor-pointer text-text">What these numbers mean</summary>
+        <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-[max-content_1fr]">
+          {cols.map((c) => (
+            <div key={c.id} className="contents">
+              <dt className="font-medium text-text">{c.label}</dt>
+              <dd>{c.meaning}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
+    </section>
+  );
+}
 
 export function PerformanceView() {
   const url = useUrlState();
@@ -62,144 +139,241 @@ export function PerformanceView() {
   const me = useMe().data;
   // Teams are listed for admins (users.manage); others see their own scope only.
   const teams = useTeams(me ? can(me.permissions, "users.manage") : false);
-  // Ranked by who found interest, then by who got through (owner decision, 4 Dec 2026).
+  // Ranked by who found interest (owner decision, 4 Dec 2026).
   const [sort, setSort] = useState<string>("interested");
   const from = report.data?.from ?? "";
   const to = report.data?.to ?? "";
-
-  // Every number opens exactly what it counts (owner decision, 4 Dec 2026): the same agent,
-  // dates and business line.
   const line = url.get("line");
+  const team = url.get("team");
   const lineQ = line ? `&line=${line}` : "";
-  const acted = (r: PerformanceRow, act: string) =>
-    `/sourcing/prospects/?phone=any&act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}${lineQ}`;
-  // Calls counted here are outbound calls to prospects.
-  const prospectCalls = (r: PerformanceRow, q = "") =>
-    calls(r.agent.id, from, to, `direction=outbound&prospects=yes${lineQ}${q ? `&${q}` : ""}`);
-  const cols: Col[] = [
+  const range = from === to ? from : `${from} to ${to}`;
+
+  const prospects = (q: string) => `/sourcing/prospects/?phone=any&${q}${lineQ}`;
+  const acted = (r: PerformanceRow, act: string, extra = "") =>
+    prospects(`act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}${extra}`);
+  const pending = (r: PerformanceRow, group: string) =>
+    prospects(`pending=${group}&pendingBy=${r.agent.id}`);
+  // Outbound calls to prospects, as they are counted here.
+  const calls = (r: PerformanceRow, q = "") =>
+    `/calls/?agent=${r.agent.id}&channel=human&direction=outbound&prospects=yes&from=${from}&to=${to}${lineQ}${q ? `&${q}` : ""}`;
+  // The same team the counts cover: the viewer's team, or the team picked by an admin.
+  const attentionTeam =
+    report.data?.scope === "team"
+      ? (me?.user.teamId ?? "")
+      : report.data?.scope === "all"
+        ? team
+        : "";
+  const attention = (kind: string) =>
+    prospects(`attention=${kind}${attentionTeam ? `&attentionTeam=${attentionTeam}` : ""}`);
+  const untimed = (r: PerformanceRow) => r.callsMade > 0 && r.manualCalls === r.callsMade;
+
+  const pendingCols: Col[] = [
+    {
+      id: "untouched",
+      label: "Untouched",
+      meaning: "Assigned and not called yet, with no next step booked.",
+      value: (r) => r.pending.untouched,
+      link: (r) => pending(r, "untouched"),
+    },
+    {
+      id: "retry",
+      label: "Retry",
+      meaning: "Not answered last time and waiting for another try.",
+      value: (r) => r.pending.retry,
+      link: (r) => pending(r, "retry"),
+    },
+    {
+      id: "due",
+      label: "Next step due",
+      meaning: "A callback, meeting or send-info due today or overdue.",
+      value: (r) => r.pending.due,
+      link: (r) => pending(r, "due"),
+    },
+    {
+      id: "later",
+      label: "Next step later",
+      meaning: "A next step booked for a later day.",
+      value: (r) => r.pending.later,
+      link: (r) => pending(r, "later"),
+    },
+    {
+      id: "pendingTotal",
+      label: "Total",
+      meaning: "All of the above. Each prospect is counted once.",
+      value: (r) => r.pending.total,
+      link: (r) => pending(r, "total"),
+    },
+  ];
+
+  const resultCols: Col[] = [
     {
       id: "assigned",
       label: "New assigned",
-      hint: "Prospects given to the agent in these dates, each counted once.",
+      meaning: "Prospects given to the agent in these dates, each counted once.",
       value: (r) => r.assigned,
       link: (r) => acted(r, "assigned"),
     },
     {
       id: "worked",
       label: "Worked",
-      hint: "Prospects with at least one saved outcome in these dates, each counted once, including follow-ups and retries from earlier days. It can be higher than New assigned.",
+      meaning:
+        "Prospects with at least one saved outcome in these dates, each counted once. It includes follow-ups and retries from earlier days, so it can be higher than New assigned.",
       value: (r) => r.worked,
       link: (r) => acted(r, "worked"),
     },
     {
       id: "carriedOver",
       label: "Carried over",
-      hint: "Open prospects the agent holds now that were assigned before these dates.",
+      meaning: "Open prospects the agent holds now that were assigned before these dates.",
       value: (r) => r.carriedOver,
       link: (r) =>
-        prospects(r.agent.id, `status=assigned,follow_up,retry&assignedBefore=${from}${lineQ}`),
-    },
-    { id: "lostToRecycling", label: "Lost to recycling", value: (r) => r.lostToRecycling },
-    {
-      id: "closed",
-      label: "Closed",
-      hint: "Prospects closed in these dates: Not interested, Wrong number, Do not contact or Unreachable.",
-      value: (r) => r.closed,
-      link: (r) => acted(r, "closed"),
+        prospects(`owner=${r.agent.id}&status=assigned,follow_up,retry&assignedBefore=${from}`),
     },
     {
       id: "interested",
       label: "Interested",
-      hint: "Prospects marked Interested or Booked in these dates, each counted once.",
+      meaning: "Prospects marked Interested or Booked in these dates.",
       value: (r) => r.interested,
       link: (r) => acted(r, "interested"),
     },
     {
       id: "callbacks",
       label: "Callbacks",
-      hint: "Prospects given a callback in these dates, each counted once.",
+      meaning: "Prospects given a callback in these dates.",
       value: (r) => r.callbacks,
       link: (r) => acted(r, "callback"),
     },
     {
-      id: "unreachable",
-      label: "Unreachable",
-      hint: "Prospects closed in these dates after the set number of unanswered calls.",
-      value: (r) => r.unreachable,
-      link: (r) => acted(r, "unreachable"),
+      id: "closed",
+      label: "Closed",
+      meaning: "Prospects closed in these dates, for any reason. Why closed below splits them.",
+      value: (r) => r.closed,
+      link: (r) => acted(r, "closed"),
     },
     {
       id: "converted",
       label: "Converted",
-      hint: "Prospects converted to a lead in these dates.",
+      meaning: "Prospects converted to a lead in these dates.",
       value: (r) => r.converted,
       link: (r) => acted(r, "converted"),
     },
     {
+      id: "lostToRecycling",
+      label: "Lost to recycling",
+      meaning: "Prospects taken back to the pool in these dates after days with no activity.",
+      value: (r) => r.lostToRecycling,
+      link: (r) => acted(r, "recycled"),
+    },
+  ];
+
+  const callCols: Col[] = [
+    {
       id: "callsMade",
       label: "Calls",
-      hint: "Every call attempt, so one prospect called three times counts three.",
+      meaning: "Every call attempt, so one prospect called three times counts three.",
       value: (r) => r.callsMade,
-      link: (r) => prospectCalls(r),
+      link: (r) => calls(r),
     },
     {
       id: "connected",
       label: "Connected",
-      hint: "Calls where someone answered (any outcome except No answer and Busy).",
+      meaning:
+        "Someone answered. A Manual call counts unless saved as No answer, Busy or Declined.",
       value: (r) => r.connected,
-      link: (r) => prospectCalls(r, "connected=yes"),
+      link: (r) => calls(r, "connected=yes"),
     },
     {
       id: "noAnswer",
       label: "No answer",
+      meaning: "Rang out with no answer.",
       value: (r) => r.noAnswer,
-      link: (r) => prospectCalls(r, "outcome=no_answer"),
+      link: (r) => calls(r, "status=no_answer"),
     },
     {
       id: "busy",
       label: "Busy",
+      meaning: "The line was busy.",
       value: (r) => r.busy,
-      link: (r) => prospectCalls(r, "outcome=busy"),
-    },
-    { id: "dndBlocked", label: "DND blocked", value: (r) => r.dndBlocked },
-    // Manual calls run on the agent's own phone, so Leadbase cannot time them.
-    {
-      id: "talkTimeSec",
-      label: "Talk time",
-      hint: "Dialer calls only. Manual calls are not timed.",
-      value: (r) =>
-        r.callsMade && r.manualCalls === r.callsMade
-          ? "Not tracked"
-          : formatDuration(r.talkTimeSec),
+      link: (r) => calls(r, "status=busy"),
     },
     {
-      id: "avgTalkSec",
-      label: "Average talk",
-      hint: "Dialer calls only. Manual calls are not timed.",
-      value: (r) =>
-        r.callsMade && r.manualCalls === r.callsMade ? "Not tracked" : formatDuration(r.avgTalkSec),
+      id: "declined",
+      label: "Declined",
+      meaning: "The person rejected the call.",
+      value: (r) => r.declined,
+      link: (r) => calls(r, "status=declined"),
+    },
+    {
+      id: "dndBlocked",
+      label: "DND blocked",
+      meaning: "The operator refused the call because the number is on DND.",
+      value: (r) => r.dndBlocked,
+      link: (r) => calls(r, "status=dnd_blocked"),
+    },
+    {
+      id: "manualCalls",
+      label: "Manual",
+      meaning: "Calls made from the agent's own phone and saved in Leadbase. They are not timed.",
+      value: (r) => r.manualCalls,
+      link: (r) => calls(r, "manual=yes"),
     },
     {
       id: "recordedCalls",
       label: "Recorded",
+      meaning: "Dialer calls with a stored recording.",
       value: (r) => r.recordedCalls,
-      link: (r) => prospectCalls(r, "recorded=yes"),
+      link: (r) => calls(r, "recorded=yes"),
     },
-    { id: "manualCalls", label: "Manual calls", value: (r) => r.manualCalls },
+    {
+      id: "talkTimeSec",
+      label: "Talk time",
+      meaning: "Total time connected on dialer calls. Manual calls are not timed.",
+      value: (r) => (untimed(r) ? "Not tracked" : formatDuration(r.talkTimeSec)),
+      rank: (r) => r.talkTimeSec,
+    },
+    {
+      id: "avgTalkSec",
+      label: "Average talk",
+      meaning: "Talk time divided by connected dialer calls.",
+      value: (r) => (untimed(r) ? "Not tracked" : formatDuration(r.avgTalkSec)),
+      rank: (r) => r.avgTalkSec,
+    },
     {
       id: "avgFirstCallMin",
       label: "Minutes to first call",
+      meaning:
+        "Average time from assignment to the first call, for prospects first called in these dates.",
       value: (r) => r.avgFirstCallMin ?? "—",
+      rank: (r) => -(r.avgFirstCallMin ?? Infinity),
     },
   ];
 
+  const closedCols: Col[] = closedReasons.map((k) => ({
+    id: `closed_${k}`,
+    label: prospectClosedReasonLabels[k],
+    meaning:
+      k === "unreachable"
+        ? "Closed after the set number of unanswered calls."
+        : `Closed as ${prospectClosedReasonLabels[k]}.`,
+    value: (r) => r.closedBy[k] ?? 0,
+    link: (r) => acted(r, "closed", `&reason=${k}`),
+  }));
+
+  const rankable = [...resultCols, ...callCols];
   const rows = [...(report.data?.rows ?? [])].sort((a, b) => {
-    const col = cols.find((c) => c.id === sort);
-    const raw = (r: PerformanceRow) =>
-      col ? Number((r as Record<string, unknown>)[col.id] ?? 0) : 0;
-    return raw(b) - raw(a) || a.agent.name.localeCompare(b.agent.name);
+    const col = rankable.find((c) => c.id === sort);
+    const n = (r: PerformanceRow) => {
+      if (!col) return 0;
+      if (col.rank) return col.rank(r);
+      const v = col.value(r);
+      return typeof v === "number" ? v : 0;
+    };
+    return n(b) - n(a) || a.agent.name.localeCompare(b.agent.name);
   });
   const att = report.data?.attention;
+  const anyAttention =
+    att &&
+    (att.noActivity.length || att.oldUntouched || att.recycledThisWeek || att.overdueFollowUps);
 
   return (
     <>
@@ -233,7 +407,7 @@ export function PerformanceView() {
           />
         </label>
         <Select
-          value={url.get("line") || "any"}
+          value={line || "any"}
           onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
         >
           <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
@@ -250,7 +424,7 @@ export function PerformanceView() {
         </Select>
         {report.data?.scope === "all" && teams.data?.teams.length ? (
           <Select
-            value={url.get("team") || "any"}
+            value={team || "any"}
             onValueChange={(v) => url.set({ team: v === "any" ? null : v })}
           >
             <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Team">
@@ -272,7 +446,7 @@ export function PerformanceView() {
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {cols.map((c) => (
+              {rankable.map((c) => (
                 <SelectItem key={c.id} value={c.id}>
                   Rank by {c.label.toLowerCase()}
                 </SelectItem>
@@ -293,13 +467,9 @@ export function PerformanceView() {
           description="Agents with the Receive and work prospects permission appear here."
         />
       ) : (
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-8">
           {/* Shown only when something needs attention (owner decision, 4 Dec 2026). */}
-          {att &&
-          (att.noActivity.length ||
-            att.oldUntouched ||
-            att.recycledThisWeek ||
-            att.overdueFollowUps) ? (
+          {att && anyAttention ? (
             <section
               aria-labelledby="attention"
               className="rounded-card border border-warning/30 bg-warning-tint p-5"
@@ -311,56 +481,51 @@ export function PerformanceView() {
                 <TriangleAlert aria-hidden className="size-4 text-warning" />
                 Needs attention
               </h2>
-              {
-                <ul className="flex flex-col gap-1 text-sm">
-                  {att.overdueFollowUps ? (
-                    <li>
-                      <Link href="/tasks/?due=overdue" className="text-primary hover:underline">
-                        {att.overdueFollowUps} callbacks and next steps
-                      </Link>{" "}
-                      overdue since before today.
-                    </li>
-                  ) : null}
-                  {att.noActivity.length ? (
-                    <li>
-                      No activity since this morning (checked at {att.attentionTime} IST):{" "}
-                      {att.noActivity.map((a, i) => (
-                        <span key={a.id}>
-                          {i ? ", " : ""}
-                          <Link
-                            href={`/sourcing/prospects/?owner=${a.id}`}
-                            className="text-primary hover:underline"
-                          >
-                            {a.name}
-                          </Link>
-                        </span>
-                      ))}
-                    </li>
-                  ) : null}
-                  {att.oldUntouched ? (
-                    <li>
-                      <Link
-                        href={`/sourcing/prospects/?status=assigned&phone=any&assignedBefore=${olderThan(att.oldUntouchedDays)}&sort=createdAt`}
-                        className="text-primary hover:underline"
-                      >
-                        {att.oldUntouched} prospects
-                      </Link>{" "}
-                      assigned more than {att.oldUntouchedDays} days ago with no outcome.
-                    </li>
-                  ) : null}
-                  {att.recycledThisWeek ? (
-                    <li>
-                      <Link
-                        href="/sourcing/prospects/?view=pool"
-                        className="text-primary hover:underline"
-                      >
-                        {att.recycledThisWeek} prospects
-                      </Link>{" "}
-                      lost to recycling this week.
-                    </li>
-                  ) : null}
-                </ul>
-              }
+              <ul className="flex flex-col gap-1 text-sm">
+                {att.overdueFollowUps ? (
+                  <li>
+                    <Link href={attention("overdue")} className="text-primary hover:underline">
+                      {att.overdueFollowUps} prospects
+                    </Link>{" "}
+                    with a next step overdue since before today.
+                  </li>
+                ) : null}
+                {att.noActivity.length ? (
+                  <li>
+                    No outcome saved today (checked at {att.attentionTime} IST) by:{" "}
+                    {att.noActivity.map((a, i) => (
+                      <span key={a.id}>
+                        {i ? ", " : ""}
+                        <Link
+                          href={`/sourcing/prospects/?owner=${a.id}&status=assigned,retry,follow_up`}
+                          className="text-primary hover:underline"
+                        >
+                          {a.name}
+                        </Link>
+                      </span>
+                    ))}
+                  </li>
+                ) : null}
+                {att.oldUntouched ? (
+                  <li>
+                    <Link
+                      href={attention("old_untouched")}
+                      className="text-primary hover:underline"
+                    >
+                      {att.oldUntouched} prospects
+                    </Link>{" "}
+                    assigned more than {att.oldUntouchedDays} days ago and not called yet.
+                  </li>
+                ) : null}
+                {att.recycledThisWeek ? (
+                  <li>
+                    <Link href={attention("recycled")} className="text-primary hover:underline">
+                      {att.recycledThisWeek} prospects
+                    </Link>{" "}
+                    taken back to the pool in the last 7 days.
+                  </li>
+                ) : null}
+              </ul>
             </section>
           ) : null}
 
@@ -402,89 +567,38 @@ export function PerformanceView() {
             </ul>
           </section>
 
-          <section aria-labelledby="ranking">
-            <h2 id="ranking" className="mb-2 text-base font-semibold text-text">
-              {report.data.scope === "own" ? "Your figures" : "Ranking"}
-            </h2>
-            <Table>
-              <TableCaption>
-                Per agent,{" "}
-                {report.data.from === report.data.to
-                  ? report.data.from
-                  : `${report.data.from} to ${report.data.to}`}
-              </TableCaption>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead pin="lead">Agent</TableHead>
-                  {cols.map((c) => (
-                    <TableHead key={c.id} className="text-right" title={c.hint}>
-                      {c.label}
-                    </TableHead>
-                  ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((r) => (
-                  <TableRow key={r.agent.id}>
-                    <TableCell pin="lead" className="font-medium">
-                      {r.agent.name}
-                    </TableCell>
-                    {cols.map((c) => {
-                      const href = c.link?.(r);
-                      const v = c.value(r);
-                      return (
-                        <TableCell key={c.id} className="text-right tabular-nums">
-                          {href ? (
-                            <Link href={href} className="text-primary hover:underline">
-                              {v}
-                            </Link>
-                          ) : (
-                            v
-                          )}
-                        </TableCell>
-                      );
-                    })}
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </section>
-
-          <section aria-labelledby="breakdown" className="grid gap-4 md:grid-cols-2">
-            <h2 id="breakdown" className="sr-only">
-              Breakdowns
-            </h2>
-            {rows.map((r) => (
-              <div
-                key={r.agent.id}
-                className="rounded-card border border-border bg-surface p-4 text-13"
-              >
-                <p className="mb-2 font-medium text-text">{r.agent.name}</p>
-                <p className="text-text-muted">
-                  Closed by reason:{" "}
-                  {Object.keys(r.closedBy).length
-                    ? Object.entries(r.closedBy)
-                        .map(
-                          ([k, v]) =>
-                            `${prospectClosedReasonLabels[k as keyof typeof prospectClosedReasonLabels] ?? k} ${String(v)}`,
-                        )
-                        .join(", ")
-                    : "none"}
-                </p>
-                <p className="text-text-muted">
-                  Call outcomes:{" "}
-                  {Object.keys(r.callOutcomes).length
-                    ? Object.entries(r.callOutcomes)
-                        .map(
-                          ([k, v]) =>
-                            `${teamCallOutcomeLabels[k as TeamCallOutcome] ?? k} ${String(v)}`,
-                        )
-                        .join(", ")
-                    : "none"}
-                </p>
-              </div>
-            ))}
-          </section>
+          <Group
+            id="pending"
+            title="Pending now"
+            intro="What each person holds right now. Live: the dates do not change it; the business line does."
+            caption="Prospects held now, per agent"
+            cols={pendingCols}
+            rows={rows}
+          />
+          <Group
+            id="results"
+            title="Results"
+            intro={`Prospects, ${range}. Each prospect is counted once per column.`}
+            caption={`Prospect results per agent, ${range}`}
+            cols={resultCols}
+            rows={rows}
+          />
+          <Group
+            id="calls"
+            title="Calls"
+            intro={`Outbound calls to prospects, ${range}. Each call is counted, so these can be higher than the prospect numbers.`}
+            caption={`Calls per agent, ${range}`}
+            cols={callCols}
+            rows={rows}
+          />
+          <Group
+            id="closed-why"
+            title="Why closed"
+            intro={`The Closed number split by reason, ${range}. DND blocked calls are under Calls.`}
+            caption={`Closed prospects by reason, ${range}`}
+            cols={closedCols}
+            rows={rows}
+          />
         </div>
       )}
     </>

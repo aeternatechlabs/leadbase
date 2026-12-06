@@ -70,6 +70,8 @@ const moreKeys = [
   "stage",
   "minDuration",
   "recorded",
+  "status",
+  "manual",
   "language",
   "tag",
 ] as const;
@@ -482,6 +484,26 @@ export function CallsView() {
             {pick("recorded", "Recording", [
               { value: "yes", label: "Recorded" },
               { value: "no", label: "Not recorded" },
+            ])}
+            {/* Team performance links here by status (5 Dec 2026), Declined and DND included. */}
+            {pick(
+              "status",
+              "Call result",
+              (
+                [
+                  "completed",
+                  "no_answer",
+                  "busy",
+                  "declined",
+                  "dnd_blocked",
+                  "failed",
+                  "missed",
+                ] as const
+              ).map((v) => ({ value: v, label: teamCallStatusLabels[v] })),
+            )}
+            {pick("manual", "Manual calls", [
+              { value: "yes", label: "Manual only" },
+              { value: "no", label: "Dialer only" },
             ])}
             {pick(
               "language",

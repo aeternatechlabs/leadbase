@@ -11,6 +11,7 @@ export async function seedBusinessLines(prisma: PrismaClient): Promise<void> {
       id: l.id,
       name: l.name,
       stages: l.stages.map((s) => ({ ...s })),
+      websiteRule: l.websiteRule,
       sortOrder: i,
     })),
     skipDuplicates: true,

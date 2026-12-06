@@ -71,6 +71,7 @@ export function OutcomeForm({
   submitLabel = "Save outcome",
   idPrefix = "outcome",
   prospect,
+  leadReasons,
 }: {
   initialNotes?: string;
   onSave: (body: OutcomeBody) => Promise<unknown>;
@@ -78,6 +79,8 @@ export function OutcomeForm({
   idPrefix?: string;
   /** Set for a prospect: the outcomes, next steps and reasons of lead sourcing */
   prospect?: { lostReasons: string[] };
+  /** A lead's line reasons: Not interested on a lead needs one too (owner decision, 5 Dec 2026) */
+  leadReasons?: string[];
 }) {
   const [outcome, setOutcome] = useState<TeamCallOutcome | "">("");
   const [nextStep, setNextStep] = useState<ProspectNextStep>("callback");
@@ -89,6 +92,7 @@ export function OutcomeForm({
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
   const outcomes = prospect ? teamCallOutcomes : leadCallOutcomes;
+  const reasons = prospect?.lostReasons ?? (leadReasons?.length ? leadReasons : null);
   const step: ProspectNextStep | null =
     outcome === "interested"
       ? nextStep
@@ -112,7 +116,7 @@ export function OutcomeForm({
     const needsWhen = outcome === "callback" || (prospect && dated(outcome));
     // Send info is due now unless a date is chosen; the others need one.
     if (needsWhen && !when && step !== "send_info") return setError("Choose when.");
-    if (prospect && outcome === "not_interested" && !reason) return setError("Choose a reason.");
+    if (reasons && outcome === "not_interested" && !reason) return setError("Choose a reason.");
     setPending(true);
     try {
       await onSave({
@@ -121,7 +125,7 @@ export function OutcomeForm({
         callbackAt: dated(outcome) && when ? fromLocalInput(when) : undefined,
         ...(prospect && outcome === "interested" ? { nextStep } : {}),
         ...(prospect && step === "send_info" ? { channel } : {}),
-        ...(prospect && outcome === "not_interested" ? { reason } : {}),
+        ...(reasons && outcome === "not_interested" ? { reason } : {}),
       });
       toast.success(`Saved: ${teamCallOutcomeLabels[outcome]}`);
     } catch (err) {
@@ -250,11 +254,11 @@ export function OutcomeForm({
         </fieldset>
       ) : null}
 
-      {prospect && outcome === "not_interested" ? (
+      {reasons && outcome === "not_interested" ? (
         <fieldset>
           <legend className="mb-2 text-sm font-medium text-text">Reason (required)</legend>
           <div className="flex flex-wrap gap-2">
-            {prospect.lostReasons.map((r) => (
+            {reasons.map((r) => (
               <label
                 key={r}
                 className="flex min-h-11 cursor-pointer items-center gap-2 rounded-input border border-border-control px-3 py-2 text-13 has-[:checked]:border-primary has-[:checked]:bg-primary-tint"

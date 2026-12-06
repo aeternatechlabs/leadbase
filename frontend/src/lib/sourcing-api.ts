@@ -1,6 +1,13 @@
 "use client";
 
-import type { CallMode, LineStage, TeamCallBlock, TeamCallOutcome } from "@leadbase/shared";
+import type {
+  CallMode,
+  LineStage,
+  MoveSkipReason,
+  TeamCallBlock,
+  TeamCallOutcome,
+  WebsiteRule,
+} from "@leadbase/shared";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import type { Ref } from "./crm-api";
@@ -15,6 +22,8 @@ export type BusinessLine = {
   active: boolean;
   /** Reasons an agent picks for "Not interested" */
   lostReasons: string[];
+  /** Which prospects are handed out automatically (owner decision, 5 Dec 2026) */
+  websiteRule: WebsiteRule;
 };
 
 export type Run = {
@@ -171,13 +180,21 @@ export type ProspectRow = {
   owner: Ref | null;
   businessLine: Ref;
   search: Ref | null;
+  /** The open next step (owner decision, 5 Dec 2026) */
+  nextStep?: { type: string; dueAt: string } | null;
+  /** A follow-up its owner keeps after their line was taken away */
+  notTheirLine?: boolean;
 };
+
+export type ProspectTabs = { to_call: number; retry: number; follow_ups: number; closed: number };
 
 export type ProspectDetail = ProspectRow & {
   categories: string[];
   phoneRaw: string | null;
   recycled: boolean;
   convertedContactId: string | null;
+  /** Whether the user can open the converted lead, and its owner (5 Dec 2026 linking rule) */
+  convertedLead: { canOpen: boolean; owner: { name: string } | null } | null;
   run: { id: string; area: string; createdAt: string } | null;
   events: {
     id: string;
@@ -295,6 +312,7 @@ export type PerformanceRow = {
   connected: number;
   noAnswer: number;
   busy: number;
+  declined: number;
   dndBlocked: number;
   talkTimeSec: number;
   avgTalkSec: number;
@@ -303,6 +321,8 @@ export type PerformanceRow = {
   callOutcomes: Record<string, number>;
   avgFirstCallMin: number | null;
   today: { worked: number; limit: number };
+  /** Live, not tied to the dates (owner decision, 5 Dec 2026) */
+  pending: { untouched: number; retry: number; due: number; later: number; total: number };
 };
 
 export type Performance = {
@@ -341,13 +361,46 @@ export type QueueProspect = {
   lastOutcome: string | null;
   rating: number | null;
   website: string | null;
+  businessLineId: string;
   businessLine: { name: string; lostReasons: string[] };
   callbackDueAt: string | null;
+  nextStep: string | null;
   block: TeamCallBlock | null;
   reason: string | null;
 };
 
-type LineBody = { name: string; stages: LineStage[]; active: boolean; lostReasons?: string[] };
+type LineBody = {
+  name: string;
+  stages: LineStage[];
+  active: boolean;
+  lostReasons?: string[];
+  websiteRule?: WebsiteRule;
+};
+
+/** Someone who can receive prospects of a line in a split (owner decision, 5 Dec 2026). */
+export type LineMember = { id: string; name: string; onDuty: boolean; untouched: number };
+
+export type ChangeLineBody =
+  | { mode: "pool"; ids: string[]; toLineId: string }
+  | { mode: "one"; ids: string[]; toLineId: string; ownerId: string }
+  | { mode: "split"; ids: string[]; toLineId: string; memberIds: string[] };
+
+export type ChangeLineResult = {
+  moved: number;
+  assigned: { id: string; name: string; count: number }[];
+  skipped: Partial<Record<MoveSkipReason, number>>;
+  websiteBlocked: number;
+  websiteRule: WebsiteRule;
+};
+
+export type HandOverPreview = {
+  pool: number;
+  toChosen: number;
+  toTeamLead: number;
+  inCall: number;
+  handedOver: number;
+  to: string | null;
+};
 
 const withQuery = (path: string, q: string) => (q ? `${path}?${q}` : path);
 
@@ -406,7 +459,9 @@ export const useProspects = (q: string) =>
   useQuery({
     queryKey: sourcingKeys.prospects(q),
     queryFn: () =>
-      api<{ prospects: ProspectRow[]; total: number }>(withQuery("/api/sourcing/prospects", q)),
+      api<{ prospects: ProspectRow[]; total: number; tabs?: ProspectTabs }>(
+        withQuery("/api/sourcing/prospects", q),
+      ),
   });
 
 export const useProspect = (id: string) =>
@@ -465,6 +520,26 @@ export const useRun = (id: string) =>
         : false,
   });
 
+export const useLineMembers = (lineId: string | null) =>
+  useQuery({
+    queryKey: ["sourcing", "line-members", lineId ?? ""],
+    queryFn: () => api<{ members: LineMember[] }>(`/api/sourcing/lines/${lineId ?? ""}/members`),
+    enabled: Boolean(lineId),
+  });
+
+export const useHandOverPreview = (userId: string | null, to: string | null) =>
+  useQuery({
+    queryKey: ["sourcing", "hand-over", userId ?? "", to ?? ""],
+    queryFn: () =>
+      api<HandOverPreview>(
+        withQuery(
+          `/api/sourcing/hand-over-preview/${userId ?? ""}`,
+          to ? `to=${encodeURIComponent(to)}` : "",
+        ),
+      ),
+    enabled: Boolean(userId),
+  });
+
 export const useProspectQueue = (enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.queue,
@@ -481,13 +556,31 @@ export const sourcingApi = {
   deleteSearch: (id: string) => api(`/api/sourcing/searches/${id}`, { method: "DELETE" }),
   run: (id: string) => api<{ run: Run }>(`/api/sourcing/searches/${id}/run`, { method: "POST" }),
   assign: (ids: string[], ownerId: string | null) =>
-    api<{ updated: number; skipped: number }>("/api/sourcing/prospects/assign", {
+    api<{
+      updated: number;
+      skipped: number;
+      skippedBy?: Partial<Record<MoveSkipReason, number>>;
+    }>("/api/sourcing/prospects/assign", {
       method: "POST",
       body: { ids, ownerId },
     }),
+  changeLine: (body: ChangeLineBody) =>
+    api<ChangeLineResult>("/api/sourcing/prospects/change-line", { method: "POST", body }),
+  refer: (id: string, body: { toLineId: string; note?: string }) =>
+    api<{ prospectId: string; created: boolean }>(`/api/sourcing/prospects/${id}/refer`, {
+      method: "POST",
+      body,
+    }),
   getMore: () => api<{ assigned: number }>("/api/sourcing/get-more", { method: "POST" }),
   convert: (id: string) =>
-    api<{ contactId: string; leadId: string }>(`/api/sourcing/prospects/${id}/convert`, {
+    api<{
+      contactId: string;
+      leadId: string;
+      linkedToOpenLead: boolean;
+      /** False when the lead linked is someone else's, outside the user's lead access */
+      canOpenLead: boolean;
+      leadOwner: { name: string } | null;
+    }>(`/api/sourcing/prospects/${id}/convert`, {
       method: "POST",
     }),
   /** Tapping Call in Manual mode records the attempt before the phone's dialer opens. */
@@ -508,7 +601,10 @@ export const sourcingApi = {
     body: { action: "release" } | { action: "discard" } | { action: "assign"; ownerId: string },
   ) => api<{ prospects: number }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
   rebalance: (userId: string) =>
-    api<{ moved: number }>("/api/sourcing/rebalance", { method: "POST", body: { userId } }),
+    api<{ moved: number; inCall: number }>("/api/sourcing/rebalance", {
+      method: "POST",
+      body: { userId },
+    }),
   call: (id: string, callTypeId: string) =>
     api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
   setSettings: (body: SourcingSettings) =>

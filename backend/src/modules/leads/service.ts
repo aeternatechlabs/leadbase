@@ -14,7 +14,7 @@ import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { publish } from "../../lib/events.js";
 import { AppError, notFound } from "../../lib/errors.js";
-import { assertInScope, inScope, ownerWhere, requireScope } from "../access/scope.js";
+import { assertInScope, inScope, ownerWhere, requireScope, scopeFor } from "../access/scope.js";
 import { pickAssignee } from "../assignment/service.js";
 import type { AuthContext } from "../auth/types.js";
 import type { ConsentService } from "../consent/service.js";
@@ -236,7 +236,22 @@ export function createLeadService(
         where: { leadId: id },
         orderBy: { createdAt: "asc" },
       });
-      return { ...serialize(row), stageHistory: history };
+      // A lead converted onto a contact someone else owns (owner decision, 5 Dec 2026) is the
+      // agent's, but its contact is not: the page names the owner instead of loading what it
+      // cannot read.
+      const contact = await prisma.contact.findUniqueOrThrow({
+        where: { id: row.contactId },
+        select: { ownerId: true, owner: { select: { name: true, teamId: true } } },
+      });
+      const scope = scopeFor(auth, "contacts.read");
+      return {
+        ...serialize(row),
+        stageHistory: history,
+        contactAccess: {
+          canRead: Boolean(scope && inScope(auth, scope, contact)),
+          owner: contact.owner ? { name: contact.owner.name } : null,
+        },
+      };
     },
 
     /** Manual entry (§10): the entering user must give the consent source. */

@@ -1,6 +1,11 @@
 "use client";
 
-import { googleCategories, runReviewLabels, runStatusLabels } from "@leadbase/shared";
+import {
+  googleCategories,
+  runReviewLabels,
+  runStatusLabels,
+  searchWebsiteForRule,
+} from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -185,7 +190,11 @@ function SearchDialog({
   const [terms, setTerms] = useState(search?.searchTerms.join("\n") ?? "");
   const [categories, setCategories] = useState<string[]>(search?.categories ?? []);
   const [areas, setAreas] = useState(search?.areas.join("\n") ?? "Bengaluru, India");
-  const [website, setWebsite] = useState<SearchInput["website"]>(search?.website ?? "all");
+  // A new search starts with its line's website rule until the user picks one (5 Dec 2026).
+  const [picked, setPicked] = useState<SearchInput["website"] | null>(search?.website ?? null);
+  const lineRule = lineList.data?.lines.find((l) => l.id === lineId)?.websiteRule ?? "any";
+  const website = picked ?? searchWebsiteForRule[lineRule];
+  const setWebsite = setPicked;
   // One number for the whole run, split across the terms (owner decision, 4 Dec 2026). An older
   // search keeps its per-term number until it is saved again.
   const [totalPlaces, setTotalPlaces] = useState(

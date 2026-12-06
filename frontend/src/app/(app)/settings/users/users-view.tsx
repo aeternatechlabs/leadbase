@@ -60,6 +60,7 @@ import {
   type User,
 } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
+import { useHandOverPreview } from "@/lib/sourcing-api";
 import { InviteDialog } from "./invite-dialog";
 
 function StatusBadge({ user }: { user: User }) {
@@ -150,7 +151,8 @@ function RoleCell({
               </DialogTitle>
               <DialogDescription>
                 This role does not work prospects. Their untouched prospects go back to the pool;
-                their follow-ups go to the person you choose, with their callback times.
+                their follow-ups go to the person you choose if they have the line, else to a team
+                lead who has it, else to the pool.
               </DialogDescription>
             </DialogHeader>
             <Field id={`role-handover-${user.id}`} label="Follow-ups go to">
@@ -170,6 +172,7 @@ function RoleCell({
                 </SelectContent>
               </Select>
             </Field>
+            <HandOverCounts userId={user.id} to={to} />
             <DialogFooter>
               <Button variant="secondary" onClick={() => setPendingRole(null)}>
                 Cancel
@@ -237,6 +240,35 @@ const TEAM_LEAD_DEFAULT = "default";
  * back to the pool; their follow-ups, with the agreed callback times, go to the person chosen
  * here, else their team lead, else the pool. Warm prospects are never lost.
  */
+/**
+ * What the hand-over will do (owner decision, 5 Dec 2026): each follow-up goes to the person
+ * chosen if they have its line, else a team lead in the same team who has it, else the pool.
+ */
+function HandOverCounts({ userId, to }: { userId: string; to: string }) {
+  const preview = useHandOverPreview(userId, to === TEAM_LEAD_DEFAULT ? null : to);
+  const c = preview.data;
+  if (!c) return null;
+  const items = [
+    c.toChosen ? `${String(c.toChosen)} follow-ups to the person chosen` : "",
+    c.toTeamLead ? `${String(c.toTeamLead)} follow-ups to a team lead with their line` : "",
+    c.pool ? `${String(c.pool)} to the pool` : "",
+    c.inCall ? `${String(c.inCall)} in a call now, left until the call ends` : "",
+  ].filter(Boolean);
+  return (
+    <div role="status" className="text-13 text-text-muted">
+      {items.length ? (
+        <ul className="list-disc pl-5">
+          {items.map((t) => (
+            <li key={t}>{t}</li>
+          ))}
+        </ul>
+      ) : (
+        "They hold no prospects."
+      )}
+    </div>
+  );
+}
+
 function DeactivateDialog({
   user,
   users,
@@ -263,8 +295,8 @@ function DeactivateDialog({
           <DialogTitle>Deactivate {user.name}?</DialogTitle>
           <DialogDescription>
             They are signed out at once. Their untouched prospects go back to the pool. Their
-            follow-ups (interested prospects and callbacks) go to the person you choose, with their
-            callback times.
+            follow-ups go to the person you choose if they have the line, else to a team lead who
+            has it, else to the pool. Someone on a live call can be deactivated once it ends.
           </DialogDescription>
         </DialogHeader>
         <Field id="handover" label="Follow-ups go to">
@@ -284,6 +316,7 @@ function DeactivateDialog({
             </SelectContent>
           </Select>
         </Field>
+        <HandOverCounts userId={user.id} to={to} />
         <DialogFooter>
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel

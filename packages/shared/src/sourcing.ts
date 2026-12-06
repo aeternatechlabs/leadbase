@@ -89,6 +89,104 @@ export const prospectClosedReasonLabels: Record<ProspectClosedReason, string> = 
   dnd_blocked: "DND blocked",
 };
 
+/**
+ * Website hosts many businesses share (owner decision, 5 Dec 2026): a social page, a WhatsApp
+ * link or a listing is not the business's own website. A website on one of these hosts, or a
+ * subdomain of one, gives no domain: it is not used for duplicate checks and counts as no own
+ * website. The website text is kept.
+ */
+export const sharedWebsiteHosts = [
+  "facebook.com",
+  "m.facebook.com",
+  "instagram.com",
+  "wa.me",
+  "api.whatsapp.com",
+  "linktr.ee",
+  "justdial.com",
+  "sites.google.com",
+  "g.page",
+  "business.site",
+] as const;
+
+export function isSharedWebsiteHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/^www\./, "");
+  return sharedWebsiteHosts.some((s) => h === s || h.endsWith(`.${s}`));
+}
+
+/**
+ * The business's own website host, lower-cased and without "www.", for de-duplication and the
+ * website rules. Null when it is not a URL or is on a shared host.
+ */
+export function websiteDomain(website: string | null | undefined): string | null {
+  const raw = website?.trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`);
+    const host = url.hostname.toLowerCase().replace(/^www\./, "");
+    if (!host.includes(".") || isSharedWebsiteHost(host)) return null;
+    return host;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Which prospects of a business line are handed out automatically (owner decision, 5 Dec 2026):
+ * any, only those without their own website, or only those with one.
+ */
+export const websiteRules = ["any", "without", "with"] as const;
+export type WebsiteRule = (typeof websiteRules)[number];
+export const websiteRuleSchema = z.enum(websiteRules);
+export const websiteRuleLabels: Record<WebsiteRule, string> = {
+  any: "Any",
+  without: "Without their own website",
+  with: "With their own website",
+};
+/** A line's rule as a saved search's website option. */
+export const searchWebsiteForRule: Record<WebsiteRule, "all" | "with" | "without"> = {
+  any: "all",
+  without: "without",
+  with: "with",
+};
+/** A line's rule as the prospect list's Website filter ("" is any). */
+export const listWebsiteForRule: Record<WebsiteRule, "" | "yes" | "no"> = {
+  any: "",
+  without: "no",
+  with: "yes",
+};
+
+/** Why a bulk move skipped a prospect (owner decision, 5 Dec 2026). */
+export const moveSkipReasons = [
+  "not_found",
+  "closed",
+  "converted",
+  "review",
+  "discarded",
+  "same_line",
+  "in_call",
+  "duplicate",
+  "not_their_line",
+] as const;
+export type MoveSkipReason = (typeof moveSkipReasons)[number];
+export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
+  not_found: "Not found or not in your scope",
+  closed: "Closed",
+  converted: "Converted to a lead",
+  review: "Waiting for review",
+  discarded: "Discarded",
+  same_line: "Already in that line",
+  in_call: "In a call now",
+  duplicate: "Already a prospect in that line",
+  not_their_line: "Not their business line",
+};
+
+/** Closing reasons that mean the business must not be referred to another line. */
+export const noReferReasons: readonly ProspectClosedReason[] = [
+  "wrong_number",
+  "dnd_blocked",
+  "do_not_contact",
+];
+
 export const searchSchedules = ["off", "daily", "weekly"] as const;
 export type SearchSchedule = (typeof searchSchedules)[number];
 export const searchWebsiteFilters = ["all", "with", "without"] as const;
@@ -110,6 +208,8 @@ export const defaultBusinessLines = [
   {
     id: "bl_tech_services",
     name: "Tech Labs services",
+    // Tech Labs sells websites, so only businesses without their own are handed out (5 Dec 2026).
+    websiteRule: "without",
     stages: [
       { key: "new", label: "New", kind: "open" },
       { key: "contacted", label: "Contacted", kind: "open" },
@@ -125,6 +225,7 @@ export const defaultBusinessLines = [
   {
     id: "bl_study_abroad",
     name: "Aeterna Overseas",
+    websiteRule: "any",
     stages: [
       { key: "new", label: "New", kind: "open" },
       { key: "contacted", label: "Contacted", kind: "open" },

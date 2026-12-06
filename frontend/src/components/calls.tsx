@@ -1,6 +1,12 @@
 "use client";
 
-import { can, liveTeamCallStatuses, teamCallStatusLabels } from "@leadbase/shared";
+import {
+  can,
+  liveTeamCallStatuses,
+  prospectStatusLabels,
+  teamCallStatusLabels,
+  type ProspectStatus,
+} from "@leadbase/shared";
 import {
   Badge,
   Button,
@@ -20,12 +26,14 @@ import {
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { Ban, CircleDot, Loader2, Phone, PhoneOff, Square } from "lucide-react";
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { callsApi, useCallCheck, useCallTypes, useCurrentCall } from "@/lib/calls-api";
 import { formatPhone } from "@/lib/format";
 import { OutcomeForm } from "./outcome-form";
+import { ReferButton } from "./refer-line";
 import { ProspectCallButton } from "./prospect-call";
 
 // The team dialer's shared parts (MASTER-PLAN §11.4): the Call button with the pre-call check,
@@ -205,6 +213,27 @@ export function LiveCallPanel() {
         ) : null}
       </div>
 
+      {/* An inbound call lists every line the caller is a prospect in (owner decision, 5 Dec 2026). */}
+      {call.direction === "inbound" && call.prospectLines?.length ? (
+        <ul aria-label="Prospect in these lines" className="flex flex-wrap gap-x-4 gap-y-1 text-13">
+          {call.prospectLines.map((x) => (
+            <li key={x.prospectId}>
+              <Link
+                href={`/sourcing/prospects/detail/?id=${x.prospectId}`}
+                className="text-primary hover:underline"
+              >
+                {x.line}
+              </Link>
+              <span className="text-text-muted">
+                {" "}
+                · {prospectStatusLabels[x.status as ProspectStatus] ?? x.status}
+                {x.owner ? ` · ${x.owner}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
       <div className="flex flex-wrap items-center gap-3">
         <span
           className={`flex items-center gap-1.5 text-13 ${call.recordingOn ? "text-danger" : "text-text-muted"}`}
@@ -262,11 +291,22 @@ export function LiveCallPanel() {
           key={call.id}
           initialNotes={call.notes ?? ""}
           prospect={call.prospect ? { lostReasons: call.prospect.lostReasons } : undefined}
+          leadReasons={call.prospect ? undefined : call.lead?.lostReasons}
           onSave={async (body) => {
             await callsApi.setOutcome(call.id, body);
             await invalidate();
           }}
         />
+      ) : null}
+      {/* Refer to another line from the outcome form (owner decision, 5 Dec 2026). */}
+      {call.needsOutcome && call.prospect ? (
+        <div>
+          <ReferButton
+            prospectId={call.prospect.id}
+            lineId={call.prospect.businessLineId}
+            size="sm"
+          />
+        </div>
       ) : null}
     </section>
   );

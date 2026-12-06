@@ -3,6 +3,7 @@ import {
   consentChannels,
   infoChannelLabels,
   infoChannelSchema,
+  isUnansweredOutcome,
   prospectNextStepSchema,
   teamCallOutcomeLabels,
   teamCallOutcomeSchema,
@@ -76,7 +77,55 @@ export function followUpTask(
 }
 
 /** Outcomes that leave the prospect's current next step in place (an unanswered retry). */
-const keepsTask = (o: TeamCallOutcome) => o === "no_answer" || o === "busy";
+const keepsTask = (o: TeamCallOutcome) => isUnansweredOutcome(o);
+
+/** Statuses of a prospect still being worked or waiting to be. */
+const OPEN_STATUSES = ["pool", "assigned", "retry", "follow_up"];
+
+/**
+ * Wrong number and DND blocked are facts about the phone, not the line (owner decision, 5 Dec
+ * 2026): every other open prospect with that number, in every line, closes with the same reason,
+ * an event and its tasks closed. Returns how many closed.
+ */
+export async function closeSamePhone(
+  tx: Tx,
+  input: {
+    e164: string | null;
+    exceptId: string;
+    reason: "wrong_number" | "dnd_blocked";
+    actorId: string | null;
+    now?: Date;
+  },
+): Promise<number> {
+  if (!input.e164) return 0;
+  const now = input.now ?? new Date();
+  const others = await tx.prospect.findMany({
+    where: { e164: input.e164, id: { not: input.exceptId }, status: { in: OPEN_STATUSES } },
+    select: { id: true, ownerId: true },
+  });
+  if (!others.length) return 0;
+  const ids = others.map((o) => o.id);
+  await tx.prospect.updateMany({
+    where: { id: { in: ids } },
+    data: { status: "closed", closedReason: input.reason, lastActivityAt: now },
+  });
+  await tx.prospectEvent.createMany({
+    data: others.map((o) => ({
+      prospectId: o.id,
+      userId: o.ownerId,
+      actorId: input.actorId,
+      kind: "closed",
+      detail: input.reason,
+      result: input.reason,
+      data: { fromProspectId: input.exceptId },
+    })),
+  });
+  await tx.task.updateMany({
+    where: { prospectId: { in: ids }, status: "open" },
+    data: { status: "done", completedAt: now },
+  });
+  return others.length;
+}
 
 /**
  * Applies one outcome to a prospect (§11.5 step 5), inside the caller's transaction. Used by the
@@ -149,6 +198,14 @@ export async function applyProspectOutcome(
         prospectId: p.id,
         createdById: input.actorId,
       },
+    });
+  if (input.outcome === "wrong_number")
+    await closeSamePhone(tx, {
+      e164: p.e164,
+      exceptId: p.id,
+      reason: "wrong_number",
+      actorId: input.actorId,
+      now,
     });
   if (r.suppress && p.e164 && !(await tx.suppression.findFirst({ where: { e164: p.e164 } })))
     await tx.suppression.create({

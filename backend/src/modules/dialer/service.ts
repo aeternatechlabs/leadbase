@@ -3,8 +3,11 @@ import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   MANUAL_CALL_LABEL,
   MANUAL_SAVE_WINDOW_MS,
+  calledTodayReason,
   isDndHangup,
+  isUnansweredOutcome,
   liveTeamCallStatuses,
+  unansweredCallStatuses,
   type CallMode,
   teamCallBlockLabels,
   teamCallOutcomeLabels,
@@ -27,8 +30,14 @@ import type { ConsentService } from "../consent/service.js";
 import { leadLink } from "../leads/service.js";
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
+import { istDay } from "../whatsapp/rules.js";
 import type { NoticeService } from "./notice.js";
-import { applyProspectOutcome, followUpTask, type CallOutcomeInput } from "../sourcing/outcomes.js";
+import {
+  applyProspectOutcome,
+  closeSamePhone,
+  followUpTask,
+  type CallOutcomeInput,
+} from "../sourcing/outcomes.js";
 import {
   effectiveCallMode,
   isWithinProspectHours,
@@ -80,6 +89,13 @@ export type WebhookPaths = {
   recording: string;
   notice: string;
 };
+
+/** Outcomes that end a lead (owner decision, 5 Dec 2026). */
+const closingOutcomes = new Set<TeamCallOutcome>([
+  "not_interested",
+  "wrong_number",
+  "do_not_contact",
+]);
 
 const startsOn = (reason: string | null) =>
   reason === "record_all" || reason === "always" || reason === "agent_on";
@@ -183,7 +199,7 @@ export function createDialerService(
         channel: "human",
         direction: "outbound",
         e164,
-        status: { in: ["no_answer", "busy"] },
+        status: { in: [...unansweredCallStatuses] },
         createdAt: { gt: new Date(now.getTime() - 7 * DAY_MS) },
       },
       select: { createdAt: true },
@@ -191,24 +207,80 @@ export function createDialerService(
     return rows.map((r) => r.createdAt);
   }
 
+  /**
+   * A connected call to this number today (IST) from a prospect in another business line (owner
+   * decision, 5 Dec 2026, §3.1): at most one connected call per phone per day across lines.
+   * Connected means answered; a Manual save is answered unless it was No answer, Busy or Declined.
+   * Calls in the same line are allowed. Null when there is none.
+   */
+  async function calledToday(e164: string | null, lineId: string | null, now: Date) {
+    if (!e164 || !lineId) return null;
+    const c = await prisma.call.findFirst({
+      where: {
+        channel: "human",
+        direction: "outbound",
+        e164,
+        answeredAt: { gte: new Date(`${istDay(now)}T00:00:00+05:30`) },
+        prospect: { businessLineId: { not: lineId } },
+      },
+      orderBy: { answeredAt: "desc" },
+      select: {
+        agentId: true,
+        prospect: { select: { businessLine: { select: { name: true } } } },
+      },
+    });
+    if (!c) return null;
+    const agent = c.agentId
+      ? await prisma.user.findUnique({ where: { id: c.agentId }, select: { name: true } })
+      : null;
+    return calledTodayReason(
+      c.prospect?.businessLine.name ?? "another line",
+      agent?.name ?? "a colleague",
+    );
+  }
+
+  /** The text shown for a block; "called_today" names the line and the person (5 Dec 2026). */
+  async function reasonOf(
+    block: TeamCallBlock | null,
+    p: { e164: string | null; businessLineId: string },
+    now: Date,
+  ): Promise<string | null> {
+    if (!block) return null;
+    if (block === "called_today")
+      return (await calledToday(p.e164, p.businessLineId, now)) ?? teamCallBlockLabels.called_today;
+    return teamCallBlockLabels[block];
+  }
+
+  /** Throws the block with its reason, so the CRM shows exactly why. */
+  async function refuse(
+    block: TeamCallBlock | null,
+    p: { e164: string | null; businessLineId: string },
+    now: Date,
+  ) {
+    if (block) throw new AppError("conflict", (await reasonOf(block, p, now)) ?? "", { block });
+  }
+
   /** The checks for a prospect call (§3.1 "Prospect calls"), now. */
   async function prospectFacts(
     e164: string | null,
     agentMobile: string | null,
     now: Date,
+    lineId: string | null = null,
   ): Promise<TeamCallBlock | null> {
-    const [compliance, hours, dialer, sourcing, unanswered, suppressed] = await Promise.all([
+    const [compliance, hours, dialer, sourcing, unanswered, suppressed, today] = await Promise.all([
       settings.compliance(),
       settings.hours(),
       settings.dialer(),
       settings.sourcing(),
       e164 ? unansweredAt(e164, now) : Promise.resolve([]),
       e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
+      calledToday(e164, lineId, now),
     ]);
-    return prospectCallBlock({
+    const isTest = e164 ? compliance.testNumbers.includes(e164) : false;
+    const base = prospectCallBlock({
       e164,
       suppressed,
-      isTestNumber: e164 ? compliance.testNumbers.includes(e164) : false,
+      isTestNumber: isTest,
       prospectCallsOn: compliance.prospectCalls,
       callerId140: sourcing.callerId140,
       withinHours: isWithinProspectHours(hours, now),
@@ -216,6 +288,8 @@ export function createDialerService(
       agentHasMobile: Boolean(agentMobile),
       vobizConfigured: Boolean(deps.vobiz && deps.urls),
     });
+    // Listed test numbers are exempt from the one-call-a-day rule (5 Dec 2026).
+    return base ?? (today && !isTest ? "called_today" : null);
   }
 
   /** Every fact §11.4 step 2 checks, for one contact and number, now. */
@@ -254,7 +328,7 @@ export function createDialerService(
                 channel: "human",
                 direction: "outbound",
                 e164,
-                status: { in: ["no_answer", "busy"] },
+                status: { in: [...unansweredCallStatuses] },
                 createdAt: { gt: new Date(now.getTime() - 7 * DAY_MS) },
               },
               select: { createdAt: true },
@@ -386,6 +460,42 @@ export function createDialerService(
     });
   }
 
+  /**
+   * Ends a lead after a call (owner decision, 5 Dec 2026): Not interested and Wrong number move it
+   * to its line's Lost stage with the reason; Do not contact to the line's "Do not contact" stage,
+   * else Lost. A lead already won or lost is left as it is.
+   */
+  async function closeLead(
+    tx: Tx,
+    leadId: string,
+    outcome: TeamCallOutcome,
+    reason: string | undefined,
+    by: string,
+  ) {
+    const lead = await tx.lead.findUnique({
+      where: { id: leadId },
+      select: { stage: true, businessLine: { select: { stages: true } } },
+    });
+    if (!lead) return;
+    const stages = (lead.businessLine?.stages ?? []) as { key: string; kind: string }[];
+    if (stages.find((s) => s.key === lead.stage)?.kind !== "open") return;
+    const lost = stages.find((s) => s.key === "lost") ?? stages.find((s) => s.kind === "lost");
+    const dnc = stages.find((s) => s.key === "do_not_contact");
+    const to = outcome === "do_not_contact" ? (dnc ?? lost) : lost;
+    if (!to) return;
+    const lostReason =
+      outcome === "not_interested"
+        ? (reason ?? teamCallOutcomeLabels.not_interested)
+        : teamCallOutcomeLabels[outcome];
+    await tx.lead.update({
+      where: { id: leadId },
+      data: { stage: to.key, lostReason, nextActionAt: null },
+    });
+    await tx.leadStageHistory.create({
+      data: { leadId, fromStage: lead.stage, toStage: to.key, changedById: by },
+    });
+  }
+
   /** Who gets a missed call's callback task: the owner, the next on-duty agent, else an admin. */
   async function callbackAssignee(tx: Tx, ownerId: string | null) {
     if (ownerId) return ownerId;
@@ -450,6 +560,22 @@ export function createDialerService(
       leadId: contact.leads[0]?.id ?? null,
       created: true,
     };
+  }
+
+  /**
+   * The prospect an inbound call from this number belongs to (owner decision, 5 Dec 2026): only
+   * prospects in the pool, untouched, retry, follow-up or closed; open ones with an owner first,
+   * then the most recent activity. Converted, waiting-for-review and discarded ones never match.
+   */
+  async function inboundProspect(e164: string) {
+    const rows = await prisma.prospect.findMany({
+      where: { e164, status: { in: ["pool", "assigned", "retry", "follow_up", "closed"] } },
+      orderBy: [{ lastActivityAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
+      take: 20,
+      select: { id: true, ownerId: true, status: true },
+    });
+    const openOwned = (r: (typeof rows)[number]) => r.status !== "closed" && Boolean(r.ownerId);
+    return rows.find(openOwned) ?? rows[0] ?? null;
   }
 
   /**
@@ -532,6 +658,11 @@ export function createDialerService(
       throw new AppError("validation_failed", "Some fields are invalid.", {
         outcome: ["Send info is for prospects. Choose Callback and add a note instead."],
       });
+    // A lost lead needs its reason (§10), so Not interested on a lead asks for one.
+    if (input.outcome === "not_interested" && call.leadId && !prospectApplied && !input.reason)
+      throw new AppError("validation_failed", "Some fields are invalid.", {
+        reason: ["Choose why they are not interested."],
+      });
     const notes = input.notes ?? call.notes;
     await tx.call.update({
       where: { id: call.id },
@@ -558,7 +689,18 @@ export function createDialerService(
         },
       });
     }
-    if (call.leadId && call.answeredAt && input.outcome !== "wrong_number")
+    // A lead's outcome moves the lead as a prospect's does (owner decision, 5 Dec 2026): every
+    // outcome except an unanswered one closes its open callbacks, so a lead has at most one;
+    // Not interested, Wrong number and Do not contact end it, with the reason.
+    const leadOutcome = Boolean(call.leadId) && !prospectApplied;
+    if (leadOutcome && call.leadId && !isUnansweredOutcome(input.outcome))
+      await tx.task.updateMany({
+        where: { leadId: call.leadId, status: "open", type: "callback" },
+        data: { status: "done", completedAt: new Date() },
+      });
+    if (leadOutcome && call.leadId && closingOutcomes.has(input.outcome))
+      await closeLead(tx, call.leadId, input.outcome, input.reason, actorId);
+    else if (call.leadId && call.answeredAt && input.outcome !== "wrong_number")
       await advanceLead(
         tx,
         call.leadId,
@@ -641,22 +783,29 @@ export function createDialerService(
   const manualTarget = (auth: AuthContext, prospectId: string) => prospectFor(auth, prospectId);
 
   /** The checks for a Manual prospect call (§3.1 "Manual prospect calls"), now. */
-  async function manualFacts(e164: string | null, now: Date): Promise<TeamCallBlock | null> {
-    const [compliance, hours, dialer, unanswered, suppressed] = await Promise.all([
+  async function manualFacts(
+    e164: string | null,
+    now: Date,
+    lineId: string | null = null,
+  ): Promise<TeamCallBlock | null> {
+    const [compliance, hours, dialer, unanswered, suppressed, today] = await Promise.all([
       settings.compliance(),
       settings.hours(),
       settings.dialer(),
       e164 ? unansweredAt(e164, now) : Promise.resolve([]),
       e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
+      calledToday(e164, lineId, now),
     ]);
-    return manualCallBlock({
+    const isTest = e164 ? compliance.testNumbers.includes(e164) : false;
+    const base = manualCallBlock({
       e164,
       suppressed,
-      isTestNumber: e164 ? compliance.testNumbers.includes(e164) : false,
+      isTestNumber: isTest,
       manualProspectCallsOn: compliance.manualProspectCalls,
       withinHours: isWithinProspectHours(hours, now),
       attemptAllowed: teamAttemptAllowed(unanswered, now, dialer),
     });
+    return base ?? (today && !isTest ? "called_today" : null);
   }
 
   /** A fresh provider id for a Manual call: Leadbase placed no call, and the column is unique. */
@@ -697,7 +846,7 @@ export function createDialerService(
   /** Manual is open to the agent: their own mode, or the fallback when Automatic can't call. */
   async function assertManualAllowed(
     auth: AuthContext,
-    p: { id: string; e164: string | null },
+    p: { id: string; e164: string | null; businessLineId: string },
     now: Date,
   ) {
     const m = await modeOf(auth.user.id);
@@ -706,7 +855,7 @@ export function createDialerService(
       where: { id: auth.user.id },
       select: { mobileE164: true },
     });
-    const auto = await prospectFacts(p.e164, agent?.mobileE164 ?? null, now);
+    const auto = await prospectFacts(p.e164, agent?.mobileE164 ?? null, now, p.businessLineId);
     const ok = manualAllowed({
       mode: m.mode,
       manualFallback: m.manualFallback,
@@ -882,7 +1031,13 @@ export function createDialerService(
               owner: { select: { teamId: true } },
             },
           },
-          lead: { select: { id: true, stage: true } },
+          lead: {
+            select: {
+              id: true,
+              stage: true,
+              businessLine: { select: { lostReasons: true } },
+            },
+          },
           recordings: {
             orderBy: { segmentNo: "asc" },
             select: { id: true, segmentNo: true, status: true, durationSec: true },
@@ -892,6 +1047,9 @@ export function createDialerService(
               id: true,
               name: true,
               status: true,
+              ownerId: true,
+              closedReason: true,
+              businessLineId: true,
               businessLine: { select: { lostReasons: true } },
             },
           },
@@ -902,7 +1060,28 @@ export function createDialerService(
       const mine = call.agentId === auth.user.id;
       if (!mine && !(call.contact && inScope(auth, scope, call.contact)) && scope !== "all")
         throw notFound("Call");
+      // An inbound call lists every line the caller is a prospect in (owner decision, 5 Dec 2026).
+      const prospectLines =
+        call.direction === "inbound" && call.e164
+          ? await prisma.prospect.findMany({
+              where: { e164: call.e164, status: { notIn: ["review", "discarded"] } },
+              orderBy: { createdAt: "asc" },
+              take: 10,
+              select: {
+                id: true,
+                status: true,
+                businessLine: { select: { name: true } },
+                owner: { select: { name: true } },
+              },
+            })
+          : [];
       return {
+        prospectLines: prospectLines.map((x) => ({
+          prospectId: x.id,
+          line: x.businessLine.name,
+          status: x.status,
+          owner: x.owner?.name ?? null,
+        })),
         id: call.id,
         /** The Vobiz call UUID, for support with Vobiz */
         providerCallId: call.providerCallId,
@@ -911,7 +1090,14 @@ export function createDialerService(
         callType: call.callType,
         e164: call.e164,
         contact: call.contact ? { id: call.contact.id, name: call.contact.name } : null,
-        lead: call.lead,
+        // The lead's line reasons, so Not interested on a lead asks why (owner decision, 5 Dec 2026).
+        lead: call.lead
+          ? {
+              id: call.lead.id,
+              stage: call.lead.stage,
+              lostReasons: call.lead.businessLine?.lostReasons ?? [],
+            }
+          : null,
         startedAt: call.startedAt,
         answeredAt: call.answeredAt,
         endedAt: call.endedAt,
@@ -932,6 +1118,7 @@ export function createDialerService(
                 id: call.prospect.id,
                 name: call.prospect.name,
                 lostReasons: call.prospect.businessLine.lostReasons,
+                businessLineId: call.prospect.businessLineId,
               }
             : null,
       };
@@ -1043,18 +1230,20 @@ export function createDialerService(
       });
       const m = await modeOf(auth.user.id);
       const auto =
-        m.mode === "automatic" ? await prospectFacts(p.e164, agent?.mobileE164 ?? null, now) : null;
+        m.mode === "automatic"
+          ? await prospectFacts(p.e164, agent?.mobileE164 ?? null, now, p.businessLineId)
+          : null;
       const manualOk = manualAllowed({
         mode: m.mode,
         manualFallback: m.manualFallback,
         automaticFailed:
           m.mode === "automatic" && (await automaticUnavailable(auth.user.id, p.id, auto)),
       });
-      const manualBlock = manualOk ? await manualFacts(p.e164, now) : null;
+      const manualBlock = manualOk ? await manualFacts(p.e164, now, p.businessLineId) : null;
       const block = m.mode === "manual" ? manualBlock : auto;
       return {
         block,
-        reason: block ? teamCallBlockLabels[block] : null,
+        reason: await reasonOf(block, p, now),
         series: "140" as const,
         e164: p.e164,
         doNotRecord: false,
@@ -1063,7 +1252,7 @@ export function createDialerService(
         automaticAvailable: m.automaticAvailable,
         /** Manual for this call: the agent's own mode, or the fallback; null when not open */
         manual: manualOk
-          ? { block: manualBlock, reason: manualBlock ? teamCallBlockLabels[manualBlock] : null }
+          ? { block: manualBlock, reason: await reasonOf(manualBlock, p, now) }
           : null,
       };
     },
@@ -1095,8 +1284,7 @@ export function createDialerService(
       if (await liveCallOf(auth.user.id))
         throw new AppError("conflict", "You are already on a call.");
       await assertManualAllowed(auth, p, now);
-      const block = await manualFacts(p.e164, now);
-      if (block) throw new AppError("conflict", teamCallBlockLabels[block], { block });
+      await refuse(await manualFacts(p.e164, now, p.businessLineId), p, now);
       const created = await prisma.call.create({
         data: {
           channel: "human",
@@ -1171,8 +1359,7 @@ export function createDialerService(
       }
       const at = attempt?.startedAt ?? now;
       await assertManualAllowed(auth, p, at);
-      const block = await manualFacts(p.e164, at);
-      if (block) throw new AppError("conflict", teamCallBlockLabels[block], { block });
+      await refuse(await manualFacts(p.e164, at, p.businessLineId), p, at);
       const s = await settings.sourcing();
       const st = manualCallStatus(input.outcome);
       const result = {
@@ -1271,8 +1458,7 @@ export function createDialerService(
           "conflict",
           "Your call mode is Manual. Call from your own phone and save the outcome.",
         );
-      const block = await prospectFacts(p.e164, agent.mobileE164, now);
-      if (block) throw new AppError("conflict", teamCallBlockLabels[block], { block });
+      await refuse(await prospectFacts(p.e164, agent.mobileE164, now, p.businessLineId), p, now);
       const { vobiz, urls } = requireVobiz();
       const s = await settings.sourcing();
       const compliance = await settings.compliance();
@@ -1344,62 +1530,71 @@ export function createDialerService(
 
     /** The power queue on "My prospects" (§11.5 step 7): it loads details and never dials. */
     async prospectQueue(auth: AuthContext, now = new Date()) {
-      const rows = await prisma.prospect.findMany({
-        where: {
-          ownerId: auth.user.id,
-          status: { in: ["assigned", "retry", "follow_up"] },
-          e164: { not: null },
+      const SIZE = 25;
+      const select = {
+        tasks: {
+          where: { status: "open" },
+          orderBy: { dueAt: "asc" },
+          take: 1,
+          select: { dueAt: true, type: true },
         },
-        orderBy: [{ assignedAt: "asc" }],
-        take: 200,
-        select: {
-          tasks: {
-            where: { status: "open" },
-            orderBy: { dueAt: "asc" },
-            take: 1,
-            select: { dueAt: true },
-          },
-          id: true,
-          name: true,
-          e164: true,
-          category: true,
-          area: true,
-          status: true,
-          lastOutcome: true,
-          rating: true,
-          website: true,
-          businessLine: { select: { name: true, lostReasons: true } },
-        },
+        id: true,
+        name: true,
+        e164: true,
+        category: true,
+        area: true,
+        status: true,
+        lastOutcome: true,
+        rating: true,
+        website: true,
+        businessLineId: true,
+        businessLine: { select: { name: true, lostReasons: true } },
+      } satisfies Prisma.ProspectSelect;
+      const mine = {
+        ownerId: auth.user.id,
+        status: { in: ["assigned", "retry", "follow_up"] },
+        e164: { not: null },
+      } satisfies Prisma.ProspectWhereInput;
+      // Due and overdue next steps load in their own query first (owner decision, 5 Dec 2026),
+      // so however many untouched prospects an agent holds, a due callback is never left out.
+      const due = await prisma.prospect.findMany({
+        where: { ...mine, tasks: { some: { status: "open", dueAt: { lte: now } } } },
+        select,
+        take: SIZE,
       });
+      due.sort((a, b) => (a.tasks[0]?.dueAt.getTime() ?? 0) - (b.tasks[0]?.dueAt.getTime() ?? 0));
+      // Then untouched prospects, retries and follow-ups with no open task. A next step due later
+      // waits in Tasks until it is due (4 Dec 2026), so the queue never offers a callback early.
+      const rest = [];
+      for (const status of ["assigned", "retry", "follow_up"] as const) {
+        if (due.length + rest.length >= SIZE) break;
+        rest.push(
+          ...(await prisma.prospect.findMany({
+            where: { ...mine, status, tasks: { none: { status: "open" } } },
+            orderBy: [{ assignedAt: "asc" }, { id: "asc" }],
+            select,
+            take: SIZE - due.length - rest.length,
+          })),
+        );
+      }
       const agent = await prisma.user.findUnique({
         where: { id: auth.user.id },
         select: { mobileE164: true },
       });
-      // Due and overdue next steps come first (oldest first), then untouched prospects, retries
-      // and follow-ups with no task. A next step due later waits in Tasks until it is due (owner
-      // decision, 4 Dec 2026), so the queue never offers a callback early.
-      const due = (p: (typeof rows)[number]) => p.tasks[0]?.dueAt ?? null;
-      const callable = rows.filter((p) => {
-        const d = due(p);
-        return !d || d.getTime() <= now.getTime();
-      });
-      const rank = (p: (typeof rows)[number]) =>
-        due(p) ? 0 : p.status === "assigned" ? 1 : p.status === "retry" ? 2 : 3;
-      const sorted = [...callable]
-        .sort((a, b) => rank(a) - rank(b) || (due(a)?.getTime() ?? 0) - (due(b)?.getTime() ?? 0))
-        .slice(0, 25);
       const { mode } = await modeOf(auth.user.id);
       const out = [];
-      for (const { tasks, ...p } of sorted) {
+      for (const { tasks, ...p } of [...due, ...rest]) {
+        // Every rule shows its reason, the one-call-a-day rule included (5 Dec 2026).
         const block =
           mode === "manual"
-            ? await manualFacts(p.e164, now)
-            : await prospectFacts(p.e164, agent?.mobileE164 ?? null, now);
+            ? await manualFacts(p.e164, now, p.businessLineId)
+            : await prospectFacts(p.e164, agent?.mobileE164 ?? null, now, p.businessLineId);
         out.push({
           ...p,
           callbackDueAt: tasks[0]?.dueAt ?? null,
+          nextStep: tasks[0]?.type ?? null,
           block,
-          reason: block ? teamCallBlockLabels[block] : null,
+          reason: await reasonOf(block, p, now),
         });
       }
       return out;
@@ -1510,13 +1705,7 @@ export function createDialerService(
       const existing = await prisma.call.findUnique({ where: { providerCallId: uuid } });
       // A call from a prospect's phone is matched to the prospect and rings its owner first
       // (§11.4 step 8, §11.5): 140-series numbers cannot receive calls.
-      const prospect = toE164(from)
-        ? await prisma.prospect.findFirst({
-            where: { e164: from, status: { not: "converted" } },
-            orderBy: { lastActivityAt: { sort: "desc", nulls: "last" } },
-            select: { id: true, ownerId: true },
-          })
-        : null;
+      const prospect = toE164(from) ? await inboundProspect(from) : null;
       const call =
         existing ??
         (await prisma.$transaction(async (tx) => {
@@ -1789,7 +1978,20 @@ export function createDialerService(
               result: "dnd_blocked",
             },
           });
+          await tx.task.updateMany({
+            where: { prospectId: pr.id, status: "open" },
+            data: { status: "done", completedAt: now },
+          });
         }
+        // DND is about the phone: the same number closes in every line (5 Dec 2026).
+        if (final === "dnd_blocked" && pr)
+          await closeSamePhone(tx, {
+            e164: call.e164,
+            exceptId: pr.id,
+            reason: "dnd_blocked",
+            actorId: call.agentId,
+            now,
+          });
         // A prospect called back and nobody answered: a callback task for its owner.
         if (final === "missed" && pr?.ownerId && !call.contactId) {
           const dueAt = new Date(now.getTime() + 30 * 60 * 1000);

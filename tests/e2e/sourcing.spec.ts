@@ -84,6 +84,8 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByLabel("Business line").click();
   await page.getByRole("option", { name: "Tech Labs services" }).click();
+  // A new search starts with its line's website rule (owner decision, 5 Dec 2026).
+  await expect(dialog.getByLabel("Website")).toHaveText("Without a website");
   await dialog.getByLabel("Search terms").fill("cafe");
   // Categories are optional and picked from Google's own list.
   await dialog.getByLabel("Search Google categories").fill("cafe");
@@ -158,6 +160,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await expect(table.getByRole("link", { name: "Koramangala Bakes" })).toBeVisible();
   await expect(table.getByText("No Phone Kitchen")).toHaveCount(0);
   await expect(table.getByText("Untouched").first()).toBeVisible();
+  // Work tabs with counts (owner decision, 5 Dec 2026).
+  const work = agent.getByRole("group", { name: "Work" });
+  await expect(work.getByRole("button", { name: /To call/ })).toContainText("2");
   await expect(agent.getByRole("button", { name: "Get more" })).toBeVisible();
   await expectAccessible(agent);
 
@@ -175,6 +180,11 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   const today = page.getByRole("region", { name: "Today" }).getByRole("listitem");
   await expect(today.filter({ hasText: agentName })).toContainText("0 of 20 worked");
   await expect(today.filter({ hasText: "Ravi M" })).toHaveCount(0);
+  // Pending now is live: the agent holds two untouched prospects with a phone.
+  const pendingNow = page.getByRole("region", { name: "Pending now" });
+  await expect(pendingNow.getByRole("link", { name: `${agentName}, Untouched: 2` })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Results" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Calls" })).toBeVisible();
   await expectAccessible(page);
 
   // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
