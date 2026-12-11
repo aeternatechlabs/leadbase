@@ -52,6 +52,7 @@ import {
   linesWhere,
   matchesWebsiteRule,
   pickAcrossLines,
+  phoneSearch,
   pincodeOf,
   placePhone,
   planDistribution,
@@ -983,13 +984,12 @@ export function createSourcingService(
       and.push(await attentionFilter(q.attention, people, new Date()));
     }
     if (q.q) {
-      const digits = q.q.replace(/\D/g, "");
       and.push({
         OR: [
           { name: { contains: q.q, mode: "insensitive" } },
           { website: { contains: q.q, mode: "insensitive" } },
           { address: { contains: q.q, mode: "insensitive" } },
-          ...(digits.length >= 4 ? [{ e164: { contains: digits } }] : []),
+          ...phoneSearch(q.q).map((d) => ({ e164: { contains: d } })),
         ],
       });
     }

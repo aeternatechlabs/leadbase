@@ -577,3 +577,14 @@ export const istWeekday = (now: Date) => new Date(now.getTime() + IST_OFFSET_MS)
 /** The IST month, YYYY-MM, for the monthly Apify budget. */
 export const istMonth = (now: Date) =>
   new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 7);
+
+/**
+ * The digit strings a phone search matches in E.164 (11 Dec 2026): one leading 0 is dropped, and
+ * a 10-digit number also matches with 91 in front, so "098…", "98…", "+91 98…" and "91 98…" all
+ * find the same prospect. Fewer than 4 digits is not a phone search.
+ */
+export function phoneSearch(text: string): string[] {
+  const digits = text.replace(/\D/g, "").replace(/^0/, "");
+  if (digits.length < 4) return [];
+  return digits.length === 10 ? [digits, `91${digits}`] : [digits];
+}

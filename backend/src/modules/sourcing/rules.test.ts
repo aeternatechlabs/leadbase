@@ -18,6 +18,7 @@ import {
   isWorkingDay,
   workingDaysBetween,
   manualAllowed,
+  phoneSearch,
   manualCallBlock,
   manualCallStatus,
   matchesWebsiteRule,
@@ -575,5 +576,18 @@ describe("Manual prospect call checks (§3.1 'Manual prospect calls')", () => {
     expect(manualCallStatus("busy")).toEqual({ status: "busy", connected: false });
     expect(manualCallStatus("interested")).toEqual({ status: "completed", connected: true });
     expect(manualCallStatus("wrong_number")).toEqual({ status: "completed", connected: true });
+  });
+});
+
+describe("phoneSearch", () => {
+  it("finds the same number however it is typed", () => {
+    expect(phoneSearch("098450 12345")).toEqual(["9845012345", "919845012345"]);
+    expect(phoneSearch("98450 12345")).toEqual(["9845012345", "919845012345"]);
+    expect(phoneSearch("+91 98450 12345")).toEqual(["919845012345"]);
+    expect(phoneSearch("91 98450 12345")).toEqual(["919845012345"]);
+  });
+
+  it("ignores text with fewer than 4 digits", () => {
+    expect(phoneSearch("Cafe 12")).toEqual([]);
   });
 });
