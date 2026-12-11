@@ -1,6 +1,5 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
-  APIFY_MIN_RUN_CAP_USD,
   GOOGLE_MAPS_ACTOR,
   callModeSchema,
   can,
@@ -40,8 +39,11 @@ import {
   canSetCallMode,
   decidePlace,
   effectiveCallMode,
-  estimateMicroUsd,
+  effectiveCapMicroUsd,
+  fitPlacesPerTerm,
   getMoreAllowance,
+  maxPlacesForCap,
+  runCostMicroUsd,
   istMonth,
   istTime,
   istWeekday,
@@ -448,6 +450,25 @@ export function placesPerTerm(s: {
 }): number {
   if (!s.totalPlaces) return s.maxPlaces;
   return Math.max(1, Math.ceil(s.totalPlaces / Math.max(1, s.searchTerms.length)));
+}
+
+/**
+ * Places per term for a run of this search, sized to fit under the per-run cap with the start
+ * fee (owner decision, 11 Dec 2026). Manual runs and refill runs alike.
+ */
+export function sizedPlacesPerTerm(
+  search: Parameters<typeof placesPerTerm>[0] & Parameters<typeof fitPlacesPerTerm>[2],
+  s: Pick<SourcingSettings, "runCapUsd" | "pricePer1000Usd" | "filterPricePer1000Usd">,
+): number {
+  return fitPlacesPerTerm(placesPerTerm(search), effectiveCapMicroUsd(s.runCapUsd), search, s);
+}
+
+/** What one run of this search costs, sized to the cap, start fee included. */
+function sizedEstimateMicro(
+  search: Parameters<typeof sizedPlacesPerTerm>[0] & { maxPlaces: number },
+  s: Parameters<typeof sizedPlacesPerTerm>[1],
+): number {
+  return runCostMicroUsd({ ...search, maxPlaces: sizedPlacesPerTerm(search, s) }, s);
 }
 
 const blockLabels = {
@@ -1229,7 +1250,7 @@ export function createSourcingService(
       const s = await settings.sourcing();
       return rows.map(({ runs, _count, ...r }) => ({
         ...r,
-        estimateUsd: usd(estimateMicroUsd(r, s)),
+        estimateUsd: usd(sizedEstimateMicro(r, s)),
         nextArea: r.areas.length ? r.areas[r.nextAreaIndex % r.areas.length] : null,
         lastRun: runs[0] ? runView(runs[0]) : null,
         prospects: _count.prospects,
@@ -1259,7 +1280,7 @@ export function createSourcingService(
       return {
         ...row,
         runs: row.runs.map(runView),
-        estimateUsd: usd(estimateMicroUsd(row, s)),
+        estimateUsd: usd(sizedEstimateMicro(row, s)),
         nextArea: row.areas.length ? row.areas[row.nextAreaIndex % row.areas.length] : null,
       };
     },
@@ -1345,11 +1366,12 @@ export function createSourcingService(
         : !deps.webhookUrl
           ? "webhook_not_configured"
           : runBlock(sp.spentMicro, s);
-      const perTerm = placesPerTerm(search);
-      const sized = { ...search, maxPlaces: perTerm };
-      const estimate = estimateMicroUsd(sized, s);
-      const perPlace = estimateMicroUsd({ ...sized, maxPlaces: 1 }, s) / search.searchTerms.length;
-      const capMicro = Math.max(s.runCapUsd, APIFY_MIN_RUN_CAP_USD) * MICRO;
+      const capMicro = effectiveCapMicroUsd(s.runCapUsd);
+      const asked = placesPerTerm(search);
+      // The run is sized to the cap at the start (11 Dec 2026), so the estimate is for that size.
+      const perTerm = fitPlacesPerTerm(asked, capMicro, search, s);
+      const estimate = runCostMicroUsd({ ...search, maxPlaces: perTerm }, s);
+      const fit = maxPlacesForCap(capMicro, search, s);
       const area = search.areas.length
         ? (search.areas[search.nextAreaIndex % search.areas.length] ?? null)
         : null;
@@ -1366,9 +1388,10 @@ export function createSourcingService(
       return {
         estimateUsd: usd(estimate),
         capUsd: s.runCapUsd,
-        capLimitsRun: estimate > capMicro,
-        /** The most places the per-run cap pays for */
-        maxPlacesForCap: perPlace > 0 ? Math.floor(capMicro / perPlace) : null,
+        /** The search asks for more than the cap pays for, so the run is made smaller */
+        capLimitsRun: perTerm < asked,
+        /** The most places the per-run cap pays for, start fee included */
+        maxPlacesForCap: fit,
         placesAsked: perTerm * search.searchTerms.length,
         placesPerTerm: perTerm,
         /** Share of places found that became callable prospects in past runs, or null */
@@ -1406,7 +1429,7 @@ export function createSourcingService(
       if (!deps.webhookUrl)
         throw new AppError("service_unavailable", blockLabels.webhook_not_configured);
       const s = await settings.sourcing();
-      const capMicro = Math.round(Math.max(s.runCapUsd, APIFY_MIN_RUN_CAP_USD) * MICRO);
+      const capMicro = effectiveCapMicroUsd(s.runCapUsd);
       // Read outside the lock: an HTTP call must not hold the database lock.
       const real = await realUsage();
       const run = await prisma.$transaction(async (tx) => {
@@ -1423,20 +1446,16 @@ export function createSourcingService(
           where: { id: searchId },
           data: { nextAreaIndex: (index + 1) % search.areas.length },
         });
-        // A refill run fits under the cap, so it finishes and its area counts as searched.
-        let maxPlaces = placesPerTerm(search);
-        if (refillAreaName) {
-          const perPlace = estimateMicroUsd({ ...search, maxPlaces: 1 }, s);
-          const fit = perPlace > 0 ? Math.floor((capMicro * 0.95) / perPlace) : maxPlaces;
-          maxPlaces = Math.max(1, Math.min(maxPlaces, fit));
-        }
+        // Every run is sized to fit under the cap, start fee included, so it finishes and its
+        // area counts as searched (owner decision, 11 Dec 2026).
+        const maxPlaces = fitPlacesPerTerm(placesPerTerm(search), capMicro, search, s);
         await ledger(tx, capMicro, now);
         const created = await tx.sourcingRun.create({
           data: {
             searchId,
             area,
             trigger,
-            estimateMicroUsd: estimateMicroUsd({ ...search, maxPlaces }, s),
+            estimateMicroUsd: runCostMicroUsd({ ...search, maxPlaces }, s),
             capMicroUsd: capMicro,
             ledgerMicroUsd: capMicro,
             startedById: actorId,

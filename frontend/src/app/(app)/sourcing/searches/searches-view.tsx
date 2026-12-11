@@ -1,7 +1,9 @@
 "use client";
 
 import {
+  effectiveCapMicroUsd,
   googleCategories,
+  maxPlacesForCap,
   runReviewLabels,
   runStatusLabels,
   searchWebsiteForRule,
@@ -211,9 +213,32 @@ function SearchDialog({
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
   const [pending, setPending] = useState(false);
   const enrichment = settings.data?.sourcing.companySizeEnrichment ?? false;
+  const prices = settings.data?.sourcing;
+  const capUsd = prices?.runCapUsd ?? 0;
+  // The same maths as the server (shared code), so the limit here is the one a run is sized to.
+  const capFit = prices
+    ? maxPlacesForCap(
+        effectiveCapMicroUsd(prices.runCapUsd),
+        {
+          categories,
+          website,
+          skipClosed,
+          minRating: minRating === "any" ? null : Number(minRating),
+        },
+        prices,
+      )
+    : null;
+  const capText =
+    capFit === null
+      ? ""
+      : `Your $${capUsd.toFixed(2)} cap pays for up to ${String(capFit)} places per run.`;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
+    if (capFit !== null && Number(totalPlaces) > capFit) {
+      setErrors({ totalPlaces: [capText] });
+      return;
+    }
     const body: SearchInput = {
       name: name.trim(),
       businessLineId: lineId,
@@ -346,7 +371,7 @@ function SearchDialog({
             <Field
               id="s-max"
               label="Places to search for, per run"
-              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. New callable prospects are fewer: duplicates, closed places and places with no phone are removed.`}
+              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. ${capText}`}
               error={err("totalPlaces") ?? err("maxPlaces")}
             >
               <Input
