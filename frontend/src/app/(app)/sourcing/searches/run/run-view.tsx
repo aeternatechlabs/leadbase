@@ -86,7 +86,11 @@ export function RunView() {
     try {
       const res = await sourcingApi.reviewRun(id, body);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success(`${done}: ${String(res.prospects)} places`);
+      if (res.owner && res.pooled)
+        toast.success(
+          `Assigned ${String(res.assigned ?? 0)}. ${String(res.pooled)} went to the pool: ${res.owner.name} holds ${String(res.owner.limit)}.`,
+        );
+      else toast.success(`${done}: ${String(res.prospects)} places`);
     } catch (err) {
       toastError(err);
     } finally {

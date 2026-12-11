@@ -20,6 +20,12 @@ import {
   Badge,
   Button,
   Checkbox,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -45,7 +51,12 @@ import { ChevronDown, Download, Phone, Sparkles, Store } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
-import { ChangeLineDialog } from "@/components/change-line";
+import {
+  ChangeLineDialog,
+  OverLimitNote,
+  overLimit,
+  type OverLimit,
+} from "@/components/change-line";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
@@ -155,6 +166,12 @@ export function ProspectsView() {
   const selection = useSelection(query);
   const [pulling, setPulling] = useState(false);
   const [changing, setChanging] = useState(false);
+  // A bulk assign that puts someone above their hold limit waits for one more click (§3.18).
+  const [overAssign, setOverAssign] = useState<{
+    id: string;
+    name: string;
+    over: OverLimit[];
+  } | null>(null);
   useListKeys();
   const page = Number(url.get("page") || "1");
   const rows = prospects.data?.prospects ?? [];
@@ -341,7 +358,14 @@ export function ProspectsView() {
                   {agents.data?.agents.map((a) => (
                     <DropdownMenuItem
                       key={a.id}
-                      onSelect={() => void assign(a.id, `Assigned to ${a.name}:`)}
+                      onSelect={() => {
+                        const over = overLimit(
+                          [{ name: a.name, untouched: a.untouched, limit: a.effectiveLimit }],
+                          selection.ids.length,
+                        );
+                        if (over.length) setOverAssign({ id: a.id, name: a.name, over });
+                        else void assign(a.id, `Assigned to ${a.name}:`);
+                      }}
                     >
                       {a.name}
                     </DropdownMenuItem>
@@ -485,6 +509,35 @@ export function ProspectsView() {
               ))}
             </TableBody>
           </Table>
+          {overAssign ? (
+            <Dialog open onOpenChange={(v) => !v && setOverAssign(null)}>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>
+                    Assign {String(selection.ids.length)} to {overAssign.name}?
+                  </DialogTitle>
+                  <DialogDescription>
+                    Managers can assign above the limit. Distribution and Get more never do.
+                  </DialogDescription>
+                </DialogHeader>
+                <OverLimitNote over={overAssign.over} />
+                <DialogFooter>
+                  <Button variant="secondary" onClick={() => setOverAssign(null)}>
+                    Cancel
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      const { id, name } = overAssign;
+                      setOverAssign(null);
+                      void assign(id, `Assigned to ${name}:`);
+                    }}
+                  >
+                    Assign anyway
+                  </Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          ) : null}
           {canManage ? (
             <ChangeLineDialog
               open={changing}

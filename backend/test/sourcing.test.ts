@@ -1792,6 +1792,37 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     expect(list.prospects.find((p) => p.name === "Cafe 2")?.outsideRule).toBe(false);
   });
 
+  it("review assign stops at the person's room and sends the rest to the pool", async () => {
+    await setSourcing({ dailyLimit: 3 });
+    const a = await member("room.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      onDuty: false,
+    });
+    // Already holds one untouched prospect, so there is room for two more.
+    await prospects(1, TECH, { ownerId: a.id, status: "assigned", assignedAt: new Date() });
+    const id = await search();
+    const res = await post(admin, `/api/sourcing/searches/${id}/run`);
+    dataset = [1, 2, 3, 4].map((n) => place(n, { website: null }));
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
+    await webhook(remote.id);
+    const runId = (res.body as { run: { id: string } }).run.id;
+    const review = await post(admin, `/api/sourcing/runs/${runId}/review`, {
+      action: "assign",
+      ownerId: a.id,
+    });
+    expect(review.status).toBe(200);
+    expect(review.body).toMatchObject({
+      prospects: 4,
+      assigned: 2,
+      pooled: 2,
+      owner: { limit: 3 },
+    });
+    expect(await prisma.prospect.count({ where: { ownerId: a.id, status: "assigned" } })).toBe(3);
+    expect(await prisma.prospect.count({ where: { runId, status: "pool", ownerId: null } })).toBe(
+      2,
+    );
+  });
+
   it("counts a search's prospects exactly as its list does (11 Dec 2026)", async () => {
     const id = await search();
     for (const status of ["pool", "assigned", "closed", "converted", "review", "discarded"])

@@ -1167,12 +1167,19 @@ export function createSourcingService(
           team: { select: { id: true, name: true } },
         },
       });
+      const held = await prisma.prospect.groupBy({
+        by: ["ownerId"],
+        where: { status: "assigned", ownerId: { in: users.map((u) => u.id) } },
+        _count: true,
+      });
       return users.map(({ roleRef, teamId, ...u }) => ({
         ...u,
         role: roleRef.name,
         /** The lines distribution uses: the agent's own, or the default line */
         effectiveLineIds: linesOf(u, s),
         effectiveLimit: limitFor({ ...u, roleRef }, s),
+        /** Untouched prospects held now, for the over-limit confirm (§3.18) */
+        untouched: held.find((h) => h.ownerId === u.id)?._count ?? 0,
         /** The mode the agent works in now: their own, the default, or Manual when locked */
         effectiveCallMode: effectiveCallMode(
           (u.callMode as CallMode | null) ?? null,
@@ -1947,6 +1954,12 @@ export function createSourcingService(
       if (!["succeeded", "aborted", "failed", "timed_out"].includes(run.status))
         throw new AppError("conflict", "Wait for the run to finish before reviewing it.");
       const now = new Date();
+      const s = await settings.sourcing();
+      let assignee: {
+        name: string;
+        dailyLimitOverride: number | null;
+        roleRef: { name: string };
+      } | null = null;
       if (input.action === "assign") {
         const m = manageScope(auth);
         const owner = await prisma.user.findFirst({
@@ -1956,23 +1969,31 @@ export function createSourcingService(
             roleRef: agentRole,
             ...(m === "all" || !m ? {} : { teamId: m.teamId }),
           },
-          select: { businessLineIds: true },
+          select: {
+            name: true,
+            businessLineIds: true,
+            dailyLimitOverride: true,
+            roleRef: { select: { name: true } },
+          },
         });
         if (!owner)
           throw new AppError("validation_failed", "Some fields are invalid.", {
             ownerId: ["Choose an active colleague who works prospects."],
           });
+        assignee = owner;
         // The person must have the search's line (owner decision, 5 Dec 2026).
         const search = await prisma.savedSearch.findUniqueOrThrow({
           where: { id: run.searchId },
           select: { businessLineId: true },
         });
-        if (!linesOf(owner, await settings.sourcing()).includes(search.businessLineId))
+        if (!linesOf(owner, s).includes(search.businessLineId))
           throw new AppError("validation_failed", "Some fields are invalid.", {
             ownerId: ["This person doesn't have this search's business line."],
           });
       }
+      const limit = assignee ? limitFor(assignee, s) : 0;
       const result = await prisma.$transaction(async (tx) => {
+        let assigned = 0;
         const claimed = await tx.sourcingRun.updateMany({
           where: { id: runId, review: "pending" },
           data: {
@@ -2002,15 +2023,23 @@ export function createSourcingService(
             data: { status: "pool" },
           });
           if (input.action === "assign") {
-            // Only prospects with a phone that match the line's website rule; the rest stay in
-            // the pool (owner decision, 11 Dec 2026).
+            // Only prospects with a phone that match the line's website rule, and only up to the
+            // person's room under their limit; the rest stay in the pool (owner decision,
+            // 11 Dec 2026). The distribution lock keeps the count right.
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
             const rules = await lineRules(tx);
+            const holding = await tx.prospect.count({
+              where: { ownerId: input.ownerId, status: "assigned" },
+            });
+            const room = Math.max(0, limit - holding);
             const callable = waiting
               .filter(
                 (p) => p.e164 && matchesWebsiteRule(p.domain, rules.get(p.businessLineId) ?? "any"),
               )
+              .slice(0, room)
               .map((p) => p.id);
             await assignTo(tx, callable, input.ownerId, "manual", auth.user.id, now);
+            assigned = callable.length;
           }
         }
         await writeAudit(tx, {
@@ -2020,20 +2049,29 @@ export function createSourcingService(
           entityId: runId,
           after: {
             prospects: waiting.length,
-            ...(input.action === "assign" ? { ownerId: input.ownerId } : {}),
+            ...(input.action === "assign" ? { ownerId: input.ownerId, assigned } : {}),
           },
         });
-        return waiting.length;
+        return { prospects: waiting.length, assigned };
       });
-      if (input.action === "assign" && input.ownerId !== auth.user.id && result)
+      if (input.action === "assign" && input.ownerId !== auth.user.id && result.assigned)
         await notifications.notify(prisma, {
           userId: input.ownerId,
           kind: "sourcing",
-          title: `${String(result)} prospect${result === 1 ? "" : "s"} assigned to you`,
+          title: `${String(result.assigned)} prospect${result.assigned === 1 ? "" : "s"} assigned to you`,
           link: "/sourcing/prospects/?view=mine",
         });
       if (input.action === "release") await this.distribute(now);
-      return { prospects: result };
+      return {
+        prospects: result.prospects,
+        ...(assignee
+          ? {
+              assigned: result.assigned,
+              pooled: result.prospects - result.assigned,
+              owner: { name: assignee.name, limit },
+            }
+          : {}),
+      };
     },
 
     /**
@@ -2466,7 +2504,14 @@ export function createSourcingService(
           ...(m === "all" ? {} : { teamId: m.teamId ?? "none" }),
         },
         orderBy: { name: "asc" },
-        select: { id: true, name: true, onDuty: true, businessLineIds: true },
+        select: {
+          id: true,
+          name: true,
+          onDuty: true,
+          businessLineIds: true,
+          dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
+        },
       });
       const members = users.filter((u) => linesOf(u, s).includes(lineId));
       const held = await prisma.prospect.groupBy({
@@ -2479,6 +2524,8 @@ export function createSourcingService(
         name: u.name,
         onDuty: u.onDuty,
         untouched: held.find((h) => h.ownerId === u.id)?._count ?? 0,
+        /** The hold limit, shown when a manager's move goes above it (§3.18) */
+        limit: limitFor(u, s),
       }));
     },
 

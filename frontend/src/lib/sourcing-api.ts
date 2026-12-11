@@ -303,6 +303,8 @@ export type SourcingAgent = {
   /** The lines distribution uses: their own, or the default line */
   effectiveLineIds: string[];
   effectiveLimit: number;
+  /** Untouched prospects held now */
+  untouched: number;
   /** The agent's own call mode; null uses the default */
   callMode: CallMode | null;
   /** The mode the agent works in now (Manual while Automatic is locked) */
@@ -392,7 +394,14 @@ type LineBody = {
 };
 
 /** Someone who can receive prospects of a line in a split (owner decision, 5 Dec 2026). */
-export type LineMember = { id: string; name: string; onDuty: boolean; untouched: number };
+export type LineMember = {
+  id: string;
+  name: string;
+  onDuty: boolean;
+  untouched: number;
+  /** The hold limit */
+  limit: number;
+};
 
 export type ChangeLineBody =
   | { mode: "pool"; ids: string[]; toLineId: string }
@@ -626,7 +635,14 @@ export const sourcingApi = {
   reviewRun: (
     runId: string,
     body: { action: "release" } | { action: "discard" } | { action: "assign"; ownerId: string },
-  ) => api<{ prospects: number }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
+  ) =>
+    api<{
+      prospects: number;
+      /** Assign only: how many went to the person and how many to the pool (§3.18) */
+      assigned?: number;
+      pooled?: number;
+      owner?: { name: string; limit: number };
+    }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
   rebalance: (userId: string) =>
     api<{ moved: number; inCall: number }>("/api/sourcing/rebalance", {
       method: "POST",
