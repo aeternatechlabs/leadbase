@@ -524,7 +524,8 @@ describe("distribution (§11.5 step 5)", () => {
       .set("x-csrf-token", token)
       .send({ onDuty: true });
     expect(res.status).toBe(200);
-    expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(3);
+    // The top-up runs after the reply, so wait for it.
+    await expect.poll(() => prisma.prospect.count({ where: { ownerId: a.id } })).toBe(3);
   });
 
   it("skips agents who are off duty or paused", async () => {

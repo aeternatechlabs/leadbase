@@ -512,11 +512,14 @@ export function crmRoutes({
           after: { onDuty },
         });
       });
-      // Coming on duty tops the agent up to their daily limit at once, so an agent who starts
-      // after the 09:30 distribution still gets their prospects. A failure here never blocks
-      // the switch; the next import, the 09:30 run and "Get more" cover it.
-      if (onDuty) await s.sourcing.distribute().catch(() => undefined);
       res.json({ onDuty });
+      // Coming on duty tops the agent up at once (working days only, §3.5), after the reply so
+      // the switch never waits for it. A failure is logged; the next import, the 09:30 run and
+      // "Get more" cover it.
+      if (onDuty)
+        void s.sourcing.distribute().catch((err: unknown) => {
+          req.log.warn({ err }, "distribution after coming on duty failed");
+        });
     }),
   );
   /** Colleagues for owner and assignee pickers: id, name and on-duty only. */
