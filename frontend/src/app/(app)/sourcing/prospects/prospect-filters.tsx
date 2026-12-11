@@ -394,9 +394,11 @@ export function ProspectFilterBar({
   const lineChoices = [{ id: "", name: "All lines", count: linesTotal }, ...lines];
 
   return (
-    <div className="mb-4 flex flex-col gap-3">
+    // A container, so the line control's layout follows the bar's width (not the viewport,
+    // which includes the sidebar) and never moves when the tab counts change.
+    <div className="@container mb-4 flex flex-col gap-3">
       {/* Row 1: work tabs, and the line control when the user works more than one line. */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <div role="tablist" aria-label="Work" className="flex flex-wrap gap-1">
           {workTabs.map(([tid, label, n]) => (
             <button
@@ -423,7 +425,7 @@ export function ProspectFilterBar({
             <div
               role="group"
               aria-label="Business line"
-              className="hidden rounded-input border border-border-control p-0.5 xl:inline-flex"
+              className="ml-auto hidden shrink-0 rounded-input border border-border-control p-0.5 @6xl:inline-flex"
             >
               {lineChoices.map((l) => (
                 <button
@@ -445,7 +447,7 @@ export function ProspectFilterBar({
                 </button>
               ))}
             </div>
-            <div className="xl:hidden">
+            <div className="ml-auto @6xl:hidden">
               <Select
                 value={line || "all"}
                 onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
@@ -468,9 +470,10 @@ export function ProspectFilterBar({
       </div>
 
       {/* Row 2: search, pinned filters and the Filters popover; sort, views, columns right. */}
-      <div className="flex flex-col gap-2 md:flex-row md:items-center">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <form role="search" onSubmit={onSearch}>
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {/* Wide enough for the whole placeholder; it never shrinks into a clipped hint. */}
+          <form role="search" onSubmit={onSearch} className="w-full sm:w-72 sm:shrink-0">
             <label htmlFor={`${id}-q`} className="sr-only">
               Search prospects
             </label>
@@ -482,7 +485,7 @@ export function ProspectFilterBar({
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search name, phone or website"
-                className="h-8 w-full pl-8 sm:w-64"
+                className="h-8 w-full pl-8"
               />
             </div>
           </form>
@@ -594,7 +597,7 @@ export function ProspectFilterBar({
             </PopoverContent>
           </Popover>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2 md:justify-end">{end}</div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">{end}</div>
       </div>
 
       {/* Row 3: only when something non-default is set. */}

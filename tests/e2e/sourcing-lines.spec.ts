@@ -19,7 +19,8 @@ async function csrf(page: Page) {
 const countOf = (text: string) => Number(/([\d,]+)\s*$/.exec(text.trim())?.[1]?.replace(/,/g, ""));
 
 test("a line chip's count equals the rows it shows", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // Wide enough for the line buttons; narrower bars show the line select instead.
+  await page.setViewportSize({ width: 1600, height: 900 });
   await signInAsAdmin(page);
   const h = await csrf(page);
 
