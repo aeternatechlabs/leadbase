@@ -1014,6 +1014,7 @@ export function createSourcingService(
   /** The list's extra columns: the next step, and follow-ups outside the owner's lines. */
   const listSelect = {
     ...prospectSelect,
+    domain: true,
     owner: { select: { id: true, name: true, businessLineIds: true } },
     tasks: {
       where: { status: "open" },
@@ -1070,7 +1071,18 @@ export function createSourcingService(
           "conflict",
           `Leads are still in these stages: ${missing.join(", ")}. Move them first.`,
         );
-      const line = await prisma.businessLine.update({ where: { id }, data: input });
+      const line = await prisma.$transaction(async (tx) => {
+        const updated = await tx.businessLine.update({ where: { id }, data: input });
+        // A rule of "with" or "without" sets every search of the line to match (owner decision,
+        // 11 Dec 2026). Existing prospects keep their line; those that no longer match show the
+        // "Outside line rule" badge.
+        if (input.websiteRule && input.websiteRule !== "any")
+          await tx.savedSearch.updateMany({
+            where: { businessLineId: id },
+            data: { website: searchWebsiteForRule[input.websiteRule] },
+          });
+        return updated;
+      });
       await writeAudit(prisma, {
         ...meta,
         action: "business_line.updated",
@@ -1295,14 +1307,17 @@ export function createSourcingService(
         throw new AppError("validation_failed", "Some fields are invalid.", {
           businessLineId: ["Business line not found."],
         });
-      // A new search starts with its line's website rule; an edit keeps its own (5 Dec 2026).
+      // A line with a website rule sets the search's option whatever the input says (owner
+      // decision, 11 Dec 2026). Only a line with rule "any" lets the search choose; a new search
+      // then starts with "all" and an edit keeps its own.
+      const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
       const current = id
         ? await prisma.savedSearch.findUnique({ where: { id }, select: { website: true } })
         : null;
       const website =
-        input.website ??
-        current?.website ??
-        searchWebsiteForRule[websiteRuleSchema.catch("any").parse(line.websiteRule)];
+        rule !== "any"
+          ? searchWebsiteForRule[rule]
+          : (input.website ?? current?.website ?? searchWebsiteForRule[rule]);
       const data = {
         ...input,
         website,
@@ -1698,6 +1713,8 @@ export function createSourcingService(
               : x.domain === keys.domain,
         )?.id ?? null;
       const suppressed = new Set(suppressions.flatMap((x) => (x.e164 ? [x.e164] : [])));
+      // The line's website rule decides which places belong to it (owner decision, 11 Dec 2026).
+      const lineRule = (await lineRules()).get(line) ?? "any";
       const counts = {
         placesFound: items.length,
         created: 0,
@@ -1713,7 +1730,7 @@ export function createSourcingService(
       const data: Prisma.ProspectCreateManyInput[] = [];
       const record: Prisma.SourcingRunPlaceCreateManyInput[] = [];
       for (const { place, keys } of rows) {
-        const d = decidePlace(place, keys, known, suppressed, run.search.website);
+        const d = decidePlace(place, keys, known, suppressed, run.search.website, lineRule);
         const base = {
           runId: run.id,
           placeId: keys.placeId,
@@ -1896,7 +1913,7 @@ export function createSourcingService(
         if (!claimed.count) throw new AppError("conflict", "This run has been reviewed already.");
         const waiting = await tx.prospect.findMany({
           where: { runId, status: "review" },
-          select: { id: true, e164: true },
+          select: { id: true, e164: true, domain: true, businessLineId: true },
         });
         if (input.action === "discard") {
           await tx.prospect.updateMany({
@@ -1909,7 +1926,14 @@ export function createSourcingService(
             data: { status: "pool" },
           });
           if (input.action === "assign") {
-            const callable = waiting.filter((p) => p.e164).map((p) => p.id);
+            // Only prospects with a phone that match the line's website rule; the rest stay in
+            // the pool (owner decision, 11 Dec 2026).
+            const rules = await lineRules(tx);
+            const callable = waiting
+              .filter(
+                (p) => p.e164 && matchesWebsiteRule(p.domain, rules.get(p.businessLineId) ?? "any"),
+              )
+              .map((p) => p.id);
             await assignTo(tx, callable, input.ownerId, "manual", auth.user.id, now);
           }
         }
@@ -2746,6 +2770,7 @@ export function createSourcingService(
           take: q.pageSize,
         });
       const s = await settings.sourcing();
+      const rules = await lineRules();
       // The counts on the tabs: the same filters without the tab itself.
       const base = await prospectWhere(auth, { ...q, tab: undefined, status: undefined });
       const [total, ...counts] = await Promise.all([
@@ -2755,8 +2780,13 @@ export function createSourcingService(
         ),
       ]);
       return {
-        prospects: rows.map(({ tasks, owner, ...p }) => ({
+        prospects: rows.map(({ tasks, owner, domain, ...p }) => ({
           ...p,
+          /**
+           * Breaks its line's current website rule (an older import, or the rule changed later), so
+           * it is not handed out automatically (owner decision, 11 Dec 2026)
+           */
+          outsideRule: !matchesWebsiteRule(domain, rules.get(p.businessLine.id) ?? "any"),
           owner: owner ? { id: owner.id, name: owner.name } : null,
           /** The open next step: its type and due date (owner decision, 5 Dec 2026) */
           nextStep: tasks[0] ? { type: tasks[0].type, dueAt: tasks[0].dueAt } : null,

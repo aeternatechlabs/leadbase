@@ -7,6 +7,7 @@ import {
   runReviewLabels,
   runStatusLabels,
   searchWebsiteForRule,
+  websiteRuleLabels,
 } from "@leadbase/shared";
 import {
   Badge,
@@ -194,8 +195,14 @@ function SearchDialog({
   const [areas, setAreas] = useState(search?.areas.join("\n") ?? "Bengaluru, India");
   // A new search starts with its line's website rule until the user picks one (5 Dec 2026).
   const [picked, setPicked] = useState<SearchInput["website"] | null>(search?.website ?? null);
-  const lineRule = lineList.data?.lines.find((l) => l.id === lineId)?.websiteRule ?? "any";
-  const website = picked ?? searchWebsiteForRule[lineRule];
+  const chosenLine = lineList.data?.lines.find((l) => l.id === lineId);
+  const lineRule = chosenLine?.websiteRule ?? "any";
+  // A line with a rule sets the option; only a line with rule "any" lets the search choose
+  // (owner decision, 11 Dec 2026).
+  const lockedWebsite = lineRule !== "any";
+  const website = lockedWebsite
+    ? searchWebsiteForRule[lineRule]
+    : (picked ?? searchWebsiteForRule[lineRule]);
   const setWebsite = setPicked;
   // One number for the whole run, split across the terms (owner decision, 4 Dec 2026). An older
   // search keeps its per-term number until it is saved again.
@@ -353,21 +360,30 @@ function SearchDialog({
             "One per line, for example: Koramangala, Bengaluru, India",
           )}
           <div className="grid gap-4 sm:grid-cols-3">
-            <Field id="s-web" label="Website">
-              <Select
-                value={website}
-                onValueChange={(v) => setWebsite(v as SearchInput["website"])}
-              >
-                <SelectTrigger id="s-web">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All places</SelectItem>
-                  <SelectItem value="with">With a website</SelectItem>
-                  <SelectItem value="without">Without a website</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
+            {lockedWebsite ? (
+              <div className="flex flex-col gap-1.5">
+                <span className="text-sm font-medium text-text">Own website</span>
+                <p id="s-web" className="text-13 text-text-muted">
+                  Set by the {chosenLine?.name ?? "line"} rule: {websiteRuleLabels[lineRule]}
+                </p>
+              </div>
+            ) : (
+              <Field id="s-web" label="Own website">
+                <Select
+                  value={website}
+                  onValueChange={(v) => setWebsite(v as SearchInput["website"])}
+                >
+                  <SelectTrigger id="s-web">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">Any</SelectItem>
+                    <SelectItem value="with">Yes</SelectItem>
+                    <SelectItem value="without">No</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
             <Field
               id="s-max"
               label="Places to search for, per run"

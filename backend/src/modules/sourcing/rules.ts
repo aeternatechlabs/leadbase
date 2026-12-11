@@ -114,8 +114,11 @@ export function decidePlace(
   keys: DedupKeys,
   known: KnownKeys,
   suppressedPhones: Set<string>,
-  websiteFilter: string = "all",
+  searchWebsite: string = "all",
+  /** The line's rule decides when it isn't "any"; only then does the search's option count (D2) */
+  lineRule: WebsiteRule = "any",
 ): ImportDecision {
+  const websiteFilter = lineRule === "any" ? searchWebsite : lineRule;
   if (isClosedPlace(place)) return { action: "drop_closed" };
   // A place with no phone can never be called, so it is not stored (owner decision, 11 Dec 2026).
   if (!keys.e164) return { action: "no_phone" };

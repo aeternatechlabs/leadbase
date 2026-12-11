@@ -185,6 +185,8 @@ export type ProspectRow = {
   nextStep?: { type: string; dueAt: string } | null;
   /** A follow-up its owner keeps after their line was taken away */
   notTheirLine?: boolean;
+  /** Breaks its line's current website rule, so it is not handed out automatically */
+  outsideRule?: boolean;
 };
 
 export type ProspectTabs = { to_call: number; retry: number; follow_ups: number; closed: number };

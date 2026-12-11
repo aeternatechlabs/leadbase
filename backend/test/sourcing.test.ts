@@ -171,6 +171,9 @@ async function setCompliance(over: Record<string, unknown> = {}) {
 }
 
 async function search(line = TECH) {
+  // A line's website rule now locks the search's option and filters the import (owner decision,
+  // 11 Dec 2026). These tests keep every place, so the line takes any; the rule is tested apart.
+  await prisma.businessLine.update({ where: { id: line }, data: { websiteRule: "any" } });
   const res = await post(admin, "/api/sourcing/searches", {
     name: "Cafes",
     businessLineId: line,
@@ -305,7 +308,7 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
     const id = await search();
     const est = await admin.get(`/api/sourcing/searches/${id}/estimate`);
     // 2 terms × 20 places × ($4 + $1 × 1 filter: category; skip closed is off) ÷ 1,000 = $0.20,
-    // plus Apify's $0.007 start fee (11 Dec 2026)
+    // plus Apify's $0.007 start fee, rounded to the cent (11 Dec 2026)
     expect(est.body).toMatchObject({ estimateUsd: 0.21, capUsd: 1, block: null });
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
@@ -1680,6 +1683,51 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
       decision: "duplicate",
       matchedOn: "place",
     });
+  });
+
+  it("review assign hands out only prospects that match the line rule (11 Dec 2026)", async () => {
+    const a = await member("rule.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    // Imported while the line took any place; the rule changes before the review.
+    await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+    const id = await search();
+    const res = await post(admin, `/api/sourcing/searches/${id}/run`);
+    dataset = [place(1), place(2, { website: null })];
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
+    await webhook(remote.id);
+    await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "without" } });
+    const runId = (res.body as { run: { id: string } }).run.id;
+    await post(admin, `/api/sourcing/runs/${runId}/review`, { action: "assign", ownerId: a.id });
+    const byPlace = async (placeId: string) =>
+      prisma.prospect.findFirstOrThrow({ where: { placeId } });
+    expect(await byPlace("place-2")).toMatchObject({ ownerId: a.id, status: "assigned" });
+    expect(await byPlace("place-1")).toMatchObject({ ownerId: null, status: "pool" });
+    // The list shows the rule breaker with its badge flag, under its own line too.
+    const list = (await admin.get(`/api/sourcing/prospects?line=${TECH}`)).body as {
+      prospects: { name: string; outsideRule: boolean }[];
+    };
+    expect(list.prospects.find((p) => p.name === "Cafe 1")?.outsideRule).toBe(true);
+    expect(list.prospects.find((p) => p.name === "Cafe 2")?.outsideRule).toBe(false);
+  });
+
+  it("locks a search's website option to its line's rule (11 Dec 2026)", async () => {
+    const res = await post(admin, "/api/sourcing/searches", {
+      name: "All places on Tech Labs",
+      businessLineId: TECH,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      website: "all",
+    });
+    expect((res.body as { search: { website: string } }).search.website).toBe("without");
+    const study = await post(admin, "/api/sourcing/searches", {
+      name: "Study abroad",
+      businessLineId: STUDY,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      website: "with",
+    });
+    expect((study.body as { search: { website: string } }).search.website).toBe("with");
   });
 
   it("drops places that fail the website filter, and allows the same place in another line", async () => {

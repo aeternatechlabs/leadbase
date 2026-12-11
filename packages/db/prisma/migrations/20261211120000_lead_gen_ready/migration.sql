@@ -17,3 +17,11 @@ UPDATE "sourcing_run_places" SET "decision" = 'no_phone', "updatedAt" = CURRENT_
 -- A run's "created" no longer includes no-phone places, so older runs count the same way.
 UPDATE "sourcing_runs" SET "created" = GREATEST("created" - "noPhone", 0)
   WHERE "noPhone" > 0;
+
+-- D2: a line's website rule decides which places belong to it. A search on a line with rule
+-- "with" or "without" takes that rule as its website option.
+UPDATE "saved_searches" s SET "website" = l."websiteRule", "updatedAt" = CURRENT_TIMESTAMP
+  FROM "business_lines" l
+  WHERE s."businessLineId" = l."id"
+    AND l."websiteRule" IN ('with', 'without')
+    AND s."website" <> l."websiteRule";

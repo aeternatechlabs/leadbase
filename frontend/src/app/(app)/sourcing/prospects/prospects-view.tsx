@@ -2,7 +2,6 @@
 
 import {
   can,
-  listWebsiteForRule,
   moveSkipReasonLabels,
   taskTypeLabels,
   worksProspects,
@@ -41,6 +40,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -164,14 +164,21 @@ export function ProspectsView() {
   const allIds = rows.map((p) => p.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
-  // Picking a line sets the Website filter to that line's rule, which the user can change
-  // (owner decision, 5 Dec 2026).
+  // A line chip filters only by line (owner decision, 11 Dec 2026), so a prospect never shows
+  // under All lines and vanishes under its own line.
   function setLine(id: string | null) {
-    const rule = linesQ.data?.lines.find((l) => l.id === id)?.websiteRule ?? "any";
-    url.set({ line: id, website: id ? listWebsiteForRule[rule] || null : null });
+    url.set({ line: id });
   }
   const tabs = prospects.data?.tabs;
   const tab = url.get("tab");
+  /** Why a prospect breaks its line's website rule, for the "Outside line rule" badge. */
+  function outsideReason(lineId: string): string {
+    const line = linesQ.data?.lines.find((l) => l.id === lineId);
+    const name = line?.name ?? "This line";
+    return line?.websiteRule === "with"
+      ? `${name} hands out only businesses with their own website, and this one has none.`
+      : `${name} hands out only businesses without their own website, and this one has one.`;
+  }
 
   function onSearch(e: FormEvent) {
     e.preventDefault();
@@ -642,6 +649,15 @@ export function ProspectsView() {
                   {cols.isVisible("status") ? (
                     <TableCell>
                       <StatusBadge p={p} />
+                      {p.outsideRule ? (
+                        <Tooltip
+                          content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
+                        >
+                          <span tabIndex={0} className="mt-1 inline-flex">
+                            <Badge tone="neutral">Outside line rule</Badge>
+                          </span>
+                        </Tooltip>
+                      ) : null}
                       {p.notTheirLine ? (
                         <Badge tone="warning" className="mt-1">
                           Not your line any more

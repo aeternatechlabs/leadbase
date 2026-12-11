@@ -277,6 +277,15 @@ describe("outcomes (§11.5 step 5)", () => {
     const fbKeys = { ...keys, placeId: "p3", domain: websiteDomain(fb.website) };
     expect(decidePlace(fb, fbKeys, k, new Set(), "with").action).toBe("website_filter");
     expect(decidePlace(fb, fbKeys, k, new Set(), "without").action).toBe("create");
+    // The line's rule wins over the search's option (owner decision, 11 Dec 2026).
+    const own = { ...keys, placeId: "p4", e164: "+919845077777", domain: "own.in" };
+    expect(decidePlace({}, own, k, new Set(), "all", "without").action).toBe("website_filter");
+    expect(decidePlace({}, { ...own, domain: null }, k, new Set(), "all", "with").action).toBe(
+      "website_filter",
+    );
+    // Only a line with rule "any" lets the search's option decide.
+    expect(decidePlace({}, own, k, new Set(), "without", "any").action).toBe("website_filter");
+    expect(decidePlace({}, own, k, new Set(), "all", "any").action).toBe("create");
     expect(decidePlace({}, { ...keys, placeId: "p1" }, k, new Set())).toEqual({
       action: "duplicate",
       matchedOn: "place",
