@@ -31,6 +31,7 @@ import {
 import { Loader2, Lock, Plus, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ApiError } from "@/lib/api";
 import { adminApi, keys, useApiMutation, useRoles, type Role } from "@/lib/admin-api";
@@ -285,8 +286,15 @@ export function RolesView() {
       <PageHeader
         title="Roles"
         description="What each role can do. Scope sets whose records: own, their team's, or all."
-        actions={canEdit ? <CreateRoleDialog roles={list} /> : null}
+        actions={
+          canEdit ? (
+            <FreshSessionFields>
+              <CreateRoleDialog roles={list} />
+            </FreshSessionFields>
+          ) : null
+        }
       />
+      {canEdit ? <FreshSessionNotice /> : null}
       <div className="@container">
         <div className="grid gap-6 @3xl:grid-cols-[220px_minmax(0,1fr)]">
           <nav
@@ -316,11 +324,13 @@ export function RolesView() {
             ))}
           </nav>
           {current ? (
-            <RoleEditor
-              key={`${current.id}-${JSON.stringify(current.permissions)}`}
-              role={current}
-              canEdit={canEdit}
-            />
+            <FreshSessionFields>
+              <RoleEditor
+                key={`${current.id}-${JSON.stringify(current.permissions)}`}
+                role={current}
+                canEdit={canEdit}
+              />
+            </FreshSessionFields>
           ) : null}
         </div>
       </div>

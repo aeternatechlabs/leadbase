@@ -3,6 +3,7 @@
 import type { PermissionMap } from "@leadbase/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { ApiError, api, authApi } from "./api";
 
 export type Me = {
@@ -39,6 +40,21 @@ export function useMe() {
     staleTime: 60_000,
     retry: false,
   });
+}
+
+/** Sensitive settings need a sign-in this recent (the API's FRESH_SIGN_IN_MS). */
+export const FRESH_SIGN_IN_MS = 12 * 60 * 60 * 1000;
+
+/** False once the session is older than the recent sign-in window; rechecked every minute. */
+export function useFreshSession(): boolean {
+  const createdAt = useMe().data?.session.createdAt;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  if (!createdAt) return true;
+  return now - new Date(createdAt).getTime() <= FRESH_SIGN_IN_MS;
 }
 
 function appUrl(path: string): string {

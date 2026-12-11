@@ -112,7 +112,9 @@ describe("users", () => {
   });
 
   it("needs a recent sign-in to change roles", async () => {
-    await prisma.session.updateMany({ data: { createdAt: new Date(Date.now() - 60 * 60 * 1000) } });
+    await prisma.session.updateMany({
+      data: { createdAt: new Date(Date.now() - 13 * 60 * 60 * 1000) },
+    });
     const res = await patch(admin, `/api/users/${await userId(arun.email)}`, {
       roleId: await roleId("Viewer"),
     });

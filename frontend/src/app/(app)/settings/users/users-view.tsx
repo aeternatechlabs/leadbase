@@ -59,7 +59,8 @@ import {
   type Team,
   type User,
 } from "@/lib/admin-api";
-import { useMe } from "@/lib/auth";
+import { FreshSessionNotice } from "@/components/fresh-session";
+import { useFreshSession, useMe } from "@/lib/auth";
 import { useHandOverPreview } from "@/lib/sourcing-api";
 import { InviteDialog } from "./invite-dialog";
 
@@ -105,6 +106,8 @@ function RoleCell({
   // so the admin picks who takes them first.
   const [pendingRole, setPendingRole] = useState<string | null>(null);
   const [to, setTo] = useState(TEAM_LEAD_DEFAULT);
+  // Role changes need a recent sign-in (MASTER-PLAN §8.1).
+  const fresh = useFreshSession();
   if (user.isBreakGlass) {
     return (
       <Badge tone="warning">
@@ -119,7 +122,7 @@ function RoleCell({
     <>
       <Select
         value={user.role.id}
-        disabled={update.isPending || user.status !== "active"}
+        disabled={!fresh || update.isPending || user.status !== "active"}
         onValueChange={(roleId) => {
           const next = roles.find((r) => r.id === roleId);
           if (roleWorks(current) && !roleWorks(next)) {
@@ -283,6 +286,8 @@ function DeactivateDialog({
   onOpenChange: (v: boolean) => void;
 }) {
   const [to, setTo] = useState(TEAM_LEAD_DEFAULT);
+  // Role changes need a recent sign-in (MASTER-PLAN §8.1).
+  const fresh = useFreshSession();
   const deactivate = useApiMutation(adminApi.deactivate, {
     invalidate: [keys.users],
     success: `${user.name} deactivated and signed out`,
@@ -537,6 +542,7 @@ export function UsersView() {
           ) : null
         }
       />
+      <FreshSessionNotice />
       <Tabs defaultValue="users">
         <TabsList>
           <TabsTrigger value="users">People</TabsTrigger>

@@ -30,6 +30,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, Trash2, Users } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -803,11 +804,16 @@ export function SourcingSettingsView() {
             </div>
           ) : null}
           {canSettings ? (
-            <SettingsForm
-              initial={settings.data.sourcing}
-              isAdmin={me?.user.role.name === "Admin"}
-              automaticCalling={settings.data.automaticCalling}
-            />
+            <>
+              <FreshSessionNotice />
+              <FreshSessionFields>
+                <SettingsForm
+                  initial={settings.data.sourcing}
+                  isAdmin={me?.user.role.name === "Admin"}
+                  automaticCalling={settings.data.automaticCalling}
+                />
+              </FreshSessionFields>
+            </>
           ) : (
             <p className="max-w-3xl text-13 text-text-muted">
               An admin sets the limits, times, budget and 140-series number. You manage your
