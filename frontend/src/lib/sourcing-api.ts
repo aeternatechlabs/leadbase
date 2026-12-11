@@ -189,7 +189,13 @@ export type ProspectRow = {
   outsideRule?: boolean;
 };
 
-export type ProspectTabs = { to_call: number; retry: number; follow_ups: number; closed: number };
+export type ProspectTabs = {
+  all: number;
+  to_call: number;
+  retry: number;
+  follow_ups: number;
+  closed: number;
+};
 
 export type ProspectDetail = ProspectRow & {
   categories: string[];
@@ -462,9 +468,14 @@ export const useProspects = (q: string) =>
   useQuery({
     queryKey: sourcingKeys.prospects(q),
     queryFn: () =>
-      api<{ prospects: ProspectRow[]; total: number; tabs?: ProspectTabs }>(
-        withQuery("/api/sourcing/prospects", q),
-      ),
+      api<{
+        prospects: ProspectRow[];
+        total: number;
+        tabs?: ProspectTabs;
+        /** Rows per line with the same filters, for the line chips */
+        lines?: Record<string, number>;
+        linesTotal?: number;
+      }>(withQuery("/api/sourcing/prospects", q)),
   });
 
 export const useProspect = (id: string) =>

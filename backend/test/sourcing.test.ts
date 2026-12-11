@@ -1711,6 +1711,29 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     expect(list.prospects.find((p) => p.name === "Cafe 2")?.outsideRule).toBe(false);
   });
 
+  it("counts a search's prospects exactly as its list does (11 Dec 2026)", async () => {
+    const id = await search();
+    for (const status of ["pool", "assigned", "closed", "converted", "review", "discarded"])
+      await prospects(1, TECH, { searchId: id, status });
+    const card = (
+      (await admin.get("/api/sourcing/searches")).body as {
+        searches: { id: string; prospects: number }[];
+      }
+    ).searches.find((s) => s.id === id);
+    const list = (await admin.get(`/api/sourcing/prospects?search=${id}`)).body as {
+      total: number;
+      lines: Record<string, number>;
+      linesTotal: number;
+      tabs: { all: number };
+    };
+    // Waiting for review and discarded are not in the list, so not in the count either.
+    expect(card?.prospects).toBe(4);
+    expect(list.total).toBe(4);
+    expect(list.tabs.all).toBe(4);
+    expect(list.lines[TECH]).toBe(4);
+    expect(list.linesTotal).toBe(4);
+  });
+
   it("locks a search's website option to its line's rule (11 Dec 2026)", async () => {
     const res = await post(admin, "/api/sourcing/searches", {
       name: "All places on Tech Labs",
@@ -2582,7 +2605,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       tabs: Record<string, number>;
       prospects: { id: string; nextStep: { type: string } | null }[];
     };
-    expect(res.tabs).toEqual({ to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
+    expect(res.tabs).toEqual({ all: 7, to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
     expect(res.total).toBe(2);
     expect(res.prospects.map((x) => x.id)).toEqual([sooner, later]);
     expect(res.prospects[0]?.nextStep?.type).toBe("callback");

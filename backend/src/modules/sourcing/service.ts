@@ -1253,16 +1253,22 @@ export function createSourcingService(
         include: {
           businessLine: { select: { id: true, name: true } },
           runs: { orderBy: { createdAt: "desc" }, take: 1 },
-          _count: { select: { prospects: true } },
         },
       });
       const s = await settings.sourcing();
-      return rows.map(({ runs, _count, ...r }) => ({
+      // The same query as the list the card links to, so the number always matches it (owner
+      // decision, 11 Dec 2026).
+      const counts = await Promise.all(
+        rows.map(async (r) =>
+          prisma.prospect.count({ where: await prospectWhere(auth, { search: r.id }) }),
+        ),
+      );
+      return rows.map(({ runs, ...r }, i) => ({
         ...r,
         estimateUsd: usd(sizedEstimateMicro(r, s)),
         nextArea: r.areas.length ? r.areas[r.nextAreaIndex % r.areas.length] : null,
         lastRun: runs[0] ? runView(runs[0]) : null,
-        prospects: _count.prospects,
+        prospects: counts[i] ?? 0,
       }));
     },
 
@@ -2773,12 +2779,18 @@ export function createSourcingService(
       const rules = await lineRules();
       // The counts on the tabs: the same filters without the tab itself.
       const base = await prospectWhere(auth, { ...q, tab: undefined, status: undefined });
-      const [total, ...counts] = await Promise.all([
+      // The counts on the line chips: the same filters without the line (owner decision, 11 Dec
+      // 2026), so each chip's number equals the rows it shows.
+      const lineBase = await prospectWhere(auth, { ...q, line: undefined });
+      const [total, all, byLine, ...counts] = await Promise.all([
         prisma.prospect.count({ where }),
+        prisma.prospect.count({ where: base }),
+        prisma.prospect.groupBy({ by: ["businessLineId"], where: lineBase, _count: true }),
         ...(["to_call", "retry", "follow_ups", "closed"] as const).map((t) =>
           prisma.prospect.count({ where: { AND: [base, tabWhere(t)] } }),
         ),
       ]);
+      const lines = Object.fromEntries(byLine.map((g) => [g.businessLineId, g._count]));
       return {
         prospects: rows.map(({ tasks, owner, domain, ...p }) => ({
           ...p,
@@ -2797,7 +2809,11 @@ export function createSourcingService(
             !linesOf(owner ?? { businessLineIds: [] }, s).includes(p.businessLine.id),
         })),
         total,
+        /** Per line, and every line together, for the line chips */
+        lines,
+        linesTotal: byLine.reduce((n, g) => n + g._count, 0),
         tabs: {
+          all,
           to_call: counts[0] ?? 0,
           retry: counts[1] ?? 0,
           follow_ups: counts[2] ?? 0,

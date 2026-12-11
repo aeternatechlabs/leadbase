@@ -298,24 +298,30 @@ export function ProspectsView() {
           working two lines sees all their prospects together or one line at a time. */}
       {(myLines?.length ?? 0) > 1 ? (
         <div role="group" aria-label="Business line" className="mb-3 flex flex-wrap gap-2">
-          {[{ id: "", name: "All lines" }, ...(myLines ?? [])].map((l) => (
-            <Button
-              key={l.id || "all"}
-              size="sm"
-              variant={url.get("line") === l.id ? "primary" : "secondary"}
-              aria-pressed={url.get("line") === l.id}
-              onClick={() => setLine(l.id || null)}
-            >
-              {l.name}
-            </Button>
-          ))}
+          {[{ id: "", name: "All lines" }, ...(myLines ?? [])].map((l) => {
+            const n = l.id ? (prospects.data?.lines?.[l.id] ?? 0) : prospects.data?.linesTotal;
+            return (
+              <Button
+                key={l.id || "all"}
+                size="sm"
+                variant={url.get("line") === l.id ? "primary" : "secondary"}
+                aria-pressed={url.get("line") === l.id}
+                onClick={() => setLine(l.id || null)}
+              >
+                {l.name}
+                {n === undefined ? null : (
+                  <span className="tabular-nums opacity-80">{n.toLocaleString("en-IN")}</span>
+                )}
+              </Button>
+            );
+          })}
         </div>
       ) : null}
       {/* Work tabs with counts (owner decision, 5 Dec 2026). */}
       <div role="group" aria-label="Work" className="mb-3 flex flex-wrap gap-2">
         {(
           [
-            ["", "All", null],
+            ["", "All", tabs?.all],
             ["to_call", "To call", tabs?.to_call],
             ["retry", "Retry", tabs?.retry],
             ["follow_ups", "Follow-ups", tabs?.follow_ups],

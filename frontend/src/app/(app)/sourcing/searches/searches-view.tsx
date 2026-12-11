@@ -719,9 +719,11 @@ export function SearchesView() {
                   href={`/sourcing/prospects/?search=${s.id}`}
                   className="text-13 text-primary hover:underline"
                 >
-                  {s.prospects} prospects from this search
+                  {s.prospects.toLocaleString("en-IN")} prospects
                 </Link>
-              ) : null}
+              ) : (
+                <p className="text-13 text-text-muted">No prospects yet</p>
+              )}
             </li>
           ))}
         </ul>
