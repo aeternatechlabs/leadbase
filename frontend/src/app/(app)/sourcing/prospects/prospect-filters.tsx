@@ -83,6 +83,9 @@ export function withoutPanel(query: string, drop: string[] = []): string {
 
 const control = "h-8 whitespace-nowrap";
 
+/** A borderless select trigger, for the view tools beside the filters. */
+export const quiet = "border-transparent bg-transparent shadow-none hover:bg-subtle";
+
 /** A text filter that commits on Enter or blur and empties when the URL value is cleared. */
 function TextFilter({
   id,
@@ -377,12 +380,12 @@ export function ProspectFilterBar({
   const lineChoices = [{ id: "", name: "All lines", count: linesTotal }, ...lines];
 
   return (
-    // Fixed places: row 1 is what you look at (tabs left; line, sort, views and columns right),
-    // row 2 is what you filter by, row 3 the active filters. Each group wraps as one block, so
-    // no control ever lands on its own in another group's row.
+    // The common list anatomy (Linear, Attio, Primer): row 1 says which set (work tabs, and the
+    // line on the right), row 2 is the toolbar (search and filters left, borderless view tools
+    // right), row 3 the active filters. Only filters carry borders, so the eye finds them first.
     <div className="mb-4 flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div role="tablist" aria-label="Work" className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border">
+        <div role="tablist" aria-label="Work" className="-mb-px flex flex-wrap">
           {workTabs.map(([tid, label, n]) => (
             <button
               key={tid || "all"}
@@ -392,8 +395,10 @@ export function ProspectFilterBar({
               // A tab click keeps the status filter and the sort (§3.10).
               onClick={() => url.set({ tab: tid || null })}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-input px-3 text-13 font-medium transition-colors duration-150",
-                tab === tid ? "bg-primary-tint text-primary" : "text-text-muted hover:bg-subtle",
+                "inline-flex h-9 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-13 font-medium transition-colors duration-150",
+                tab === tid
+                  ? "border-primary text-primary"
+                  : "border-transparent text-text-muted hover:text-text",
               )}
             >
               {label}
@@ -403,7 +408,7 @@ export function ProspectFilterBar({
             </button>
           ))}
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
+        <div className="mb-1 ml-auto flex items-center">
           {/* One select at every width, so the line control never changes shape or place. */}
           {lines.length > 1 ? (
             <Select
@@ -412,7 +417,7 @@ export function ProspectFilterBar({
             >
               <SelectTrigger
                 aria-label="Business line"
-                className={cn(control, "w-auto", line && "border-primary text-primary")}
+                className={cn(control, quiet, "w-auto font-medium", line && "text-primary")}
               >
                 <SelectValue />
               </SelectTrigger>
@@ -426,11 +431,10 @@ export function ProspectFilterBar({
               </SelectContent>
             </Select>
           ) : null}
-          {end}
         </div>
       </div>
 
-      {/* Row 2: search, pinned filters and the Filters popover, left-aligned as one group. */}
+      {/* Row 2: search and filters left; sort, views and columns right, borderless. */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {/* Wide enough for the whole placeholder; it never shrinks into a clipped hint. */}
@@ -558,6 +562,7 @@ export function ProspectFilterBar({
             </PopoverContent>
           </Popover>
         </div>
+        <div className="ml-auto flex items-center gap-1">{end}</div>
       </div>
 
       {/* Row 3: only when something non-default is set. */}

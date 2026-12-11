@@ -44,6 +44,7 @@ import {
   TableHeader,
   TableRow,
   Tooltip,
+  cn,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -74,7 +75,7 @@ import {
   type ProspectRow,
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
-import { ProspectFilterBar, withoutPanel } from "./prospect-filters";
+import { ProspectFilterBar, quiet, withoutPanel } from "./prospect-filters";
 
 // The prospect list (MASTER-PLAN §11.5 step 4, §12). Places with no phone are skipped at import
 // (owner decision, 11 Dec 2026), so there is no phone filter.
@@ -295,7 +296,10 @@ export function ProspectsView() {
               value={url.get("sort") || "-createdAt"}
               onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto whitespace-nowrap" aria-label="Sort">
+              <SelectTrigger
+                className={cn("h-8 w-auto whitespace-nowrap", quiet)}
+                aria-label="Sort"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -311,8 +315,14 @@ export function ProspectsView() {
               query={query}
               onApply={url.replaceAll}
               builtIn={builtIn}
+              quiet
             />
-            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+            <ColumnPicker
+              columns={columns}
+              isVisible={cols.isVisible}
+              onToggle={cols.toggle}
+              quiet
+            />
           </>
         }
       />

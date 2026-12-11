@@ -170,12 +170,15 @@ export function SavedViews({
   query,
   onApply,
   builtIn,
+  quiet,
 }: {
   module: ViewModule;
   query: string;
   onApply: (query: string) => void;
   /** Fixed views shipped with the list. They replace "All records" and can't be deleted. */
   builtIn?: { name: string; query: string }[];
+  /** Borderless, for a toolbar whose filters carry the borders */
+  quiet?: boolean;
 }) {
   const views = useViews(module);
   const me = useMe().data;
@@ -222,7 +225,7 @@ export function SavedViews({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="secondary" size="sm">
+          <Button variant={quiet ? "ghost" : "secondary"} size="sm">
             <Bookmark aria-hidden />
             {current ? current.name : "Views"}
             <ChevronDown aria-hidden />
