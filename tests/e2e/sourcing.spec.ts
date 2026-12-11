@@ -84,20 +84,29 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByLabel("Business line").click();
   await page.getByRole("option", { name: "Tech Labs services" }).click();
-  // A new search starts with its line's website rule (owner decision, 5 Dec 2026).
-  await expect(dialog.getByLabel("Website")).toHaveText("Without a website");
+  // A line with a website rule sets the search's option (owner decision, 11 Dec 2026).
+  await expect(
+    dialog.getByText("Set by the Tech Labs services rule: Without their own website"),
+  ).toBeVisible();
   await dialog.getByLabel("Search terms").fill("cafe");
   // Categories are optional and picked from Google's own list.
   await dialog.getByLabel("Search Google categories").fill("cafe");
   await dialog.getByRole("button", { name: "cafe", exact: true }).click();
-  await expect(dialog.getByRole("button", { name: "Remove cafe" })).toBeVisible();
+  await expect(
+    dialog
+      .getByRole("list", { name: "Chosen categories" })
+      .getByRole("button", { name: "Remove cafe" }),
+  ).toBeVisible();
+  // Areas is a tag input: type, then Enter.
   await dialog.getByLabel("Areas").fill("Koramangala, Bengaluru, India");
-  await dialog.getByLabel("Places to search for, per run").fill("20");
+  await dialog.getByLabel("Areas").press("Enter");
+  await dialog.getByLabel("Places per run").fill("20");
   await expectAccessible(page);
   await dialog.getByRole("button", { name: "Save search" }).click();
   const card = page.getByRole("listitem").filter({ has: page.getByRole("heading", { name }) });
   await expect(card).toBeVisible();
-  await expect(card.getByText("Automatic refill on")).toBeVisible();
+  await expect(card.getByText("Automatic", { exact: true })).toBeVisible();
+  await expect(card.getByText("Not run yet")).toBeVisible();
 
   // 2. Run now shows the estimate and the cap before the run.
   await card.getByRole("button", { name: "Run now" }).click();
@@ -133,12 +142,17 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await page.reload();
   const review = page.getByRole("region", { name: "Review" });
   await expect(review).toBeVisible();
-  await expect(page.getByRole("heading", { name: "New (3)" })).toBeVisible();
+  // Places with no phone are skipped at import (owner decision, 11 Dec 2026).
+  await expect(page.getByRole("heading", { name: "New (2)" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Skipped: no phone (1)" })).toBeVisible();
   await expectAccessible(page);
   await review.getByRole("button", { name: "Release to the pool" }).click();
   await expect(page.getByText("Released to the pool").first()).toBeVisible();
   await page.goto("/sourcing/searches/");
-  await expect(card.getByText(/3 new \(1 with no phone\), 0 duplicates/)).toBeVisible();
+  await expect(card.getByText("Released", { exact: true })).toBeVisible();
+  await expect(card.getByLabel(/^Skipped 1: 1 no phone, 0 duplicates/)).toBeVisible();
+  await expect(card.getByRole("link", { name: "View 2 prospects" })).toBeVisible();
+  await expectAccessible(page);
 
   // 4. The admin sees every prospect and who owns it, but gets none and has no Get more.
   await page.goto("/sourcing/prospects/");
@@ -161,8 +175,8 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await expect(table.getByText("No Phone Kitchen")).toHaveCount(0);
   await expect(table.getByText("Untouched").first()).toBeVisible();
   // Work tabs with counts (owner decision, 5 Dec 2026).
-  const work = agent.getByRole("group", { name: "Work" });
-  await expect(work.getByRole("button", { name: /To call/ })).toContainText("2");
+  const work = agent.getByRole("tablist", { name: "Work" });
+  await expect(work.getByRole("tab", { name: /To call/ })).toContainText("2");
   await expect(agent.getByRole("button", { name: "Get more" })).toBeVisible();
   await expectAccessible(agent);
 
@@ -178,7 +192,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await page.goto("/team-performance/");
   await expect(page.getByRole("heading", { name: "Team performance", level: 1 })).toBeVisible();
   const today = page.getByRole("region", { name: "Today" }).getByRole("listitem");
-  await expect(today.filter({ hasText: agentName })).toContainText("0 of 20 worked");
+  // Worked today and the hold limit are shown apart (owner decision, 11 Dec 2026).
+  await expect(today.filter({ hasText: agentName })).toContainText("0 worked today");
+  await expect(today.filter({ hasText: agentName })).toContainText("2 of 20 held");
   await expect(today.filter({ hasText: "Ravi M" })).toHaveCount(0);
   // Pending now is live: the agent holds two untouched prospects with a phone.
   const pendingNow = page.getByRole("region", { name: "Pending now" });
@@ -190,8 +206,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
   await page.goto("/settings/sourcing/");
   await expect(page.getByRole("heading", { name: "Lead sourcing", level: 1 })).toBeVisible();
-  await expect(page.getByLabel("Daily limit per agent")).toHaveValue("20");
-  await page.getByLabel("Daily limit per agent").fill("25");
+  const limit = page.getByLabel("Prospects held at once (agents)");
+  await expect(limit).toHaveValue("20");
+  await limit.fill("25");
   await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   await page.goto("/team-performance/");
@@ -200,9 +217,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
       .getByRole("region", { name: "Today" })
       .getByRole("listitem")
       .filter({ hasText: agentName }),
-  ).toContainText("0 of 25 worked");
+  ).toContainText("2 of 25 held");
   await page.goto("/settings/sourcing/");
-  await page.getByLabel("Daily limit per agent").fill("20");
+  await page.getByLabel("Prospects held at once (agents)").fill("20");
   await page.getByRole("button", { name: "Save lead sourcing settings" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   const lineList = page.getByRole("region", { name: "Business lines and their stages" });
