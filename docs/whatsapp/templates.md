@@ -1,6 +1,6 @@
-# WhatsApp templates (approved 29 Nov 2026)
+# WhatsApp templates (approved 29 Nov 2026, reworded 11 Dec 2026)
 
-There are four templates, each in English, Hindi, Kannada, Tamil and Telugu, so 20 go to Meta. The seed loads them as drafts; an admin submits them from the templates screen. Every rule below comes from Meta's documentation, read on 28 Nov 2026 (sources at the end).
+There are four templates, each in English, Hindi, Kannada, Tamil and Telugu, so 20 go to Meta. The seed (`pnpm --filter @leadbase/backend cli seed-whatsapp`) loads them as drafts, and an admin submits them from the templates screen. A draft that was never sent to Meta takes the current text when the seed runs again. Anything Meta has seen is left alone. Every rule below comes from Meta's documentation (sources at the end).
 
 ## Languages
 
@@ -13,7 +13,19 @@ Not added:
 - Urdu: not among Sarvam's 12, so the AI could not carry on the conversation in it.
 - Malayalam and the others: each under 3% in Bengaluru.
 
-A contact whose language has no template gets the English version.
+A contact whose language has no template gets the English version. The first reply to a website lead is always English, because the form doesn't ask for a language (§11.1 step 6).
+
+## Wording (owner feedback, 11 Dec 2026)
+
+The 29 Nov text read like formal, bookish language: words such as स्वचालित सहायक, लिखित, ಸ್ವಯಂಚಾಲಿತ ಸಹಾಯಕ, ದೃಢಪಟ್ಟಿದೆ, விலைப்புள்ளி, திட்ட வரம்பு, లిఖిత and ఖరారైంది. People don't write like that on WhatsApp. The rewrite follows the way people text in 2026:
+
+- **Everyday words, and common English words in the local script.** For example ಎನ್‌ಕ್ವೈರಿ, ಟೀಮ್, ಕಾಲ್, ಕನ್ಫರ್ಮ್, ರಿಪ್ಲೈ, ಇನ್ವೈಟ್ in Kannada, and the same words in the other languages. These are the words a Bengaluru customer already uses for these things. The Government of India gives the same advice for Hindi: prefer common English words in Devanagari over hard formal ones, and convey the sense rather than translating word by word (Department of Official Language, O.M. 13017/1/88-OL(C) of 27 Apr 1988, and its 26 Sep 2011 circular).
+- **Short sentences, one idea each, with a blank line between parts.** The details people look for (time, person) sit on their own lines in bold. Meta supports WhatsApp formatting (`*bold*`) in template text.
+- **The polite "you" throughout** (आप, ನೀವು, நீங்கள், మీరు), the normal register for a business writing to a customer.
+- **No `{{service}}` in the four Indian-language versions.** The service name is English text ("a mobile app"), and dropping English words with an article into a Hindi or Kannada sentence reads badly. The English version keeps it.
+- **The follow-up gives an easy way out** ("If you no longer need this, just let us know"). This keeps it a service message and avoids a push that would read as marketing.
+
+A native speaker of each language still reads them before go-live (deferred list, Phase 9).
 
 ## Decisions and why
 
@@ -21,124 +33,220 @@ A contact whose language has no template gets the English version.
 | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Language codes `en`, `hi`, `kn`, `ta`, `te`                | All on Meta's supported list. Templates in different languages share one name, and each counts toward the template limit.                                                                                                                                                                                      |
 | All four templates are **Utility**                         | Meta's rule for Utility: no promotional or persuasive content, and the message must be specific to the customer's own request. Each template is about the customer's own enquiry or booking. Words like "free", "offer" and "discount" are left out, because persuasive wording moves a template to Marketing. |
-| Meta may still re-categorise a template                    | Since 9 Apr 2025, Meta moves a template to Marketing on its own if the content reads as marketing. The CRM stores and shows the category Meta returns. `enquiry_follow_up` carries the most risk. A Marketing send costs ₹0.8631 instead of ₹0.115 (§19).                                                      |
+| `enquiry_whatsapp_reply` fits "Continue a conversation"    | Meta's Utility use case for a conversation that began on another channel, sent only when the user asked to move it to WhatsApp. The customer chose WhatsApp on the website form, and the template is sent only to contacts with that consent (§3.5).                                                           |
+| Meta may still re-categorise a template                    | Since 9 Apr 2025, Meta moves a template to Marketing on its own if the content reads as marketing. The CRM stores and shows the category Meta returns. A Marketing send costs ₹0.8631 instead of ₹0.115 (§19).                                                                                                 |
+| The new text is submitted fresh on the production account  | Meta can't change the category of an approved template by an edit. The 29 Nov submissions on the test account stay as they are. The production account gets this text as Utility in Phase 9.                                                                                                                   |
 | Named variables (`{{customer_name}}`), not `{{1}}`         | Meta supports both. Named variables can't be sent in the wrong order, and reviewers can read them. Every variable has a sample value, which Meta requires.                                                                                                                                                     |
 | No template starts or ends with a variable                 | Meta rejects templates that do.                                                                                                                                                                                                                                                                                |
 | STOP goes in the footer                                    | Footers are limited to 60 characters. It keeps the opt-out on every template without lengthening the body. STOP matches the opt-out keywords in §11.2.                                                                                                                                                         |
 | `enquiry_whatsapp_reply` says it is an automated assistant | This is the AI disclosure in §3.3.                                                                                                                                                                                                                                                                             |
 | No buttons or media                                        | Plain text is approved fastest and needs no media hosting. Buttons can be added later in a new template version.                                                                                                                                                                                               |
 
+## Variables
+
+| Variable        | Value sent                                                                                                           | Sample                 |
+| --------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------- |
+| `customer_name` | First word of the name, line breaks and repeated spaces removed (Meta rejects parameters with them)                  | Priya                  |
+| `service`       | English only. One service: its name, for example "a mobile app". Several services, or "Not sure yet": "your project" | a mobile app           |
+| `call_time`     | Day, date and time in IST                                                                                            | Tue 1 Dec, 4:30 PM IST |
+| `staff_name`    | The staff member's first name                                                                                        | Arun                   |
+
 ---
 
 ## 1. `enquiry_whatsapp_reply`: first reply to a website enquiry where the customer chose WhatsApp
 
-This fits Meta's Utility use case "Continue a conversation on WhatsApp": the customer asked, on the website form, to be answered on WhatsApp. It is sent only to contacts with a `whatsapp` consent (§3.5).
+Sent automatically when the form arrives (§11.1 step 6), only to contacts with a `whatsapp` consent.
 
-Variables: `customer_name` (sample: Priya), `service` (sample: a mobile app)
+**en** (`customer_name`, `service`)
 
-**en**
+> Hi {{customer_name}}, thank you for your enquiry about {{service}} on our website.
+>
+> You asked us to reply on WhatsApp, so we'll continue here. I'm the Aeterna Tech Labs automated assistant, and our team is here too.
+>
+> Ask me anything about your project.
 
-> Hi {{customer_name}}, thank you for your enquiry about {{service}} on our website. You asked us to reply on WhatsApp, so we'll continue here. I'm the Aeterna Tech Labs automated assistant, and our team is here too. Reply with any questions about your project.
+**hi** (`customer_name`)
 
-**hi**
+> नमस्ते {{customer_name}}, हमारी वेबसाइट पर आपकी पूछताछ के लिए धन्यवाद।
+>
+> आपने WhatsApp पर जवाब मांगा था, इसलिए हम यहीं बात करेंगे। मैं Aeterna Tech Labs का ऑटोमेटेड असिस्टेंट हूं, और हमारी टीम भी यहां है।
+>
+> अपने प्रोजेक्ट के बारे में जो भी पूछना हो, यहां पूछें।
 
-> नमस्ते {{customer_name}}, हमारी वेबसाइट पर {{service}} के बारे में पूछताछ करने के लिए धन्यवाद। आपने WhatsApp पर जवाब माँगा था, इसलिए हम यहीं बात आगे बढ़ाएँगे। मैं Aeterna Tech Labs का स्वचालित सहायक हूँ, और हमारी टीम भी यहाँ है। अपने प्रोजेक्ट से जुड़ा कोई भी सवाल यहाँ पूछें।
+**kn** (`customer_name`)
 
-**kn**
+> ನಮಸ್ಕಾರ {{customer_name}}, ನಮ್ಮ ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ನೀವು ಕಳುಹಿಸಿದ ಎನ್‌ಕ್ವೈರಿಗೆ ಧನ್ಯವಾದಗಳು.
+>
+> ನೀವು WhatsApp ನಲ್ಲಿ ಉತ್ತರ ಕೇಳಿದ್ದರಿಂದ, ಇಲ್ಲೇ ಮಾತನಾಡೋಣ. ನಾನು Aeterna Tech Labs ನ ಆಟೋಮೇಟೆಡ್ ಅಸಿಸ್ಟೆಂಟ್, ನಮ್ಮ ಟೀಮ್ ಕೂಡ ಇಲ್ಲೇ ಇದೆ.
+>
+> ನಿಮ್ಮ ಪ್ರಾಜೆಕ್ಟ್ ಬಗ್ಗೆ ಏನೇ ಪ್ರಶ್ನೆ ಇದ್ದರೂ ಇಲ್ಲೇ ಕೇಳಿ.
 
-> ನಮಸ್ಕಾರ {{customer_name}}, ನಮ್ಮ ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ {{service}} ಕುರಿತು ವಿಚಾರಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನೀವು WhatsApp ನಲ್ಲಿ ಉತ್ತರ ಕೇಳಿದ್ದರಿಂದ, ನಾವು ಇಲ್ಲಿಯೇ ಮುಂದುವರಿಸುತ್ತೇವೆ. ನಾನು Aeterna Tech Labs ನ ಸ್ವಯಂಚಾಲಿತ ಸಹಾಯಕ, ನಮ್ಮ ತಂಡವೂ ಇಲ್ಲಿದೆ. ನಿಮ್ಮ ಪ್ರಾಜೆಕ್ಟ್ ಕುರಿತು ಯಾವುದೇ ಪ್ರಶ್ನೆಯನ್ನು ಇಲ್ಲಿ ಕೇಳಿ.
+**ta** (`customer_name`)
 
-**ta**
+> வணக்கம் {{customer_name}}, எங்கள் வெப்சைட்டில் நீங்கள் அனுப்பிய என்கொயரிக்கு நன்றி.
+>
+> நீங்கள் WhatsApp-இல் பதில் கேட்டதால், இங்கேயே பேசலாம். நான் Aeterna Tech Labs-இன் ஆட்டோமேட்டட் அசிஸ்டன்ட், எங்கள் டீமும் இங்கே இருக்கிறார்கள்.
+>
+> உங்கள் ப்ராஜெக்ட் பற்றி எந்தக் கேள்வி இருந்தாலும் இங்கேயே கேளுங்கள்.
 
-> வணக்கம் {{customer_name}}, எங்கள் இணையதளத்தில் {{service}} பற்றி விசாரித்ததற்கு நன்றி. நீங்கள் WhatsApp-இல் பதில் கேட்டிருந்ததால், இங்கேயே தொடர்கிறோம். நான் Aeterna Tech Labs-இன் தானியங்கி உதவியாளர், எங்கள் குழுவும் இங்கே உள்ளது. உங்கள் திட்டம் குறித்த எந்தக் கேள்வியையும் இங்கே கேளுங்கள்.
+**te** (`customer_name`)
 
-**te**
+> నమస్కారం {{customer_name}}, మా వెబ్‌సైట్‌లో మీరు పంపిన ఎంక్వైరీకి ధన్యవాదాలు.
+>
+> మీరు WhatsApp లో రిప్లై కావాలని అడిగారు, అందుకే ఇక్కడే మాట్లాడుకుందాం. నేను Aeterna Tech Labs ఆటోమేటెడ్ అసిస్టెంట్‌ని, మా టీమ్ కూడా ఇక్కడే ఉంది.
+>
+> మీ ప్రాజెక్ట్ గురించి ఏ ప్రశ్న ఉన్నా ఇక్కడే అడగండి.
 
-> నమస్కారం {{customer_name}}, మా వెబ్‌సైట్‌లో {{service}} గురించి విచారించినందుకు ధన్యవాదాలు. మీరు WhatsApp లో సమాధానం కోరినందున, మేము ఇక్కడే కొనసాగిస్తాము. నేను Aeterna Tech Labs యొక్క ఆటోమేటెడ్ సహాయకుడిని, మా బృందం కూడా ఇక్కడ ఉంది. మీ ప్రాజెక్ట్ గురించి ఏ ప్రశ్నైనా ఇక్కడ అడగండి.
+## 2. `enquiry_follow_up`: the one follow-up after the 24-hour window has closed
 
-## 2. `enquiry_follow_up`: team follow-up after the 24-hour window has closed
+Sent once, 2 days after the first reply if the customer hasn't answered, and never again (§11.1 step 6).
 
-Variables: `customer_name` (sample: Priya), `service` (sample: a mobile app)
+**en** (`customer_name`, `service`)
 
-**en**
+> Hi {{customer_name}}, we're following up on your enquiry about {{service}}.
+>
+> Before we send a written scope and quote, our team needs a short call with you to understand what you need.
+>
+> Reply here with a day and time that suits you. If you no longer need this, just let us know.
 
-> Hi {{customer_name}}, we're following up on your enquiry about {{service}}. To prepare your written scope and quote, our team needs a short discovery call with you. Reply here with a day and time that suits you.
+**hi** (`customer_name`)
 
-**hi**
+> नमस्ते {{customer_name}}, यह मैसेज आपकी पूछताछ के बारे में है।
+>
+> लिखित स्कोप और कोटेशन भेजने से पहले, हमारी टीम आपकी ज़रूरत समझने के लिए आपसे एक छोटी कॉल करना चाहती है।
+>
+> आपके लिए कौन-सा दिन और समय ठीक रहेगा, यहां बताएं। अगर अब इसकी ज़रूरत नहीं है, तो वह भी बता दें।
 
-> नमस्ते {{customer_name}}, हम {{service}} के बारे में आपकी पूछताछ पर आगे बात कर रहे हैं। आपके लिए लिखित स्कोप और कोटेशन तैयार करने के लिए हमारी टीम को आपके साथ एक छोटी डिस्कवरी कॉल करनी है। आपके लिए सुविधाजनक दिन और समय यहाँ बताएँ।
+**kn** (`customer_name`)
 
-**kn**
+> ನಮಸ್ಕಾರ {{customer_name}}, ಈ ಮೆಸೇಜ್ ನಿಮ್ಮ ಎನ್‌ಕ್ವೈರಿ ಬಗ್ಗೆ.
+>
+> ಸ್ಕೋಪ್ ಮತ್ತು ಕೊಟೇಶನ್ ಕಳುಹಿಸುವ ಮೊದಲು, ನಿಮಗೆ ಏನು ಬೇಕು ಎಂದು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ನಮ್ಮ ಟೀಮ್ ನಿಮ್ಮ ಜೊತೆ ಒಂದು ಚಿಕ್ಕ ಕಾಲ್ ಮಾಡಬೇಕು.
+>
+> ನಿಮಗೆ ಯಾವ ದಿನ, ಯಾವ ಸಮಯ ಸರಿಹೋಗುತ್ತದೆ ಎಂದು ಇಲ್ಲಿ ತಿಳಿಸಿ. ಈಗ ಇದರ ಅಗತ್ಯ ಇಲ್ಲದಿದ್ದರೆ, ಅದನ್ನೂ ತಿಳಿಸಿ.
 
-> ನಮಸ್ಕಾರ {{customer_name}}, {{service}} ಕುರಿತ ನಿಮ್ಮ ವಿಚಾರಣೆಯ ಬಗ್ಗೆ ನಾವು ಮುಂದುವರಿಯುತ್ತಿದ್ದೇವೆ. ನಿಮಗಾಗಿ ಲಿಖಿತ ಸ್ಕೋಪ್ ಮತ್ತು ಕೊಟೇಶನ್ ಸಿದ್ಧಪಡಿಸಲು, ನಮ್ಮ ತಂಡಕ್ಕೆ ನಿಮ್ಮೊಂದಿಗೆ ಒಂದು ಚಿಕ್ಕ ಡಿಸ್ಕವರಿ ಕರೆ ಬೇಕು. ನಿಮಗೆ ಅನುಕೂಲವಾದ ದಿನ ಮತ್ತು ಸಮಯವನ್ನು ಇಲ್ಲಿ ತಿಳಿಸಿ.
+**ta** (`customer_name`)
 
-**ta**
+> வணக்கம் {{customer_name}}, இது உங்கள் என்கொயரி பற்றிய மெசேஜ்.
+>
+> ஸ்கோப் மற்றும் கொட்டேஷன் அனுப்புவதற்கு முன், உங்களுக்கு என்ன தேவை என்பதைப் புரிந்துகொள்ள எங்கள் டீம் உங்களுடன் ஒரு சிறிய கால் பேச வேண்டும்.
+>
+> உங்களுக்கு எந்த நாள், எந்த நேரம் வசதி என்று இங்கே சொல்லுங்கள். இப்போது இது தேவையில்லை என்றால், அதையும் சொல்லுங்கள்.
 
-> வணக்கம் {{customer_name}}, {{service}} பற்றிய உங்கள் விசாரணை குறித்து தொடர்பு கொள்கிறோம். உங்களுக்கான எழுத்துப்பூர்வ திட்ட வரம்பு மற்றும் விலைப்புள்ளியைத் தயாரிக்க, எங்கள் குழுவுக்கு உங்களுடன் ஒரு சிறிய டிஸ்கவரி அழைப்பு தேவை. உங்களுக்கு வசதியான நாளையும் நேரத்தையும் இங்கே தெரிவியுங்கள்.
+**te** (`customer_name`)
 
-**te**
-
-> నమస్కారం {{customer_name}}, {{service}} గురించి మీ విచారణపై మేము మళ్ళీ సంప్రదిస్తున్నాము. మీ కోసం లిఖిత స్కోప్ మరియు కొటేషన్ సిద్ధం చేయడానికి, మా బృందానికి మీతో ఒక చిన్న డిస్కవరీ కాల్ అవసరం. మీకు అనుకూలమైన రోజు మరియు సమయాన్ని ఇక్కడ తెలియజేయండి.
+> నమస్కారం {{customer_name}}, ఈ మెసేజ్ మీ ఎంక్వైరీ గురించి.
+>
+> స్కోప్, కొటేషన్ పంపే ముందు, మీకు ఏం కావాలో అర్థం చేసుకోవడానికి మా టీమ్ మీతో ఒక చిన్న కాల్ మాట్లాడాలి.
+>
+> మీకు ఏ రోజు, ఏ టైమ్ వీలవుతుందో ఇక్కడ చెప్పండి. ఇప్పుడు ఇది అవసరం లేకపోతే, అది కూడా చెప్పండి.
 
 ## 3. `discovery_call_confirmed`: discovery call booked
 
-Booking creates an Outlook event with a Teams link and invites the customer by email (§11.6, Phase 8). In Phase 3 the team sends this template by hand from the inbox.
+Booking creates an Outlook event with a Teams link and invites the customer by email (§11.6, Phase 8). Until then the team sends this template by hand from the inbox.
 
-Variables: `customer_name` (sample: Priya), `call_time` (sample: Tue 1 Dec, 4:30 PM IST), `staff_name` (sample: Arun)
+Variables in every language: `customer_name`, `call_time`, `staff_name`.
 
 **en**
 
-> Hi {{customer_name}}, your discovery call with Aeterna Tech Labs is confirmed for {{call_time}} with {{staff_name}}. The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you need to change the time.
+> Hi {{customer_name}}, your call with Aeterna Tech Labs is confirmed.
+>
+> _When:_ {{call_time}}
+> _With:_ {{staff_name}}
+>
+> The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you need to change the time.
 
 **hi**
 
-> नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी डिस्कवरी कॉल {{call_time}} पर {{staff_name}} के साथ तय हो गई है। Microsoft Teams लिंक आपके ईमेल पर भेजे गए कैलेंडर आमंत्रण में है। समय बदलना हो तो यहाँ जवाब दें।
+> नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी कॉल कन्फ़र्म हो गई है।
+>
+> _समय:_ {{call_time}}
+> _किसके साथ:_ {{staff_name}}
+>
+> Microsoft Teams का लिंक आपके ईमेल पर भेजे गए कैलेंडर इनवाइट में है। समय बदलना हो तो यहां रिप्लाई करें।
 
 **kn**
 
-> ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆಗಿನ ನಿಮ್ಮ ಡಿಸ್ಕವರಿ ಕರೆ {{call_time}} ಕ್ಕೆ {{staff_name}} ಅವರೊಂದಿಗೆ ದೃಢಪಟ್ಟಿದೆ. Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿದ ಕ್ಯಾಲೆಂಡರ್ ಆಹ್ವಾನದಲ್ಲಿದೆ. ಸಮಯ ಬದಲಾಯಿಸಬೇಕಿದ್ದರೆ ಇಲ್ಲಿ ಉತ್ತರಿಸಿ.
+> ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆ ನಿಮ್ಮ ಕಾಲ್ ಕನ್ಫರ್ಮ್ ಆಗಿದೆ.
+>
+> _ಸಮಯ:_ {{call_time}}
+> _ಯಾರ ಜೊತೆ:_ {{staff_name}}
+>
+> Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿರುವ ಕ್ಯಾಲೆಂಡರ್ ಇನ್ವೈಟ್‌ನಲ್ಲಿದೆ. ಸಮಯ ಬದಲಾಯಿಸಬೇಕಿದ್ದರೆ ಇಲ್ಲಿ ರಿಪ್ಲೈ ಮಾಡಿ.
 
 **ta**
 
-> வணக்கம் {{customer_name}}, Aeterna Tech Labs உடனான உங்கள் டிஸ்கவரி அழைப்பு {{call_time}} அன்று {{staff_name}} உடன் உறுதி செய்யப்பட்டுள்ளது. Microsoft Teams இணைப்பு உங்கள் மின்னஞ்சலுக்கு அனுப்பப்பட்ட காலண்டர் அழைப்பில் உள்ளது. நேரத்தை மாற்ற வேண்டுமெனில் இங்கே பதில் அளியுங்கள்.
+> வணக்கம் {{customer_name}}, Aeterna Tech Labs உடன் உங்கள் கால் கன்ஃபர்ம் ஆகிவிட்டது.
+>
+> _நேரம்:_ {{call_time}}
+> _யாருடன்:_ {{staff_name}}
+>
+> Microsoft Teams லிங்க் உங்கள் இமெயிலுக்கு அனுப்பிய காலண்டர் இன்வைட்டில் உள்ளது. நேரத்தை மாற்ற வேண்டுமென்றால் இங்கே ரிப்ளை செய்யுங்கள்.
 
 **te**
 
-> నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ డిస్కవరీ కాల్ {{call_time}} కి {{staff_name}} తో ఖరారైంది. Microsoft Teams లింక్ మీ ఇమెయిల్‌కు పంపిన క్యాలెండర్ ఆహ్వానంలో ఉంది. సమయం మార్చాలంటే ఇక్కడ సమాధానం ఇవ్వండి.
+> నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ కాల్ కన్ఫర్మ్ అయింది.
+>
+> _టైమ్:_ {{call_time}}
+> _ఎవరితో:_ {{staff_name}}
+>
+> Microsoft Teams లింక్ మీ ఈమెయిల్‌కు పంపిన క్యాలెండర్ ఇన్వైట్‌లో ఉంది. టైమ్ మార్చాలంటే ఇక్కడ రిప్లై చేయండి.
 
 ## 4. `discovery_call_reminder`: reminder before the call
 
-Variables: `customer_name` (sample: Priya), `call_time` (sample: Tue 1 Dec, 4:30 PM IST)
+Variables in every language: `customer_name`, `call_time`.
 
 **en**
 
-> Hi {{customer_name}}, this is a reminder of your discovery call with Aeterna Tech Labs at {{call_time}}. The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you can't make it.
+> Hi {{customer_name}}, a reminder about your call with Aeterna Tech Labs.
+>
+> _When:_ {{call_time}}
+>
+> The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you can't make it.
 
 **hi**
 
-> नमस्ते {{customer_name}}, याद दिला दें कि Aeterna Tech Labs के साथ आपकी डिस्कवरी कॉल {{call_time}} पर है। Microsoft Teams लिंक आपके ईमेल पर भेजे गए कैलेंडर आमंत्रण में है। अगर आप शामिल न हो पाएँ तो यहाँ जवाब दें।
+> नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी कॉल का रिमाइंडर।
+>
+> _समय:_ {{call_time}}
+>
+> Microsoft Teams का लिंक आपके ईमेल पर भेजे गए कैलेंडर इनवाइट में है। अगर आप नहीं जुड़ पाएंगे, तो यहां रिप्लाई करें।
 
 **kn**
 
-> ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆಗಿನ ನಿಮ್ಮ ಡಿಸ್ಕವರಿ ಕರೆ {{call_time}} ಕ್ಕೆ ಇದೆ ಎಂದು ನೆನಪಿಸುತ್ತಿದ್ದೇವೆ. Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿದ ಕ್ಯಾಲೆಂಡರ್ ಆಹ್ವಾನದಲ್ಲಿದೆ. ಬರಲು ಸಾಧ್ಯವಾಗದಿದ್ದರೆ ಇಲ್ಲಿ ಉತ್ತರಿಸಿ.
+> ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆ ನಿಮ್ಮ ಕಾಲ್ ಬಗ್ಗೆ ಒಂದು ರಿಮೈಂಡರ್.
+>
+> _ಸಮಯ:_ {{call_time}}
+>
+> Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿರುವ ಕ್ಯಾಲೆಂಡರ್ ಇನ್ವೈಟ್‌ನಲ್ಲಿದೆ. ಜಾಯಿನ್ ಆಗಲು ಆಗದಿದ್ದರೆ ಇಲ್ಲಿ ರಿಪ್ಲೈ ಮಾಡಿ.
 
 **ta**
 
-> வணக்கம் {{customer_name}}, Aeterna Tech Labs உடனான உங்கள் டிஸ்கவரி அழைப்பு {{call_time}} அன்று உள்ளது என்பதை நினைவூட்டுகிறோம். Microsoft Teams இணைப்பு உங்கள் மின்னஞ்சலுக்கு அனுப்பப்பட்ட காலண்டர் அழைப்பில் உள்ளது. கலந்துகொள்ள முடியாவிட்டால் இங்கே பதில் அளியுங்கள்.
+> வணக்கம் {{customer_name}}, Aeterna Tech Labs உடன் உங்கள் கால் பற்றிய ரிமைண்டர்.
+>
+> _நேரம்:_ {{call_time}}
+>
+> Microsoft Teams லிங்க் உங்கள் இமெயிலுக்கு அனுப்பிய காலண்டர் இன்வைட்டில் உள்ளது. கலந்துகொள்ள முடியவில்லை என்றால் இங்கே ரிப்ளை செய்யுங்கள்.
 
 **te**
 
-> నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ డిస్కవరీ కాల్ {{call_time}} కి ఉందని గుర్తు చేస్తున్నాము. Microsoft Teams లింక్ మీ ఇమెయిల్‌కు పంపిన క్యాలెండర్ ఆహ్వానంలో ఉంది. మీరు హాజరు కాలేకపోతే ఇక్కడ సమాధానం ఇవ్వండి.
+> నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ కాల్ గురించి రిమైండర్.
+>
+> _టైమ్:_ {{call_time}}
+>
+> Microsoft Teams లింక్ మీ ఈమెయిల్‌కు పంపిన క్యాలెండర్ ఇన్వైట్‌లో ఉంది. జాయిన్ అవ్వలేకపోతే ఇక్కడ రిప్లై చేయండి.
+
+In the template text sent to Meta, the labels ("When:", "समय:" and so on) are bold (`*When:*`), which WhatsApp shows as bold. They appear in italics above only because this is Markdown.
 
 ## Footer (all templates)
 
-| Language | Footer                            |
-| -------- | --------------------------------- |
-| en       | Reply STOP to stop messages       |
-| hi       | संदेश बंद करने के लिए STOP लिखें         |
-| kn       | ಸಂದೇಶ ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಕಳುಹಿಸಿ      |
-| ta       | செய்திகளை நிறுத்த STOP என அனுப்புங்கள் |
-| te       | సందేశాలు ఆపడానికి STOP అని పంపండి        |
+| Language | Footer                                    |
+| -------- | ----------------------------------------- |
+| en       | Reply STOP to stop messages               |
+| hi       | मैसेज नहीं चाहिए तो STOP लिखकर भेजें            |
+| kn       | ಮೆಸೇಜ್ ಬೇಡವೆಂದರೆ STOP ಎಂದು ರಿಪ್ಲೈ ಮಾಡಿ           |
+| ta       | மெசேஜ் வேண்டாம் என்றால் STOP என ரிப்ளை செய்யுங்கள் |
+| te       | మెసేజ్‌లు వద్దంటే STOP అని రిప్లై చేయండి             |
 
 ---
 
@@ -147,7 +255,9 @@ Variables: `customer_name` (sample: Priya), `call_time` (sample: Tue 1 Dec, 4:30
 ## Sources
 
 - Template fundamentals (categories, languages, named parameters): https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview
-- Template categorisation (Utility criteria, automatic re-categorisation): https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization
+- Template categorisation (Utility criteria, "Continue a conversation on WhatsApp", automatic re-categorisation): https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-categorization
+- Template management (editing limits, no category change on an approved template): https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-management
 - Template review (rejection reasons, samples): https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/template-review
 - Supported languages: https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/supported-languages
 - Bengaluru mother tongues, Census 2011 Table C-16: https://censusindia.gov.in/nada/index.php/catalog/10255
+- Simple Hindi in translation, Department of Official Language O.M. 13017/1/88-OL(C), 27 Apr 1988: https://rajbhasha.gov.in/sites/default/files/13017-27apr88eng.pdf

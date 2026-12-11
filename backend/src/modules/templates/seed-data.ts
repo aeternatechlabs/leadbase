@@ -1,367 +1,166 @@
 import type { TemplateInput } from "./service.js";
 
-// The 20 templates approved by the owner on 29 Nov 2026 (docs/whatsapp/templates.md): 4 templates in
-// en, hi, kn, ta and te. Generated from that file; edit the doc and regenerate rather than editing here.
+// The 20 templates (docs/whatsapp/templates.md): 4 templates in en, hi, kn, ta and te. Approved by
+// the owner on 29 Nov 2026 and rewritten on 11 Dec 2026 in everyday wording, for Utility. Edit the
+// doc and copy the text here rather than editing here alone.
+
+const name = { name: "customer_name", example: "Priya" };
+const service = { name: "service", example: "a mobile app" };
+const callTime = { name: "call_time", example: "Tue 1 Dec, 4:30 PM IST" };
+const staff = { name: "staff_name", example: "Arun" };
+
+const footer = {
+  en: "Reply STOP to stop messages",
+  hi: "मैसेज नहीं चाहिए तो STOP लिखकर भेजें",
+  kn: "ಮೆಸೇಜ್ ಬೇಡವೆಂದರೆ STOP ಎಂದು ರಿಪ್ಲೈ ಮಾಡಿ",
+  ta: "மெசேஜ் வேண்டாம் என்றால் STOP என ரிப்ளை செய்யுங்கள்",
+  te: "మెసేజ్‌లు వద్దంటే STOP అని రిప్లై చేయండి",
+} as const;
+
+type Lang = keyof typeof footer;
+
+function template(
+  templateName: string,
+  language: Lang,
+  body: string,
+  variables: TemplateInput["variables"],
+): TemplateInput {
+  return {
+    name: templateName,
+    language,
+    category: "UTILITY",
+    body,
+    footer: footer[language],
+    variables,
+  };
+}
 
 export const approvedTemplates: TemplateInput[] = [
-  {
-    name: "enquiry_whatsapp_reply",
-    language: "en",
-    category: "UTILITY",
-    body: "Hi {{customer_name}}, thank you for your enquiry about {{service}} on our website. You asked us to reply on WhatsApp, so we'll continue here. I'm the Aeterna Tech Labs automated assistant, and our team is here too. Reply with any questions about your project.",
-    footer: "Reply STOP to stop messages",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_whatsapp_reply",
-    language: "hi",
-    category: "UTILITY",
-    body: "नमस्ते {{customer_name}}, हमारी वेबसाइट पर {{service}} के बारे में पूछताछ करने के लिए धन्यवाद। आपने WhatsApp पर जवाब माँगा था, इसलिए हम यहीं बात आगे बढ़ाएँगे। मैं Aeterna Tech Labs का स्वचालित सहायक हूँ, और हमारी टीम भी यहाँ है। अपने प्रोजेक्ट से जुड़ा कोई भी सवाल यहाँ पूछें।",
-    footer: "संदेश बंद करने के लिए STOP लिखें",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_whatsapp_reply",
-    language: "kn",
-    category: "UTILITY",
-    body: "ನಮಸ್ಕಾರ {{customer_name}}, ನಮ್ಮ ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ {{service}} ಕುರಿತು ವಿಚಾರಿಸಿದ್ದಕ್ಕೆ ಧನ್ಯವಾದಗಳು. ನೀವು WhatsApp ನಲ್ಲಿ ಉತ್ತರ ಕೇಳಿದ್ದರಿಂದ, ನಾವು ಇಲ್ಲಿಯೇ ಮುಂದುವರಿಸುತ್ತೇವೆ. ನಾನು Aeterna Tech Labs ನ ಸ್ವಯಂಚಾಲಿತ ಸಹಾಯಕ, ನಮ್ಮ ತಂಡವೂ ಇಲ್ಲಿದೆ. ನಿಮ್ಮ ಪ್ರಾಜೆಕ್ಟ್ ಕುರಿತು ಯಾವುದೇ ಪ್ರಶ್ನೆಯನ್ನು ಇಲ್ಲಿ ಕೇಳಿ.",
-    footer: "ಸಂದೇಶ ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಕಳುಹಿಸಿ",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_whatsapp_reply",
-    language: "ta",
-    category: "UTILITY",
-    body: "வணக்கம் {{customer_name}}, எங்கள் இணையதளத்தில் {{service}} பற்றி விசாரித்ததற்கு நன்றி. நீங்கள் WhatsApp-இல் பதில் கேட்டிருந்ததால், இங்கேயே தொடர்கிறோம். நான் Aeterna Tech Labs-இன் தானியங்கி உதவியாளர், எங்கள் குழுவும் இங்கே உள்ளது. உங்கள் திட்டம் குறித்த எந்தக் கேள்வியையும் இங்கே கேளுங்கள்.",
-    footer: "செய்திகளை நிறுத்த STOP என அனுப்புங்கள்",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_whatsapp_reply",
-    language: "te",
-    category: "UTILITY",
-    body: "నమస్కారం {{customer_name}}, మా వెబ్‌సైట్‌లో {{service}} గురించి విచారించినందుకు ధన్యవాదాలు. మీరు WhatsApp లో సమాధానం కోరినందున, మేము ఇక్కడే కొనసాగిస్తాము. నేను Aeterna Tech Labs యొక్క ఆటోమేటెడ్ సహాయకుడిని, మా బృందం కూడా ఇక్కడ ఉంది. మీ ప్రాజెక్ట్ గురించి ఏ ప్రశ్నైనా ఇక్కడ అడగండి.",
-    footer: "సందేశాలు ఆపడానికి STOP అని పంపండి",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_follow_up",
-    language: "en",
-    category: "UTILITY",
-    body: "Hi {{customer_name}}, we're following up on your enquiry about {{service}}. To prepare your written scope and quote, our team needs a short discovery call with you. Reply here with a day and time that suits you.",
-    footer: "Reply STOP to stop messages",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_follow_up",
-    language: "hi",
-    category: "UTILITY",
-    body: "नमस्ते {{customer_name}}, हम {{service}} के बारे में आपकी पूछताछ पर आगे बात कर रहे हैं। आपके लिए लिखित स्कोप और कोटेशन तैयार करने के लिए हमारी टीम को आपके साथ एक छोटी डिस्कवरी कॉल करनी है। आपके लिए सुविधाजनक दिन और समय यहाँ बताएँ।",
-    footer: "संदेश बंद करने के लिए STOP लिखें",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_follow_up",
-    language: "kn",
-    category: "UTILITY",
-    body: "ನಮಸ್ಕಾರ {{customer_name}}, {{service}} ಕುರಿತ ನಿಮ್ಮ ವಿಚಾರಣೆಯ ಬಗ್ಗೆ ನಾವು ಮುಂದುವರಿಯುತ್ತಿದ್ದೇವೆ. ನಿಮಗಾಗಿ ಲಿಖಿತ ಸ್ಕೋಪ್ ಮತ್ತು ಕೊಟೇಶನ್ ಸಿದ್ಧಪಡಿಸಲು, ನಮ್ಮ ತಂಡಕ್ಕೆ ನಿಮ್ಮೊಂದಿಗೆ ಒಂದು ಚಿಕ್ಕ ಡಿಸ್ಕವರಿ ಕರೆ ಬೇಕು. ನಿಮಗೆ ಅನುಕೂಲವಾದ ದಿನ ಮತ್ತು ಸಮಯವನ್ನು ಇಲ್ಲಿ ತಿಳಿಸಿ.",
-    footer: "ಸಂದೇಶ ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಕಳುಹಿಸಿ",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_follow_up",
-    language: "ta",
-    category: "UTILITY",
-    body: "வணக்கம் {{customer_name}}, {{service}} பற்றிய உங்கள் விசாரணை குறித்து தொடர்பு கொள்கிறோம். உங்களுக்கான எழுத்துப்பூர்வ திட்ட வரம்பு மற்றும் விலைப்புள்ளியைத் தயாரிக்க, எங்கள் குழுவுக்கு உங்களுடன் ஒரு சிறிய டிஸ்கவரி அழைப்பு தேவை. உங்களுக்கு வசதியான நாளையும் நேரத்தையும் இங்கே தெரிவியுங்கள்.",
-    footer: "செய்திகளை நிறுத்த STOP என அனுப்புங்கள்",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "enquiry_follow_up",
-    language: "te",
-    category: "UTILITY",
-    body: "నమస్కారం {{customer_name}}, {{service}} గురించి మీ విచారణపై మేము మళ్ళీ సంప్రదిస్తున్నాము. మీ కోసం లిఖిత స్కోప్ మరియు కొటేషన్ సిద్ధం చేయడానికి, మా బృందానికి మీతో ఒక చిన్న డిస్కవరీ కాల్ అవసరం. మీకు అనుకూలమైన రోజు మరియు సమయాన్ని ఇక్కడ తెలియజేయండి.",
-    footer: "సందేశాలు ఆపడానికి STOP అని పంపండి",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "service",
-        example: "a mobile app",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_confirmed",
-    language: "en",
-    category: "UTILITY",
-    body: "Hi {{customer_name}}, your discovery call with Aeterna Tech Labs is confirmed for {{call_time}} with {{staff_name}}. The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you need to change the time.",
-    footer: "Reply STOP to stop messages",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-      {
-        name: "staff_name",
-        example: "Arun",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_confirmed",
-    language: "hi",
-    category: "UTILITY",
-    body: "नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी डिस्कवरी कॉल {{call_time}} पर {{staff_name}} के साथ तय हो गई है। Microsoft Teams लिंक आपके ईमेल पर भेजे गए कैलेंडर आमंत्रण में है। समय बदलना हो तो यहाँ जवाब दें।",
-    footer: "संदेश बंद करने के लिए STOP लिखें",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-      {
-        name: "staff_name",
-        example: "Arun",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_confirmed",
-    language: "kn",
-    category: "UTILITY",
-    body: "ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆಗಿನ ನಿಮ್ಮ ಡಿಸ್ಕವರಿ ಕರೆ {{call_time}} ಕ್ಕೆ {{staff_name}} ಅವರೊಂದಿಗೆ ದೃಢಪಟ್ಟಿದೆ. Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿದ ಕ್ಯಾಲೆಂಡರ್ ಆಹ್ವಾನದಲ್ಲಿದೆ. ಸಮಯ ಬದಲಾಯಿಸಬೇಕಿದ್ದರೆ ಇಲ್ಲಿ ಉತ್ತರಿಸಿ.",
-    footer: "ಸಂದೇಶ ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಕಳುಹಿಸಿ",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-      {
-        name: "staff_name",
-        example: "Arun",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_confirmed",
-    language: "ta",
-    category: "UTILITY",
-    body: "வணக்கம் {{customer_name}}, Aeterna Tech Labs உடனான உங்கள் டிஸ்கவரி அழைப்பு {{call_time}} அன்று {{staff_name}} உடன் உறுதி செய்யப்பட்டுள்ளது. Microsoft Teams இணைப்பு உங்கள் மின்னஞ்சலுக்கு அனுப்பப்பட்ட காலண்டர் அழைப்பில் உள்ளது. நேரத்தை மாற்ற வேண்டுமெனில் இங்கே பதில் அளியுங்கள்.",
-    footer: "செய்திகளை நிறுத்த STOP என அனுப்புங்கள்",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-      {
-        name: "staff_name",
-        example: "Arun",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_confirmed",
-    language: "te",
-    category: "UTILITY",
-    body: "నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ డిస్కవరీ కాల్ {{call_time}} కి {{staff_name}} తో ఖరారైంది. Microsoft Teams లింక్ మీ ఇమెయిల్‌కు పంపిన క్యాలెండర్ ఆహ్వానంలో ఉంది. సమయం మార్చాలంటే ఇక్కడ సమాధానం ఇవ్వండి.",
-    footer: "సందేశాలు ఆపడానికి STOP అని పంపండి",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-      {
-        name: "staff_name",
-        example: "Arun",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_reminder",
-    language: "en",
-    category: "UTILITY",
-    body: "Hi {{customer_name}}, this is a reminder of your discovery call with Aeterna Tech Labs at {{call_time}}. The Microsoft Teams link is in the calendar invite sent to your email. Reply here if you can't make it.",
-    footer: "Reply STOP to stop messages",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_reminder",
-    language: "hi",
-    category: "UTILITY",
-    body: "नमस्ते {{customer_name}}, याद दिला दें कि Aeterna Tech Labs के साथ आपकी डिस्कवरी कॉल {{call_time}} पर है। Microsoft Teams लिंक आपके ईमेल पर भेजे गए कैलेंडर आमंत्रण में है। अगर आप शामिल न हो पाएँ तो यहाँ जवाब दें।",
-    footer: "संदेश बंद करने के लिए STOP लिखें",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_reminder",
-    language: "kn",
-    category: "UTILITY",
-    body: "ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆಗಿನ ನಿಮ್ಮ ಡಿಸ್ಕವರಿ ಕರೆ {{call_time}} ಕ್ಕೆ ಇದೆ ಎಂದು ನೆನಪಿಸುತ್ತಿದ್ದೇವೆ. Microsoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿದ ಕ್ಯಾಲೆಂಡರ್ ಆಹ್ವಾನದಲ್ಲಿದೆ. ಬರಲು ಸಾಧ್ಯವಾಗದಿದ್ದರೆ ಇಲ್ಲಿ ಉತ್ತರಿಸಿ.",
-    footer: "ಸಂದೇಶ ನಿಲ್ಲಿಸಲು STOP ಎಂದು ಕಳುಹಿಸಿ",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_reminder",
-    language: "ta",
-    category: "UTILITY",
-    body: "வணக்கம் {{customer_name}}, Aeterna Tech Labs உடனான உங்கள் டிஸ்கவரி அழைப்பு {{call_time}} அன்று உள்ளது என்பதை நினைவூட்டுகிறோம். Microsoft Teams இணைப்பு உங்கள் மின்னஞ்சலுக்கு அனுப்பப்பட்ட காலண்டர் அழைப்பில் உள்ளது. கலந்துகொள்ள முடியாவிட்டால் இங்கே பதில் அளியுங்கள்.",
-    footer: "செய்திகளை நிறுத்த STOP என அனுப்புங்கள்",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-    ],
-  },
-  {
-    name: "discovery_call_reminder",
-    language: "te",
-    category: "UTILITY",
-    body: "నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ డిస్కవరీ కాల్ {{call_time}} కి ఉందని గుర్తు చేస్తున్నాము. Microsoft Teams లింక్ మీ ఇమెయిల్‌కు పంపిన క్యాలెండర్ ఆహ్వానంలో ఉంది. మీరు హాజరు కాలేకపోతే ఇక్కడ సమాధానం ఇవ్వండి.",
-    footer: "సందేశాలు ఆపడానికి STOP అని పంపండి",
-    variables: [
-      {
-        name: "customer_name",
-        example: "Priya",
-      },
-      {
-        name: "call_time",
-        example: "Tue 1 Dec, 4:30 PM IST",
-      },
-    ],
-  },
+  // 1. First reply to a website enquiry where the customer chose WhatsApp.
+  template(
+    "enquiry_whatsapp_reply",
+    "en",
+    "Hi {{customer_name}}, thank you for your enquiry about {{service}} on our website.\n\nYou asked us to reply on WhatsApp, so we'll continue here. I'm the Aeterna Tech Labs automated assistant, and our team is here too.\n\nAsk me anything about your project.",
+    [name, service],
+  ),
+  template(
+    "enquiry_whatsapp_reply",
+    "hi",
+    "नमस्ते {{customer_name}}, हमारी वेबसाइट पर आपकी पूछताछ के लिए धन्यवाद।\n\nआपने WhatsApp पर जवाब मांगा था, इसलिए हम यहीं बात करेंगे। मैं Aeterna Tech Labs का ऑटोमेटेड असिस्टेंट हूं, और हमारी टीम भी यहां है।\n\nअपने प्रोजेक्ट के बारे में जो भी पूछना हो, यहां पूछें।",
+    [name],
+  ),
+  template(
+    "enquiry_whatsapp_reply",
+    "kn",
+    "ನಮಸ್ಕಾರ {{customer_name}}, ನಮ್ಮ ವೆಬ್‌ಸೈಟ್‌ನಲ್ಲಿ ನೀವು ಕಳುಹಿಸಿದ ಎನ್‌ಕ್ವೈರಿಗೆ ಧನ್ಯವಾದಗಳು.\n\nನೀವು WhatsApp ನಲ್ಲಿ ಉತ್ತರ ಕೇಳಿದ್ದರಿಂದ, ಇಲ್ಲೇ ಮಾತನಾಡೋಣ. ನಾನು Aeterna Tech Labs ನ ಆಟೋಮೇಟೆಡ್ ಅಸಿಸ್ಟೆಂಟ್, ನಮ್ಮ ಟೀಮ್ ಕೂಡ ಇಲ್ಲೇ ಇದೆ.\n\nನಿಮ್ಮ ಪ್ರಾಜೆಕ್ಟ್ ಬಗ್ಗೆ ಏನೇ ಪ್ರಶ್ನೆ ಇದ್ದರೂ ಇಲ್ಲೇ ಕೇಳಿ.",
+    [name],
+  ),
+  template(
+    "enquiry_whatsapp_reply",
+    "ta",
+    "வணக்கம் {{customer_name}}, எங்கள் வெப்சைட்டில் நீங்கள் அனுப்பிய என்கொயரிக்கு நன்றி.\n\nநீங்கள் WhatsApp-இல் பதில் கேட்டதால், இங்கேயே பேசலாம். நான் Aeterna Tech Labs-இன் ஆட்டோமேட்டட் அசிஸ்டன்ட், எங்கள் டீமும் இங்கே இருக்கிறார்கள்.\n\nஉங்கள் ப்ராஜெக்ட் பற்றி எந்தக் கேள்வி இருந்தாலும் இங்கேயே கேளுங்கள்.",
+    [name],
+  ),
+  template(
+    "enquiry_whatsapp_reply",
+    "te",
+    "నమస్కారం {{customer_name}}, మా వెబ్‌సైట్‌లో మీరు పంపిన ఎంక్వైరీకి ధన్యవాదాలు.\n\nమీరు WhatsApp లో రిప్లై కావాలని అడిగారు, అందుకే ఇక్కడే మాట్లాడుకుందాం. నేను Aeterna Tech Labs ఆటోమేటెడ్ అసిస్టెంట్‌ని, మా టీమ్ కూడా ఇక్కడే ఉంది.\n\nమీ ప్రాజెక్ట్ గురించి ఏ ప్రశ్న ఉన్నా ఇక్కడే అడగండి.",
+    [name],
+  ),
+
+  // 2. The one follow-up after the 24-hour window has closed.
+  template(
+    "enquiry_follow_up",
+    "en",
+    "Hi {{customer_name}}, we're following up on your enquiry about {{service}}.\n\nBefore we send a written scope and quote, our team needs a short call with you to understand what you need.\n\nReply here with a day and time that suits you. If you no longer need this, just let us know.",
+    [name, service],
+  ),
+  template(
+    "enquiry_follow_up",
+    "hi",
+    "नमस्ते {{customer_name}}, यह मैसेज आपकी पूछताछ के बारे में है।\n\nलिखित स्कोप और कोटेशन भेजने से पहले, हमारी टीम आपकी ज़रूरत समझने के लिए आपसे एक छोटी कॉल करना चाहती है।\n\nआपके लिए कौन-सा दिन और समय ठीक रहेगा, यहां बताएं। अगर अब इसकी ज़रूरत नहीं है, तो वह भी बता दें।",
+    [name],
+  ),
+  template(
+    "enquiry_follow_up",
+    "kn",
+    "ನಮಸ್ಕಾರ {{customer_name}}, ಈ ಮೆಸೇಜ್ ನಿಮ್ಮ ಎನ್‌ಕ್ವೈರಿ ಬಗ್ಗೆ.\n\nಸ್ಕೋಪ್ ಮತ್ತು ಕೊಟೇಶನ್ ಕಳುಹಿಸುವ ಮೊದಲು, ನಿಮಗೆ ಏನು ಬೇಕು ಎಂದು ಅರ್ಥಮಾಡಿಕೊಳ್ಳಲು ನಮ್ಮ ಟೀಮ್ ನಿಮ್ಮ ಜೊತೆ ಒಂದು ಚಿಕ್ಕ ಕಾಲ್ ಮಾಡಬೇಕು.\n\nನಿಮಗೆ ಯಾವ ದಿನ, ಯಾವ ಸಮಯ ಸರಿಹೋಗುತ್ತದೆ ಎಂದು ಇಲ್ಲಿ ತಿಳಿಸಿ. ಈಗ ಇದರ ಅಗತ್ಯ ಇಲ್ಲದಿದ್ದರೆ, ಅದನ್ನೂ ತಿಳಿಸಿ.",
+    [name],
+  ),
+  template(
+    "enquiry_follow_up",
+    "ta",
+    "வணக்கம் {{customer_name}}, இது உங்கள் என்கொயரி பற்றிய மெசேஜ்.\n\nஸ்கோப் மற்றும் கொட்டேஷன் அனுப்புவதற்கு முன், உங்களுக்கு என்ன தேவை என்பதைப் புரிந்துகொள்ள எங்கள் டீம் உங்களுடன் ஒரு சிறிய கால் பேச வேண்டும்.\n\nஉங்களுக்கு எந்த நாள், எந்த நேரம் வசதி என்று இங்கே சொல்லுங்கள். இப்போது இது தேவையில்லை என்றால், அதையும் சொல்லுங்கள்.",
+    [name],
+  ),
+  template(
+    "enquiry_follow_up",
+    "te",
+    "నమస్కారం {{customer_name}}, ఈ మెసేజ్ మీ ఎంక్వైరీ గురించి.\n\nస్కోప్, కొటేషన్ పంపే ముందు, మీకు ఏం కావాలో అర్థం చేసుకోవడానికి మా టీమ్ మీతో ఒక చిన్న కాల్ మాట్లాడాలి.\n\nమీకు ఏ రోజు, ఏ టైమ్ వీలవుతుందో ఇక్కడ చెప్పండి. ఇప్పుడు ఇది అవసరం లేకపోతే, అది కూడా చెప్పండి.",
+    [name],
+  ),
+
+  // 3. Discovery call booked.
+  template(
+    "discovery_call_confirmed",
+    "en",
+    "Hi {{customer_name}}, your call with Aeterna Tech Labs is confirmed.\n\n*When:* {{call_time}}\n*With:* {{staff_name}}\n\nThe Microsoft Teams link is in the calendar invite sent to your email. Reply here if you need to change the time.",
+    [name, callTime, staff],
+  ),
+  template(
+    "discovery_call_confirmed",
+    "hi",
+    "नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी कॉल कन्फ़र्म हो गई है।\n\n*समय:* {{call_time}}\n*किसके साथ:* {{staff_name}}\n\nMicrosoft Teams का लिंक आपके ईमेल पर भेजे गए कैलेंडर इनवाइट में है। समय बदलना हो तो यहां रिप्लाई करें।",
+    [name, callTime, staff],
+  ),
+  template(
+    "discovery_call_confirmed",
+    "kn",
+    "ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆ ನಿಮ್ಮ ಕಾಲ್ ಕನ್ಫರ್ಮ್ ಆಗಿದೆ.\n\n*ಸಮಯ:* {{call_time}}\n*ಯಾರ ಜೊತೆ:* {{staff_name}}\n\nMicrosoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿರುವ ಕ್ಯಾಲೆಂಡರ್ ಇನ್ವೈಟ್‌ನಲ್ಲಿದೆ. ಸಮಯ ಬದಲಾಯಿಸಬೇಕಿದ್ದರೆ ಇಲ್ಲಿ ರಿಪ್ಲೈ ಮಾಡಿ.",
+    [name, callTime, staff],
+  ),
+  template(
+    "discovery_call_confirmed",
+    "ta",
+    "வணக்கம் {{customer_name}}, Aeterna Tech Labs உடன் உங்கள் கால் கன்ஃபர்ம் ஆகிவிட்டது.\n\n*நேரம்:* {{call_time}}\n*யாருடன்:* {{staff_name}}\n\nMicrosoft Teams லிங்க் உங்கள் இமெயிலுக்கு அனுப்பிய காலண்டர் இன்வைட்டில் உள்ளது. நேரத்தை மாற்ற வேண்டுமென்றால் இங்கே ரிப்ளை செய்யுங்கள்.",
+    [name, callTime, staff],
+  ),
+  template(
+    "discovery_call_confirmed",
+    "te",
+    "నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ కాల్ కన్ఫర్మ్ అయింది.\n\n*టైమ్:* {{call_time}}\n*ఎవరితో:* {{staff_name}}\n\nMicrosoft Teams లింక్ మీ ఈమెయిల్‌కు పంపిన క్యాలెండర్ ఇన్వైట్‌లో ఉంది. టైమ్ మార్చాలంటే ఇక్కడ రిప్లై చేయండి.",
+    [name, callTime, staff],
+  ),
+
+  // 4. Reminder before the call.
+  template(
+    "discovery_call_reminder",
+    "en",
+    "Hi {{customer_name}}, a reminder about your call with Aeterna Tech Labs.\n\n*When:* {{call_time}}\n\nThe Microsoft Teams link is in the calendar invite sent to your email. Reply here if you can't make it.",
+    [name, callTime],
+  ),
+  template(
+    "discovery_call_reminder",
+    "hi",
+    "नमस्ते {{customer_name}}, Aeterna Tech Labs के साथ आपकी कॉल का रिमाइंडर।\n\n*समय:* {{call_time}}\n\nMicrosoft Teams का लिंक आपके ईमेल पर भेजे गए कैलेंडर इनवाइट में है। अगर आप नहीं जुड़ पाएंगे, तो यहां रिप्लाई करें।",
+    [name, callTime],
+  ),
+  template(
+    "discovery_call_reminder",
+    "kn",
+    "ನಮಸ್ಕಾರ {{customer_name}}, Aeterna Tech Labs ಜೊತೆ ನಿಮ್ಮ ಕಾಲ್ ಬಗ್ಗೆ ಒಂದು ರಿಮೈಂಡರ್.\n\n*ಸಮಯ:* {{call_time}}\n\nMicrosoft Teams ಲಿಂಕ್ ನಿಮ್ಮ ಇಮೇಲ್‌ಗೆ ಕಳುಹಿಸಿರುವ ಕ್ಯಾಲೆಂಡರ್ ಇನ್ವೈಟ್‌ನಲ್ಲಿದೆ. ಜಾಯಿನ್ ಆಗಲು ಆಗದಿದ್ದರೆ ಇಲ್ಲಿ ರಿಪ್ಲೈ ಮಾಡಿ.",
+    [name, callTime],
+  ),
+  template(
+    "discovery_call_reminder",
+    "ta",
+    "வணக்கம் {{customer_name}}, Aeterna Tech Labs உடன் உங்கள் கால் பற்றிய ரிமைண்டர்.\n\n*நேரம்:* {{call_time}}\n\nMicrosoft Teams லிங்க் உங்கள் இமெயிலுக்கு அனுப்பிய காலண்டர் இன்வைட்டில் உள்ளது. கலந்துகொள்ள முடியவில்லை என்றால் இங்கே ரிப்ளை செய்யுங்கள்.",
+    [name, callTime],
+  ),
+  template(
+    "discovery_call_reminder",
+    "te",
+    "నమస్కారం {{customer_name}}, Aeterna Tech Labs తో మీ కాల్ గురించి రిమైండర్.\n\n*టైమ్:* {{call_time}}\n\nMicrosoft Teams లింక్ మీ ఈమెయిల్‌కు పంపిన క్యాలెండర్ ఇన్వైట్‌లో ఉంది. జాయిన్ అవ్వలేకపోతే ఇక్కడ రిప్లై చేయండి.",
+    [name, callTime],
+  ),
 ];
