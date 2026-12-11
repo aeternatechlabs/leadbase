@@ -330,9 +330,45 @@ export function getMoreAllowance(input: {
   return Math.max(0, input.getMoreMax - input.pulledToday);
 }
 
-/** True when the prospect has had no activity for the set number of days (§11.5 step 5). */
-export function isStale(lastActivityAt: Date, recycleDays: number, now: Date): boolean {
-  return now.getTime() - lastActivityAt.getTime() >= recycleDays * 24 * 60 * 60 * 1000;
+/** The IST calendar day, YYYY-MM-DD. */
+const istDayOf = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
+/**
+ * A working day (owner decision, 11 Dec 2026): one of the outbound days in Settings → Hours, and
+ * not a holiday, in IST. Hand-out, recycling, attention alerts and ages use working days only.
+ */
+export function isWorkingDay(hours: Pick<HoursSettings, "outbound" | "holidays">, now: Date) {
+  return hours.outbound.days.includes(istWeekday(now)) && !hours.holidays.includes(istDayOf(now));
+}
+
+/**
+ * IST working days strictly after `from`'s day, up to and including `to`'s day. Assigned on a
+ * Friday with Sunday off, Monday is 2 (Saturday, Monday).
+ */
+export function workingDaysBetween(
+  hours: Pick<HoursSettings, "outbound" | "holidays">,
+  from: Date,
+  to: Date,
+): number {
+  const DAY = 24 * 60 * 60 * 1000;
+  const start = Date.parse(`${istDayOf(from)}T12:00:00+05:30`);
+  const end = Date.parse(`${istDayOf(to)}T12:00:00+05:30`);
+  let n = 0;
+  for (let t = start + DAY; t <= end; t += DAY) if (isWorkingDay(hours, new Date(t))) n++;
+  return n;
+}
+
+/**
+ * True when the prospect has had no activity for the set number of working days (§11.5 step 5,
+ * working days from 11 Dec 2026).
+ */
+export function isStale(
+  hours: Pick<HoursSettings, "outbound" | "holidays">,
+  lastActivityAt: Date,
+  recycleDays: number,
+  now: Date,
+): boolean {
+  return workingDaysBetween(hours, lastActivityAt, now) >= recycleDays;
 }
 
 // ---------- Prospect calls (§3.1) ----------

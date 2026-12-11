@@ -161,6 +161,20 @@ async function setSourcing(over: Record<string, unknown> = {}) {
   });
 }
 
+async function setHours(over: { days?: number[]; holidays?: string[] } = {}) {
+  const current = await services.settings.hours();
+  const value = {
+    ...current,
+    outbound: { ...current.outbound, ...(over.days ? { days: over.days } : {}) },
+    holidays: over.holidays ?? current.holidays,
+  };
+  await prisma.setting.upsert({
+    where: { key: "hours" },
+    create: { key: "hours", value },
+    update: { value },
+  });
+}
+
 async function setCompliance(over: Record<string, unknown> = {}) {
   const value = { ...(await services.settings.compliance()), testNumbers: [TESTER], ...over };
   await prisma.setting.upsert({
@@ -298,6 +312,9 @@ beforeEach(async () => {
     })
   ).id;
   await setCompliance();
+  // Hand-out runs on working days only (11 Dec 2026). Every day is one here, so the tests don't
+  // depend on the day they run; the working-day tests set the days they need.
+  await setHours({ days: [0, 1, 2, 3, 4, 5, 6], holidays: [] });
   // These tests exercise the dialer (Automatic); Vobiz is connected here, so it can be the
   // default. The call mode tests set Manual where they need it.
   await setSourcing({ defaultCallMode: "automatic" });
@@ -604,6 +621,47 @@ describe("distribution (§11.5 step 5)", () => {
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await services.sourcing.distribute();
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id } })).ownerId).toBe(b.id);
+  });
+
+  it("hands out and recycles on working days only (11 Dec 2026)", async () => {
+    await setHours({ days: [1, 2, 3, 4, 5, 6], holidays: ["2026-12-25"] });
+    await setSourcing({ dailyLimit: 5, recycleDays: 3, attentionAgeDays: 3 });
+    const a = await member("wd@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await prospects(2);
+    // Sunday 13 Dec 2026, 10:00 IST: no hand-out, unless a manager forces it.
+    const sunday = new Date("2026-12-13T04:30:00Z");
+    expect(await services.sourcing.distribute(sunday)).toEqual({ assigned: 0 });
+    // Christmas is a holiday.
+    expect(await services.sourcing.distribute(new Date("2026-12-25T04:30:00Z"))).toEqual({
+      assigned: 0,
+    });
+    expect(await services.sourcing.distribute(sunday, { force: true })).toEqual({ assigned: 2 });
+
+    // The Sunday tick marks its jobs done without running them.
+    await prisma.prospect.updateMany({
+      where: { ownerId: a.id },
+      data: { ownerId: null, status: "pool" },
+    });
+    await services.sourcing.tick(new Date("2026-12-13T06:30:00Z"));
+    expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(0);
+
+    // Assigned Friday 11 Dec; Monday 14 Dec is 2 working days later (Saturday, Monday), so with
+    // 3 days it is neither recycled nor "old".
+    const friday = new Date("2026-12-11T05:00:00Z");
+    const monday = new Date("2026-12-14T12:00:00Z");
+    const [id] = await prospects(1, TECH, {
+      ownerId: a.id,
+      status: "assigned",
+      assignedAt: friday,
+      lastActivityAt: friday,
+    });
+    expect((await services.sourcing.recycle(monday)).recycled).toBe(0);
+    expect((await services.sourcing.needsAttention(null, monday)).oldUntouched).toBe(0);
+    // Thursday 17 Dec is 5 working days later: recycled and old.
+    const thursday = new Date("2026-12-17T12:00:00Z");
+    expect((await services.sourcing.needsAttention(null, thursday)).oldUntouched).toBe(1);
+    expect((await services.sourcing.recycle(thursday)).recycled).toBe(1);
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id } })).status).toBe("pool");
   });
 
   it("lets an agent with no untouched prospects Get more, up to the daily maximum", async () => {

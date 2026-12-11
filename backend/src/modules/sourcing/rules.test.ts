@@ -13,7 +13,10 @@ import {
   getMoreAllowance,
   maxPlacesForCap,
   runCostMicroUsd,
+  isStale,
   isWithinProspectHours,
+  isWorkingDay,
+  workingDaysBetween,
   manualAllowed,
   manualCallBlock,
   manualCallStatus,
@@ -374,6 +377,35 @@ describe("distribution (§11.5 step 5)", () => {
     expect(getMoreAllowance({ untouched: 1, pulledToday: 0, getMoreMax: 20 })).toBe(0);
     expect(getMoreAllowance({ untouched: 0, pulledToday: 5, getMoreMax: 20 })).toBe(15);
     expect(getMoreAllowance({ untouched: 0, pulledToday: 20, getMoreMax: 20 })).toBe(0);
+  });
+});
+
+describe("working days (owner decision, 11 Dec 2026)", () => {
+  const hours = { ...defaultHours, holidays: ["2026-12-25"] };
+
+  it("follows the outbound days and holidays in IST", () => {
+    // Sunday 13 Dec 2026, 10:00 IST
+    expect(isWorkingDay(hours, new Date("2026-12-13T04:30:00Z"))).toBe(false);
+    // Christmas, a Friday, is a holiday
+    expect(isWorkingDay(hours, new Date("2026-12-25T04:30:00Z"))).toBe(false);
+    // Monday 14 Dec 2026, 10:00 IST
+    expect(isWorkingDay(hours, new Date("2026-12-14T04:30:00Z"))).toBe(true);
+    // Sunday 23:00 UTC is already Monday 04:30 IST
+    expect(isWorkingDay(hours, new Date("2026-12-13T23:00:00Z"))).toBe(true);
+  });
+
+  it("counts working days after the first day, up to and including the last", () => {
+    const friday = new Date("2026-12-11T05:00:00Z");
+    // Saturday and Monday; Sunday is off.
+    expect(workingDaysBetween(hours, friday, new Date("2026-12-14T12:00:00Z"))).toBe(2);
+    expect(workingDaysBetween(hours, friday, friday)).toBe(0);
+    // Christmas is skipped: 21–24 and 26 Dec are 5 working days after Saturday 19 Dec.
+    expect(
+      workingDaysBetween(hours, new Date("2026-12-19T05:00:00Z"), new Date("2026-12-26T05:00:00Z")),
+    ).toBe(5);
+    // Not stale after 2 working days with 3 set; stale after 3.
+    expect(isStale(hours, friday, 3, new Date("2026-12-14T12:00:00Z"))).toBe(false);
+    expect(isStale(hours, friday, 3, new Date("2026-12-15T12:00:00Z"))).toBe(true);
   });
 });
 

@@ -46,7 +46,9 @@ import {
   runCostMicroUsd,
   istMonth,
   istTime,
-  istWeekday,
+  isStale,
+  isWorkingDay,
+  workingDaysBetween,
   linesWhere,
   matchesWebsiteRule,
   pincodeOf,
@@ -758,6 +760,36 @@ export function createSourcingService(
     };
   }
 
+  /**
+   * One "Needs attention" item as a prospect filter, used both to count it and to list it, so a
+   * number never disagrees with the list it opens. "Old untouched" ages in working days (owner
+   * decision, 11 Dec 2026): the database can't count them, so candidates load with the calendar
+   * bound, are filtered, and the filter is their ids. A line narrows every item.
+   */
+  async function attentionFilter(
+    kind: "old_untouched" | "recycled" | "overdue",
+    people: string[],
+    now: Date,
+    lineId?: string | null,
+  ): Promise<Prisma.ProspectWhereInput> {
+    const s = await settings.sourcing();
+    const line = lineId ? { businessLineId: lineId } : {};
+    const where = { ...attentionWhere(kind, people, now, s.attentionAgeDays), ...line };
+    if (kind !== "old_untouched") return where;
+    const hours = await settings.hours();
+    const rows = await prisma.prospect.findMany({
+      where,
+      select: { id: true, assignedAt: true },
+      take: 10_000,
+    });
+    const ids = rows
+      .filter(
+        (r) => r.assignedAt && workingDaysBetween(hours, r.assignedAt, now) > s.attentionAgeDays,
+      )
+      .map((r) => r.id);
+    return { id: { in: ids } };
+  }
+
   /** Everyone "Needs attention" watches: people who work prospects, in a team or everyone. */
   async function attentionPeople(teamId: string | null) {
     return prisma.user.findMany({
@@ -947,8 +979,7 @@ export function createSourcingService(
         m === "all" || m?.teamId
           ? (await attentionPeople(teamId)).map((u) => u.id)
           : [auth.user.id];
-      const s = await settings.sourcing();
-      and.push(attentionWhere(q.attention, people, new Date(), s.attentionAgeDays));
+      and.push(await attentionFilter(q.attention, people, new Date()));
     }
     if (q.q) {
       const digits = q.q.replace(/\D/g, "");
@@ -2044,8 +2075,13 @@ export function createSourcingService(
 
     // ---------- Distribution (§11.5 step 5) ----------
 
-    /** Tops every eligible agent up to their daily limit. Runs after each import and daily. */
-    async distribute(now = new Date()) {
+    /**
+     * Tops every eligible agent up to their daily limit. Runs after each import, after a review
+     * release, on duty-on and daily, on working days only (owner decision, 11 Dec 2026). A
+     * manager's manual "Distribute" passes `force` and runs on any day.
+     */
+    async distribute(now = new Date(), opts: { force?: boolean } = {}) {
+      if (!opts.force && !isWorkingDay(await settings.hours(), now)) return { assigned: 0 };
       const s = await settings.sourcing();
       const agents = await eligibleAgents(s);
       if (!agents.length) return { assigned: 0 };
@@ -2094,12 +2130,15 @@ export function createSourcingService(
     },
 
     /**
-     * A prospect with no activity for the set number of days returns to the pool, marked
-     * recycled so it goes out first next time, never to its previous owner (§11.5 step 5).
+     * A prospect with no activity for the set number of working days returns to the pool, marked
+     * recycled so it goes out first next time, never to its previous owner (§11.5 step 5; working
+     * days from 11 Dec 2026). The database can't count working days, so candidates load with the
+     * calendar bound and are then filtered.
      */
     async recycle(now = new Date()) {
       const s = await settings.sourcing();
-      const stale = await prisma.prospect.findMany({
+      const hours = await settings.hours();
+      const candidates = await prisma.prospect.findMany({
         where: {
           status: { in: ["assigned", "follow_up", "retry"] },
           lastActivityAt: { lt: new Date(now.getTime() - s.recycleDays * DAY_MS) },
@@ -2111,9 +2150,12 @@ export function createSourcingService(
             { NOT: { calls: { some: inCallWhere(now) } } },
           ],
         },
-        select: { id: true, ownerId: true, previousOwnerIds: true },
+        select: { id: true, ownerId: true, previousOwnerIds: true, lastActivityAt: true },
         take: 5_000,
       });
+      const stale = candidates.filter(
+        (p) => p.lastActivityAt && isStale(hours, p.lastActivityAt, s.recycleDays, now),
+      );
       for (const p of stale) {
         await prisma.$transaction(async (tx) => {
           await tx.prospect.update({
@@ -3180,23 +3222,27 @@ export function createSourcingService(
       const day = istDay(now);
       const time = istTime(now);
       await this.pollRuns(now);
-      // Automatic refill at the refill time on working days (outbound days, not holidays).
+      // Refill, recycling, distribution and the attention alerts run on working days only
+      // (owner decision, 11 Dec 2026). Each is still marked done, so a non-working day is skipped,
+      // not carried to the next tick.
+      const working = isWorkingDay(await settings.hours(), now);
       if (time >= s.searchTime && !(await doneToday("sourcing.done.searches", day))) {
         await markDone("sourcing.done.searches", day);
-        const hours = await settings.hours();
-        if (hours.outbound.days.includes(istWeekday(now)) && !hours.holidays.includes(day))
+        if (working)
           await this.refill(now).catch((err: unknown) => {
             logger.warn({ err }, "morning refill failed");
           });
       }
       if (time >= s.distributionTime && !(await doneToday("sourcing.done.distribution", day))) {
         await markDone("sourcing.done.distribution", day);
-        await this.recycle(now);
-        await this.distribute(now);
+        if (working) {
+          await this.recycle(now);
+          await this.distribute(now);
+        }
       }
       if (time >= s.attentionTime && !(await doneToday("sourcing.done.attention", day))) {
         await markDone("sourcing.done.attention", day);
-        await this.attentionAlerts(now);
+        if (working) await this.attentionAlerts(now);
       }
     },
 
@@ -3274,10 +3320,8 @@ export function createSourcingService(
       });
       const activeIds = new Set(active.map((a) => a.userId));
       const late = istTime(now) >= s.attentionTime;
-      const count = (kind: Parameters<typeof attentionWhere>[0]) =>
-        prisma.prospect.count({
-          where: attentionWhere(kind, everyone, now, s.attentionAgeDays),
-        });
+      const count = async (kind: Parameters<typeof attentionWhere>[0]) =>
+        prisma.prospect.count({ where: await attentionFilter(kind, everyone, now) });
       const [oldUntouched, recycledThisWeek, overdueFollowUps] = await Promise.all([
         count("old_untouched"),
         count("recycled"),

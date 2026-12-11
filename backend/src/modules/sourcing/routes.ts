@@ -335,7 +335,8 @@ export function sourcingRoutes({
     "/sourcing/distribute",
     manage,
     handler(async (_req, res) => {
-      res.json(await s.sourcing.distribute());
+      // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
+      res.json(await s.sourcing.distribute(new Date(), { force: true }));
     }),
   );
   r.get(

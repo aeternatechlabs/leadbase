@@ -53,7 +53,14 @@ type NumKey = {
 }[keyof SourcingSettings];
 type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
 
-const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: number }[] = [
+const numbers: {
+  key: NumKey;
+  /** A label, or one that names the current value */
+  label: string | ((n: number) => string);
+  hint?: string;
+  step?: string;
+  min: number;
+}[] = [
   { key: "dailyLimit", label: "Daily limit per agent", min: 0 },
   { key: "teamLeadDailyLimit", label: "Daily limit for a team lead", min: 0 },
   {
@@ -68,9 +75,20 @@ const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: 
     min: 1,
   },
   { key: "getMoreMax", label: "Get-more daily maximum", min: 0 },
-  { key: "recycleDays", label: "Days before recycling", min: 1 },
+  // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
+  {
+    key: "recycleDays",
+    label: (n) => `Recycle after ${String(n)} working days`,
+    hint: "With no activity and no open next step. Days off and holidays don't count.",
+    min: 1,
+  },
   { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
-  { key: "attentionAgeDays", label: "Needs-attention age (days)", min: 1 },
+  {
+    key: "attentionAgeDays",
+    label: (n) => `Flag untouched after ${String(n)} working days`,
+    hint: "Shown in Needs attention. Days off and holidays don't count.",
+    min: 1,
+  },
   { key: "defaultMaxPlaces", label: "Default places to search for, per run", min: 1 },
   { key: "pricePer1000Usd", label: "Price per 1,000 places (USD)", step: "0.01", min: 0 },
   {
@@ -142,7 +160,7 @@ function SettingsForm({
           <Field
             key={n.key}
             id={`ss-${n.key}`}
-            label={n.label}
+            label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
             hint={n.hint}
             error={errors[n.key]?.[0]}
           >
