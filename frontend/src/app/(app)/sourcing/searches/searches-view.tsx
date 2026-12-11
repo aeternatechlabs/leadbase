@@ -177,9 +177,10 @@ function runBadge(run: Run): {
 } {
   if (["starting", "running", "importing"].includes(run.status))
     return { label: "Running", tone: "info" };
+  // A failed or timed-out run that created prospects still waits for review (§3.17).
+  if (run.review === "pending") return { label: "Waiting for review", tone: "warning" };
   if (["failed", "refused", "timed_out"].includes(run.status))
     return { label: "Failed", tone: "danger" };
-  if (run.review === "pending") return { label: "Waiting for review", tone: "warning" };
   if (run.status === "aborted") return { label: "Stopped at cap", tone: "warning" };
   if (run.review === "assigned") return { label: "Assigned", tone: "success" };
   if (run.review === "discarded") return { label: "Discarded", tone: "neutral" };
