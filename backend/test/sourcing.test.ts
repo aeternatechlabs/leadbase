@@ -15,7 +15,7 @@ import {
   type VobizClient,
 } from "../src/integrations/vobiz.js";
 import { createInlineQueue } from "../src/lib/queue.js";
-import { applyProspectOutcome } from "../src/modules/sourcing/outcomes.js";
+import { applyProspectOutcome, callOutcomeSchema } from "../src/modules/sourcing/outcomes.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -578,6 +578,21 @@ describe("distribution (§11.5 step 5)", () => {
     expect(await prisma.task.count({ where: { prospectId: second?.id, assigneeId: a.id } })).toBe(
       1,
     );
+  });
+
+  it("refuses a callback time in the past, such as the wrong year", () => {
+    const past = callOutcomeSchema.safeParse({
+      outcome: "callback",
+      callbackAt: "2026-01-01T05:30:00.000Z",
+    });
+    expect(past.success).toBe(false);
+    expect(past.error?.issues[0]?.message).toBe("Choose a time in the future.");
+    // A form left open a minute is still fine.
+    const justNow = callOutcomeSchema.safeParse({
+      outcome: "callback",
+      callbackAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(justNow.success).toBe(true);
   });
 
   it("closes for good on Not interested and suppresses on Do not contact", async () => {

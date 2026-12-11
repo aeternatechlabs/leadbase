@@ -16,6 +16,7 @@ import { Button, Field, Input, toast } from "@leadbase/ui";
 import { Loader2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toastError } from "@/lib/admin-api";
+import { useHours, type Hours } from "@/lib/crm-api";
 import { fromLocalInput, toLocalInput } from "@/lib/format";
 
 export type OutcomeBody = {
@@ -45,14 +46,36 @@ function atIst(days: number, hour: number, now: Date): Date {
  */
 function presets(now: Date): { key: string; label: string; at: Date }[] {
   const later = new Date(now.getTime() + 2 * HOUR);
+  // A month ahead as a row of its own, so "after 1 month" is never typed with the wrong year
+  // (owner decision, 11 Dec 2026).
   const list = [
-    { key: "tomorrow", label: "Tomorrow", at: atIst(1, 11, now) },
-    { key: "2days", label: "In 2 days", at: atIst(2, 11, now) },
+    { key: "tomorrow", label: "Tomorrow 10:00", at: atIst(1, 10, now) },
+    { key: "3days", label: "In 3 days", at: atIst(3, 11, now) },
     { key: "week", label: "Next week", at: atIst(7, 11, now) },
+    { key: "month", label: "In 1 month", at: atIst(30, 11, now) },
   ];
   return istHour(later) < 20 && istHour(later) >= 9
     ? [{ key: "today", label: "Later today", at: later }, ...list]
     : list;
+}
+
+/**
+ * A warning, not a block: the time is outside the prospect calling hours (09:00–21:00 IST within
+ * the outbound hours) or on a non-working day. `when` is the IST wall-clock input value.
+ */
+function outsideCallingHours(when: string, hours: Hours | undefined): boolean {
+  if (!hours || when.length < 16) return false;
+  const day = when.slice(0, 10);
+  const time = when.slice(11, 16);
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  const start = hours.outbound.start > "09:00" ? hours.outbound.start : "09:00";
+  const end = hours.outbound.end < "21:00" ? hours.outbound.end : "21:00";
+  return (
+    !hours.outbound.days.includes(weekday) ||
+    hours.holidays.includes(day) ||
+    time < start ||
+    time >= end
+  );
 }
 
 /** Outcomes that set a date for the next step. */
@@ -91,6 +114,7 @@ export function OutcomeForm({
   const [notes, setNotes] = useState(initialNotes);
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
+  const hours = useHours();
   const outcomes = prospect ? teamCallOutcomes : leadCallOutcomes;
   const reasons = prospect?.lostReasons ?? (leadReasons?.length ? leadReasons : null);
   const step: ProspectNextStep | null =
@@ -244,6 +268,7 @@ export function OutcomeForm({
               id={`${idPrefix}-callback-at`}
               type="datetime-local"
               value={when}
+              min={toLocalInput(new Date().toISOString())}
               onChange={(e) => {
                 setWhen(e.target.value);
                 setPreset("");
@@ -251,6 +276,11 @@ export function OutcomeForm({
               className="w-60"
             />
           </Field>
+          {outsideCallingHours(when, hours.data?.hours) ? (
+            <p role="status" className="mt-2 text-13 text-warning">
+              Outside calling hours. You can save it, but you can&apos;t call then.
+            </p>
+          ) : null}
         </fieldset>
       ) : null}
 
