@@ -121,9 +121,9 @@ These rules are enforced in code, not left to the team. The owner's lawyer revie
 The current policy at aeternatechlabs.com/privacy only covers replying to quote-form enquiries. In Phase 9 Claude drafts an updated policy that names Meta, Google, Sarvam, Vobiz and Microsoft as processors and covers WhatsApp AI, AI calls and recording.
 
 Phase 2 changes the quote form:
-1. A required choice, **"How should we reply?"**: Phone call / WhatsApp / Email. A phone number is required for Phone call and WhatsApp.
+1. A required choice, **"How should we reply?"**: Phone call / WhatsApp / Email, as radio buttons with none pre-selected, so exactly one is chosen (owner decision, 11 Dec 2026: one channel gives one owner and one conversation; the customer can still call, message or email us, and a written request on another channel is recorded as a new consent by the owner). A phone number is required for Phone call and WhatsApp.
 2. This notice under it, as plain text, not a checkbox: *"Aeterna Tech Labs will contact you about this enquiry by the method you choose. Calls may come from our team or our automated assistant and may be recorded. You can ask us to stop at any time. [Privacy policy]"*
-3. An optional, unticked checkbox: *"Also send me occasional updates from Aeterna Tech Labs by email."*
+3. An optional, unticked checkbox: *"Also email me occasional news about Aeterna Tech Labs services. I can unsubscribe at any time."* (wording of 11 Dec 2026; it names the one channel it covers, as DPDP s.6 requires consent to be specific). Marketing goes by email only, never on WhatsApp or by phone. No marketing email is sent until a mailing tool puts an unsubscribe link in every email and records each unsubscribe in Leadbase by withdrawing the promotional consent.
 4. A "Chat on WhatsApp" `wa.me` button. It reads `NEXT_PUBLIC_WHATSAPP_NUMBER` and stays hidden until that is set (Phase 9, with the production number).
 
 What each choice allows:
@@ -389,6 +389,14 @@ Each status colour also has a pale tint for badge backgrounds. Colours are never
 2. The API creates or matches the contact, creates a lead (source "website") and stores consent records as in §3.5, each with the exact wording, its version, the time, the source and its relationship basis. A repeat enquiry is a new choice: it adds consents for the channel chosen and renews the contact's existing enquiry consents (§3.1).
 3. The lead is assigned round-robin, and the assignee is notified.
 4. The website keeps sending its existing enquiry and confirmation emails. If the post to the API fails, the enquiry email still goes out, so no lead is lost. The post is enabled only when `LEADBASE_FORM_URL` and `WEBSITE_FORM_SECRET` are set on the website's host.
+
+**Reply flow (owner decision, 11 Dec 2026).** Built on a fix branch before go-live.
+5. **One confirmation, by email, for every form.** It is a receipt of the customer's own enquiry (DPDP s.7(a)), sent from the website with reply-to set to the team mailbox. It names the chosen channel and number: WhatsApp, "We'll message you on WhatsApp at … in a moment. If nothing arrives, reply to this email."; Phone call, "Our team will call you at … within one working day. If that number is wrong, reply to this email."; Email, "Our team will reply to this email address within one working day." No second confirmation is sent on any channel. The chosen channel is for the follow-up only.
+6. **WhatsApp chosen.** Leadbase sends `enquiry_whatsapp_reply` automatically, at any hour, as the first reply. Checks: not suppressed, an active `whatsapp` consent, the template approved, the WhatsApp budget not used up, and no automatic reply to this number in the last 24 hours. While the customer's window is open the same text goes as a free message instead. If a check fails, nothing is sent and the owner gets a task. Variables: `customer_name` is the first word of the name with line breaks and repeated spaces removed; `service` is the service's name for one service, and "your project" for several or "Not sure yet". The first template is English, because the form gives no language; the AI then replies in the customer's language (§11.2). If there is no reply, one `enquiry_follow_up` goes after 2 days, and nothing more.
+7. **Phone call chosen.** The owner calls within one working day inside the outbound hours, at most 2 attempts at least 24 hours apart (§3.1). After 2 unanswered attempts the owner gets a task to send one email.
+8. **Email chosen.** The owner replies from the team mailbox within one working day. No calls, no WhatsApp.
+9. **Fallbacks come from a person.** A WhatsApp delivery failure (error 131026 in the status webhook), 2 unanswered calls, or a suppressed contact creates a task for the owner, who emails from the team mailbox. Leadbase's own mail is no-reply, so it never sends these.
+10. **A suppressed contact who submits a new form** gets the website's confirmation email, and Leadbase sends nothing automatically. The owner gets a task to confirm by email before lifting the suppression by hand (audited). A form never lifts a suppression by itself, because anyone can type another person's number.
 
 ### 11.2 Inbound WhatsApp (Phase 3)
 1. The webhook is verified, stored and queued.
@@ -910,8 +918,11 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Hourly template status sync on a schedule (status arrives by Meta webhook and the "Check status" button) | 3 | 7 (n8n, §14) |
 | Budget 80% / 100% alert emails (in-app alerts work) | 3 | 7 (n8n budget check, §14) |
 | Live template send and status update, once Meta approves a template (covered by integration tests; all 20 submitted 29 Nov, pending review) | 3 | 3, when Meta approves |
-| Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language | 3 | 9 |
-| Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te): keep them (₹0.8631 per send) or reword them for Utility (₹0.115) | 3 | 9 |
+| Native-speaker review of the 16 hi, kn, ta and te templates, and sample values in each language (rewritten in everyday 2026 wording on 11 Dec 2026, `docs/whatsapp/templates.md`) | 3 | 9 |
+| Meta classed 9 templates as Marketing (`enquiry_whatsapp_reply` in all 5 languages; `enquiry_follow_up` in hi, kn, ta, te). Owner decision, 11 Dec 2026: reword them for Utility (₹0.115 instead of ₹0.8631); done in `docs/whatsapp/templates.md`. Meta can't change the category of an approved template by an edit, so the rewritten text is submitted fresh as Utility on the production account in Phase 9 (the account the templates are re-submitted to anyway). The test account keeps its 29 Nov submissions | 3 | 9 |
+| Reply flow (§11.1 steps 5–10): automatic first WhatsApp reply with its checks and clean variables, one follow-up template, fallback tasks, suppressed-contact task, and the website confirmation email worded by channel (website patch) | 2, 3 | Fix branch before go-live |
+| Website patch merged only at go-live, when the production WhatsApp number is live and "Team calls to real customers" is on, so no customer can choose a channel that can't reply (owner decision, 11 Dec 2026) | 2 | 9 |
+| Marketing email tool with an unsubscribe link in every email that withdraws the promotional consent in Leadbase; no marketing email before it (§3.5) | 2 | Before the first marketing email |
 | Vobiz written confirmation (Phase 4 and Phase 5 input 2): number series for enquiry follow-ups and existing clients (and whether `+918064264631` qualifies), whether CRM click-to-call is A2P under Regulation 4, the A2P declaration and CLI registration for AI calls, and the price quote. Email drafted 29 Nov for the owner to send. Until it arrives, "AI calls to real customers" and "Team calls to real customers" stay off | 4, 5 | 9 (or earlier, when Vobiz replies) |
 | Live connected AI call to +91 96762 23939: outcome, summary, recording and transcript on the lead, and "stop calling" suppression. Blocked by Sarvam: calls ring 2–4 s and end as no_answer with no reason (attempts `01a226e4-68c8-77fc-a39c-8f4b3000b1a7`, `01a226e9-0a45-72e5-8b71-bda8d685e1b0`), also from Sarvam's own dashboard; raised with Sarvam support by the owner | 4 | 4, when Sarvam fixes the account or number |
 | Live transfer test ("speak to a person"), which needs a second phone as the transfer number | 4 | 4, when the staff number is given |
@@ -933,7 +944,7 @@ Items a demo phase (3–5) left out, with the phase that delivers them. Nothing 
 | Production provider keys (Meta, Gemini, Sarvam, Vobiz) in `/opt/leadbase/.env`, the production Sarvam webhook config, and Meta, Sarvam and Vobiz webhooks moved from the dev tunnel to `https://leadbase-api.aeternatechlabs.com` (owner decision, 1 Dec 2026: production holds real records only) | 6 | 9 |
 | Template sync from Meta and the recording-notice clips built into `leadbase-prod-files` (both need the production provider keys) | 6 | 9 |
 | First real WhatsApp reply and first real team call through the production API (replaces the Phase 6 test reply and test call) | 6 | 9 |
-| Website patch applied and `LEADBASE_FORM_URL`, `WEBSITE_FORM_SECRET` set on the website host (steps in `docs/website-form/README.md`) | 2 | Owner, any time |
+| Website patch applied and `LEADBASE_FORM_URL`, `WEBSITE_FORM_SECRET` set on the website host (steps in `docs/website-form/README.md`) | 2 | Owner, at go-live (see the reply-flow rows above) |
 | Connecting prospects and their leads to WhatsApp and AI calls | 8A | 8 |
 | Outlook booking | 8A | 8 |
 | Reports (funnel, agent performance, call outcomes, AI quality, costs) | 8A | 8 |
