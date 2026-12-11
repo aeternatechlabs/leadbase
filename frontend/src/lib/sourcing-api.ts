@@ -115,6 +115,8 @@ export type SavedSearch = {
   lastRun?: Run | null;
   runs?: Run[];
   prospects?: number;
+  /** Runs waiting for review and the prospects they hold back (list only) */
+  waiting?: { runs: number; prospects: number; firstRunId: string | null };
 };
 
 export type SearchInput = Omit<
@@ -125,6 +127,7 @@ export type SearchInput = Omit<
   | "nextArea"
   | "nextAreaIndex"
   | "lastRun"
+  | "waiting"
   | "runs"
   | "prospects"
   | "areaSearchedAt"

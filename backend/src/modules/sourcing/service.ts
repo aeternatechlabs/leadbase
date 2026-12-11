@@ -1303,12 +1303,31 @@ export function createSourcingService(
           prisma.prospect.count({ where: await prospectWhere(auth, { search: r.id }) }),
         ),
       );
+      // Runs waiting for review, oldest first, with the prospects each holds back (§3.17).
+      const pending = await prisma.sourcingRun.findMany({
+        where: { searchId: { in: rows.map((r) => r.id) }, review: "pending" },
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          searchId: true,
+          _count: { select: { prospects: { where: { status: "review" } } } },
+        },
+      });
+      const waiting = (searchId: string) => {
+        const runs = pending.filter((p) => p.searchId === searchId);
+        return {
+          runs: runs.length,
+          prospects: runs.reduce((n, p) => n + p._count.prospects, 0),
+          firstRunId: runs[0]?.id ?? null,
+        };
+      };
       return rows.map(({ runs, ...r }, i) => ({
         ...r,
         estimateUsd: usd(sizedEstimateMicro(r, s)),
         nextArea: r.areas.length ? r.areas[r.nextAreaIndex % r.areas.length] : null,
         lastRun: runs[0] ? runView(runs[0]) : null,
         prospects: counts[i] ?? 0,
+        waiting: waiting(r.id),
       }));
     },
 
@@ -1553,6 +1572,8 @@ export function createSourcingService(
             where: { id: run.id },
             data: {
               status: "refused",
+              // Only a run that started can wait for review (owner decision, 11 Dec 2026).
+              review: null,
               error: message.slice(0, 500),
               ledgerMicroUsd: 0,
               chargedMicroUsd: 0,
@@ -1662,6 +1683,10 @@ export function createSourcingService(
           data: {
             ...counts,
             status: final,
+            // A failed or timed-out run with nothing new has nothing to review.
+            ...((final === "failed" || final === "timed_out") && !counts.created
+              ? { review: null }
+              : {}),
             datasetId,
             chargedMicroUsd: charged,
             ledgerMicroUsd: charged,

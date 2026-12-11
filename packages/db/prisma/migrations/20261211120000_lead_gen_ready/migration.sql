@@ -25,3 +25,9 @@ UPDATE "saved_searches" s SET "website" = l."websiteRule", "updatedAt" = CURRENT
   WHERE s."businessLineId" = l."id"
     AND l."websiteRule" IN ('with', 'without')
     AND s."website" <> l."websiteRule";
+
+-- §3.17: only a run that started can wait for review. A refused run, or a failed or timed-out
+-- run that created nothing, has nothing to review.
+UPDATE "sourcing_runs" SET "review" = NULL, "updatedAt" = CURRENT_TIMESTAMP
+  WHERE "review" IS NOT NULL
+    AND ("status" = 'refused' OR ("status" IN ('failed', 'timed_out') AND "created" = 0));

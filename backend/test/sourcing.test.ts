@@ -360,7 +360,14 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
     expect((res.body as { error: { message: string } }).error.message).toMatch(/below-minimum/);
     const ledger = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
     expect(ledger.reduce((s, r) => s + Number(r.amount), 0)).toBe(0);
-    expect((await prisma.sourcingRun.findFirstOrThrow()).status).toBe("refused");
+    // A refused run never started, so it is not waiting for review.
+    expect(await prisma.sourcingRun.findFirstOrThrow()).toMatchObject({
+      status: "refused",
+      review: null,
+    });
+    const list = await admin.get("/api/sourcing/searches");
+    const card = (list.body as { searches: { id: string; waiting: { runs: number } }[] }).searches;
+    expect(card.find((c) => c.id === id)?.waiting.runs).toBe(0);
   });
 
   it("records a run stopped at its cap with what Apify charged, keeping its places", async () => {

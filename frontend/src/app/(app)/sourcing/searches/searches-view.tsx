@@ -18,7 +18,17 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Copy, Loader2, MapPinned, MoreHorizontal, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import {
+  CircleAlert,
+  Copy,
+  Loader2,
+  MapPinned,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
@@ -217,8 +227,24 @@ function SearchCard({
   const terms = s.searchTerms.slice(0, 2);
   const moreTerms = s.searchTerms.length - terms.length;
   const areaIndex = s.areas.length ? (s.nextAreaIndex % s.areas.length) + 1 : 0;
+  const waiting = s.waiting;
   return (
-    <li className="flex flex-col rounded-card border border-border bg-surface">
+    <li className="flex flex-col overflow-hidden rounded-card border border-border bg-surface">
+      {waiting?.runs && waiting.firstRunId ? (
+        <div
+          role="status"
+          className="flex items-center gap-3 border-b border-warning/30 bg-warning-tint px-5 py-2.5 text-13 text-warning"
+        >
+          <CircleAlert aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {num(waiting.prospects)} prospects waiting for review
+            {waiting.runs > 1 ? ` from ${String(waiting.runs)} runs` : ""}
+          </span>
+          <Button size="sm" variant="secondary" asChild>
+            <Link href={`/sourcing/searches/run/?id=${waiting.firstRunId}`}>Review</Link>
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-col gap-4 p-5">
         <div className="flex items-center gap-2">
           <h2 className="truncate text-base font-semibold text-text">{s.name}</h2>
@@ -398,11 +424,25 @@ export function SearchesView() {
     }
   }
 
+  const waitingTotal = (searches.data?.searches ?? []).reduce(
+    (n, s) => n + (s.waiting?.prospects ?? 0),
+    0,
+  );
+
   return (
     <>
       <PageHeader
         title="Searches"
-        description="Google Maps searches that fill the prospect pool for each business line."
+        description={
+          <>
+            Google Maps searches that fill the prospect pool for each business line.
+            {waitingTotal ? (
+              <span className="ml-1 font-medium text-warning">
+                {num(waitingTotal)} prospects are waiting for review.
+              </span>
+            ) : null}
+          </>
+        }
         actions={
           <Button onClick={() => setEditing("new")}>
             <Plus aria-hidden />
