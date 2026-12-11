@@ -289,7 +289,10 @@ export type PoolProspect = {
 /**
  * Tops every agent up to their daily limit with prospects from their lines (§11.5 step 5).
  * Recycled prospects go out first, never to a previous owner; new prospects then go round-robin,
- * one at a time starting after `lastAgentId`. Pure: returns prospect id → agent id.
+ * one at a time starting after `lastAgentId`. The limit is one number per person, split evenly
+ * across their lines (owner decision, 11 Dec 2026): the first pass gives each line at most
+ * ceil(room ÷ lines); a second pass moves room a line could not use to the agent's other lines.
+ * Pure: returns prospect id → agent id.
  */
 export function planDistribution(
   agents: Agent[],
@@ -302,21 +305,62 @@ export function planDistribution(
   const start = lastAgentId ? sorted.findIndex((a) => a.id > lastAgentId) : 0;
   const ring = [...sorted.slice(Math.max(start, 0)), ...sorted.slice(0, Math.max(start, 0))];
   const room = new Map(ring.map((a) => [a.id, Math.max(0, a.limit - a.untouched)]));
+  // Per agent and line: how many more this line may take in the first pass.
+  const share = new Map<string, number>();
+  const key = (agentId: string, lineId: string) => `${agentId} ${lineId}`;
+  for (const a of ring) {
+    const each = Math.ceil((room.get(a.id) ?? 0) / Math.max(1, a.lines.length));
+    for (const l of a.lines) share.set(key(a.id, l), each);
+  }
   const ordered = [...pool.filter((p) => p.recycled), ...pool.filter((p) => !p.recycled)];
   let turn = 0;
-  for (const p of ordered) {
-    for (let i = 0; i < ring.length; i++) {
-      const agent = ring[(turn + i) % ring.length];
-      if (!agent) continue;
-      const left = room.get(agent.id) ?? 0;
-      if (left <= 0 || !agent.lines.includes(p.businessLineId)) continue;
-      if (p.previousOwnerIds.includes(agent.id)) continue;
-      out.set(p.id, agent.id);
-      room.set(agent.id, left - 1);
-      turn = (turn + i + 1) % ring.length;
-      break;
+  const pass = (capByLine: boolean, list: PoolProspect[]) => {
+    const left: PoolProspect[] = [];
+    for (const p of list) {
+      let placed = false;
+      for (let i = 0; i < ring.length; i++) {
+        const agent = ring[(turn + i) % ring.length];
+        if (!agent) continue;
+        const r = room.get(agent.id) ?? 0;
+        if (r <= 0 || !agent.lines.includes(p.businessLineId)) continue;
+        if (p.previousOwnerIds.includes(agent.id)) continue;
+        const k = key(agent.id, p.businessLineId);
+        if (capByLine && (share.get(k) ?? 0) <= 0) continue;
+        out.set(p.id, agent.id);
+        room.set(agent.id, r - 1);
+        share.set(k, (share.get(k) ?? 0) - 1);
+        turn = (turn + i + 1) % ring.length;
+        placed = true;
+        break;
+      }
+      if (!placed) left.push(p);
     }
-  }
+    return left;
+  };
+  // Second pass: what a line's share left unused goes to the agent's other lines.
+  pass(false, pass(true, ordered));
+  return out;
+}
+
+/**
+ * Picks up to `take` ids from each line's candidates (best first), split evenly across the lines
+ * (owner decision, 11 Dec 2026): each line gives at most ceil(take ÷ lines) first, then what a
+ * short line left unused comes from the other lines. Used by "Get more".
+ */
+export function pickAcrossLines(lists: string[][], take: number): string[] {
+  if (take <= 0 || !lists.length) return [];
+  const share = Math.ceil(take / lists.length);
+  const out: string[] = [];
+  const used = lists.map(() => 0);
+  lists.forEach((list, i) => {
+    const n = Math.min(share, list.length, take - out.length);
+    out.push(...list.slice(0, n));
+    used[i] = n;
+  });
+  lists.forEach((list, i) => {
+    const n = Math.min(list.length - (used[i] ?? 0), take - out.length);
+    if (n > 0) out.push(...list.slice(used[i], (used[i] ?? 0) + n));
+  });
   return out;
 }
 

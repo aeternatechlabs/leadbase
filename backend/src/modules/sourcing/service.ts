@@ -51,6 +51,7 @@ import {
   workingDaysBetween,
   linesWhere,
   matchesWebsiteRule,
+  pickAcrossLines,
   pincodeOf,
   placePhone,
   planDistribution,
@@ -2090,17 +2091,38 @@ export function createSourcingService(
       const rules = await lineRules();
       const result = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
-        const pool = await tx.prospect.findMany({
-          where: {
-            status: "pool",
-            e164: { not: null },
-            // Each line's website rule, in the query (owner decision, 5 Dec 2026).
-            ...linesWhere([...new Set(agents.flatMap((a) => a.lines))], rules),
-          },
-          orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
-          take: Math.min(room * 4, 5_000),
-          select: { id: true, businessLineId: true, recycled: true, previousOwnerIds: true },
-        });
+        // Loaded per line, so one line's older pool can't crowd out another line's share of the
+        // limit (owner decision, 11 Dec 2026). Each line's website rule is in the query (5 Dec).
+        const lineIdsWanted = [...new Set(agents.flatMap((a) => a.lines))];
+        const pool = (
+          await Promise.all(
+            lineIdsWanted.map((lineId) =>
+              tx.prospect.findMany({
+                where: {
+                  status: "pool",
+                  e164: { not: null },
+                  businessLineId: lineId,
+                  ...websiteRuleWhere(rules.get(lineId) ?? "any"),
+                },
+                orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
+                take: Math.min(room * 4, 5_000),
+                select: {
+                  id: true,
+                  businessLineId: true,
+                  recycled: true,
+                  previousOwnerIds: true,
+                  createdAt: true,
+                },
+              }),
+            ),
+          )
+        )
+          .flat()
+          .sort(
+            (a, b) =>
+              Number(b.recycled) - Number(a.recycled) ||
+              a.createdAt.getTime() - b.createdAt.getTime(),
+          );
         const last = await tx.setting.findUnique({ where: { key: "sourcing.rr.last" } });
         const plan = planDistribution(
           agents,
@@ -2224,26 +2246,29 @@ export function createSourcingService(
             `You have pulled the daily maximum of ${String(s.getMoreMax)} extra prospects.`,
           );
         const take = Math.min(allowance, limitFor(user, s));
-        const pool = await tx.prospect.findMany({
-          where: {
-            status: "pool",
-            e164: { not: null },
-            ...linesWhere(myLines, await lineRules(tx)),
-            NOT: { previousOwnerIds: { has: auth.user.id } },
-          },
-          orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
-          take,
-          select: { id: true },
-        });
-        await assignTo(
-          tx,
-          pool.map((p) => p.id),
-          auth.user.id,
-          "get_more",
-          auth.user.id,
-          now,
+        // Split evenly across the agent's lines, as distribution does (11 Dec 2026).
+        const rules = await lineRules(tx);
+        const perLine = await Promise.all(
+          myLines.map(async (lineId) =>
+            (
+              await tx.prospect.findMany({
+                where: {
+                  status: "pool",
+                  e164: { not: null },
+                  businessLineId: lineId,
+                  ...websiteRuleWhere(rules.get(lineId) ?? "any"),
+                  NOT: { previousOwnerIds: { has: auth.user.id } },
+                },
+                orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
+                take,
+                select: { id: true },
+              })
+            ).map((p) => p.id),
+          ),
         );
-        return pool.length;
+        const picked = pickAcrossLines(perLine, take);
+        await assignTo(tx, picked, auth.user.id, "get_more", auth.user.id, now);
+        return picked.length;
       });
       await writeAudit(prisma, {
         ...meta,

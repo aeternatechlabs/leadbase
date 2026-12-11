@@ -21,6 +21,7 @@ import {
   manualCallBlock,
   manualCallStatus,
   matchesWebsiteRule,
+  pickAcrossLines,
   placePhone,
   planDistribution,
   planSplit,
@@ -371,6 +372,29 @@ describe("distribution (§11.5 step 5)", () => {
     const agents = ["a", "b", "c"].map((id) => ({ id, lines: ["tech"], untouched: 0, limit: 5 }));
     const plan = planDistribution(agents, [p("1", "tech"), p("2", "tech"), p("3", "tech")], "a");
     expect([plan.get("1"), plan.get("2"), plan.get("3")]).toEqual(["b", "c", "a"]);
+  });
+
+  it("splits an agent's room evenly across their lines (11 Dec 2026)", () => {
+    const two = [{ id: "a", lines: ["tech", "study"], untouched: 0, limit: 10 }];
+    const pool = [
+      ...Array.from({ length: 10 }, (_, i) => p(`t${String(i)}`, "tech")),
+      ...Array.from({ length: 10 }, (_, i) => p(`s${String(i)}`, "study")),
+    ];
+    const lineOf = (plan: Map<string, string>, prefix: string) =>
+      [...plan.keys()].filter((k) => k.startsWith(prefix)).length;
+    const even = planDistribution(two, pool);
+    expect([lineOf(even, "t"), lineOf(even, "s")]).toEqual([5, 5]);
+    // One line has only 2: its unused room goes to the other line.
+    const short = planDistribution(two, [...pool.slice(0, 10), p("s0", "study"), p("s1", "study")]);
+    expect([lineOf(short, "s"), lineOf(short, "t")]).toEqual([2, 8]);
+    // Get more splits the same way.
+    const t = Array.from({ length: 10 }, (_, i) => `t${String(i)}`);
+    expect(pickAcrossLines([t, ["s0", "s1"]], 10)).toHaveLength(10);
+    expect(pickAcrossLines([t, ["s0", "s1"]], 10).filter((x) => x.startsWith("t"))).toHaveLength(8);
+    expect(
+      pickAcrossLines([t, t.map((x) => `s${x}`)], 10).filter((x) => x.startsWith("t")),
+    ).toHaveLength(5);
+    expect(pickAcrossLines([t], 3)).toEqual(["t0", "t1", "t2"]);
   });
 
   it("allows Get more only with no untouched prospects, up to the daily maximum", () => {
