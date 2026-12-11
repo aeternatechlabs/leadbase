@@ -508,6 +508,14 @@ export const useSourcingAgents = (enabled = true) =>
     enabled,
   });
 
+/** Teams for the Team performance picker (sourcing.manage, no users.manage needed). */
+export const useSourcingTeams = (enabled = true) =>
+  useQuery({
+    queryKey: ["sourcing", "teams"] as const,
+    queryFn: () => api<{ teams: { id: string; name: string }[] }>("/api/sourcing/teams"),
+    enabled,
+  });
+
 export const usePerformance = (q: string) =>
   useQuery({
     queryKey: sourcingKeys.performance(q),

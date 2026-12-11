@@ -36,6 +36,22 @@ export function dashboardScope(auth: AuthContext): Scope {
   throw new AppError("forbidden", "You do not have permission to do this.");
 }
 
+/**
+ * The report's dates (11 Dec 2026): only "to" means that one day, only "from" runs to today.
+ * A reversed range or a date after today is refused.
+ */
+export function reportDates(
+  q: Pick<PerformanceQuery, "from" | "to">,
+  today: string,
+): { fromDay: string; toDay: string } {
+  const toDay = q.to ?? today;
+  const fromDay = q.from ?? (q.to ? q.to : today);
+  if (fromDay > toDay)
+    throw new AppError("validation_failed", "The start date is after the end date.");
+  if (toDay > today) throw new AppError("validation_failed", "Choose dates up to today.");
+  return { fromDay, toDay };
+}
+
 const count = (rows: { userId: string | null; _count: number }[], id: string) =>
   rows.find((r) => r.userId === id)?._count ?? 0;
 
@@ -47,8 +63,9 @@ export function createPerformanceService(
     async report(auth: AuthContext, q: PerformanceQuery, now = new Date()) {
       const scope = dashboardScope(auth);
       const today = istDay(now);
-      const from = istDayStart(q.from ?? today);
-      const to = istDayEnd(q.to ?? today);
+      const { fromDay, toDay } = reportDates(q, today);
+      const from = istDayStart(fromDay);
+      const to = istDayEnd(toDay);
       const s = await deps.settings.sourcing();
       const agentWhere: Prisma.UserWhereInput = {
         status: "active",
@@ -109,7 +126,8 @@ export function createPerformanceService(
         await Promise.all([
           distinct(from, to, { kind: "assigned" }),
           distinct(from, to),
-          ev("recycled"),
+          // Each prospect once, like the other prospect columns (11 Dec 2026).
+          distinct(from, to, { kind: "recycled" }),
           ev("converted"),
           distinct(from, to, { detail: { in: ["interested", "booked"] } }),
           distinct(from, to, { detail: "callback" }),
@@ -245,12 +263,7 @@ export function createPerformanceService(
           pending: pendingOf(a.id),
         };
       });
-      return {
-        scope,
-        from: q.from ?? today,
-        to: q.to ?? today,
-        rows,
-      };
+      return { scope, from: fromDay, to: toDay, rows };
     },
   };
 }

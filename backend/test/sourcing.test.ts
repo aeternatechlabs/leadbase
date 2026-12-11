@@ -2745,6 +2745,49 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     }
   });
 
+  it("narrows Needs attention to the chosen line, like the list it opens", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const past = new Date(Date.now() - 30 * 3_600_000);
+    const tech = await make({ ownerId: a.id, status: "follow_up" });
+    await task(tech, a.id, past);
+    const study = await make({ ownerId: a.id, status: "follow_up", businessLineId: STUDY });
+    await task(study, a.id, past);
+    const att = async (q: string) =>
+      (
+        (await admin.get(`/api/team-performance${q}`)).body as {
+          attention: { overdueFollowUps: number };
+        }
+      ).attention.overdueFollowUps;
+    expect(await att("")).toBe(2);
+    expect(await att(`?line=${STUDY}`)).toBe(1);
+    const list = (await admin.get(`/api/sourcing/prospects?attention=overdue&line=${STUDY}`))
+      .body as { total: number };
+    expect(list.total).toBe(1);
+  });
+
+  it("checks the report dates and counts each recycled prospect once", async () => {
+    const reversed = await admin.get("/api/team-performance?from=2026-12-08&to=2026-12-07");
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error.message).toBe("The start date is after the end date.");
+    expect((await admin.get("/api/team-performance?to=2999-01-01")).status).toBe(400);
+    const oneDay = (await admin.get("/api/team-performance?to=2026-12-07")).body as {
+      from: string;
+      to: string;
+    };
+    expect(oneDay).toMatchObject({ from: "2026-12-07", to: "2026-12-07" });
+
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const p = await make({ status: "pool" });
+    for (let i = 0; i < 2; i++)
+      await prisma.prospectEvent.create({
+        data: { prospectId: p, userId: a.id, kind: "recycled" },
+      });
+    const report = (await admin.get("/api/team-performance")).body as {
+      rows: { agent: { id: string }; lostToRecycling: number }[];
+    };
+    expect(report.rows.find((r) => r.agent.id === a.id)?.lostToRecycling).toBe(1);
+  });
+
   it("counts Declined, Connected and DND blocked calls as the calls list shows them", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
     const p = await make({ ownerId: a.id, status: "retry" });

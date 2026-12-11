@@ -424,8 +424,19 @@ export function sourcingRoutes({
           ? null
           : await s.sourcing.needsAttention(
               report.scope === "team" ? a.user.teamId : (q.team ?? null),
+              new Date(),
+              q.line ?? null,
             );
       res.json({ ...report, attention });
+    }),
+  );
+
+  // Teams for the Team performance picker, for managers who may not list users (11 Dec 2026).
+  r.get(
+    "/sourcing/teams",
+    requirePermission("sourcing.manage"),
+    handler(async (_req, res) => {
+      res.json({ teams: await s.sourcing.teams() });
     }),
   );
 

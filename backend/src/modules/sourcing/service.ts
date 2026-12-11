@@ -1067,6 +1067,11 @@ export function createSourcingService(
       return prisma.businessLine.findMany({ orderBy: [{ sortOrder: "asc" }, { name: "asc" }] });
     },
 
+    /** Teams for the Team performance picker. */
+    async teams() {
+      return prisma.team.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+    },
+
     async createLine(input: z.infer<typeof lineInputSchema>, meta: AuditMeta) {
       if (await prisma.businessLine.findUnique({ where: { name: input.name } }))
         throw new AppError("validation_failed", "Some fields are invalid.", {
@@ -3308,17 +3313,18 @@ export function createSourcingService(
           kind: "sourcing",
           title: "Lead sourcing needs attention",
           body: [
+            // The same wording as the Team performance banner (§3.9 of the 11 Dec fixes).
+            list.overdueFollowUps
+              ? `${String(list.overdueFollowUps)} prospects with a next step overdue since before today.`
+              : "",
             list.noActivity.length
-              ? `No activity today: ${list.noActivity.map((a) => a.name).join(", ")}.`
+              ? `No outcome saved today by: ${list.noActivity.map((a) => a.name).join(", ")} (checked after ${list.attentionTime} IST on working days).`
               : "",
             list.oldUntouched
-              ? `${String(list.oldUntouched)} prospects with no outcome for too long.`
+              ? `${String(list.oldUntouched)} prospects assigned more than ${String(list.oldUntouchedDays)} working days ago and not called yet.`
               : "",
             list.recycledThisWeek
-              ? `${String(list.recycledThisWeek)} lost to recycling this week.`
-              : "",
-            list.overdueFollowUps
-              ? `${String(list.overdueFollowUps)} callbacks and next steps overdue.`
+              ? `${String(list.recycledThisWeek)} prospects taken back to the pool in the last 7 days.`
               : "",
           ]
             .filter(Boolean)
@@ -3329,8 +3335,10 @@ export function createSourcingService(
     },
 
     /** The "Needs attention" list for a team (null: everyone). */
-    async needsAttention(teamId: string | null, now = new Date()) {
+    async needsAttention(teamId: string | null, now = new Date(), lineId: string | null = null) {
       const s = await settings.sourcing();
+      const working = isWorkingDay(await settings.hours(), now);
+      const line = lineId ? { businessLineId: lineId } : {};
       const all = await attentionPeople(teamId);
       const agents = all.filter((a) => a.onDuty && !a.sourcingPaused);
       const ids = agents.map((a) => a.id);
@@ -3340,13 +3348,19 @@ export function createSourcingService(
       const today = istDayStart(istDay(now));
       const active = await prisma.prospectEvent.groupBy({
         by: ["userId"],
-        where: { userId: { in: ids }, kind: "outcome", createdAt: { gte: today } },
+        where: {
+          userId: { in: ids },
+          kind: "outcome",
+          createdAt: { gte: today },
+          ...(lineId ? { prospect: line } : {}),
+        },
         _count: true,
       });
       const activeIds = new Set(active.map((a) => a.userId));
-      const late = istTime(now) >= s.attentionTime;
+      // "No activity" is checked after the attention time on working days only (11 Dec 2026).
+      const late = working && istTime(now) >= s.attentionTime;
       const count = async (kind: Parameters<typeof attentionWhere>[0]) =>
-        prisma.prospect.count({ where: await attentionFilter(kind, everyone, now) });
+        prisma.prospect.count({ where: await attentionFilter(kind, everyone, now, lineId) });
       const [oldUntouched, recycledThisWeek, overdueFollowUps] = await Promise.all([
         count("old_untouched"),
         count("recycled"),
@@ -3360,6 +3374,7 @@ export function createSourcingService(
           ownerId: { in: ids },
           status: { in: ["assigned", "retry", "follow_up"] },
           e164: { not: null },
+          ...line,
         },
         _count: true,
       });
