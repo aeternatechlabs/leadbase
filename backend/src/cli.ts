@@ -46,8 +46,10 @@ async function main() {
     if (command === "seed-whatsapp") {
       const kb = await createKnowledgeService(prisma).seedIfEmpty(knowledgeV1);
       console.log(kb ? "Knowledge v1 seeded as live." : "Knowledge already exists; left as is.");
-      const n = await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
-      console.log(`Templates: ${n} new drafts (${approvedTemplates.length - n} already present).`);
+      const t = await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
+      console.log(
+        `Templates: ${t.created} new drafts, ${t.refreshed} unsent drafts updated to the current text.`,
+      );
       return;
     }
     if (command === "seed-admins") {

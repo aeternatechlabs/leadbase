@@ -46,7 +46,7 @@ Meta's webhook is `https://dev-api.aeternatechlabs.com/webhooks/meta`; Sarvam's 
 
 ## WhatsApp (Phase 3)
 
-1. Once per database: `pnpm --filter @leadbase/backend cli seed-whatsapp` loads knowledge v1 (live) and the 20 approved templates (drafts). It never overwrites existing rows.
+1. Once per database: `pnpm --filter @leadbase/backend cli seed-whatsapp` loads knowledge v1 (live) and the 20 approved templates (drafts). Run it again after the templates change: drafts never sent to Meta take the new text, and nothing else is overwritten.
 2. Run the API, the worker and the tunnel together. The worker runs the AI replies, so without it messages are stored but nobody answers.
 3. Meta webhook: WhatsApp → Configuration → callback `https://dev-api.aeternatechlabs.com/webhooks/meta`, verify token = `META_VERIFY_TOKEN` from `backend/.env`, subscribe to `messages`, `message_template_status_update` and `template_category_update`.
 4. Templates → "Submit 20 to Meta". Meta decides within about 24 hours; status updates by webhook, or press "Check status".
