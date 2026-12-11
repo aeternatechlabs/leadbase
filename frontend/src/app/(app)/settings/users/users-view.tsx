@@ -286,8 +286,6 @@ function DeactivateDialog({
   onOpenChange: (v: boolean) => void;
 }) {
   const [to, setTo] = useState(TEAM_LEAD_DEFAULT);
-  // Role changes need a recent sign-in (MASTER-PLAN §8.1).
-  const fresh = useFreshSession();
   const deactivate = useApiMutation(adminApi.deactivate, {
     invalidate: [keys.users],
     success: `${user.name} deactivated and signed out`,
