@@ -10,7 +10,10 @@ import {
   prospectStatuses,
   teamCallBlockLabels,
   noReferReasons,
+  prospectClosedReasonLabels,
+  prospectStatusLabels,
   searchWebsiteForRule,
+  taskTypeLabels,
   websiteRuleSchema,
   worksProspects,
   type MoveSkipReason,
@@ -3109,7 +3112,15 @@ export function createSourcingService(
         throw new AppError("forbidden", "You do not have permission to export data.");
       const rows = await prisma.prospect.findMany({
         where: await prospectWhere(auth, q),
-        select: prospectSelect,
+        select: {
+          ...prospectSelect,
+          tasks: {
+            where: { status: "open" },
+            orderBy: { dueAt: "asc" },
+            take: 1,
+            select: { type: true, dueAt: true },
+          },
+        },
         orderBy: prospectOrder(q.sort),
         take: 10_000,
       });
@@ -3132,6 +3143,8 @@ export function createSourcingService(
           "Line",
           "Status",
           "Owner",
+          "Next step",
+          "Next step due",
           "Imported",
         ],
         ...rows.map((r) => [
@@ -3144,9 +3157,14 @@ export function createSourcingService(
           r.rating === null ? "" : String(r.rating),
           r.reviewCount === null ? "" : String(r.reviewCount),
           r.businessLine.name,
-          r.status,
+          csvStatus(r.status, r.closedReason),
           r.owner?.name ?? "",
-          r.createdAt.toISOString(),
+          r.tasks[0]
+            ? ((taskTypeLabels as Record<string, string | undefined>)[r.tasks[0].type] ??
+              r.tasks[0].type)
+            : "",
+          r.tasks[0] ? istDateTime(r.tasks[0].dueAt) : "",
+          istDateTime(r.createdAt),
         ]),
       ]);
     },
@@ -3567,6 +3585,19 @@ export function createSourcingService(
     },
   };
   return service;
+}
+
+/** "2026-12-11 19:35" in IST, for the CSV export. */
+function istDateTime(d: Date): string {
+  return new Date(d.getTime() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 16).replace("T", " ");
+}
+
+/** A readable status for the CSV: "Closed: Not interested". */
+function csvStatus(status: string, closedReason: string | null): string {
+  const label = (prospectStatusLabels as Record<string, string | undefined>)[status] ?? status;
+  if (!closedReason) return label;
+  const reasons = prospectClosedReasonLabels as Record<string, string | undefined>;
+  return `${label}: ${reasons[closedReason] ?? closedReason}`;
 }
 
 /** Plain wording for a run's stored error; the raw Apify text stays in the database and the log. */
