@@ -2848,6 +2848,10 @@ export function createSourcingService(
       if (p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can convert it.");
       if (p.status === "converted") throw new AppError("conflict", "Already converted to a lead.");
+      // Interested once, then closed later (Not interested, Wrong number, Do not contact): the
+      // business is not a lead any more.
+      if (p.status === "closed")
+        throw new AppError("conflict", "This prospect is closed, so it can't be converted.");
       if (!p.qualifiedAt)
         throw new AppError(
           "conflict",
