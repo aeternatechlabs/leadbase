@@ -1648,6 +1648,11 @@ export function createSourcingService(
       // A run stopped at its charge cap still has the places it scraped; import them.
       const items = datasetId ? await apify.datasetItems(datasetId, MAX_ITEMS) : [];
       const counts = await this.importPlaces(run.id, items);
+      if (final !== "succeeded")
+        logger.warn(
+          { runId: run.id, providerRunId, status: remote.status },
+          "apify run ended early",
+        );
       await prisma.$transaction(async (tx) => {
         await tx.sourcingRun.update({
           where: { id: run.id },
@@ -3564,6 +3569,22 @@ export function createSourcingService(
   return service;
 }
 
+/** Plain wording for a run's stored error; the raw Apify text stays in the database and the log. */
+function runErrorLabel(status: string, error: string | null): string | null {
+  if (!error) return null;
+  if (status === "refused")
+    return /below-minimum/i.test(error)
+      ? "Apify refused the run because the per-run cap is below its minimum of $0.50. Nothing was charged."
+      : "Apify refused the run. Nothing was charged. Try again later.";
+  if (status === "aborted")
+    return "Stopped at the per-run cap. The places found by then were imported.";
+  if (status === "timed_out")
+    return "The run took too long and Apify stopped it. The places found by then were imported.";
+  if (status === "failed")
+    return "Apify could not finish the run. The places found by then were imported.";
+  return "Something went wrong with this run. Try again later.";
+}
+
 function runView(r: {
   id: string;
   providerRunId: string | null;
@@ -3608,7 +3629,7 @@ function runView(r: {
     noPhone: r.noPhone,
     websiteDropped: r.websiteDropped,
     review: r.review,
-    error: r.error,
+    error: runErrorLabel(r.status, r.error),
     createdAt: r.createdAt,
     finishedAt: r.finishedAt,
   };

@@ -111,6 +111,7 @@ export type SavedSearch = {
   areaSearchedAt: Record<string, string>;
   estimateUsd: number;
   nextArea: string | null;
+  nextAreaIndex: number;
   lastRun?: Run | null;
   runs?: Run[];
   prospects?: number;
@@ -122,6 +123,7 @@ export type SearchInput = Omit<
   | "businessLine"
   | "estimateUsd"
   | "nextArea"
+  | "nextAreaIndex"
   | "lastRun"
   | "runs"
   | "prospects"
