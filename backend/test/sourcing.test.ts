@@ -1318,11 +1318,50 @@ describe("fixes before handover (2 Dec 2026)", () => {
     expect(res.status).toBe(404);
   });
 
-  it("counts every line's stages in the Home funnel", async () => {
-    const home = (await admin.get("/api/home")).body as { funnel: { stage: string }[] };
-    expect(home.funnel.map((f) => f.stage)).toEqual(
-      expect.arrayContaining(["proposal_sent", "counselling_booked", "enrolled"]),
-    );
+  it("shows each line's own stages in the Home pipeline", async () => {
+    const home = (await admin.get("/api/home")).body as {
+      pipelines: { lineId: string; stages: { key: string }[] }[];
+    };
+    const keys = (id: string) =>
+      home.pipelines.find((p) => p.lineId === id)?.stages.map((st) => st.key) ?? [];
+    expect(keys(TECH)).toContain("proposal_sent");
+    expect(keys(TECH)).not.toContain("counselling_booked");
+    expect(keys(STUDY)).toEqual(expect.arrayContaining(["counselling_booked", "enrolled"]));
+  });
+
+  it("gives Home lead-gen figures that equal the lists they open (11 Dec 2026)", async () => {
+    const a = await member("home.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const now = Date.now();
+    await prospects(2, TECH, { ownerId: a.id, status: "assigned" });
+    await prospects(1, TECH, { ownerId: a.id, status: "retry" });
+    const [due, late] = await prospects(2, TECH, { ownerId: a.id, status: "follow_up" });
+    for (const [pid, at] of [
+      [due, new Date(now + 60_000)],
+      [late, new Date(now - 3 * 24 * 3_600_000)],
+    ] as const)
+      await prisma.task.create({
+        data: {
+          type: "callback",
+          title: "Call back",
+          dueAt: at,
+          assigneeId: a.id,
+          prospectId: pid,
+        },
+      });
+    const home = (await a.agent.get("/api/home/sourcing")).body as Record<string, number>;
+    const total = async (qs: string) =>
+      ((await a.agent.get(`/api/sourcing/prospects?${qs}`)).body as { total: number }).total;
+    expect(home.toCall).toBe(2);
+    expect(home.toCall).toBe(await total("view=mine&tab=to_call"));
+    expect(home.retry).toBe(await total("view=mine&tab=retry"));
+    expect(home.overdue).toBe(1);
+    expect(home.overdue).toBe(await total("view=mine&next=overdue"));
+    expect(home.dueToday).toBe(await total("view=mine&next=today"));
+    // Only people who work prospects get the figures.
+    const viewer = await member("home.viewer@aeternatechlabs.com", "Viewer");
+    expect((await viewer.agent.get("/api/home/sourcing")).status).toBe(403);
   });
 });
 

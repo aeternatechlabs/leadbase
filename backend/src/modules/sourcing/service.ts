@@ -232,6 +232,8 @@ export const prospectQuerySchema = z.object({
   /** A "Needs attention" item; `attentionTeam` picks the team (admins and managers only) */
   attention: z.enum(["old_untouched", "recycled", "overdue"]).optional(),
   attentionTeam: z.string().max(64).optional(),
+  /** Home (owner decision, 11 Dec 2026): an open next step due today, or overdue since before today */
+  next: z.enum(["today", "overdue"]).optional(),
   /**
    * Prospects a person worked in a date range (owner decision, 4 Dec 2026), so every Team
    * performance number opens exactly the prospects it counts: assigned to them, any outcome,
@@ -975,6 +977,20 @@ export function createSourcingService(
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
     if (q.tab) and.push(tabWhere(q.tab));
     if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
+    if (q.next) {
+      const today = istDay(new Date());
+      and.push({
+        tasks: {
+          some: {
+            status: "open",
+            dueAt:
+              q.next === "today"
+                ? { gte: istDayStart(today), lte: istDayEnd(today) }
+                : { lt: istDayStart(today) },
+          },
+        },
+      });
+    }
     // "Needs attention" opens exactly what it counts (5 Dec 2026): the same query, for the same
     // people. A team lead sees their own team; admins and managers pick a team or everyone.
     if (q.attention) {
@@ -2888,6 +2904,25 @@ export function createSourcingService(
     },
 
     // ---------- Prospects ----------
+
+    /**
+     * Home's lead-gen figures (owner decision, 11 Dec 2026). Each one is the same query as the
+     * list its card opens, so the number always equals the rows there.
+     */
+    async home(auth: AuthContext, now = new Date()) {
+      const today = istDay(now);
+      const count = async (q: Partial<ProspectQuery>) =>
+        prisma.prospect.count({ where: await prospectWhere(auth, q) });
+      const [toCall, retry, dueToday, overdue, workedToday] = await Promise.all([
+        count({ view: "mine", tab: "to_call" }),
+        count({ view: "mine", tab: "retry" }),
+        count({ view: "mine", next: "today" }),
+        count({ view: "mine", next: "overdue" }),
+        // Worked today includes prospects the outcome closed, so it is not limited to "mine".
+        count({ act: "worked", actBy: auth.user.id, actFrom: today, actTo: today }),
+      ]);
+      return { today, toCall, retry, dueToday, overdue, workedToday };
+    },
 
     async list(auth: AuthContext, q: ProspectQuery) {
       const where = await prospectWhere(auth, q);

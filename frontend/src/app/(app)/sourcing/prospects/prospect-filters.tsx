@@ -349,6 +349,8 @@ export function ProspectFilterBar({
         .map((s) => prospectStatusLabels[s as ProspectStatus] ?? s)
         .join(", ")}`,
     );
+  if (url.get("next"))
+    chip("next", url.get("next") === "overdue" ? "Next step: overdue" : "Next step: due today");
   if (LINKED.some((k) => url.get(k))) chip("linked", "From Team performance", LINKED);
 
   function clearAll() {

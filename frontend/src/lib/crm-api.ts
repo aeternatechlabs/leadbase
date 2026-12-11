@@ -199,9 +199,26 @@ export type ImportResult = {
 export type HomeSummary = {
   dueToday: Omit<Task, "assignee">[];
   overdue: number;
-  funnel: { stage: string; count: number }[];
+  /** One per business line, each with only its own stages */
+  pipelines: {
+    lineId: string;
+    name: string;
+    stages: { key: string; label: string; kind: string; count: number }[];
+  }[];
   newToday: number;
   unassigned: number | null;
+  /** Admins only: active people, to hide "Set up your team" once there is a team */
+  activeUsers: number | null;
+};
+
+/** Home's lead-gen figures; each equals the prospect list it links to */
+export type HomeSourcing = {
+  today: string;
+  toCall: number;
+  retry: number;
+  dueToday: number;
+  overdue: number;
+  workedToday: number;
 };
 
 export type ConsentSource = { channels: ConsentChannel[]; evidence: string };
@@ -349,6 +366,14 @@ export const useCompliance = () =>
 
 export const useHome = () =>
   useQuery({ queryKey: crmKeys.home, queryFn: () => api<HomeSummary>("/api/home") });
+
+/** Under the "home" key, so everything that refreshes Home refreshes these too. */
+export const useHomeSourcing = (enabled: boolean) =>
+  useQuery({
+    queryKey: [...crmKeys.home, "sourcing"],
+    queryFn: () => api<HomeSourcing>("/api/home/sourcing"),
+    enabled,
+  });
 
 export const crmApi = {
   createLead: (body: {

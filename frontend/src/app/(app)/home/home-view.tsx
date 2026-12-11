@@ -1,14 +1,23 @@
 "use client";
 
-import { can } from "@leadbase/shared";
-import { Button, cn } from "@leadbase/ui";
+import { can, worksProspects } from "@leadbase/shared";
+import {
+  Button,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  cn,
+} from "@leadbase/ui";
 import { ArrowRight, CalendarCheck, ShieldCheck, Users } from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useMe, type Me } from "@/lib/auth";
-import { useHome } from "@/lib/crm-api";
-import { dueLabel, stageLabel } from "@/lib/format";
+import { useHome, useHomeSourcing, type HomeSummary } from "@/lib/crm-api";
+import { dueLabel } from "@/lib/format";
 
 function greeting(date = new Date()): string {
   const hour = Number(
@@ -52,33 +61,125 @@ function Stat({
   );
 }
 
+/** Lead-gen figures for people who work prospects; each opens exactly what it counts. */
+function SourcingStats({ me }: { me: Me }) {
+  const q = useHomeSourcing(true);
+  if (q.isPending) return <ListSkeleton label="Loading your prospects" rows={1} />;
+  if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
+  const h = q.data;
+  const list = (qs: string) => `/sourcing/prospects/?${qs}`;
+  return (
+    <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <Stat label="To call" value={h.toCall} href={list("view=mine&tab=to_call")} />
+      <Stat label="Retry" value={h.retry} href={list("view=mine&tab=retry")} />
+      <Stat label="Next steps due today" value={h.dueToday} href={list("view=mine&next=today")} />
+      <Stat
+        label="Overdue next steps"
+        value={h.overdue}
+        href={list("view=mine&next=overdue")}
+        tone="danger"
+      />
+      <Stat
+        label="Worked today"
+        value={h.workedToday}
+        href={list(`act=worked&actBy=${me.user.id}&actFrom=${h.today}&actTo=${h.today}`)}
+      />
+    </div>
+  );
+}
+
+/** One line's pipeline with only its own stages; a line picker when there are several. */
+function Pipeline({ me, pipelines }: { me: Me; pipelines: HomeSummary["pipelines"] }) {
+  const mine = me.user.businessLineIds?.find((id) => pipelines.some((p) => p.lineId === id));
+  const [lineId, setLineId] = useState(mine ?? pipelines[0]?.lineId ?? "");
+  const line = pipelines.find((p) => p.lineId === lineId) ?? pipelines[0];
+  if (!line) return null;
+  // Lost stages end the pipeline, so they are left out of it.
+  const stages = line.stages.filter((st) => st.kind !== "lost");
+  const max = Math.max(1, ...stages.map((st) => st.count));
+  return (
+    <section
+      aria-labelledby="funnel-title"
+      className="rounded-card border border-border bg-surface p-5"
+    >
+      <div className="mb-3 flex items-center gap-3">
+        <h2 id="funnel-title" className="text-base font-semibold text-text">
+          Pipeline
+        </h2>
+        {pipelines.length > 1 ? (
+          <Select value={line.lineId} onValueChange={setLineId}>
+            <SelectTrigger aria-label="Business line" className="h-8 w-auto min-w-40">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {pipelines.map((p) => (
+                <SelectItem key={p.lineId} value={p.lineId}>
+                  {p.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+        <Link
+          href={`/leads/?view=board&line=${line.lineId}`}
+          className="ml-auto text-13 text-primary hover:underline"
+        >
+          Open the board
+        </Link>
+      </div>
+      <ul className="flex flex-col gap-2">
+        {stages.map((st) => (
+          <li key={st.key}>
+            <Link
+              href={`/leads/?line=${line.lineId}&stage=${st.key}`}
+              className="group grid grid-cols-[9rem_1fr_2.5rem] items-center gap-3"
+            >
+              <span className="text-13 text-text group-hover:text-primary">{st.label}</span>
+              <span className="h-2 rounded-full bg-subtle" aria-hidden>
+                <span
+                  className="block h-2 rounded-full bg-primary"
+                  style={{ width: `${(st.count / max) * 100}%` }}
+                />
+              </span>
+              <span className="text-right text-13 tabular-nums text-text">{st.count}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function Dashboard({ me }: { me: Me }) {
   const home = useHome();
   const canLeads = can(me.permissions, "leads.read");
+  const sourcing = worksProspects(me.permissions, me.user.role.name);
 
   if (home.isPending) return <ListSkeleton label="Loading your day" rows={4} />;
   if (home.isError) return <ListError error={home.error} onRetry={() => void home.refetch()} />;
   const h = home.data;
-  const pipeline = h.funnel.filter((f) => !["lost", "nurture", "do_not_contact"].includes(f.stage));
-  const max = Math.max(1, ...pipeline.map((f) => f.count));
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Due today" value={h.dueToday.length} href="/tasks/?due=today" />
-        <Stat label="Overdue tasks" value={h.overdue} href="/tasks/?due=overdue" tone="danger" />
-        {canLeads ? (
-          <Stat label="New leads today" value={h.newToday} href="/leads/?stage=new" />
-        ) : null}
-        {h.unassigned !== null ? (
-          <Stat
-            label="Unassigned leads"
-            value={h.unassigned}
-            href="/leads/?owner=none"
-            tone="danger"
-          />
-        ) : null}
-      </div>
+      {sourcing ? (
+        <SourcingStats me={me} />
+      ) : (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <Stat label="Due today" value={h.dueToday.length} href="/tasks/?due=today" />
+          <Stat label="Overdue tasks" value={h.overdue} href="/tasks/?due=overdue" tone="danger" />
+          {canLeads ? (
+            <Stat label="New leads today" value={h.newToday} href="/leads/?stage=new" />
+          ) : null}
+          {h.unassigned !== null ? (
+            <Stat
+              label="Unassigned leads"
+              value={h.unassigned}
+              href="/leads/?owner=none"
+              tone="danger"
+            />
+          ) : null}
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section
@@ -106,6 +207,13 @@ function Dashboard({ me }: { me: Me }) {
                       >
                         {t.contact.name}
                       </Link>
+                    ) : t.prospect ? (
+                      <Link
+                        href={`/sourcing/prospects/detail/?id=${t.prospect.id}`}
+                        className="text-13 text-primary hover:underline"
+                      >
+                        {t.prospect.name}
+                      </Link>
                     ) : null}
                   </span>
                   <span className="shrink-0 text-13 text-text-muted">{dueLabel(t.dueAt).text}</span>
@@ -120,42 +228,7 @@ function Dashboard({ me }: { me: Me }) {
           )}
         </section>
 
-        {canLeads ? (
-          <section
-            aria-labelledby="funnel-title"
-            className="rounded-card border border-border bg-surface p-5"
-          >
-            <div className="mb-3 flex items-center justify-between">
-              <h2 id="funnel-title" className="text-base font-semibold text-text">
-                Pipeline
-              </h2>
-              <Link href="/leads/?view=board" className="text-13 text-primary hover:underline">
-                Open the board
-              </Link>
-            </div>
-            <ul className="flex flex-col gap-2">
-              {pipeline.map((f) => (
-                <li key={f.stage}>
-                  <Link
-                    href={`/leads/?stage=${f.stage}`}
-                    className="group grid grid-cols-[9rem_1fr_2.5rem] items-center gap-3"
-                  >
-                    <span className="text-13 text-text group-hover:text-primary">
-                      {stageLabel(f.stage)}
-                    </span>
-                    <span className="h-2 rounded-full bg-subtle" aria-hidden>
-                      <span
-                        className="block h-2 rounded-full bg-primary"
-                        style={{ width: `${(f.count / max) * 100}%` }}
-                      />
-                    </span>
-                    <span className="text-right text-13 tabular-nums text-text">{f.count}</span>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </section>
-        ) : null}
+        {canLeads && h.pipelines.length ? <Pipeline me={me} pipelines={h.pipelines} /> : null}
       </div>
     </div>
   );
@@ -163,9 +236,11 @@ function Dashboard({ me }: { me: Me }) {
 
 export function HomeView() {
   const me = useMe().data;
+  const home = useHome();
   if (!me) return null;
   const firstName = me.user.name.split(" ")[0] ?? me.user.name;
-  const isAdmin = can(me.permissions, "users.manage");
+  // "Set up your team" goes once there is more than one active person (11 Dec 2026).
+  const isAdmin = can(me.permissions, "users.manage") && (home.data?.activeUsers ?? Infinity) <= 1;
   const worksLeads = can(me.permissions, "leads.write");
 
   return (
