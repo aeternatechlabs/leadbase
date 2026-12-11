@@ -9,6 +9,89 @@ export const GOOGLE_MAPS_ACTOR = "compass/crawler-google-places";
 /** Apify refuses a run whose charge cap is below this for the Google Maps actor. */
 export const APIFY_MIN_RUN_CAP_USD = 0.5;
 
+/** Apify's fixed charge for starting one run of the Google Maps actor, in micro-USD. */
+export const APIFY_START_FEE_MICRO = 7_000;
+
+const MICRO = 1_000_000;
+
+/** The search fields that set what a run costs. */
+export type SearchCostFields = {
+  searchTerms: string[];
+  maxPlaces: number;
+  categories: string[];
+  website: string;
+  skipClosed: boolean;
+  minRating: number | null;
+};
+
+/** The price settings the estimate uses (Settings → Lead sourcing). */
+export type PriceSettings = { pricePer1000Usd: number; filterPricePer1000Usd: number };
+
+/** Filters a search applies, which Apify charges per place (owner decision, 1 Dec 2026). */
+export function filterCount(
+  s: Pick<SearchCostFields, "categories" | "website" | "skipClosed" | "minRating">,
+): number {
+  return (
+    (s.categories.length ? 1 : 0) +
+    (s.website !== "all" ? 1 : 0) +
+    (s.skipClosed ? 1 : 0) +
+    (s.minRating ? 1 : 0)
+  );
+}
+
+/** What one place costs, in micro-USD: the price per 1,000 plus each filter's price. */
+export function perPlaceMicroUsd(
+  s: Pick<SearchCostFields, "categories" | "website" | "skipClosed" | "minRating">,
+  p: PriceSettings,
+): number {
+  return ((p.pricePer1000Usd + p.filterPricePer1000Usd * filterCount(s)) / 1000) * MICRO;
+}
+
+/**
+ * The cost estimate shown before every run, in micro-USD: search terms × max places × (price per
+ * 1,000 + filter price per 1,000 × filters used) ÷ 1,000. The start fee is added by
+ * `runCostMicroUsd`.
+ */
+export function estimateMicroUsd(s: SearchCostFields, p: PriceSettings): number {
+  return Math.round(s.searchTerms.length * s.maxPlaces * perPlaceMicroUsd(s, p));
+}
+
+/** What a whole run costs: the places plus Apify's start fee. */
+export function runCostMicroUsd(s: SearchCostFields, p: PriceSettings): number {
+  return estimateMicroUsd(s, p) + APIFY_START_FEE_MICRO;
+}
+
+/** The per-run cap Apify accepts: the setting, but never below Apify's minimum. */
+export function effectiveCapMicroUsd(runCapUsd: number): number {
+  return Math.round(Math.max(runCapUsd, APIFY_MIN_RUN_CAP_USD) * MICRO);
+}
+
+/**
+ * The most places in one run the cap pays for (owner decision, 11 Dec 2026): 95% of the cap, less
+ * the start fee, divided by the price of one place. Null when places are free.
+ */
+export function maxPlacesForCap(
+  capMicro: number,
+  s: Pick<SearchCostFields, "categories" | "website" | "skipClosed" | "minRating">,
+  p: PriceSettings,
+): number | null {
+  const per = perPlaceMicroUsd(s, p);
+  if (per <= 0) return null;
+  return Math.max(0, Math.floor((capMicro * 0.95 - APIFY_START_FEE_MICRO) / per));
+}
+
+/** Places per search term for a run sized to fit the cap: never more than asked for, at least 1. */
+export function fitPlacesPerTerm(
+  asked: number,
+  capMicro: number,
+  s: Pick<SearchCostFields, "searchTerms" | "categories" | "website" | "skipClosed" | "minRating">,
+  p: PriceSettings,
+): number {
+  const fit = maxPlacesForCap(capMicro, s, p);
+  if (fit === null) return asked;
+  return Math.max(1, Math.min(asked, Math.floor(fit / Math.max(1, s.searchTerms.length))));
+}
+
 /** Where a prospect is in distribution (§11.5 step 5). */
 export const prospectStatuses = [
   "review",

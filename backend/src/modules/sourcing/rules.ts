@@ -1,4 +1,11 @@
 import {
+  APIFY_START_FEE_MICRO,
+  effectiveCapMicroUsd,
+  estimateMicroUsd,
+  filterCount,
+  fitPlacesPerTerm,
+  maxPlacesForCap,
+  runCostMicroUsd,
   websiteDomain,
   type CallMode,
   type ProspectClosedReason,
@@ -127,40 +134,16 @@ export function decidePlace(
   return { action: "create", suppressed: keys.e164 ? suppressedPhones.has(keys.e164) : false };
 }
 
-/** Filters a search applies, which Apify charges per place (owner decision, 1 Dec 2026). */
-export function filterCount(s: {
-  categories: string[];
-  website: string;
-  skipClosed: boolean;
-  minRating: number | null;
-}): number {
-  return (
-    (s.categories.length ? 1 : 0) +
-    (s.website !== "all" ? 1 : 0) +
-    (s.skipClosed ? 1 : 0) +
-    (s.minRating ? 1 : 0)
-  );
-}
-
-/**
- * The cost estimate shown before every run, in micro-USD: search terms × max places × (price per
- * 1,000 + filter price per 1,000 × filters used) ÷ 1,000.
- */
-export function estimateMicroUsd(
-  s: {
-    searchTerms: string[];
-    maxPlaces: number;
-    categories: string[];
-    website: string;
-    skipClosed: boolean;
-    minRating: number | null;
-  },
-  settings: Pick<SourcingSettings, "pricePer1000Usd" | "filterPricePer1000Usd">,
-): number {
-  const perPlace =
-    (settings.pricePer1000Usd + settings.filterPricePer1000Usd * filterCount(s)) / 1000;
-  return Math.round(s.searchTerms.length * s.maxPlaces * perPlace * MICRO);
-}
+// The cost formula lives in shared code, so the modal, the card and the server agree (11 Dec 2026).
+export {
+  APIFY_START_FEE_MICRO,
+  effectiveCapMicroUsd,
+  estimateMicroUsd,
+  filterCount,
+  fitPlacesPerTerm,
+  maxPlacesForCap,
+  runCostMicroUsd,
+};
 
 /** Why a run may not start (§11.5 step 2), or null. Every run holds its full cap until charged. */
 export function runBlock(

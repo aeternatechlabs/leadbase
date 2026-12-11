@@ -1,13 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { defaultHours, defaultSourcing } from "../settings/schema.js";
 import {
+  APIFY_START_FEE_MICRO,
   actorInput,
   applyOutcome,
   canSetCallMode,
   decidePlace,
   effectiveCallMode,
+  effectiveCapMicroUsd,
   estimateMicroUsd,
+  fitPlacesPerTerm,
   getMoreAllowance,
+  maxPlacesForCap,
+  runCostMicroUsd,
   isWithinProspectHours,
   manualAllowed,
   manualCallBlock,
@@ -173,6 +178,26 @@ describe("cost, charge cap and budget (§11.5 step 2)", () => {
     expect(
       estimateMicroUsd({ ...search, categories: [], skipClosed: false }, defaultSourcing),
     ).toBe(800_000);
+  });
+
+  it("sizes a manual run of 800 places at a $1 cap to what the cap pays for (11 Dec 2026)", () => {
+    const plain = { ...search, searchTerms: ["cafe"], categories: [], skipClosed: false };
+    const cap = effectiveCapMicroUsd(1);
+    // $4 per 1,000 places: (950,000 − 7,000) ÷ 4,000 = 235 places, the start fee included.
+    expect(maxPlacesForCap(cap, plain, defaultSourcing)).toBe(235);
+    expect(fitPlacesPerTerm(800, cap, plain, defaultSourcing)).toBe(235);
+    // Without the start fee the fit would be 237; the run never passes the cap.
+    expect(runCostMicroUsd({ ...plain, maxPlaces: 235 }, defaultSourcing)).toBeLessThan(cap);
+    expect(runCostMicroUsd({ ...plain, maxPlaces: 1 }, defaultSourcing)).toBe(
+      4_000 + APIFY_START_FEE_MICRO,
+    );
+    // Two terms share the fit; a small run is left as asked.
+    expect(fitPlacesPerTerm(800, cap, { ...plain, searchTerms: ["a", "b"] }, defaultSourcing)).toBe(
+      117,
+    );
+    expect(fitPlacesPerTerm(50, cap, plain, defaultSourcing)).toBe(50);
+    // Apify's $0.50 minimum applies below it.
+    expect(effectiveCapMicroUsd(0.1)).toBe(500_000);
   });
 
   it("refuses a run once the monthly budget is reached or the cap would pass it", () => {
