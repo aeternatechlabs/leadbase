@@ -328,12 +328,14 @@ function SearchCard({
                     </span>
                   }
                 >
+                  {/* The dt and dd sit directly in this div, so the dl stays valid. */}
                   <div
                     tabIndex={0}
                     aria-label={`Skipped ${num(skipped)}: ${num(run.noPhone)} no phone, ${num(run.duplicates)} duplicates, ${num(run.existingContact)} existing contacts, ${num(run.closedDropped)} closed, ${num(run.websiteDropped)} website rule`}
-                    className="cursor-help rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                    className="flex cursor-help flex-col rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
                   >
-                    <Stat label="Skipped" value={num(skipped)} />
+                    <dt className="text-xs text-text-muted">Skipped</dt>
+                    <dd className="text-sm font-medium tabular-nums text-text">{num(skipped)}</dd>
                   </div>
                 </Tooltip>
                 <Stat label="Charged" value={run.chargedUsd !== null ? usd(run.chargedUsd) : "—"} />
