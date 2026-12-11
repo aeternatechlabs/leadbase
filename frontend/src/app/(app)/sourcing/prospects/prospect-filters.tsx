@@ -124,21 +124,8 @@ function TextFilter({
   );
 }
 
-/** A pinned filter's clear button, shown only while it is set. */
-function ClearButton({ label, onClear }: { label: string; onClear: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      aria-label={`Clear ${label}`}
-      onClick={onClear}
-      className="-ml-1.5 size-8"
-    >
-      <X aria-hidden />
-    </Button>
-  );
-}
+// A pinned filter has no clear button of its own: its chip in row 3 removes it, so a set
+// filter never grows a control and pushes the ones after it to a new place.
 
 function PinnedSelect({
   label,
@@ -153,24 +140,21 @@ function PinnedSelect({
 }) {
   const text = options.find((o) => o.value === value)?.label;
   return (
-    <span className="flex items-center">
-      <Select value={value} onValueChange={(v) => onChange(v || null)}>
-        <SelectTrigger
-          aria-label={text ? `${label}: ${text}` : label}
-          className={cn(control, "w-auto max-w-64", value && "border-primary text-primary")}
-        >
-          <span>{text ? `${label}: ${text}` : label}</span>
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {value ? <ClearButton label={label} onClear={() => onChange(null)} /> : null}
-    </span>
+    <Select value={value} onValueChange={(v) => onChange(v || null)}>
+      <SelectTrigger
+        aria-label={text ? `${label}: ${text}` : label}
+        className={cn(control, "w-auto max-w-64", value && "border-primary text-primary")}
+      >
+        <span>{text ? `${label}: ${text}` : label}</span>
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -186,7 +170,7 @@ function PinnedText({
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
-    <span className="flex items-center">
+    <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -213,8 +197,7 @@ function PinnedText({
           />
         </PopoverContent>
       </Popover>
-      {value ? <ClearButton label={label} onClear={() => onChange(null)} /> : null}
-    </span>
+    </>
   );
 }
 
@@ -394,11 +377,11 @@ export function ProspectFilterBar({
   const lineChoices = [{ id: "", name: "All lines", count: linesTotal }, ...lines];
 
   return (
-    // A container, so the line control's layout follows the bar's width (not the viewport,
-    // which includes the sidebar) and never moves when the tab counts change.
-    <div className="@container mb-4 flex flex-col gap-3">
-      {/* Row 1: work tabs, and the line control when the user works more than one line. */}
-      <div className="flex flex-wrap items-center gap-2">
+    // Fixed places: row 1 is what you look at (tabs left; line, sort, views and columns right),
+    // row 2 is what you filter by, row 3 the active filters. Each group wraps as one block, so
+    // no control ever lands on its own in another group's row.
+    <div className="mb-4 flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div role="tablist" aria-label="Work" className="flex flex-wrap gap-1">
           {workTabs.map(([tid, label, n]) => (
             <button
@@ -420,60 +403,38 @@ export function ProspectFilterBar({
             </button>
           ))}
         </div>
-        {lines.length > 1 ? (
-          <>
-            <div
-              role="group"
-              aria-label="Business line"
-              className="ml-auto hidden shrink-0 rounded-input border border-border-control p-0.5 @6xl:inline-flex"
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {/* One select at every width, so the line control never changes shape or place. */}
+          {lines.length > 1 ? (
+            <Select
+              value={line || "all"}
+              onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
             >
-              {lineChoices.map((l) => (
-                <button
-                  key={l.id || "all"}
-                  type="button"
-                  aria-pressed={line === l.id}
-                  onClick={() => url.set({ line: l.id || null })}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-input)-2px)] px-2.5 text-13",
-                    line === l.id ? "bg-primary text-on-primary" : "text-text hover:bg-subtle",
-                  )}
-                >
-                  {l.name}
-                  {l.count === undefined ? null : (
-                    <span className="tabular-nums opacity-80">
-                      {l.count.toLocaleString("en-IN")}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="ml-auto @6xl:hidden">
-              <Select
-                value={line || "all"}
-                onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
+              <SelectTrigger
+                aria-label="Business line"
+                className={cn(control, "w-auto", line && "border-primary text-primary")}
               >
-                <SelectTrigger aria-label="Business line" className={cn(control, "w-auto")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {lineChoices.map((l) => (
-                    <SelectItem key={l.id || "all"} value={l.id || "all"}>
-                      {l.name}
-                      {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </>
-        ) : null}
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {lineChoices.map((l) => (
+                  <SelectItem key={l.id || "all"} value={l.id || "all"}>
+                    {l.name}
+                    {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+          {end}
+        </div>
       </div>
 
-      {/* Row 2: search, pinned filters and the Filters popover; sort, views, columns right. */}
+      {/* Row 2: search, pinned filters and the Filters popover, left-aligned as one group. */}
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           {/* Wide enough for the whole placeholder; it never shrinks into a clipped hint. */}
-          <form role="search" onSubmit={onSearch} className="w-full sm:w-72 sm:shrink-0">
+          <form role="search" onSubmit={onSearch} className="w-full sm:w-60 sm:shrink-0">
             <label htmlFor={`${id}-q`} className="sr-only">
               Search prospects
             </label>
@@ -484,7 +445,7 @@ export function ProspectFilterBar({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, phone or website"
+                placeholder="Name, phone or website"
                 className="h-8 w-full pl-8"
               />
             </div>
@@ -597,7 +558,6 @@ export function ProspectFilterBar({
             </PopoverContent>
           </Popover>
         </div>
-        <div className="ml-auto flex flex-wrap items-center gap-2">{end}</div>
       </div>
 
       {/* Row 3: only when something non-default is set. */}

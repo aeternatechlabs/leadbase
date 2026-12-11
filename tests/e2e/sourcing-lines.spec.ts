@@ -70,23 +70,21 @@ async function fillTechPool(page: Page) {
 }
 
 test("a line chip's count equals the rows it shows", async ({ page }) => {
-  // Wide enough for the line buttons; narrower bars show the line select instead.
-  await page.setViewportSize({ width: 1600, height: 900 });
   await signInAsAdmin(page);
   await fillTechPool(page);
 
   await page.goto("/sourcing/prospects/");
   await expect(page.getByRole("heading", { name: "Prospects", level: 1 })).toBeVisible();
-  const lines = page.getByRole("group", { name: "Business line" });
+  const lines = page.getByRole("combobox", { name: "Business line" });
   const pager = page.getByRole("navigation", { name: "Pages" });
 
-  for (const chipName of [/^Tech Labs services/, /^All lines/]) {
-    const chip = lines.getByRole("button", { name: chipName });
-    await chip.click();
-    await expect(chip).toHaveAttribute("aria-pressed", "true");
-    // The counts load with the list; wait for the chip to show its number.
-    await expect(chip).toHaveText(/\d\s*$/);
-    const count = countOf(await chip.innerText());
+  for (const lineName of [/^Tech Labs services/, /^All lines/]) {
+    await lines.click();
+    await page.getByRole("option", { name: lineName }).click();
+    // The counts load with the list; wait for the select to show its number, e.g. "(12)".
+    await expect(lines).toHaveText(lineName);
+    await expect(lines).toHaveText(/\(\d[\d,]*\)\s*$/);
+    const count = countOf((await lines.innerText()).replace(/[()]/g, ""));
     expect(count).toBeGreaterThan(0);
     // The list's total for this chip is the chip's own number.
     await expect(pager).toContainText(new RegExp(`of ${String(count)}(?!\\d)`));
@@ -96,15 +94,13 @@ test("a line chip's count equals the rows it shows", async ({ page }) => {
 // Owner decision, 11 Dec 2026: a list keeps its filters for the browser tab when the user opens
 // a record and comes back by its back link or the sidebar; a link with its own filters wins.
 test("prospect filters survive opening a prospect and coming back", async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
   await signInAsAdmin(page);
   await fillTechPool(page);
 
   await page.goto("/sourcing/prospects/");
-  const line = page
-    .getByRole("group", { name: "Business line" })
-    .getByRole("button", { name: /^Tech Labs services/ });
+  const line = page.getByRole("combobox", { name: "Business line" });
   await line.click();
+  await page.getByRole("option", { name: /^Tech Labs services/ }).click();
   await page.getByRole("combobox", { name: "Own website" }).click();
   await page.getByRole("option", { name: "No" }).click();
   await expect(page).toHaveURL(/line=bl_tech_services/);
@@ -114,7 +110,7 @@ test("prospect filters survive opening a prospect and coming back", async ({ pag
   const expectFiltersKept = async () => {
     await expect(page).toHaveURL(/line=bl_tech_services/);
     await expect(page).toHaveURL(/website=no/);
-    await expect(line).toHaveAttribute("aria-pressed", "true");
+    await expect(line).toHaveText(/^Tech Labs services/);
     await expect(chip).toBeVisible();
   };
 
