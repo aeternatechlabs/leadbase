@@ -39,7 +39,15 @@ git commit -m "feat: add the reply choice, notice and leadbase post to the quote
 
 Then push the branch, open a PR, and merge it the way the website repo usually does.
 
-The form works the same as before until the two Leadbase variables are set, so the merge is safe before Leadbase is live.
+**Merge it at go-live (Phase 9), not before** (owner decision, 11 Dec 2026). The patch shows the Phone call and WhatsApp choices as soon as it is merged, but until the production WhatsApp number is live and "Team calls to real customers" is on, a customer who picks them gets no reply on that channel. Merge it on the day both are ready.
+
+Before merging, two changes from the reply flow (MASTER-PLAN §11.1 steps 5–10) are still to be added to the patch:
+
+- **The confirmation email names the chosen channel and number** (`src/lib/acknowledgement-email.ts`), instead of "a member of our team will contact you within 24 hours":
+  - WhatsApp: "We'll message you on WhatsApp at … in a moment. If nothing arrives, reply to this email."
+  - Phone call: "Our team will call you at … within one working day. If that number is wrong, reply to this email."
+  - Email: "Our team will reply to this email address within one working day."
+- **The updates box reads** "Also email me occasional news about Aeterna Tech Labs services. I can unsubscribe at any time." Bump `version` in `src/content/consent.ts` with it.
 
 ## When Leadbase is live (Phase 6)
 

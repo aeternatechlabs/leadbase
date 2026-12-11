@@ -501,6 +501,32 @@ describe("24-hour window (Â§3.3)", () => {
     await deliver(statusUpdate(row.waMessageId ?? "", "read"));
     expect((await prisma.message.findUniqueOrThrow({ where: { id: row.id } })).status).toBe("read");
   });
+
+  it("seeds updated text into drafts never sent to Meta, and leaves the rest alone", async () => {
+    const [first] = approvedTemplates;
+    if (!first) throw new Error("no templates");
+    await services.templates.seed([first]);
+    const where = { name_language: { name: first.name, language: first.language } };
+    await services.templates.seed([{ ...first, body: `${first.body} Updated.` }]);
+    expect((await prisma.template.findUniqueOrThrow({ where })).body).toBe(
+      `${first.body} Updated.`,
+    );
+
+    await prisma.template.update({ where, data: { status: "PENDING", metaTemplateId: "tpl-9" } });
+    const res = await services.templates.seed([first]);
+    expect(res).toEqual({ created: 0, refreshed: 0 });
+    expect((await prisma.template.findUniqueOrThrow({ where })).body).toBe(
+      `${first.body} Updated.`,
+    );
+  });
+
+  it("keeps every template inside Meta's limits", () => {
+    for (const t of approvedTemplates) {
+      expect(t.body.length, `${t.name}:${t.language}`).toBeLessThanOrEqual(1024);
+      expect((t.footer ?? "").length, `${t.name}:${t.language}`).toBeLessThanOrEqual(60);
+      expect(t.body, `${t.name}:${t.language}`).not.toMatch(/\n{3,}/);
+    }
+  });
 });
 
 describe("late delivery outside the window (Â§3.3)", () => {

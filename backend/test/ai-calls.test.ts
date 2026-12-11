@@ -437,6 +437,8 @@ describe("cancelling (Â§11.3)", () => {
 describe("Sarvam hooks (Â§4.3)", () => {
   it("on-start needs the path token and a known member, and returns the call's context", async () => {
     const { member } = await launchedTesterCampaign();
+    // The hook checks consent against the real clock, not the test's fixed dates.
+    await prisma.consent.updateMany({ data: { expiresAt: new Date(Date.now() + 6 * DAY) } });
     const wrong = await request(app)
       .post("/webhooks/sarvam/not-the-token/on-start")
       .send({ member_id: member.id });

@@ -189,18 +189,30 @@ export function createTemplateService(prisma: PrismaClient, deps: { meta: MetaCl
       return { updated, remote: remote.length };
     },
 
-    /** Loads the approved templates from docs/whatsapp/templates.md as drafts, once. */
+    /**
+     * Loads the approved templates from docs/whatsapp/templates.md as drafts. A draft that was
+     * never sent to Meta takes the current text, so a rewording reaches it; anything Meta has
+     * seen is left as is.
+     */
     async seed(rows: TemplateInput[]) {
       let created = 0;
+      let refreshed = 0;
       for (const r of rows) {
         const variables = validate(r);
+        const data = { body: r.body, footer: r.footer ?? null, category: r.category, variables };
         const res = await prisma.template.createMany({
-          data: [{ ...r, footer: r.footer ?? null, variables }],
+          data: [{ ...r, ...data }],
           skipDuplicates: true,
         });
         created += res.count;
+        if (res.count) continue;
+        const updated = await prisma.template.updateMany({
+          where: { name: r.name, language: r.language, status: "DRAFT", metaTemplateId: null },
+          data,
+        });
+        refreshed += updated.count;
       }
-      return created;
+      return { created, refreshed };
     },
   };
 }
