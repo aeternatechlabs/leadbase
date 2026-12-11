@@ -204,6 +204,20 @@ function PinnedText({
   );
 }
 
+const rowGrid = "grid grid-cols-[96px_minmax(0,1fr)] items-center gap-3";
+
+/** The keys the Filters popover sets, cleared together by its Reset. */
+const PANEL_FILTERS = [
+  "status",
+  "minRating",
+  "minReviews",
+  "phoneType",
+  "area",
+  "search",
+  "from",
+  "to",
+];
+
 /** One label/value row of the Filters popover. */
 function Row({
   label,
@@ -215,7 +229,7 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-3">
+    <div className={rowGrid}>
       <label htmlFor={htmlFor} className="text-13 text-text-muted">
         {label}
       </label>
@@ -239,7 +253,7 @@ function RowSelect({
 }) {
   return (
     <Select value={value || "any"} onValueChange={(v) => onChange(v === "any" ? null : v)}>
-      <SelectTrigger id={id} className={control}>
+      <SelectTrigger id={id} className={cn(control, value && "border-primary text-primary")}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -488,77 +502,100 @@ export function ProspectFilterBar({
                 ) : null}
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="flex w-[min(480px,calc(100vw-2rem))] flex-col gap-3 p-4">
-              <Row label="Phone type" htmlFor={`${id}-phone`}>
-                <RowSelect
-                  id={`${id}-phone`}
-                  value={url.get("phoneType")}
-                  any="Any phone type"
-                  options={phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] }))}
-                  onChange={(v) => url.set({ phoneType: v })}
-                />
-              </Row>
-              <Row label="Rating" htmlFor={`${id}-rating`}>
-                <RowSelect
-                  id={`${id}-rating`}
-                  value={url.get("minRating")}
-                  any="Any rating"
-                  options={ratings.map((r) => ({
-                    value: r,
-                    label: `${Number(r).toFixed(1)} and up`,
-                  }))}
-                  onChange={(v) => url.set({ minRating: v })}
-                />
-              </Row>
-              <Row label="Reviews" htmlFor={`${id}-reviews`}>
-                <RowSelect
-                  id={`${id}-reviews`}
-                  value={url.get("minReviews")}
-                  any="Any number"
-                  options={reviews.map((r) => ({ value: r, label: `${r} or more` }))}
-                  onChange={(v) => url.set({ minReviews: v })}
-                />
-              </Row>
-              <Row label="Area" htmlFor={`${id}-area`}>
-                <TextFilter
-                  id={`${id}-area`}
-                  value={url.get("area")}
-                  placeholder="Area or pincode"
-                  onCommit={(v) => url.set({ area: v })}
-                />
-              </Row>
-              {canManage ? (
-                <Row label="Saved search" htmlFor={`${id}-search`}>
-                  <RowSelect
-                    id={`${id}-search`}
-                    value={url.get("search")}
-                    any="Any saved search"
-                    options={searches.map((s) => ({ value: s.id, label: s.name }))}
-                    onChange={(v) => url.set({ search: v })}
-                  />
-                </Row>
-              ) : null}
-              <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-3">
-                <span className="text-13 text-text-muted">Imported</span>
-                <DateRange
-                  label="Imported"
-                  from={url.get("from")}
-                  to={url.get("to")}
-                  onChange={(r) => url.set(r)}
-                  className="justify-start"
-                />
+            <PopoverContent
+              align="start"
+              className="flex w-[min(400px,calc(100vw-2rem))] flex-col gap-2.5 p-0 pb-4"
+            >
+              {/* A title bar with Reset, then the filters in two groups split by a rule. */}
+              <div className="flex h-11 items-center justify-between border-b border-border px-4">
+                <span className="text-13 font-medium text-text">More filters</span>
+                {panelCount ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="-mr-2 h-7"
+                    onClick={() => url.set(Object.fromEntries(PANEL_FILTERS.map((k) => [k, null])))}
+                  >
+                    Reset
+                  </Button>
+                ) : null}
               </div>
-              {statusShown ? (
-                <Row label="Status" htmlFor={`${id}-status`}>
+              <div className="flex flex-col gap-2.5 px-4 pt-1.5">
+                <Row label="Phone type" htmlFor={`${id}-phone`}>
                   <RowSelect
-                    id={`${id}-status`}
-                    value={url.get("status")}
-                    any="Any status"
-                    options={statusOptions}
-                    onChange={(v) => url.set({ status: v })}
+                    id={`${id}-phone`}
+                    value={url.get("phoneType")}
+                    any="Any phone type"
+                    options={phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] }))}
+                    onChange={(v) => url.set({ phoneType: v })}
                   />
                 </Row>
-              ) : null}
+                <Row label="Rating" htmlFor={`${id}-rating`}>
+                  <RowSelect
+                    id={`${id}-rating`}
+                    value={url.get("minRating")}
+                    any="Any rating"
+                    options={ratings.map((r) => ({
+                      value: r,
+                      label: `${Number(r).toFixed(1)} and up`,
+                    }))}
+                    onChange={(v) => url.set({ minRating: v })}
+                  />
+                </Row>
+                <Row label="Reviews" htmlFor={`${id}-reviews`}>
+                  <RowSelect
+                    id={`${id}-reviews`}
+                    value={url.get("minReviews")}
+                    any="Any number"
+                    options={reviews.map((r) => ({ value: r, label: `${r} or more` }))}
+                    onChange={(v) => url.set({ minReviews: v })}
+                  />
+                </Row>
+                <Row label="Area" htmlFor={`${id}-area`}>
+                  <TextFilter
+                    id={`${id}-area`}
+                    value={url.get("area")}
+                    placeholder="Area or pincode"
+                    onCommit={(v) => url.set({ area: v })}
+                  />
+                </Row>
+              </div>
+              <div className="mx-4 border-t border-border" />
+              <div className="flex flex-col gap-2.5 px-4">
+                {canManage ? (
+                  <Row label="Saved search" htmlFor={`${id}-search`}>
+                    <RowSelect
+                      id={`${id}-search`}
+                      value={url.get("search")}
+                      any="Any saved search"
+                      options={searches.map((s) => ({ value: s.id, label: s.name }))}
+                      onChange={(v) => url.set({ search: v })}
+                    />
+                  </Row>
+                ) : null}
+                <div className={rowGrid}>
+                  <span className="text-13 text-text-muted">Imported</span>
+                  <DateRange
+                    label="Imported"
+                    from={url.get("from")}
+                    to={url.get("to")}
+                    onChange={(r) => url.set(r)}
+                    className="justify-start"
+                  />
+                </div>
+                {statusShown ? (
+                  <Row label="Status" htmlFor={`${id}-status`}>
+                    <RowSelect
+                      id={`${id}-status`}
+                      value={url.get("status")}
+                      any="Any status"
+                      options={statusOptions}
+                      onChange={(v) => url.set({ status: v })}
+                    />
+                  </Row>
+                ) : null}
+              </div>
             </PopoverContent>
           </Popover>
         </div>
