@@ -6,10 +6,8 @@ import {
   taskTypeLabels,
   worksProspects,
   phoneTypeLabels,
-  phoneTypes,
   prospectClosedReasonLabels,
   prospectStatusLabels,
-  prospectStatuses,
   teamCallOutcomeLabels,
   type MoveSkipReason,
   type PhoneType,
@@ -27,7 +25,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   EmptyState,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -44,21 +41,14 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download, Phone, Search, Sparkles, Store } from "lucide-react";
+import { ChevronDown, Download, Phone, Sparkles, Store } from "lucide-react";
 import Link from "next/link";
-import { useState, type FormEvent } from "react";
+import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import {
-  ColumnPicker,
-  ListToolbar,
-  Pager,
-  countSet,
-  useHiddenColumns,
-  useSelection,
-} from "@/components/list-tools";
+import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -73,6 +63,7 @@ import {
   type ProspectRow,
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
+import { ProspectFilterBar, withoutPanel } from "./prospect-filters";
 
 // The prospect list (MASTER-PLAN §11.5 step 4, §12). Places with no phone are skipped at import
 // (owner decision, 11 Dec 2026), so there is no phone filter.
@@ -92,10 +83,21 @@ const columns = [
   { id: "imported", label: "Imported" },
 ] as const;
 
+// "My follow-ups" is gone: it duplicated the Follow-ups tab (11 Dec 2026).
 const builtIn = [
+  { name: "All prospects", query: "" },
   { name: "My prospects", query: "view=mine" },
-  { name: "My follow-ups", query: "view=follow_ups" },
-  { name: "Unassigned pool", query: "view=pool" },
+  { name: "Prospect pool", query: "view=pool" },
+];
+
+const sorts = [
+  { value: "-createdAt", label: "Newest first" },
+  { value: "createdAt", label: "Oldest first" },
+  { value: "name", label: "Name A–Z" },
+  { value: "-rating", label: "Highest rated" },
+  { value: "-reviewCount", label: "Most reviews" },
+  { value: "-lastActivityAt", label: "Recent activity" },
+  { value: "nextStep", label: "Next step due" },
 ];
 
 export function StatusBadge({
@@ -133,7 +135,11 @@ export function ProspectsView() {
   const url = useUrlState();
   const me = useMe().data;
   const qc = useQueryClient();
-  const prospects = useProspects(url.query);
+  // The popover's open state lives in the URL but is not a filter. Status applies only on the
+  // All and Done tabs, where it is shown; a tab click keeps it for when the user comes back.
+  const tabNow = url.get("tab");
+  const query = withoutPanel(url.query, tabNow === "" || tabNow === "closed" ? [] : ["status"]);
+  const prospects = useProspects(query);
   const linesQ = useBusinessLines();
   const canManage = me ? can(me.permissions, "sourcing.manage") : false;
   // Only agents receive prospects; admins and managers assign them (owner decision, 2 Dec 2026).
@@ -146,31 +152,17 @@ export function ProspectsView() {
     ? linesQ.data?.lines
     : linesQ.data?.lines.filter((l) => me?.user.businessLineIds?.includes(l.id));
   const cols = useHiddenColumns("leadbase.prospects.columns");
-  const selection = useSelection(url.query);
-  const q = url.get("q");
-  const [search, setSearch] = useState(q);
-  const [seenQ, setSeenQ] = useState(q);
+  const selection = useSelection(query);
   const [pulling, setPulling] = useState(false);
   const [changing, setChanging] = useState(false);
-  if (seenQ !== q) {
-    setSeenQ(q);
-    setSearch(q);
-  }
   useListKeys();
   const page = Number(url.get("page") || "1");
   const rows = prospects.data?.prospects ?? [];
   const total = prospects.data?.total ?? 0;
-  const filtered = url.query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
+  const filtered = query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
   const allIds = rows.map((p) => p.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
-  // A line chip filters only by line (owner decision, 11 Dec 2026), so a prospect never shows
-  // under All lines and vanishes under its own line.
-  function setLine(id: string | null) {
-    url.set({ line: id });
-  }
-  const tabs = prospects.data?.tabs;
-  const tab = url.get("tab");
   /** Why a prospect breaks its line's website rule, for the "Outside line rule" badge. */
   function outsideReason(lineId: string): string {
     const line = linesQ.data?.lines.find((l) => l.id === lineId);
@@ -178,11 +170,6 @@ export function ProspectsView() {
     return line?.websiteRule === "with"
       ? `${name} hands out only businesses with their own website, and this one has none.`
       : `${name} hands out only businesses without their own website, and this one has one.`;
-  }
-
-  function onSearch(e: FormEvent) {
-    e.preventDefault();
-    url.set({ q: search.trim() || null });
   }
 
   async function refresh() {
@@ -231,7 +218,7 @@ export function ProspectsView() {
   async function onExport() {
     try {
       await downloadFromApi(
-        `${API_URL}/api/sourcing/prospects/export${url.query ? `?${url.query}` : ""}`,
+        `${API_URL}/api/sourcing/prospects/export${query ? `?${query}` : ""}`,
         "prospects.csv",
       );
       toast.success("Export downloaded. It is recorded in the audit log.");
@@ -239,29 +226,6 @@ export function ProspectsView() {
       toastError(err);
     }
   }
-
-  const sel = (
-    key: string,
-    label: string,
-    options: { value: string; label: string }[],
-    any = "any",
-  ) => (
-    <Select
-      value={url.get(key) || any}
-      onValueChange={(v) => url.set({ [key]: v === any ? null : v })}
-    >
-      <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label={label}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        {options.map((o) => (
-          <SelectItem key={o.value} value={o.value}>
-            {o.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
-  );
 
   return (
     <>
@@ -294,211 +258,40 @@ export function ProspectsView() {
           </>
         }
       />
-      {/* One table for every line, with a tab per line (owner decision, 4 Dec 2026): someone
-          working two lines sees all their prospects together or one line at a time. */}
-      {(myLines?.length ?? 0) > 1 ? (
-        <div role="group" aria-label="Business line" className="mb-3 flex flex-wrap gap-2">
-          {[{ id: "", name: "All lines" }, ...(myLines ?? [])].map((l) => {
-            const n = l.id ? (prospects.data?.lines?.[l.id] ?? 0) : prospects.data?.linesTotal;
-            return (
-              <Button
-                key={l.id || "all"}
-                size="sm"
-                variant={url.get("line") === l.id ? "primary" : "secondary"}
-                aria-pressed={url.get("line") === l.id}
-                onClick={() => setLine(l.id || null)}
-              >
-                {l.name}
-                {n === undefined ? null : (
-                  <span className="tabular-nums opacity-80">{n.toLocaleString("en-IN")}</span>
-                )}
-              </Button>
-            );
-          })}
-        </div>
-      ) : null}
-      {/* Work tabs with counts (owner decision, 5 Dec 2026). */}
-      <div role="group" aria-label="Work" className="mb-3 flex flex-wrap gap-2">
-        {(
-          [
-            ["", "All", tabs?.all],
-            ["to_call", "To call", tabs?.to_call],
-            ["retry", "Retry", tabs?.retry],
-            ["follow_ups", "Follow-ups", tabs?.follow_ups],
-            ["closed", "Closed / converted", tabs?.closed],
-          ] as const
-        ).map(([id, label, n]) => (
-          <Button
-            key={id || "all"}
-            size="sm"
-            variant={tab === id ? "primary" : "secondary"}
-            aria-pressed={tab === id}
-            onClick={() => url.set({ tab: id || null, status: null, sort: null })}
-          >
-            {label}
-            {n === null || n === undefined ? null : (
-              <span className="tabular-nums opacity-80">{String(n)}</span>
-            )}
-          </Button>
-        ))}
-      </div>
-      <ListToolbar
-        search={
-          <form role="search" onSubmit={onSearch}>
-            <label htmlFor="prospects-search" className="sr-only">
-              Search prospects
-            </label>
-            <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
-              <Input
-                id="prospects-search"
-                type="search"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Name, phone, website…"
-                className="h-8 w-full pl-8 sm:w-56"
-              />
-            </div>
-          </form>
-        }
-        filters={
+      {/* One table for every line (owner decision, 4 Dec 2026); the line control filters by
+          line only (11 Dec 2026). */}
+      <ProspectFilterBar
+        url={url}
+        tabs={prospects.data?.tabs ?? {}}
+        lines={(myLines ?? []).map((l) => ({
+          id: l.id,
+          name: l.name,
+          count: prospects.data ? (prospects.data.lines?.[l.id] ?? 0) : undefined,
+        }))}
+        linesTotal={prospects.data?.linesTotal}
+        canManage={canManage}
+        agents={agents.data?.agents ?? []}
+        searches={searches.data?.searches ?? []}
+        end={
           <>
-            {sel("status", "Status", [
-              { value: "any", label: "Any status" },
-              ...prospectStatuses.map((s) => ({ value: s, label: prospectStatusLabels[s] })),
-            ])}
             <Select
-              value={url.get("line") || "any"}
-              onValueChange={(v) => setLine(v === "any" ? null : v)}
+              value={url.get("sort") || "-createdAt"}
+              onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
+              <SelectTrigger className="h-8 w-auto whitespace-nowrap" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="any">Any line</SelectItem>
-                {linesQ.data?.lines.map((l) => (
-                  <SelectItem key={l.id} value={l.id}>
-                    {l.name}
+                {sorts.map((o) => (
+                  <SelectItem key={o.value} value={o.value}>
+                    {o.label}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {canManage
-              ? sel("owner", "Owner", [
-                  { value: "any", label: "Any owner" },
-                  { value: "none", label: "Unassigned" },
-                  ...(agents.data?.agents.map((a) => ({ value: a.id, label: a.name })) ?? []),
-                ])
-              : null}
-          </>
-        }
-        more={
-          <>
-            {sel("phoneType", "Phone type", [
-              { value: "any", label: "Any phone type" },
-              ...phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] })),
-            ])}
-            {sel("website", "Website", [
-              { value: "any", label: "Any website" },
-              { value: "yes", label: "Has its own website" },
-              { value: "no", label: "No own website" },
-            ])}
-            {sel("minRating", "Minimum rating", [
-              { value: "any", label: "Any rating" },
-              ...["3", "3.5", "4", "4.5"].map((r) => ({ value: r, label: `${r}+ stars` })),
-            ])}
-            {sel("minReviews", "Minimum reviews", [
-              { value: "any", label: "Any reviews" },
-              ...["10", "50", "100", "500"].map((r) => ({ value: r, label: `${r}+ reviews` })),
-            ])}
-            {canManage
-              ? sel("search", "Search", [
-                  { value: "any", label: "Any search" },
-                  ...(searches.data?.searches.map((s) => ({ value: s.id, label: s.name })) ?? []),
-                ])
-              : null}
-            <label className="flex flex-col gap-1 text-13 text-text-muted">
-              Category
-              <Input
-                defaultValue={url.get("category")}
-                onBlur={(e) => url.set({ category: e.target.value.trim() || null })}
-                className="h-8 w-36"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-13 text-text-muted">
-              Area or pincode
-              <Input
-                defaultValue={url.get("area")}
-                onBlur={(e) => url.set({ area: e.target.value.trim() || null })}
-                className="h-8 w-36"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-13 text-text-muted">
-              Imported from
-              <Input
-                type="date"
-                value={url.get("from")}
-                onChange={(e) => url.set({ from: e.target.value || null })}
-                className="h-8 w-40"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-13 text-text-muted">
-              Imported to
-              <Input
-                type="date"
-                value={url.get("to")}
-                onChange={(e) => url.set({ to: e.target.value || null })}
-                className="h-8 w-40"
-              />
-            </label>
-          </>
-        }
-        moreCount={countSet(url, [
-          "phoneType",
-          "website",
-          "minRating",
-          "minReviews",
-          "search",
-          "category",
-          "area",
-          "from",
-          "to",
-        ])}
-        filterCount={countSet(url, [
-          "status",
-          "line",
-          "owner",
-          "website",
-          "minRating",
-          "category",
-          "area",
-        ])}
-        clear={
-          filtered ? (
-            <Button variant="ghost" size="sm" onClick={() => url.replaceAll("")}>
-              Clear filters
-            </Button>
-          ) : null
-        }
-        end={
-          <>
-            {sel(
-              "sort",
-              "Sort",
-              [
-                { value: "-createdAt", label: "Newest first" },
-                { value: "createdAt", label: "Oldest first" },
-                { value: "name", label: "Name A–Z" },
-                { value: "-rating", label: "Highest rated" },
-                { value: "-reviewCount", label: "Most reviews" },
-                { value: "-lastActivityAt", label: "Recent activity" },
-                { value: "nextStep", label: "Next step due" },
-              ],
-              "-createdAt",
-            )}
             <SavedViews
               module="prospects"
-              query={url.query}
+              query={query}
               onApply={url.replaceAll}
               builtIn={builtIn}
             />
