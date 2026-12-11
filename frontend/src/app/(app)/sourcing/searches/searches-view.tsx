@@ -371,7 +371,7 @@ function SearchDialog({
             <Field
               id="s-max"
               label="Places to search for, per run"
-              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. ${capText}`}
+              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. ${capText} Duplicates, closed places and places with no phone are skipped.`}
               error={err("totalPlaces") ?? err("maxPlaces")}
             >
               <Input
@@ -527,7 +527,7 @@ function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => vo
             ) : (
               <p className="text-13 text-text-muted">
                 Google decides how many places exist, so a run can return fewer places than asked.
-                Duplicates, closed places and places with no phone are then removed.
+                Duplicates, closed places and places with no phone are skipped.
               </p>
             )}
             {est.data.capLimitsRun ? (

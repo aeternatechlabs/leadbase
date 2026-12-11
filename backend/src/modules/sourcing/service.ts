@@ -195,10 +195,9 @@ const csv = <T extends z.ZodType>(item: T) =>
     z.array(item).max(20),
   );
 
-/** Prospect list filters (§11.5 step 4, §12). "has phone" is on unless the URL says otherwise. */
+/** Prospect list filters (§11.5 step 4, §12). Places with no phone are not stored (11 Dec 2026). */
 export const prospectQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
-  phone: z.enum(["yes", "no", "any"]).default("yes"),
   /** Mobile, landline, toll-free (owner decision, 4 Dec 2026) */
   phoneType: z.enum(phoneTypes).optional(),
   website: z.enum(["yes", "no"]).optional(),
@@ -892,8 +891,6 @@ export function createSourcingService(
     // Places waiting for review or discarded are shown only when asked for by status.
     if (!q.status?.some((st) => st === "review" || st === "discarded"))
       and.push({ status: { notIn: ["review", "discarded"] } });
-    if (q.phone === "yes") and.push({ e164: { not: null } });
-    if (q.phone === "no") and.push({ e164: null });
     if (q.phoneType) and.push({ phoneType: q.phoneType });
     if (q.website === "yes") and.push({ domain: { not: null } });
     if (q.website === "no") and.push({ domain: null });
@@ -1379,12 +1376,13 @@ export function createSourcingService(
         ? ((search.areaSearchedAt ?? {}) as Record<string, string>)[area]
         : undefined;
       // What past runs of this search kept: the share of places that became callable prospects.
+      // "created" never includes no-phone places (11 Dec 2026; the migration fixed older runs).
       const past = await prisma.sourcingRun.aggregate({
         where: { searchId: id, status: { in: ["succeeded", "aborted"] } },
-        _sum: { placesFound: true, created: true, noPhone: true },
+        _sum: { placesFound: true, created: true },
       });
       const found = past._sum.placesFound ?? 0;
-      const callable = (past._sum.created ?? 0) - (past._sum.noPhone ?? 0);
+      const callable = past._sum.created ?? 0;
       return {
         estimateUsd: usd(estimate),
         capUsd: s.runCapUsd,
@@ -1638,7 +1636,8 @@ export function createSourcingService(
     /**
      * Imports scraped places as prospects (§11.5 step 3): E.164 phones, closed places dropped,
      * de-duplicated on place ID, phone and website domain against prospects and contacts, and a
-     * suppressed phone stored closed as "Do not contact". Places with no phone are stored too.
+     * suppressed phone stored closed as "Do not contact". Places with no phone are skipped and
+     * recorded on the run (owner decision, 11 Dec 2026).
      */
     async importPlaces(runId: string, items: ApifyPlace[]) {
       const run = await prisma.sourcingRun.findUniqueOrThrow({
@@ -1726,6 +1725,10 @@ export function createSourcingService(
         if (d.action === "drop_closed") {
           counts.closedDropped++;
           record.push({ ...base, decision: "closed" });
+        } else if (d.action === "no_phone") {
+          // Never stored as a prospect (owner decision, 11 Dec 2026); listed on the review page.
+          counts.noPhone++;
+          record.push({ ...base, decision: "no_phone" });
         } else if (d.action === "website_filter") {
           counts.websiteDropped++;
           record.push({ ...base, decision: "website_filter" });
@@ -1750,7 +1753,6 @@ export function createSourcingService(
         } else {
           counts.created++;
           if (d.suppressed) counts.suppressed++;
-          if (!keys.e164) counts.noPhone++;
           record.push({ ...base, decision: "created" });
           data.push({
             businessLineId: line,
@@ -1836,8 +1838,7 @@ export function createSourcingService(
     /**
      * Release, assign to one person, or discard a reviewed "Run now" (owner decision, 4 Dec
      * 2026). Apify charged for every place already, so discarding saves nothing; discarded places
-     * are kept so they are never bought and imported again. Places with no phone go to the pool
-     * either way, where the default view hides them.
+     * are kept so they are never bought and imported again.
      */
     async reviewRun(
       auth: AuthContext,
@@ -2216,9 +2217,11 @@ export function createSourcingService(
           status: true,
           previousOwnerIds: true,
           businessLineId: true,
+          e164: true,
         },
       });
       // The owner must have each prospect's line; a prospect in a call stays put (5 Dec 2026).
+      // A prospect with no phone (an older import) can't be called, so it is not handed out.
       const skipped: { id: string; reason: MoveSkipReason }[] = [];
       const busy = await inCallIds(
         prisma,
@@ -2232,6 +2235,7 @@ export function createSourcingService(
         : null;
       const rows = found.filter((p) => {
         if (busy.has(p.id)) skipped.push({ id: p.id, reason: "in_call" });
+        else if (input.ownerId && !p.e164) skipped.push({ id: p.id, reason: "no_phone" });
         else if (theirLines && !theirLines.has(p.businessLineId))
           skipped.push({ id: p.id, reason: "not_their_line" });
         else return true;

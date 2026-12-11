@@ -133,7 +133,7 @@ describe("de-duplication (§11.5 step 3)", () => {
     expect(decidePlace(place, keys, k, new Set()).action).toBe("existing_contact");
     const d = empty();
     d.contactDomains.add("a.com");
-    expect(decidePlace(place, { ...keys, e164: null }, d, new Set()).action).toBe(
+    expect(decidePlace(place, { ...keys, e164: "+919845099999" }, d, new Set()).action).toBe(
       "existing_contact",
     );
   });
@@ -146,6 +146,20 @@ describe("de-duplication (§11.5 step 3)", () => {
       );
       expect(decidePlace(place, keys, k, new Set()).action, field).toBe("duplicate");
     }
+  });
+
+  it("skips a place with no phone, after the closed check (11 Dec 2026)", () => {
+    expect(decidePlace(place, { ...keys, e164: null }, empty(), new Set())).toEqual({
+      action: "no_phone",
+    });
+    expect(
+      decidePlace(
+        { ...place, permanentlyClosed: true },
+        { ...keys, e164: null },
+        empty(),
+        new Set(),
+      ),
+    ).toEqual({ action: "drop_closed" });
   });
 
   it("catches duplicates inside the same run", () => {
@@ -249,7 +263,7 @@ describe("outcomes (§11.5 step 5)", () => {
       contactPhones: new Set<string>(),
       contactDomains: new Set<string>(),
     };
-    const keys = { placeId: "p2", e164: null, domain: null };
+    const keys = { placeId: "p2", e164: "+919845088888", domain: null };
     // The filter reads the own-website domain, not the raw text (5 Dec 2026).
     expect(
       decidePlace({ website: "https://a.in" }, { ...keys, domain: "a.in" }, k, new Set(), "without")

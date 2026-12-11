@@ -148,7 +148,7 @@ export function PerformanceView() {
   const lineQ = line ? `&line=${line}` : "";
   const range = from === to ? from : `${from} to ${to}`;
 
-  const prospects = (q: string) => `/sourcing/prospects/?phone=any&${q}${lineQ}`;
+  const prospects = (q: string) => `/sourcing/prospects/?${q}${lineQ}`;
   const acted = (r: PerformanceRow, act: string, extra = "") =>
     prospects(`act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}${extra}`);
   const pending = (r: PerformanceRow, group: string) =>

@@ -98,7 +98,6 @@ export function RunView() {
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   const { run, search, review: state, places } = q.data;
   const finished = FINISHED.includes(run.status);
-  const callable = q.data.prospects.filter((p) => p.e164).length;
   const byDecision = (d: RunPlace["decision"]) => places.filter((p) => p.decision === d);
 
   return (
@@ -141,7 +140,7 @@ export function RunView() {
           <dl className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <Count label="Places found" value={run.placesFound} />
             <Count label="New prospects" value={run.created} />
-            <Count label="New with a phone" value={callable} />
+            <Count label="Skipped: no phone" value={run.noPhone} />
             <Count label="Duplicates" value={run.duplicates} />
             <Count label="Existing contacts" value={run.existingContact} />
             <Count label="Closed places" value={run.closedDropped} />
@@ -173,8 +172,8 @@ export function RunView() {
               Review
             </h2>
             <p className="text-13 text-text-muted">
-              {run.created} new places are waiting, {callable} with a phone. Apify has charged for
-              them already, so discarding saves nothing; discarded places are never imported again.
+              {run.created} new places are waiting. Apify has charged for them already, so
+              discarding saves nothing; discarded places are never imported again.
             </p>
             <div className="flex flex-wrap gap-2">
               <Button
@@ -217,83 +216,90 @@ export function RunView() {
           </section>
         ) : null}
 
-        {(["created", "duplicate", "existing_contact", "website_filter", "closed"] as const).map(
-          (d) => {
-            const list = byDecision(d);
-            if (!list.length) return null;
-            return (
-              <section key={d} aria-labelledby={`run-${d}`}>
-                <h2 id={`run-${d}`} className="mb-2 text-base font-semibold text-text">
-                  {runPlaceDecisionLabels[d]} ({list.length})
-                </h2>
-                <Table>
-                  <TableHeader>
-                    <TableRow className="hover:bg-transparent">
-                      <TableHead pin="lead">Place</TableHead>
-                      <TableHead>Phone</TableHead>
-                      <TableHead>Category</TableHead>
-                      <TableHead>Website</TableHead>
-                      {d === "duplicate" || d === "existing_contact" ? (
-                        <TableHead>Matched on</TableHead>
-                      ) : null}
-                      {d === "created" ? <TableHead>Phone type</TableHead> : null}
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {list.map((p) => {
-                      const created =
-                        d === "created"
-                          ? // Google's place ID is unique per line; name and phone only without one.
-                            q.data.prospects.find((x) =>
-                              p.placeId
-                                ? x.placeId === p.placeId
-                                : x.name === p.name && x.e164 === p.e164,
-                            )
-                          : null;
-                      return (
-                        <TableRow key={p.id}>
-                          <TableCell pin="lead" className="font-medium">
-                            {created ? (
-                              <Link
-                                href={`/sourcing/prospects/detail/?id=${created.id}`}
-                                className="hover:text-primary hover:underline"
-                              >
-                                {p.name}
-                              </Link>
-                            ) : p.existing ? (
-                              <Link
-                                href={`/sourcing/prospects/detail/?id=${p.existing.id}`}
-                                className="hover:text-primary hover:underline"
-                              >
-                                {p.name}
-                              </Link>
-                            ) : (
-                              p.name
-                            )}
+        {(
+          [
+            "created",
+            "duplicate",
+            "existing_contact",
+            "website_filter",
+            "no_phone",
+            "closed",
+          ] as const
+        ).map((d) => {
+          const list = byDecision(d);
+          if (!list.length) return null;
+          return (
+            <section key={d} aria-labelledby={`run-${d}`}>
+              <h2 id={`run-${d}`} className="mb-2 text-base font-semibold text-text">
+                {runPlaceDecisionLabels[d]} ({list.length})
+              </h2>
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead pin="lead">Place</TableHead>
+                    <TableHead>Phone</TableHead>
+                    <TableHead>Category</TableHead>
+                    <TableHead>Website</TableHead>
+                    {d === "duplicate" || d === "existing_contact" ? (
+                      <TableHead>Matched on</TableHead>
+                    ) : null}
+                    {d === "created" ? <TableHead>Phone type</TableHead> : null}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {list.map((p) => {
+                    const created =
+                      d === "created"
+                        ? // Google's place ID is unique per line; name and phone only without one.
+                          q.data.prospects.find((x) =>
+                            p.placeId
+                              ? x.placeId === p.placeId
+                              : x.name === p.name && x.e164 === p.e164,
+                          )
+                        : null;
+                    return (
+                      <TableRow key={p.id}>
+                        <TableCell pin="lead" className="font-medium">
+                          {created ? (
+                            <Link
+                              href={`/sourcing/prospects/detail/?id=${created.id}`}
+                              className="hover:text-primary hover:underline"
+                            >
+                              {p.name}
+                            </Link>
+                          ) : p.existing ? (
+                            <Link
+                              href={`/sourcing/prospects/detail/?id=${p.existing.id}`}
+                              className="hover:text-primary hover:underline"
+                            >
+                              {p.name}
+                            </Link>
+                          ) : (
+                            p.name
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono">{formatPhone(p.e164)}</TableCell>
+                        <TableCell>{p.category ?? "—"}</TableCell>
+                        <TableCell className="max-w-48 truncate">{p.website ?? "—"}</TableCell>
+                        {d === "duplicate" || d === "existing_contact" ? (
+                          <TableCell>{why(p)}</TableCell>
+                        ) : null}
+                        {d === "created" ? (
+                          <TableCell>
+                            {created?.phoneType
+                              ? (phoneTypeLabels[created.phoneType as PhoneType] ??
+                                created.phoneType)
+                              : "—"}
                           </TableCell>
-                          <TableCell className="font-mono">{formatPhone(p.e164)}</TableCell>
-                          <TableCell>{p.category ?? "—"}</TableCell>
-                          <TableCell className="max-w-48 truncate">{p.website ?? "—"}</TableCell>
-                          {d === "duplicate" || d === "existing_contact" ? (
-                            <TableCell>{why(p)}</TableCell>
-                          ) : null}
-                          {d === "created" ? (
-                            <TableCell>
-                              {created?.phoneType
-                                ? (phoneTypeLabels[created.phoneType as PhoneType] ??
-                                  created.phoneType)
-                                : "—"}
-                            </TableCell>
-                          ) : null}
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
-              </section>
-            );
-          },
-        )}
+                        ) : null}
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </section>
+          );
+        })}
       </div>
     </>
   );

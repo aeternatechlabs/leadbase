@@ -93,13 +93,15 @@ export type MatchedOn = "place" | "phone" | "website";
 
 export type ImportDecision =
   | { action: "drop_closed" }
+  | { action: "no_phone" }
   | { action: "website_filter" }
   | { action: "existing_contact"; matchedOn: MatchedOn }
   | { action: "duplicate"; matchedOn: MatchedOn }
   | { action: "create"; suppressed: boolean };
 
 /**
- * What to do with one scraped place (§11.5 step 3): drop closed places; drop a place the search's
+ * What to do with one scraped place (§11.5 step 3): drop closed places; skip a place with no phone
+ * (11 Dec 2026); drop a place the search's
  * website filter should have excluded (Apify's filter is not checked again otherwise, owner
  * decision 4 Dec 2026); skip a place matching an existing contact (counted as "existing
  * contact"); skip one matching a prospect of the same business line on Google place ID, phone or
@@ -115,6 +117,8 @@ export function decidePlace(
   websiteFilter: string = "all",
 ): ImportDecision {
   if (isClosedPlace(place)) return { action: "drop_closed" };
+  // A place with no phone can never be called, so it is not stored (owner decision, 11 Dec 2026).
+  if (!keys.e164) return { action: "no_phone" };
   // Its own website is a domain: a social page or listing is no website (5 Dec 2026).
   if (websiteFilter === "without" && keys.domain) return { action: "website_filter" };
   if (websiteFilter === "with" && !keys.domain) return { action: "website_filter" };

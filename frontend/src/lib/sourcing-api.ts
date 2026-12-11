@@ -4,6 +4,7 @@ import type {
   CallMode,
   LineStage,
   MoveSkipReason,
+  RunPlaceDecision,
   TeamCallBlock,
   TeamCallOutcome,
   WebsiteRule,
@@ -59,7 +60,7 @@ export type RunPlace = {
   e164: string | null;
   website: string | null;
   category: string | null;
-  decision: "created" | "duplicate" | "existing_contact" | "closed" | "website_filter";
+  decision: RunPlaceDecision;
   matchedOn: "place" | "phone" | "website" | null;
   prospectId: string | null;
   contactId: string | null;

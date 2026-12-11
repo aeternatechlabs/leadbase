@@ -304,8 +304,9 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
   it("starts every run with the per-run cap and the ad-hoc webhook, using the next area", async () => {
     const id = await search();
     const est = await admin.get(`/api/sourcing/searches/${id}/estimate`);
-    // 2 terms × 20 places × ($4 + $1 × 1 filter: category; skip closed is off) ÷ 1,000 = $0.20
-    expect(est.body).toMatchObject({ estimateUsd: 0.2, capUsd: 1, block: null });
+    // 2 terms × 20 places × ($4 + $1 × 1 filter: category; skip closed is off) ÷ 1,000 = $0.20,
+    // plus Apify's $0.007 start fee (11 Dec 2026)
+    expect(est.body).toMatchObject({ estimateUsd: 0.21, capUsd: 1, block: null });
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
     expect(started.map((s) => s.cap)).toEqual([1, 1]);
@@ -421,15 +422,20 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
     remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
     await webhook(remote.id);
     const run = await prisma.sourcingRun.findFirstOrThrow();
+    // The place with no phone is counted and recorded, but not stored (owner decision, 11 Dec 2026).
     expect(run).toMatchObject({
       placesFound: 6,
-      created: 3,
+      created: 2,
       closedDropped: 1,
       existingContact: 1,
       duplicates: 1,
       suppressed: 1,
       noPhone: 1,
     });
+    expect(await prisma.prospect.count({ where: { placeId: "place-5" } })).toBe(0);
+    expect(
+      await prisma.sourcingRunPlace.findFirstOrThrow({ where: { placeId: "place-5" } }),
+    ).toMatchObject({ decision: "no_phone" });
     const p1 = await prisma.prospect.findFirstOrThrow({ where: { placeId: "place-1" } });
     expect(p1).toMatchObject({
       e164: "+919845010001",
@@ -443,16 +449,21 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
     await post(admin, `/api/sourcing/searches/${id}/run`);
     remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
     await webhook(remote.id);
-    expect(await prisma.prospect.count()).toBe(3);
+    expect(await prisma.prospect.count()).toBe(2);
   });
 
-  it("hides places with no phone from the default view", async () => {
-    await prospects(2);
-    await prisma.prospect.create({ data: { businessLineId: TECH, name: "No phone" } });
-    const def = await admin.get("/api/sourcing/prospects");
-    expect((def.body as { total: number }).total).toBe(2);
-    const all = await admin.get("/api/sourcing/prospects?phone=any");
-    expect((all.body as { total: number }).total).toBe(3);
+  it("skips an older no-phone prospect in bulk assign (11 Dec 2026)", async () => {
+    const a = await member("np.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const [withPhone] = await prospects(1);
+    const old = await prisma.prospect.create({ data: { businessLineId: TECH, name: "No phone" } });
+    const res = await post(admin, "/api/sourcing/prospects/assign", {
+      ids: [withPhone, old.id],
+      ownerId: a.id,
+    });
+    expect(res.body).toMatchObject({ updated: 1, skipped: 1, skippedBy: { no_phone: 1 } });
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: old.id } })).ownerId).toBeNull();
   });
 });
 
@@ -1898,7 +1909,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     });
     const list = (
       await admin.get(
-        `/api/sourcing/prospects?phone=any&act=interested&actBy=${a.id}&actFrom=${report.from}&actTo=${report.to}`,
+        `/api/sourcing/prospects?act=interested&actBy=${a.id}&actFrom=${report.from}&actTo=${report.to}`,
       )
     ).body as { total: number };
     expect(list.total).toBe(1);
@@ -2502,7 +2513,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
         status: "pool",
       });
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: follow } })).ownerId).toBe(a.id);
-    const list = (await admin.get(`/api/sourcing/prospects?phone=any&owner=${a.id}`)).body as {
+    const list = (await admin.get(`/api/sourcing/prospects?owner=${a.id}`)).body as {
       prospects: { id: string; notTheirLine: boolean }[];
     };
     expect(list.prospects.find((x) => x.id === follow)?.notTheirLine).toBe(true);
@@ -2518,7 +2529,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     await task(sooner, adminId, new Date(Date.now() + 3_600_000));
     await make({ status: "closed" });
     await make({ status: "converted" });
-    const res = (await admin.get("/api/sourcing/prospects?phone=any&tab=follow_ups")).body as {
+    const res = (await admin.get("/api/sourcing/prospects?tab=follow_ups")).body as {
       total: number;
       tabs: Record<string, number>;
       prospects: { id: string; nextStep: { type: string } | null }[];
@@ -2583,9 +2594,8 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     const row = report.rows.find((r) => r.agent.id === a.id);
     expect(row?.pending).toEqual({ untouched: 1, retry: 1, due: 1, later: 1, total: 4 });
     for (const [group, n] of Object.entries(row?.pending ?? {})) {
-      const list = (
-        await admin.get(`/api/sourcing/prospects?phone=any&pending=${group}&pendingBy=${a.id}`)
-      ).body as { total: number };
+      const list = (await admin.get(`/api/sourcing/prospects?pending=${group}&pendingBy=${a.id}`))
+        .body as { total: number };
       expect(list.total, group).toBe(n);
     }
     expect(report.attention).toMatchObject({
@@ -2599,8 +2609,9 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       ["overdue", report.attention.overdueFollowUps],
     ] as const;
     for (const [kind, n] of items) {
-      const list = (await admin.get(`/api/sourcing/prospects?phone=any&attention=${kind}`))
-        .body as { total: number };
+      const list = (await admin.get(`/api/sourcing/prospects?attention=${kind}`)).body as {
+        total: number;
+      };
       expect(list.total, kind).toBe(n);
     }
   });

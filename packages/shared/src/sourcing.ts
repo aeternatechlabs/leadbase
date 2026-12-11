@@ -133,6 +133,7 @@ export const runPlaceDecisions = [
   "existing_contact",
   "closed",
   "website_filter",
+  "no_phone",
 ] as const;
 export type RunPlaceDecision = (typeof runPlaceDecisions)[number];
 export const runPlaceDecisionLabels: Record<RunPlaceDecision, string> = {
@@ -141,6 +142,7 @@ export const runPlaceDecisionLabels: Record<RunPlaceDecision, string> = {
   existing_contact: "Existing contact",
   closed: "Closed place",
   website_filter: "Failed the website filter",
+  no_phone: "Skipped: no phone",
 };
 export const matchedOnLabels: Record<string, string> = {
   place: "same Google place",
@@ -249,6 +251,7 @@ export const moveSkipReasons = [
   "in_call",
   "duplicate",
   "not_their_line",
+  "no_phone",
 ] as const;
 export type MoveSkipReason = (typeof moveSkipReasons)[number];
 export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
@@ -261,6 +264,7 @@ export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
   in_call: "In a call now",
   duplicate: "Already a prospect in that line",
   not_their_line: "Not their business line",
+  no_phone: "No phone",
 };
 
 /** Closing reasons that mean the business must not be referred to another line. */

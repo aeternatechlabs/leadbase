@@ -74,8 +74,8 @@ import {
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
 
-// The prospect list (MASTER-PLAN §11.5 step 4, §12). "Has phone" is on in every default view:
-// places with no phone are stored but hidden until the filter is changed.
+// The prospect list (MASTER-PLAN §11.5 step 4, §12). Places with no phone are skipped at import
+// (owner decision, 11 Dec 2026), so there is no phone filter.
 
 const PAGE_SIZE = 25;
 
@@ -350,16 +350,6 @@ export function ProspectsView() {
         }
         filters={
           <>
-            {sel(
-              "phone",
-              "Has phone",
-              [
-                { value: "yes", label: "Has phone" },
-                { value: "no", label: "No phone" },
-                { value: "any", label: "Any phone" },
-              ],
-              "yes",
-            )}
             {sel("status", "Status", [
               { value: "any", label: "Any status" },
               ...prospectStatuses.map((s) => ({ value: s, label: prospectStatusLabels[s] })),
@@ -462,7 +452,6 @@ export function ProspectsView() {
           "to",
         ])}
         filterCount={countSet(url, [
-          "phone",
           "status",
           "line",
           "owner",
@@ -515,7 +504,7 @@ export function ProspectsView() {
           title={filtered ? "No prospects match these filters" : "No prospects yet"}
           description={
             filtered
-              ? "Try removing a filter. Places with no phone are hidden unless you choose Any phone."
+              ? "Try removing a filter."
               : canManage
                 ? "Run a saved search to fill the pool. New prospects are shared out to agents by business line."
                 : "Prospects assigned to you appear here. When you have worked them, use Get more."
