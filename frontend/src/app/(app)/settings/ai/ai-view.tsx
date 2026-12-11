@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -415,10 +416,15 @@ export function AiSettingsView() {
         <ListSkeleton label="Loading settings" rows={6} />
       ) : (
         <div className="flex max-w-3xl flex-col gap-6">
-          <AiForm initial={ai.data.ai} model={ai.data.model} />
+          <FreshSessionNotice className="" />
+          <FreshSessionFields>
+            <AiForm initial={ai.data.ai} model={ai.data.model} />
+          </FreshSessionFields>
           <WhatsappForm initial={wa.data.whatsapp} />
-          <AiCallsForm initial={calls.data.aiCalls} />
-          <BudgetForm initial={budgets.data.budgets} today={budgets.data.today} />
+          <FreshSessionFields>
+            <AiCallsForm initial={calls.data.aiCalls} />
+            <BudgetForm initial={budgets.data.budgets} today={budgets.data.today} />
+          </FreshSessionFields>
         </div>
       )}
     </>

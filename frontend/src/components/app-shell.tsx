@@ -34,7 +34,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toastError } from "@/lib/admin-api";
 import { meQueryKey, useMe, useSignOut, type Me } from "@/lib/auth";
 import { crmApi } from "@/lib/crm-api";
@@ -230,16 +230,24 @@ function Sidebar({
 function useDuty(me: Me) {
   const qc = useQueryClient();
   const [pending, setPending] = useState(false);
+  // A ref, not `disabled`, blocks a double click, so the switch never greys out while saving.
+  const saving = useRef(false);
   async function toggle(onDuty: boolean) {
+    if (saving.current) return;
+    saving.current = true;
     setPending(true);
+    const before = qc.getQueryData<Me>(meQueryKey);
+    if (before) qc.setQueryData<Me>(meQueryKey, { ...before, user: { ...before.user, onDuty } });
     try {
       await crmApi.setDuty(onDuty);
-      await qc.invalidateQueries({ queryKey: meQueryKey });
       toast.success(onDuty ? "You're on duty. New leads can come to you." : "You're off duty.");
     } catch (err) {
+      if (before) qc.setQueryData<Me>(meQueryKey, before);
       toastError(err);
     } finally {
+      saving.current = false;
       setPending(false);
+      void qc.invalidateQueries({ queryKey: meQueryKey });
     }
   }
   return { onDuty: me.user.onDuty, pending, toggle };
@@ -255,21 +263,24 @@ function DutySwitch({ me }: { me: Me }) {
   return (
     <div
       title={duty.onDuty ? "You're receiving new leads" : "You're not receiving new leads"}
+      aria-busy={duty.pending || undefined}
       className={cn(
         "hidden h-8 items-center gap-2 rounded-full border px-3 transition-colors duration-150 sm:inline-flex",
         duty.onDuty ? "border-success/40 bg-success-tint" : "border-border bg-surface",
+        duty.pending && "cursor-progress",
       )}
     >
       <Checkbox
         id="on-duty"
         checked={duty.onDuty}
-        disabled={duty.pending}
+        className={duty.pending ? "cursor-progress" : undefined}
         onCheckedChange={(v) => void duty.toggle(v === true)}
       />
       <label
         htmlFor="on-duty"
         className={cn(
-          "cursor-pointer text-13 font-medium",
+          "text-13 font-medium",
+          duty.pending ? "cursor-progress" : "cursor-pointer",
           duty.onDuty ? "text-success" : "text-text-muted",
         )}
       >
@@ -331,9 +342,9 @@ function UserMenu({ me }: { me: Me }) {
         {takesLeads(me) ? (
           // Phones have no room for the duty switch in the top bar, so it is here instead.
           <DropdownMenuCheckboxItem
-            className="sm:hidden"
+            className={cn("sm:hidden", duty.pending && "cursor-progress")}
+            aria-busy={duty.pending || undefined}
             checked={duty.onDuty}
-            disabled={duty.pending}
             onCheckedChange={(v) => void duty.toggle(v === true)}
           >
             On duty

@@ -1,427 +1,56 @@
 "use client";
 
 import {
-  googleCategories,
-  runReviewLabels,
-  runStatusLabels,
-  searchWebsiteForRule,
-} from "@leadbase/shared";
-import {
   Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   EmptyState,
-  Field,
-  Input,
-  Label,
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
+  Tooltip,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, MapPinned, Pencil, Play, Plus, Trash2, X } from "lucide-react";
+import {
+  CircleAlert,
+  Copy,
+  Loader2,
+  MapPinned,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  Plus,
+  Trash2,
+} from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useState, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
-import { ApiError } from "@/lib/api";
-import { formatDateTime } from "@/lib/format";
+import { formatDateTime, relativeTime } from "@/lib/format";
 import {
   sourcingApi,
-  useBusinessLines,
   useEstimate,
   useSearches,
-  useSourcingSettings,
+  type Run,
   type SavedSearch,
   type SearchInput,
 } from "@/lib/sourcing-api";
+import { SearchDialog } from "./search-dialog";
 
 // Saved searches (MASTER-PLAN §11.5 steps 1–2): Apify Google Maps searches per business line,
 // Run now with the cost shown first; automatic refill runs them when a line's pool is short.
 
-/** Terms and categories: one per line or comma-separated. */
-const lines = (s: string) =>
-  s
-    .split(/[\n,]/)
-    .map((x) => x.trim())
-    .filter(Boolean);
 const usd = (n: number) => `$${n.toFixed(2)}`;
-
-function runTone(status: string) {
-  if (status === "succeeded") return "success" as const;
-  if (["failed", "refused", "timed_out"].includes(status)) return "danger" as const;
-  if (status === "aborted") return "warning" as const;
-  return "info" as const;
-}
-
-/** Google categories that contain a word of the search terms, as suggestions. */
-function suggestFor(terms: string[], chosen: string[]): string[] {
-  const words = [
-    ...new Set(
-      terms.flatMap((t) =>
-        t
-          .toLowerCase()
-          .split(/\s+/)
-          .filter((w) => w.length > 3),
-      ),
-    ),
-  ];
-  if (!words.length) return [];
-  return googleCategories
-    .filter((c) => !chosen.includes(c) && words.some((w) => c.split(" ").includes(w)))
-    .slice(0, 12);
-}
-
-/**
- * Google categories (owner decision, 4 Dec 2026): optional, picked from Google's own list of
- * 4,036 names, with suggestions from the search terms. Nothing is added on its own: a category
- * is a paid filter and drops places Google filed under a synonym.
- */
-function CategoryPicker({
-  value,
-  onChange,
-  terms,
-  error,
-}: {
-  value: string[];
-  onChange: (v: string[]) => void;
-  terms: string[];
-  error?: string;
-}) {
-  const [q, setQ] = useState("");
-  const query = q.trim().toLowerCase();
-  const matches = query
-    ? googleCategories.filter((c) => c.includes(query) && !value.includes(c)).slice(0, 12)
-    : [];
-  const suggested = suggestFor(terms, value);
-  const add = (c: string) => {
-    onChange([...value, c]);
-    setQ("");
-  };
-  return (
-    <fieldset className="flex flex-col gap-2">
-      <legend className="text-sm font-medium text-text">Google categories (optional)</legend>
-      <p id="s-cats-hint" className="text-13 text-text-muted">
-        Leave empty to keep every place the terms find. A category keeps only places Google filed
-        under it, drops places filed under a synonym, and Apify charges $1 more per 1,000 places.
-      </p>
-      {value.length ? (
-        <ul aria-label="Chosen categories" className="flex flex-wrap gap-2">
-          {value.map((c) => (
-            <li key={c}>
-              <Button
-                type="button"
-                size="sm"
-                variant="secondary"
-                aria-label={`Remove ${c}`}
-                onClick={() => onChange(value.filter((x) => x !== c))}
-              >
-                {c}
-                <X aria-hidden />
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      <Input
-        id="s-cats"
-        value={q}
-        onChange={(e) => setQ(e.target.value)}
-        placeholder="Search Google's categories, for example: dental clinic"
-        aria-describedby="s-cats-hint"
-        aria-label="Search Google categories"
-      />
-      {matches.length || (!query && suggested.length) ? (
-        <div>
-          <p className="mb-1 text-13 text-text-muted">
-            {query ? "Matching categories" : "Suggested from your search terms"}
-          </p>
-          <ul className="flex flex-wrap gap-2">
-            {(query ? matches : suggested).map((c) => (
-              <li key={c}>
-                <Button type="button" size="sm" variant="ghost" onClick={() => add(c)}>
-                  <Plus aria-hidden />
-                  {c}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : query ? (
-        <p className="text-13 text-text-muted">No Google category matches “{q.trim()}”.</p>
-      ) : null}
-      {error ? (
-        <p role="alert" className="text-13 text-danger">
-          {error}
-        </p>
-      ) : null}
-    </fieldset>
-  );
-}
-
-function SearchDialog({
-  search,
-  open,
-  onOpenChange,
-}: {
-  search: SavedSearch | null;
-  open: boolean;
-  onOpenChange: (v: boolean) => void;
-}) {
-  const qc = useQueryClient();
-  const lineList = useBusinessLines();
-  const settings = useSourcingSettings();
-  const [name, setName] = useState(search?.name ?? "");
-  const [lineId, setLineId] = useState(
-    search?.businessLineId ?? settings.data?.sourcing.defaultLineId ?? "",
-  );
-  const [terms, setTerms] = useState(search?.searchTerms.join("\n") ?? "");
-  const [categories, setCategories] = useState<string[]>(search?.categories ?? []);
-  const [areas, setAreas] = useState(search?.areas.join("\n") ?? "Bengaluru, India");
-  // A new search starts with its line's website rule until the user picks one (5 Dec 2026).
-  const [picked, setPicked] = useState<SearchInput["website"] | null>(search?.website ?? null);
-  const lineRule = lineList.data?.lines.find((l) => l.id === lineId)?.websiteRule ?? "any";
-  const website = picked ?? searchWebsiteForRule[lineRule];
-  const setWebsite = setPicked;
-  // One number for the whole run, split across the terms (owner decision, 4 Dec 2026). An older
-  // search keeps its per-term number until it is saved again.
-  const [totalPlaces, setTotalPlaces] = useState(
-    String(
-      search?.totalPlaces ??
-        (search ? search.maxPlaces * search.searchTerms.length : null) ??
-        settings.data?.sourcing.defaultMaxPlaces ??
-        100,
-    ),
-  );
-  const [skipClosed, setSkipClosed] = useState(search?.skipClosed ?? false);
-  const [autoRefill, setAutoRefill] = useState(search?.autoRefill ?? true);
-  const [minRating, setMinRating] = useState(search?.minRating ? String(search.minRating) : "any");
-  const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
-  const [pending, setPending] = useState(false);
-  const enrichment = settings.data?.sourcing.companySizeEnrichment ?? false;
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    const body: SearchInput = {
-      name: name.trim(),
-      businessLineId: lineId,
-      searchTerms: lines(terms),
-      categories,
-      areas: areas
-        .split("\n")
-        .map((a) => a.trim())
-        .filter(Boolean),
-      website,
-      totalPlaces: Number(totalPlaces),
-      maxPlaces: Math.max(1, Math.ceil(Number(totalPlaces) / Math.max(1, lines(terms).length))),
-      skipClosed,
-      minRating: minRating === "any" ? null : Number(minRating),
-      enrichmentRecords: search?.enrichmentRecords ?? 0,
-      schedule: "off",
-      scheduleDay: 1,
-      autoRefill,
-    };
-    setPending(true);
-    try {
-      if (search) await sourcingApi.updateSearch(search.id, body);
-      else await sourcingApi.createSearch(body);
-      await qc.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success(search ? "Search saved" : "Search created");
-      onOpenChange(false);
-    } catch (err) {
-      if (err instanceof ApiError && err.details) setErrors(err.details);
-      else toastError(err);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  const err = (k: string) => errors[k]?.[0];
-  const area = (
-    id: string,
-    label: string,
-    value: string,
-    set: (v: string) => void,
-    hint: string,
-  ) => (
-    <Field
-      id={id}
-      label={label}
-      hint={hint}
-      error={err(id === "s-terms" ? "searchTerms" : id === "s-cats" ? "categories" : "areas")}
-    >
-      <textarea
-        id={id}
-        value={value}
-        onChange={(e) => set(e.target.value)}
-        rows={3}
-        aria-describedby={`${id}-hint`}
-        className="w-full rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
-      />
-    </Field>
-  );
-
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{search ? "Edit search" : "New search"}</DialogTitle>
-          <DialogDescription>
-            Google Maps places through Apify. Each run searches the next area in the list.
-          </DialogDescription>
-        </DialogHeader>
-        <form onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-4">
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field id="s-name" label="Name" error={err("name")}>
-              <Input
-                id="s-name"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                maxLength={80}
-              />
-            </Field>
-            <Field id="s-line" label="Business line" error={err("businessLineId")}>
-              <Select value={lineId} onValueChange={setLineId}>
-                <SelectTrigger id="s-line">
-                  <SelectValue placeholder="Choose a line" />
-                </SelectTrigger>
-                <SelectContent>
-                  {lineList.data?.lines.map((l) => (
-                    <SelectItem key={l.id} value={l.id}>
-                      {l.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-          {area(
-            "s-terms",
-            "Search terms",
-            terms,
-            setTerms,
-            "What you would type in Google Maps, one per line, for example: manufacturing company. Use different terms, not synonyms.",
-          )}
-          <CategoryPicker
-            value={categories}
-            onChange={setCategories}
-            terms={lines(terms)}
-            error={err("categories")}
-          />
-          {area(
-            "s-areas",
-            "Areas",
-            areas,
-            setAreas,
-            "One per line, for example: Koramangala, Bengaluru, India",
-          )}
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field id="s-web" label="Website">
-              <Select
-                value={website}
-                onValueChange={(v) => setWebsite(v as SearchInput["website"])}
-              >
-                <SelectTrigger id="s-web">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All places</SelectItem>
-                  <SelectItem value="with">With a website</SelectItem>
-                  <SelectItem value="without">Without a website</SelectItem>
-                </SelectContent>
-              </Select>
-            </Field>
-            <Field
-              id="s-max"
-              label="Places to search for, per run"
-              hint={`Split across the terms: ${String(Math.max(1, Math.ceil(Number(totalPlaces || 0) / Math.max(1, lines(terms).length))))} per term. New callable prospects are fewer: duplicates, closed places and places with no phone are removed.`}
-              error={err("totalPlaces") ?? err("maxPlaces")}
-            >
-              <Input
-                id="s-max"
-                type="number"
-                min={1}
-                max={5000}
-                value={totalPlaces}
-                aria-describedby="s-max-hint"
-                onChange={(e) => setTotalPlaces(e.target.value)}
-              />
-            </Field>
-            <Field id="s-rating" label="Minimum rating">
-              <Select value={minRating} onValueChange={setMinRating}>
-                <SelectTrigger id="s-rating">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="any">Any rating</SelectItem>
-                  {["2", "2.5", "3", "3.5", "4", "4.5"].map((r) => (
-                    <SelectItem key={r} value={r}>
-                      {r}+
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-          </div>
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id="s-closed"
-              checked={skipClosed}
-              onCheckedChange={(v) => setSkipClosed(v === true)}
-            />
-            <Label htmlFor="s-closed">
-              Skip closed places (Apify charges for this filter; the import drops closed places
-              anyway)
-            </Label>
-          </div>
-          <div className="flex items-start gap-2">
-            <Checkbox
-              id="s-refill"
-              checked={autoRefill}
-              onCheckedChange={(v) => setAutoRefill(v === true)}
-            />
-            <div>
-              <Label htmlFor="s-refill">Use for automatic refill</Label>
-              <p className="text-13 text-text-muted">
-                At {settings.data?.sourcing.searchTime ?? "07:00"} IST on working days, while
-                prospect calls or manual prospect calls are on, Leadbase runs the next area of this
-                search when its line has less than {String(settings.data?.sourcing.refillDays ?? 2)}{" "}
-                days of prospects. Each area is searched again after{" "}
-                {String(settings.data?.sourcing.areaCooldownDays ?? 90)} days.
-              </p>
-            </div>
-          </div>
-          {enrichment ? null : (
-            <p className="text-13 text-text-muted">
-              Company-size enrichment is off until the Phase 9 review.
-            </p>
-          )}
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button type="submit" disabled={pending}>
-              {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-              Save search
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 /** "Run now": the estimate, cap and budget are shown before every run (§11.5 step 2). */
 function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => void }) {
@@ -502,7 +131,7 @@ function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => vo
             ) : (
               <p className="text-13 text-text-muted">
                 Google decides how many places exist, so a run can return fewer places than asked.
-                Duplicates, closed places and places with no phone are then removed.
+                Duplicates, closed places and places with no phone are skipped.
               </p>
             )}
             {est.data.capLimitsRun ? (
@@ -541,28 +170,282 @@ function RunDialog({ search, onClose }: { search: SavedSearch; onClose: () => vo
   );
 }
 
+/** One badge from the run status and its review (§3.12). */
+function runBadge(run: Run): {
+  label: string;
+  tone: "info" | "warning" | "success" | "neutral" | "danger";
+} {
+  if (["starting", "running", "importing"].includes(run.status))
+    return { label: "Running", tone: "info" };
+  // A failed or timed-out run that created prospects still waits for review (§3.17).
+  if (run.review === "pending") return { label: "Waiting for review", tone: "warning" };
+  if (["failed", "refused", "timed_out"].includes(run.status))
+    return { label: "Failed", tone: "danger" };
+  if (run.status === "aborted") return { label: "Stopped at cap", tone: "warning" };
+  if (run.review === "assigned") return { label: "Assigned", tone: "success" };
+  if (run.review === "discarded") return { label: "Discarded", tone: "neutral" };
+  return { label: "Released", tone: "success" };
+}
+
+const num = (n: number) => n.toLocaleString("en-IN");
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col">
+      <dt className="text-xs text-text-muted">{label}</dt>
+      <dd className="text-sm font-medium tabular-nums text-text">{value}</dd>
+    </div>
+  );
+}
+
+function Meta({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-xs text-text-muted">{label}</dt>
+      <dd className="text-sm text-text">{children}</dd>
+    </div>
+  );
+}
+
+function SearchCard({
+  s,
+  onRun,
+  onEdit,
+  onDuplicate,
+  onDelete,
+}: {
+  s: SavedSearch;
+  onRun: () => void;
+  onEdit: () => void;
+  onDuplicate: () => void;
+  onDelete: () => void;
+}) {
+  const run = s.lastRun;
+  const badge = run ? runBadge(run) : null;
+  const skipped = run
+    ? run.noPhone + run.duplicates + run.existingContact + run.closedDropped + run.websiteDropped
+    : 0;
+  const terms = s.searchTerms.slice(0, 2);
+  const moreTerms = s.searchTerms.length - terms.length;
+  const areaIndex = s.areas.length ? (s.nextAreaIndex % s.areas.length) + 1 : 0;
+  const waiting = s.waiting;
+  return (
+    <li className="flex flex-col overflow-hidden rounded-card border border-border bg-surface">
+      {waiting?.runs && waiting.firstRunId ? (
+        <div
+          role="status"
+          className="flex items-center gap-3 border-b border-warning/30 bg-warning-tint px-5 py-2.5 text-13 text-warning"
+        >
+          <CircleAlert aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {num(waiting.prospects)} prospects waiting for review
+            {waiting.runs > 1 ? ` from ${String(waiting.runs)} runs` : ""}
+          </span>
+          <Button size="sm" variant="secondary" asChild>
+            <Link href={`/sourcing/searches/run/?id=${waiting.firstRunId}`}>Review</Link>
+          </Button>
+        </div>
+      ) : null}
+      <div className="flex flex-col gap-4 p-5">
+        <div className="flex items-center gap-2">
+          <h2 className="truncate text-base font-semibold text-text">{s.name}</h2>
+          <Badge tone="neutral">{s.businessLine.name}</Badge>
+          <div className="ml-auto flex shrink-0 gap-2">
+            <Button size="sm" variant="secondary" onClick={onRun}>
+              <Play aria-hidden />
+              Run now
+            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="sm" variant="ghost" aria-label={`More actions for ${s.name}`}>
+                  <MoreHorizontal aria-hidden />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={onEdit}>
+                  <Pencil aria-hidden />
+                  Edit
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onDuplicate}>
+                  <Copy aria-hidden />
+                  Duplicate
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onDelete} className="text-danger">
+                  <Trash2 aria-hidden />
+                  Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-[2fr_2fr_1.5fr_1fr_1fr]">
+          <Meta label="Search terms">
+            <span className="line-clamp-2">{terms.join(", ")}</span>
+            {moreTerms > 0 ? <span className="text-text-muted">+{moreTerms} more</span> : null}
+          </Meta>
+          <Meta label="Google categories">
+            <span className="line-clamp-2">
+              {s.categories.length ? s.categories.join(", ") : "None"}
+            </span>
+          </Meta>
+          <Meta label="Next area">
+            {s.nextArea ? (
+              <>
+                <span className="block truncate">{s.nextArea}</span>
+                <span className="text-13 text-text-muted">
+                  {areaIndex} of {s.areas.length} areas
+                </span>
+              </>
+            ) : (
+              "None"
+            )}
+          </Meta>
+          <Meta label="Refill">{s.autoRefill ? "Automatic" : "Manual only"}</Meta>
+          <Meta label="Cost per run">
+            <span className="tabular-nums">{usd(s.estimateUsd)}</span>
+          </Meta>
+        </dl>
+      </div>
+      <div className="flex flex-col gap-3 border-t border-border px-5 py-3">
+        {run ? (
+          <>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+              {badge ? <Badge tone={badge.tone}>{badge.label}</Badge> : null}
+              <span className="text-13 text-text-muted">
+                {relativeTime(run.createdAt)} · {run.area}
+              </span>
+              <dl className="ml-auto flex gap-5">
+                <Stat label="New" value={num(run.created)} />
+                <Stat label="Found" value={num(run.placesFound)} />
+                <Tooltip
+                  content={
+                    <span className="flex flex-col gap-0.5 tabular-nums">
+                      <span>No phone: {num(run.noPhone)}</span>
+                      <span>Duplicates: {num(run.duplicates)}</span>
+                      <span>Existing contacts: {num(run.existingContact)}</span>
+                      <span>Closed: {num(run.closedDropped)}</span>
+                      <span>Website rule: {num(run.websiteDropped)}</span>
+                    </span>
+                  }
+                >
+                  {/* The dt and dd sit directly in this div, so the dl stays valid. */}
+                  <div
+                    tabIndex={0}
+                    aria-label={`Skipped ${num(skipped)}: ${num(run.noPhone)} no phone, ${num(run.duplicates)} duplicates, ${num(run.existingContact)} existing contacts, ${num(run.closedDropped)} closed, ${num(run.websiteDropped)} website rule`}
+                    className="flex cursor-help flex-col rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <dt className="text-xs text-text-muted">Skipped</dt>
+                    <dd className="text-sm font-medium tabular-nums text-text">{num(skipped)}</dd>
+                  </div>
+                </Tooltip>
+                <Stat label="Charged" value={run.chargedUsd !== null ? usd(run.chargedUsd) : "—"} />
+              </dl>
+            </div>
+            {run.error ? <InlineAlert>{run.error}</InlineAlert> : null}
+          </>
+        ) : (
+          <p className="flex h-10 items-center text-13 text-text-muted">Not run yet</p>
+        )}
+        <div className="flex justify-end gap-4 text-13">
+          {run ? (
+            <Link
+              href={`/sourcing/searches/run/?id=${run.id}`}
+              className={
+                run.review === "pending"
+                  ? "font-medium text-primary hover:underline"
+                  : "text-primary hover:underline"
+              }
+            >
+              {run.review === "pending" ? "Review results" : "View results"}
+            </Link>
+          ) : null}
+          {s.prospects ? (
+            <Link
+              href={`/sourcing/prospects/?search=${s.id}`}
+              className="text-primary hover:underline"
+            >
+              View {num(s.prospects)} prospects
+            </Link>
+          ) : (
+            <span className="text-text-muted">No prospects yet</span>
+          )}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function searchCopy(s: SavedSearch): SearchInput {
+  return {
+    name: `${s.name} (copy)`,
+    businessLineId: s.businessLineId,
+    searchTerms: s.searchTerms,
+    categories: s.categories,
+    areas: s.areas,
+    website: s.website,
+    maxPlaces: s.maxPlaces,
+    totalPlaces: s.totalPlaces,
+    skipClosed: s.skipClosed,
+    minRating: s.minRating,
+    enrichmentRecords: s.enrichmentRecords,
+    schedule: "off",
+    scheduleDay: s.scheduleDay,
+    autoRefill: s.autoRefill,
+  };
+}
+
 export function SearchesView() {
   const searches = useSearches();
   const qc = useQueryClient();
   const [editing, setEditing] = useState<SavedSearch | null | "new">(null);
   const [running, setRunning] = useState<SavedSearch | null>(null);
+  const [deleting, setDeleting] = useState<SavedSearch | null>(null);
+  const [busy, setBusy] = useState(false);
 
   async function remove(s: SavedSearch) {
-    if (!window.confirm(`Delete the search “${s.name}”? Its prospects stay.`)) return;
+    setBusy(true);
     try {
       await sourcingApi.deleteSearch(s.id);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
       toast.success("Search deleted");
+      setDeleting(null);
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function duplicate(s: SavedSearch) {
+    try {
+      const res = await sourcingApi.createSearch(searchCopy(s));
+      await qc.invalidateQueries({ queryKey: ["sourcing"] });
+      toast.success("Search duplicated");
+      setEditing(res.search);
     } catch (err) {
       toastError(err);
     }
   }
 
+  const waitingTotal = (searches.data?.searches ?? []).reduce(
+    (n, s) => n + (s.waiting?.prospects ?? 0),
+    0,
+  );
+
   return (
     <>
       <PageHeader
         title="Searches"
-        description="Google Maps searches that fill the prospect pool for each business line."
+        description={
+          <>
+            Google Maps searches that fill the prospect pool for each business line.
+            {waitingTotal ? (
+              <span className="ml-1 font-medium text-warning">
+                {num(waitingTotal)} prospects are waiting for review.
+              </span>
+            ) : null}
+          </>
+        }
         actions={
           <Button onClick={() => setEditing("new")}>
             <Plus aria-hidden />
@@ -589,102 +472,38 @@ export function SearchesView() {
       ) : (
         <ul className="flex flex-col gap-3">
           {searches.data.searches.map((s) => (
-            <li
+            <SearchCard
               key={s.id}
-              className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-base font-semibold text-text">{s.name}</h2>
-                <Badge tone="primary">{s.businessLine.name}</Badge>
-                <Badge tone={s.autoRefill ? "success" : "neutral"}>
-                  {s.autoRefill ? "Automatic refill on" : "Run by hand only"}
-                </Badge>
-                <div className="ml-auto flex gap-2">
-                  <Button size="sm" onClick={() => setRunning(s)}>
-                    <Play aria-hidden />
-                    Run now
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => setEditing(s)}
-                    aria-label={`Edit ${s.name}`}
-                  >
-                    <Pencil aria-hidden />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void remove(s)}
-                    aria-label={`Delete ${s.name}`}
-                  >
-                    <Trash2 aria-hidden />
-                  </Button>
-                </div>
-              </div>
-              <dl className="flex flex-wrap gap-x-6 gap-y-1 text-13">
-                <div>
-                  <dt className="inline text-text-muted">Terms: </dt>
-                  <dd className="inline">{s.searchTerms.join(", ")}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-text-muted">Categories: </dt>
-                  <dd className="inline">{s.categories.join(", ")}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-text-muted">Next area: </dt>
-                  <dd className="inline">{s.nextArea ?? "—"}</dd>
-                </div>
-                <div>
-                  <dt className="inline text-text-muted">Estimate per run: </dt>
-                  <dd className="inline tabular-nums">{usd(s.estimateUsd)}</dd>
-                </div>
-              </dl>
-              {s.lastRun ? (
-                <p className="flex flex-wrap items-center gap-2 text-13 text-text-muted">
-                  <Badge tone={runTone(s.lastRun.status)}>
-                    {runStatusLabels[s.lastRun.status] ?? s.lastRun.status}
-                  </Badge>
-                  {s.lastRun.review ? (
-                    <Badge tone={s.lastRun.review === "pending" ? "warning" : "neutral"}>
-                      {runReviewLabels[s.lastRun.review] ?? s.lastRun.review}
-                    </Badge>
-                  ) : null}
-                  <span className="min-w-0 flex-1 tabular-nums">
-                    Last run {formatDateTime(s.lastRun.createdAt)} in {s.lastRun.area}:{" "}
-                    {s.lastRun.placesFound} found, {s.lastRun.created} new ({s.lastRun.noPhone} with
-                    no phone), {s.lastRun.duplicates} duplicates, {s.lastRun.existingContact}{" "}
-                    existing contacts, {s.lastRun.closedDropped} closed
-                    {s.lastRun.websiteDropped
-                      ? `, ${String(s.lastRun.websiteDropped)} failed the website filter`
-                      : ""}
-                    {s.lastRun.chargedUsd !== null ? `, charged ${usd(s.lastRun.chargedUsd)}` : ""}
-                  </span>
-                  <Link
-                    href={`/sourcing/searches/run/?id=${s.lastRun.id}`}
-                    className="text-primary hover:underline"
-                  >
-                    {s.lastRun.review === "pending" ? "Review results" : "See results"}
-                  </Link>
-                  {s.lastRun.error ? (
-                    <span className="basis-full text-danger">{s.lastRun.error}</span>
-                  ) : null}
-                </p>
-              ) : (
-                <p className="text-13 text-text-muted">Not run yet.</p>
-              )}
-              {s.prospects ? (
-                <Link
-                  href={`/sourcing/prospects/?search=${s.id}`}
-                  className="text-13 text-primary hover:underline"
-                >
-                  {s.prospects} prospects from this search
-                </Link>
-              ) : null}
-            </li>
+              s={s}
+              onRun={() => setRunning(s)}
+              onEdit={() => setEditing(s)}
+              onDuplicate={() => void duplicate(s)}
+              onDelete={() => setDeleting(s)}
+            />
           ))}
         </ul>
       )}
+      {deleting ? (
+        <Dialog open onOpenChange={(v) => !v && !busy && setDeleting(null)}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>Delete “{deleting.name}”?</DialogTitle>
+              <DialogDescription>
+                The search and its run history go. Its prospects stay where they are.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => setDeleting(null)} disabled={busy}>
+                Cancel
+              </Button>
+              <Button variant="danger" onClick={() => void remove(deleting)} disabled={busy}>
+                {busy ? <Loader2 aria-hidden className="animate-spin" /> : <Trash2 aria-hidden />}
+                Delete search
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      ) : null}
       {editing ? (
         <SearchDialog
           key={editing === "new" ? "new" : editing.id}

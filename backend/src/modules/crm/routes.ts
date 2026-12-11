@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { can, leadStages } from "@leadbase/shared";
+import { can } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
@@ -39,17 +39,10 @@ import {
   leadQuerySchema,
   updateLeadSchema,
 } from "../leads/schema.js";
+import { DEFAULT_LINE_ID } from "../leads/service.js";
 import { complianceSchema, hoursSchema } from "../settings/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import { createViewSchema, tagSchema, viewModules } from "../views/service.js";
-
-/** Every stage key of every business line, in line order (§10, Phase 8A). */
-function stageKeys(lines: { stages: unknown }[]): string[] {
-  const keys: string[] = [];
-  for (const l of lines)
-    for (const s of l.stages as { key: string }[]) if (!keys.includes(s.key)) keys.push(s.key);
-  return keys.length ? keys : [...leadStages];
-}
 
 function authOf(req: Request): AuthContext {
   if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
@@ -512,11 +505,14 @@ export function crmRoutes({
           after: { onDuty },
         });
       });
-      // Coming on duty tops the agent up to their daily limit at once, so an agent who starts
-      // after the 09:30 distribution still gets their prospects. A failure here never blocks
-      // the switch; the next import, the 09:30 run and "Get more" cover it.
-      if (onDuty) await s.sourcing.distribute().catch(() => undefined);
       res.json({ onDuty });
+      // Coming on duty tops the agent up at once (working days only, §3.5), after the reply so
+      // the switch never waits for it. A failure is logged; the next import, the 09:30 run and
+      // "Get more" cover it.
+      if (onDuty)
+        void s.sourcing.distribute().catch((err: unknown) => {
+          req.log.warn({ err }, "distribution after coming on duty failed");
+        });
     }),
   );
   /** Colleagues for owner and assignee pickers: id, name and on-duty only. */
@@ -641,43 +637,90 @@ export function crmRoutes({
       const tomorrow = new Date(today.getTime() + 24 * 60 * 60 * 1000);
       const now = new Date();
       const canLeads = can(auth.permissions, "leads.read");
-      const [dueToday, overdue, counts, newToday, unassigned] = await Promise.all([
+      const lines = await prisma.businessLine.findMany({
+        orderBy: { sortOrder: "asc" },
+        select: { id: true, name: true, stages: true },
+      });
+      const stagesOf = (l: { stages: unknown }) =>
+        l.stages as { key: string; label: string; kind: string }[];
+      // A lead with no line belongs to the default line, as everywhere else.
+      const lineOf = (id: string | null) => id ?? DEFAULT_LINE_ID;
+      // Unassigned: no owner and in an open stage of its own line (owner decision, 11 Dec 2026).
+      const openWhere = lines.map((l) => {
+        const open = stagesOf(l)
+          .filter((st) => st.kind === "open")
+          .map((st) => st.key);
+        return l.id === DEFAULT_LINE_ID
+          ? {
+              OR: [{ businessLineId: l.id }, { businessLineId: null }],
+              stage: { in: open },
+            }
+          : { businessLineId: l.id, stage: { in: open } };
+      });
+      const [dueToday, overdue, byLine, newToday, unassigned, activeUsers] = await Promise.all([
         prisma.task.findMany({
           where: { assigneeId: auth.user.id, status: "open", dueAt: { gte: today, lt: tomorrow } },
-          include: { contact: { select: { id: true, name: true } } },
+          include: {
+            contact: { select: { id: true, name: true } },
+            prospect: { select: { id: true, name: true } },
+          },
           orderBy: { dueAt: "asc" },
           take: 20,
         }),
         prisma.task.count({
           where: { assigneeId: auth.user.id, status: "open", dueAt: { lt: now } },
         }),
-        canLeads ? s.leads.stageCounts(auth, {}) : Promise.resolve({}),
+        canLeads
+          ? prisma.lead.groupBy({
+              by: ["businessLineId", "stage"],
+              where: s.leads.where(auth, {}),
+              _count: true,
+            })
+          : Promise.resolve([]),
         canLeads
           ? prisma.lead.count({
               where: { AND: [s.leads.where(auth, {}), { createdAt: { gte: today } }] },
             })
           : 0,
         can(auth.permissions, "leads.assign")
-          ? prisma.lead.count({
-              where: { ownerId: null, stage: { in: ["new", "contacted", "qualified"] } },
-            })
+          ? prisma.lead.count({ where: { ownerId: null, OR: openWhere } })
+          : null,
+        // The admin's "Set up your team" card goes once there is a team (11 Dec 2026).
+        can(auth.permissions, "users.manage")
+          ? prisma.user.count({ where: { status: "active", isBreakGlass: false } })
           : null,
       ]);
       res.json({
         dueToday,
         overdue,
-        funnel: stageKeys(
-          await prisma.businessLine.findMany({
-            orderBy: { sortOrder: "asc" },
-            select: { stages: true },
-          }),
-        ).map((stage) => ({
-          stage,
-          count: (counts as Record<string, number>)[stage] ?? 0,
-        })),
+        // One pipeline per line, each with only its own stages (owner decision, 11 Dec 2026).
+        pipelines: canLeads
+          ? lines.map((l) => ({
+              lineId: l.id,
+              name: l.name,
+              stages: stagesOf(l).map((st) => ({
+                key: st.key,
+                label: st.label,
+                kind: st.kind,
+                count: byLine
+                  .filter((g) => lineOf(g.businessLineId) === l.id && g.stage === st.key)
+                  .reduce((n, g) => n + g._count, 0),
+              })),
+            }))
+          : [],
         newToday,
         unassigned,
+        activeUsers,
       });
+    }),
+  );
+
+  /** Home's lead-gen figures for people who work prospects (owner decision, 11 Dec 2026). */
+  r.get(
+    "/home/sourcing",
+    requirePermission("sourcing.work"),
+    handler(async (req, res) => {
+      res.json(await s.sourcing.home(authOf(req)));
     }),
   );
 

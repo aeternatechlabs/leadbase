@@ -41,6 +41,12 @@ export const callOutcomeSchema = z
   .refine((v) => v.outcome !== "callback" || v.callbackAt, {
     error: "Choose when to call back.",
     path: ["callbackAt"],
+  })
+  // A time in the past (e.g. the wrong year picked) would make the next step overdue at once.
+  // Five minutes of slack covers a form left open and clock drift.
+  .refine((v) => !v.callbackAt || v.callbackAt.getTime() >= Date.now() - 5 * 60 * 1000, {
+    error: "Choose a time in the future.",
+    path: ["callbackAt"],
   });
 export type CallOutcomeInput = z.infer<typeof callOutcomeSchema>;
 

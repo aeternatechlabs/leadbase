@@ -1,18 +1,28 @@
 import { describe, expect, it } from "vitest";
 import { defaultHours, defaultSourcing } from "../settings/schema.js";
 import {
+  APIFY_START_FEE_MICRO,
   actorInput,
   applyOutcome,
   canSetCallMode,
   decidePlace,
   effectiveCallMode,
+  effectiveCapMicroUsd,
   estimateMicroUsd,
+  fitPlacesPerTerm,
   getMoreAllowance,
+  maxPlacesForCap,
+  runCostMicroUsd,
+  isStale,
   isWithinProspectHours,
+  isWorkingDay,
+  workingDaysBetween,
   manualAllowed,
+  phoneSearch,
   manualCallBlock,
   manualCallStatus,
   matchesWebsiteRule,
+  pickAcrossLines,
   placePhone,
   planDistribution,
   planSplit,
@@ -128,7 +138,7 @@ describe("de-duplication (§11.5 step 3)", () => {
     expect(decidePlace(place, keys, k, new Set()).action).toBe("existing_contact");
     const d = empty();
     d.contactDomains.add("a.com");
-    expect(decidePlace(place, { ...keys, e164: null }, d, new Set()).action).toBe(
+    expect(decidePlace(place, { ...keys, e164: "+919845099999" }, d, new Set()).action).toBe(
       "existing_contact",
     );
   });
@@ -141,6 +151,20 @@ describe("de-duplication (§11.5 step 3)", () => {
       );
       expect(decidePlace(place, keys, k, new Set()).action, field).toBe("duplicate");
     }
+  });
+
+  it("skips a place with no phone, after the closed check (11 Dec 2026)", () => {
+    expect(decidePlace(place, { ...keys, e164: null }, empty(), new Set())).toEqual({
+      action: "no_phone",
+    });
+    expect(
+      decidePlace(
+        { ...place, permanentlyClosed: true },
+        { ...keys, e164: null },
+        empty(),
+        new Set(),
+      ),
+    ).toEqual({ action: "drop_closed" });
   });
 
   it("catches duplicates inside the same run", () => {
@@ -173,6 +197,26 @@ describe("cost, charge cap and budget (§11.5 step 2)", () => {
     expect(
       estimateMicroUsd({ ...search, categories: [], skipClosed: false }, defaultSourcing),
     ).toBe(800_000);
+  });
+
+  it("sizes a manual run of 800 places at a $1 cap to what the cap pays for (11 Dec 2026)", () => {
+    const plain = { ...search, searchTerms: ["cafe"], categories: [], skipClosed: false };
+    const cap = effectiveCapMicroUsd(1);
+    // $4 per 1,000 places: (950,000 − 7,000) ÷ 4,000 = 235 places, the start fee included.
+    expect(maxPlacesForCap(cap, plain, defaultSourcing)).toBe(235);
+    expect(fitPlacesPerTerm(800, cap, plain, defaultSourcing)).toBe(235);
+    // Without the start fee the fit would be 237; the run never passes the cap.
+    expect(runCostMicroUsd({ ...plain, maxPlaces: 235 }, defaultSourcing)).toBeLessThan(cap);
+    expect(runCostMicroUsd({ ...plain, maxPlaces: 1 }, defaultSourcing)).toBe(
+      4_000 + APIFY_START_FEE_MICRO,
+    );
+    // Two terms share the fit; a small run is left as asked.
+    expect(fitPlacesPerTerm(800, cap, { ...plain, searchTerms: ["a", "b"] }, defaultSourcing)).toBe(
+      117,
+    );
+    expect(fitPlacesPerTerm(50, cap, plain, defaultSourcing)).toBe(50);
+    // Apify's $0.50 minimum applies below it.
+    expect(effectiveCapMicroUsd(0.1)).toBe(500_000);
   });
 
   it("refuses a run once the monthly budget is reached or the cap would pass it", () => {
@@ -224,7 +268,7 @@ describe("outcomes (§11.5 step 5)", () => {
       contactPhones: new Set<string>(),
       contactDomains: new Set<string>(),
     };
-    const keys = { placeId: "p2", e164: null, domain: null };
+    const keys = { placeId: "p2", e164: "+919845088888", domain: null };
     // The filter reads the own-website domain, not the raw text (5 Dec 2026).
     expect(
       decidePlace({ website: "https://a.in" }, { ...keys, domain: "a.in" }, k, new Set(), "without")
@@ -238,6 +282,15 @@ describe("outcomes (§11.5 step 5)", () => {
     const fbKeys = { ...keys, placeId: "p3", domain: websiteDomain(fb.website) };
     expect(decidePlace(fb, fbKeys, k, new Set(), "with").action).toBe("website_filter");
     expect(decidePlace(fb, fbKeys, k, new Set(), "without").action).toBe("create");
+    // The line's rule wins over the search's option (owner decision, 11 Dec 2026).
+    const own = { ...keys, placeId: "p4", e164: "+919845077777", domain: "own.in" };
+    expect(decidePlace({}, own, k, new Set(), "all", "without").action).toBe("website_filter");
+    expect(decidePlace({}, { ...own, domain: null }, k, new Set(), "all", "with").action).toBe(
+      "website_filter",
+    );
+    // Only a line with rule "any" lets the search's option decide.
+    expect(decidePlace({}, own, k, new Set(), "without", "any").action).toBe("website_filter");
+    expect(decidePlace({}, own, k, new Set(), "all", "any").action).toBe("create");
     expect(decidePlace({}, { ...keys, placeId: "p1" }, k, new Set())).toEqual({
       action: "duplicate",
       matchedOn: "place",
@@ -322,10 +375,62 @@ describe("distribution (§11.5 step 5)", () => {
     expect([plan.get("1"), plan.get("2"), plan.get("3")]).toEqual(["b", "c", "a"]);
   });
 
+  it("splits an agent's room evenly across their lines (11 Dec 2026)", () => {
+    const two = [{ id: "a", lines: ["tech", "study"], untouched: 0, limit: 10 }];
+    const pool = [
+      ...Array.from({ length: 10 }, (_, i) => p(`t${String(i)}`, "tech")),
+      ...Array.from({ length: 10 }, (_, i) => p(`s${String(i)}`, "study")),
+    ];
+    const lineOf = (plan: Map<string, string>, prefix: string) =>
+      [...plan.keys()].filter((k) => k.startsWith(prefix)).length;
+    const even = planDistribution(two, pool);
+    expect([lineOf(even, "t"), lineOf(even, "s")]).toEqual([5, 5]);
+    // One line has only 2: its unused room goes to the other line.
+    const short = planDistribution(two, [...pool.slice(0, 10), p("s0", "study"), p("s1", "study")]);
+    expect([lineOf(short, "s"), lineOf(short, "t")]).toEqual([2, 8]);
+    // Get more splits the same way.
+    const t = Array.from({ length: 10 }, (_, i) => `t${String(i)}`);
+    expect(pickAcrossLines([t, ["s0", "s1"]], 10)).toHaveLength(10);
+    expect(pickAcrossLines([t, ["s0", "s1"]], 10).filter((x) => x.startsWith("t"))).toHaveLength(8);
+    expect(
+      pickAcrossLines([t, t.map((x) => `s${x}`)], 10).filter((x) => x.startsWith("t")),
+    ).toHaveLength(5);
+    expect(pickAcrossLines([t], 3)).toEqual(["t0", "t1", "t2"]);
+  });
+
   it("allows Get more only with no untouched prospects, up to the daily maximum", () => {
     expect(getMoreAllowance({ untouched: 1, pulledToday: 0, getMoreMax: 20 })).toBe(0);
     expect(getMoreAllowance({ untouched: 0, pulledToday: 5, getMoreMax: 20 })).toBe(15);
     expect(getMoreAllowance({ untouched: 0, pulledToday: 20, getMoreMax: 20 })).toBe(0);
+  });
+});
+
+describe("working days (owner decision, 11 Dec 2026)", () => {
+  const hours = { ...defaultHours, holidays: ["2026-12-25"] };
+
+  it("follows the outbound days and holidays in IST", () => {
+    // Sunday 13 Dec 2026, 10:00 IST
+    expect(isWorkingDay(hours, new Date("2026-12-13T04:30:00Z"))).toBe(false);
+    // Christmas, a Friday, is a holiday
+    expect(isWorkingDay(hours, new Date("2026-12-25T04:30:00Z"))).toBe(false);
+    // Monday 14 Dec 2026, 10:00 IST
+    expect(isWorkingDay(hours, new Date("2026-12-14T04:30:00Z"))).toBe(true);
+    // Sunday 23:00 UTC is already Monday 04:30 IST
+    expect(isWorkingDay(hours, new Date("2026-12-13T23:00:00Z"))).toBe(true);
+  });
+
+  it("counts working days after the first day, up to and including the last", () => {
+    const friday = new Date("2026-12-11T05:00:00Z");
+    // Saturday and Monday; Sunday is off.
+    expect(workingDaysBetween(hours, friday, new Date("2026-12-14T12:00:00Z"))).toBe(2);
+    expect(workingDaysBetween(hours, friday, friday)).toBe(0);
+    // Christmas is skipped: 21–24 and 26 Dec are 5 working days after Saturday 19 Dec.
+    expect(
+      workingDaysBetween(hours, new Date("2026-12-19T05:00:00Z"), new Date("2026-12-26T05:00:00Z")),
+    ).toBe(5);
+    // Not stale after 2 working days with 3 set; stale after 3.
+    expect(isStale(hours, friday, 3, new Date("2026-12-14T12:00:00Z"))).toBe(false);
+    expect(isStale(hours, friday, 3, new Date("2026-12-15T12:00:00Z"))).toBe(true);
   });
 });
 
@@ -471,5 +576,18 @@ describe("Manual prospect call checks (§3.1 'Manual prospect calls')", () => {
     expect(manualCallStatus("busy")).toEqual({ status: "busy", connected: false });
     expect(manualCallStatus("interested")).toEqual({ status: "completed", connected: true });
     expect(manualCallStatus("wrong_number")).toEqual({ status: "completed", connected: true });
+  });
+});
+
+describe("phoneSearch", () => {
+  it("finds the same number however it is typed", () => {
+    expect(phoneSearch("098450 12345")).toEqual(["9845012345", "919845012345"]);
+    expect(phoneSearch("98450 12345")).toEqual(["9845012345", "919845012345"]);
+    expect(phoneSearch("+91 98450 12345")).toEqual(["919845012345"]);
+    expect(phoneSearch("91 98450 12345")).toEqual(["919845012345"]);
+  });
+
+  it("ignores text with fewer than 4 digits", () => {
+    expect(phoneSearch("Cafe 12")).toEqual([]);
   });
 });

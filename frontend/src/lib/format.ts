@@ -59,6 +59,18 @@ export function toLocalInput(iso: string | null): string {
   return ist.toISOString().slice(0, 16);
 }
 
+/** "5 minutes ago", "yesterday", "3 days ago"; older than a month shows the date. */
+export function relativeTime(iso: string, now = new Date()): string {
+  const sec = Math.round((new Date(iso).getTime() - now.getTime()) / 1000);
+  const rtf = new Intl.RelativeTimeFormat("en-IN", { numeric: "auto" });
+  const abs = Math.abs(sec);
+  if (abs < 60) return rtf.format(sec, "second");
+  if (abs < 3600) return rtf.format(Math.round(sec / 60), "minute");
+  if (abs < 86_400) return rtf.format(Math.round(sec / 3600), "hour");
+  if (abs < 30 * 86_400) return rtf.format(Math.round(sec / 86_400), "day");
+  return formatDate(iso);
+}
+
 /** A relative due label for tasks: "Overdue", "Today 14:30", "Tomorrow", or the date. */
 export function dueLabel(iso: string, now = new Date()): { text: string; overdue: boolean } {
   const due = new Date(iso);

@@ -4,6 +4,7 @@ import type {
   CallMode,
   LineStage,
   MoveSkipReason,
+  RunPlaceDecision,
   TeamCallBlock,
   TeamCallOutcome,
   WebsiteRule,
@@ -59,7 +60,7 @@ export type RunPlace = {
   e164: string | null;
   website: string | null;
   category: string | null;
-  decision: "created" | "duplicate" | "existing_contact" | "closed" | "website_filter";
+  decision: RunPlaceDecision;
   matchedOn: "place" | "phone" | "website" | null;
   prospectId: string | null;
   contactId: string | null;
@@ -110,9 +111,12 @@ export type SavedSearch = {
   areaSearchedAt: Record<string, string>;
   estimateUsd: number;
   nextArea: string | null;
+  nextAreaIndex: number;
   lastRun?: Run | null;
   runs?: Run[];
   prospects?: number;
+  /** Runs waiting for review and the prospects they hold back (list only) */
+  waiting?: { runs: number; prospects: number; firstRunId: string | null };
 };
 
 export type SearchInput = Omit<
@@ -121,7 +125,9 @@ export type SearchInput = Omit<
   | "businessLine"
   | "estimateUsd"
   | "nextArea"
+  | "nextAreaIndex"
   | "lastRun"
+  | "waiting"
   | "runs"
   | "prospects"
   | "areaSearchedAt"
@@ -184,9 +190,17 @@ export type ProspectRow = {
   nextStep?: { type: string; dueAt: string } | null;
   /** A follow-up its owner keeps after their line was taken away */
   notTheirLine?: boolean;
+  /** Breaks its line's current website rule, so it is not handed out automatically */
+  outsideRule?: boolean;
 };
 
-export type ProspectTabs = { to_call: number; retry: number; follow_ups: number; closed: number };
+export type ProspectTabs = {
+  all: number;
+  to_call: number;
+  retry: number;
+  follow_ups: number;
+  closed: number;
+};
 
 export type ProspectDetail = ProspectRow & {
   categories: string[];
@@ -289,6 +303,8 @@ export type SourcingAgent = {
   /** The lines distribution uses: their own, or the default line */
   effectiveLineIds: string[];
   effectiveLimit: number;
+  /** Untouched prospects held now */
+  untouched: number;
   /** The agent's own call mode; null uses the default */
   callMode: CallMode | null;
   /** The mode the agent works in now (Manual while Automatic is locked) */
@@ -378,7 +394,14 @@ type LineBody = {
 };
 
 /** Someone who can receive prospects of a line in a split (owner decision, 5 Dec 2026). */
-export type LineMember = { id: string; name: string; onDuty: boolean; untouched: number };
+export type LineMember = {
+  id: string;
+  name: string;
+  onDuty: boolean;
+  untouched: number;
+  /** The hold limit */
+  limit: number;
+};
 
 export type ChangeLineBody =
   | { mode: "pool"; ids: string[]; toLineId: string }
@@ -459,9 +482,14 @@ export const useProspects = (q: string) =>
   useQuery({
     queryKey: sourcingKeys.prospects(q),
     queryFn: () =>
-      api<{ prospects: ProspectRow[]; total: number; tabs?: ProspectTabs }>(
-        withQuery("/api/sourcing/prospects", q),
-      ),
+      api<{
+        prospects: ProspectRow[];
+        total: number;
+        tabs?: ProspectTabs;
+        /** Rows per line with the same filters, for the line chips */
+        lines?: Record<string, number>;
+        linesTotal?: number;
+      }>(withQuery("/api/sourcing/prospects", q)),
   });
 
 export const useProspect = (id: string) =>
@@ -491,6 +519,14 @@ export const useSourcingAgents = (enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.agents,
     queryFn: () => api<{ agents: SourcingAgent[] }>("/api/sourcing/agents"),
+    enabled,
+  });
+
+/** Teams for the Team performance picker (sourcing.manage, no users.manage needed). */
+export const useSourcingTeams = (enabled = true) =>
+  useQuery({
+    queryKey: ["sourcing", "teams"] as const,
+    queryFn: () => api<{ teams: { id: string; name: string }[] }>("/api/sourcing/teams"),
     enabled,
   });
 
@@ -599,7 +635,14 @@ export const sourcingApi = {
   reviewRun: (
     runId: string,
     body: { action: "release" } | { action: "discard" } | { action: "assign"; ownerId: string },
-  ) => api<{ prospects: number }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
+  ) =>
+    api<{
+      prospects: number;
+      /** Assign only: how many went to the person and how many to the pool (§3.18) */
+      assigned?: number;
+      pooled?: number;
+      owner?: { name: string; limit: number };
+    }>(`/api/sourcing/runs/${runId}/review`, { method: "POST", body }),
   rebalance: (userId: string) =>
     api<{ moved: number; inCall: number }>("/api/sourcing/rebalance", {
       method: "POST",

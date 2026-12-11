@@ -15,7 +15,7 @@ import {
   type VobizClient,
 } from "../src/integrations/vobiz.js";
 import { createInlineQueue } from "../src/lib/queue.js";
-import { applyProspectOutcome } from "../src/modules/sourcing/outcomes.js";
+import { applyProspectOutcome, callOutcomeSchema } from "../src/modules/sourcing/outcomes.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -161,6 +161,20 @@ async function setSourcing(over: Record<string, unknown> = {}) {
   });
 }
 
+async function setHours(over: { days?: number[]; holidays?: string[] } = {}) {
+  const current = await services.settings.hours();
+  const value = {
+    ...current,
+    outbound: { ...current.outbound, ...(over.days ? { days: over.days } : {}) },
+    holidays: over.holidays ?? current.holidays,
+  };
+  await prisma.setting.upsert({
+    where: { key: "hours" },
+    create: { key: "hours", value },
+    update: { value },
+  });
+}
+
 async function setCompliance(over: Record<string, unknown> = {}) {
   const value = { ...(await services.settings.compliance()), testNumbers: [TESTER], ...over };
   await prisma.setting.upsert({
@@ -171,6 +185,9 @@ async function setCompliance(over: Record<string, unknown> = {}) {
 }
 
 async function search(line = TECH) {
+  // A line's website rule now locks the search's option and filters the import (owner decision,
+  // 11 Dec 2026). These tests keep every place, so the line takes any; the rule is tested apart.
+  await prisma.businessLine.update({ where: { id: line }, data: { websiteRule: "any" } });
   const res = await post(admin, "/api/sourcing/searches", {
     name: "Cafes",
     businessLineId: line,
@@ -295,6 +312,9 @@ beforeEach(async () => {
     })
   ).id;
   await setCompliance();
+  // Hand-out runs on working days only (11 Dec 2026). Every day is one here, so the tests don't
+  // depend on the day they run; the working-day tests set the days they need.
+  await setHours({ days: [0, 1, 2, 3, 4, 5, 6], holidays: [] });
   // These tests exercise the dialer (Automatic); Vobiz is connected here, so it can be the
   // default. The call mode tests set Manual where they need it.
   await setSourcing({ defaultCallMode: "automatic" });
@@ -304,8 +324,9 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
   it("starts every run with the per-run cap and the ad-hoc webhook, using the next area", async () => {
     const id = await search();
     const est = await admin.get(`/api/sourcing/searches/${id}/estimate`);
-    // 2 terms × 20 places × ($4 + $1 × 1 filter: category; skip closed is off) ÷ 1,000 = $0.20
-    expect(est.body).toMatchObject({ estimateUsd: 0.2, capUsd: 1, block: null });
+    // 2 terms × 20 places × ($4 + $1 × 1 filter: category; skip closed is off) ÷ 1,000 = $0.20,
+    // plus Apify's $0.007 start fee, rounded to the cent (11 Dec 2026)
+    expect(est.body).toMatchObject({ estimateUsd: 0.21, capUsd: 1, block: null });
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(201);
     expect(started.map((s) => s.cap)).toEqual([1, 1]);
@@ -339,7 +360,14 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
     expect((res.body as { error: { message: string } }).error.message).toMatch(/below-minimum/);
     const ledger = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
     expect(ledger.reduce((s, r) => s + Number(r.amount), 0)).toBe(0);
-    expect((await prisma.sourcingRun.findFirstOrThrow()).status).toBe("refused");
+    // A refused run never started, so it is not waiting for review.
+    expect(await prisma.sourcingRun.findFirstOrThrow()).toMatchObject({
+      status: "refused",
+      review: null,
+    });
+    const list = await admin.get("/api/sourcing/searches");
+    const card = (list.body as { searches: { id: string; waiting: { runs: number } }[] }).searches;
+    expect(card.find((c) => c.id === id)?.waiting.runs).toBe(0);
   });
 
   it("records a run stopped at its cap with what Apify charged, keeping its places", async () => {
@@ -421,15 +449,20 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
     remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
     await webhook(remote.id);
     const run = await prisma.sourcingRun.findFirstOrThrow();
+    // The place with no phone is counted and recorded, but not stored (owner decision, 11 Dec 2026).
     expect(run).toMatchObject({
       placesFound: 6,
-      created: 3,
+      created: 2,
       closedDropped: 1,
       existingContact: 1,
       duplicates: 1,
       suppressed: 1,
       noPhone: 1,
     });
+    expect(await prisma.prospect.count({ where: { placeId: "place-5" } })).toBe(0);
+    expect(
+      await prisma.sourcingRunPlace.findFirstOrThrow({ where: { placeId: "place-5" } }),
+    ).toMatchObject({ decision: "no_phone" });
     const p1 = await prisma.prospect.findFirstOrThrow({ where: { placeId: "place-1" } });
     expect(p1).toMatchObject({
       e164: "+919845010001",
@@ -443,16 +476,21 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
     await post(admin, `/api/sourcing/searches/${id}/run`);
     remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
     await webhook(remote.id);
-    expect(await prisma.prospect.count()).toBe(3);
+    expect(await prisma.prospect.count()).toBe(2);
   });
 
-  it("hides places with no phone from the default view", async () => {
-    await prospects(2);
-    await prisma.prospect.create({ data: { businessLineId: TECH, name: "No phone" } });
-    const def = await admin.get("/api/sourcing/prospects");
-    expect((def.body as { total: number }).total).toBe(2);
-    const all = await admin.get("/api/sourcing/prospects?phone=any");
-    expect((all.body as { total: number }).total).toBe(3);
+  it("skips an older no-phone prospect in bulk assign (11 Dec 2026)", async () => {
+    const a = await member("np.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const [withPhone] = await prospects(1);
+    const old = await prisma.prospect.create({ data: { businessLineId: TECH, name: "No phone" } });
+    const res = await post(admin, "/api/sourcing/prospects/assign", {
+      ids: [withPhone, old.id],
+      ownerId: a.id,
+    });
+    expect(res.body).toMatchObject({ updated: 1, skipped: 1, skippedBy: { no_phone: 1 } });
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: old.id } })).ownerId).toBeNull();
   });
 });
 
@@ -493,7 +531,8 @@ describe("distribution (§11.5 step 5)", () => {
       .set("x-csrf-token", token)
       .send({ onDuty: true });
     expect(res.status).toBe(200);
-    expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(3);
+    // The top-up runs after the reply, so wait for it.
+    await expect.poll(() => prisma.prospect.count({ where: { ownerId: a.id } })).toBe(3);
   });
 
   it("skips agents who are off duty or paused", async () => {
@@ -548,6 +587,21 @@ describe("distribution (§11.5 step 5)", () => {
     );
   });
 
+  it("refuses a callback time in the past, such as the wrong year", () => {
+    const past = callOutcomeSchema.safeParse({
+      outcome: "callback",
+      callbackAt: "2026-01-01T05:30:00.000Z",
+    });
+    expect(past.success).toBe(false);
+    expect(past.error?.issues[0]?.message).toBe("Choose a time in the future.");
+    // A form left open a minute is still fine.
+    const justNow = callOutcomeSchema.safeParse({
+      outcome: "callback",
+      callbackAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    expect(justNow.success).toBe(true);
+  });
+
   it("closes for good on Not interested and suppresses on Do not contact", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(2);
@@ -590,6 +644,47 @@ describe("distribution (§11.5 step 5)", () => {
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await services.sourcing.distribute();
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id } })).ownerId).toBe(b.id);
+  });
+
+  it("hands out and recycles on working days only (11 Dec 2026)", async () => {
+    await setHours({ days: [1, 2, 3, 4, 5, 6], holidays: ["2026-12-25"] });
+    await setSourcing({ dailyLimit: 5, recycleDays: 3, attentionAgeDays: 3 });
+    const a = await member("wd@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await prospects(2);
+    // Sunday 13 Dec 2026, 10:00 IST: no hand-out, unless a manager forces it.
+    const sunday = new Date("2026-12-13T04:30:00Z");
+    expect(await services.sourcing.distribute(sunday)).toEqual({ assigned: 0 });
+    // Christmas is a holiday.
+    expect(await services.sourcing.distribute(new Date("2026-12-25T04:30:00Z"))).toEqual({
+      assigned: 0,
+    });
+    expect(await services.sourcing.distribute(sunday, { force: true })).toEqual({ assigned: 2 });
+
+    // The Sunday tick marks its jobs done without running them.
+    await prisma.prospect.updateMany({
+      where: { ownerId: a.id },
+      data: { ownerId: null, status: "pool" },
+    });
+    await services.sourcing.tick(new Date("2026-12-13T06:30:00Z"));
+    expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(0);
+
+    // Assigned Friday 11 Dec; Monday 14 Dec is 2 working days later (Saturday, Monday), so with
+    // 3 days it is neither recycled nor "old".
+    const friday = new Date("2026-12-11T05:00:00Z");
+    const monday = new Date("2026-12-14T12:00:00Z");
+    const [id] = await prospects(1, TECH, {
+      ownerId: a.id,
+      status: "assigned",
+      assignedAt: friday,
+      lastActivityAt: friday,
+    });
+    expect((await services.sourcing.recycle(monday)).recycled).toBe(0);
+    expect((await services.sourcing.needsAttention(null, monday)).oldUntouched).toBe(0);
+    // Thursday 17 Dec is 5 working days later: recycled and old.
+    const thursday = new Date("2026-12-17T12:00:00Z");
+    expect((await services.sourcing.needsAttention(null, thursday)).oldUntouched).toBe(1);
+    expect((await services.sourcing.recycle(thursday)).recycled).toBe(1);
+    expect((await prisma.prospect.findUniqueOrThrow({ where: { id } })).status).toBe("pool");
   });
 
   it("lets an agent with no untouched prospects Get more, up to the daily maximum", async () => {
@@ -1223,11 +1318,50 @@ describe("fixes before handover (2 Dec 2026)", () => {
     expect(res.status).toBe(404);
   });
 
-  it("counts every line's stages in the Home funnel", async () => {
-    const home = (await admin.get("/api/home")).body as { funnel: { stage: string }[] };
-    expect(home.funnel.map((f) => f.stage)).toEqual(
-      expect.arrayContaining(["proposal_sent", "counselling_booked", "enrolled"]),
-    );
+  it("shows each line's own stages in the Home pipeline", async () => {
+    const home = (await admin.get("/api/home")).body as {
+      pipelines: { lineId: string; stages: { key: string }[] }[];
+    };
+    const keys = (id: string) =>
+      home.pipelines.find((p) => p.lineId === id)?.stages.map((st) => st.key) ?? [];
+    expect(keys(TECH)).toContain("proposal_sent");
+    expect(keys(TECH)).not.toContain("counselling_booked");
+    expect(keys(STUDY)).toEqual(expect.arrayContaining(["counselling_booked", "enrolled"]));
+  });
+
+  it("gives Home lead-gen figures that equal the lists they open (11 Dec 2026)", async () => {
+    const a = await member("home.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const now = Date.now();
+    await prospects(2, TECH, { ownerId: a.id, status: "assigned" });
+    await prospects(1, TECH, { ownerId: a.id, status: "retry" });
+    const [due, late] = await prospects(2, TECH, { ownerId: a.id, status: "follow_up" });
+    for (const [pid, at] of [
+      [due, new Date(now + 60_000)],
+      [late, new Date(now - 3 * 24 * 3_600_000)],
+    ] as const)
+      await prisma.task.create({
+        data: {
+          type: "callback",
+          title: "Call back",
+          dueAt: at,
+          assigneeId: a.id,
+          prospectId: pid,
+        },
+      });
+    const home = (await a.agent.get("/api/home/sourcing")).body as Record<string, number>;
+    const total = async (qs: string) =>
+      ((await a.agent.get(`/api/sourcing/prospects?${qs}`)).body as { total: number }).total;
+    expect(home.toCall).toBe(2);
+    expect(home.toCall).toBe(await total("view=mine&tab=to_call"));
+    expect(home.retry).toBe(await total("view=mine&tab=retry"));
+    expect(home.overdue).toBe(1);
+    expect(home.overdue).toBe(await total("view=mine&next=overdue"));
+    expect(home.dueToday).toBe(await total("view=mine&next=today"));
+    // Only people who work prospects get the figures.
+    const viewer = await member("home.viewer@aeternatechlabs.com", "Viewer");
+    expect((await viewer.agent.get("/api/home/sourcing")).status).toBe(403);
   });
 });
 
@@ -1671,6 +1805,105 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     });
   });
 
+  it("review assign hands out only prospects that match the line rule (11 Dec 2026)", async () => {
+    const a = await member("rule.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    // Imported while the line took any place; the rule changes before the review.
+    await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+    const id = await search();
+    const res = await post(admin, `/api/sourcing/searches/${id}/run`);
+    dataset = [place(1), place(2, { website: null })];
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
+    await webhook(remote.id);
+    await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "without" } });
+    const runId = (res.body as { run: { id: string } }).run.id;
+    await post(admin, `/api/sourcing/runs/${runId}/review`, { action: "assign", ownerId: a.id });
+    const byPlace = async (placeId: string) =>
+      prisma.prospect.findFirstOrThrow({ where: { placeId } });
+    expect(await byPlace("place-2")).toMatchObject({ ownerId: a.id, status: "assigned" });
+    expect(await byPlace("place-1")).toMatchObject({ ownerId: null, status: "pool" });
+    // The list shows the rule breaker with its badge flag, under its own line too.
+    const list = (await admin.get(`/api/sourcing/prospects?line=${TECH}`)).body as {
+      prospects: { name: string; outsideRule: boolean }[];
+    };
+    expect(list.prospects.find((p) => p.name === "Cafe 1")?.outsideRule).toBe(true);
+    expect(list.prospects.find((p) => p.name === "Cafe 2")?.outsideRule).toBe(false);
+  });
+
+  it("review assign stops at the person's room and sends the rest to the pool", async () => {
+    await setSourcing({ dailyLimit: 3 });
+    const a = await member("room.agent@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      onDuty: false,
+    });
+    // Already holds one untouched prospect, so there is room for two more.
+    await prospects(1, TECH, { ownerId: a.id, status: "assigned", assignedAt: new Date() });
+    const id = await search();
+    const res = await post(admin, `/api/sourcing/searches/${id}/run`);
+    dataset = [1, 2, 3, 4].map((n) => place(n, { website: null }));
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.1 };
+    await webhook(remote.id);
+    const runId = (res.body as { run: { id: string } }).run.id;
+    const review = await post(admin, `/api/sourcing/runs/${runId}/review`, {
+      action: "assign",
+      ownerId: a.id,
+    });
+    expect(review.status).toBe(200);
+    expect(review.body).toMatchObject({
+      prospects: 4,
+      assigned: 2,
+      pooled: 2,
+      owner: { limit: 3 },
+    });
+    expect(await prisma.prospect.count({ where: { ownerId: a.id, status: "assigned" } })).toBe(3);
+    expect(await prisma.prospect.count({ where: { runId, status: "pool", ownerId: null } })).toBe(
+      2,
+    );
+  });
+
+  it("counts a search's prospects exactly as its list does (11 Dec 2026)", async () => {
+    const id = await search();
+    for (const status of ["pool", "assigned", "closed", "converted", "review", "discarded"])
+      await prospects(1, TECH, { searchId: id, status });
+    const card = (
+      (await admin.get("/api/sourcing/searches")).body as {
+        searches: { id: string; prospects: number }[];
+      }
+    ).searches.find((s) => s.id === id);
+    const list = (await admin.get(`/api/sourcing/prospects?search=${id}`)).body as {
+      total: number;
+      lines: Record<string, number>;
+      linesTotal: number;
+      tabs: { all: number };
+    };
+    // Waiting for review and discarded are not in the list, so not in the count either.
+    expect(card?.prospects).toBe(4);
+    expect(list.total).toBe(4);
+    expect(list.tabs.all).toBe(4);
+    expect(list.lines[TECH]).toBe(4);
+    expect(list.linesTotal).toBe(4);
+  });
+
+  it("locks a search's website option to its line's rule (11 Dec 2026)", async () => {
+    const res = await post(admin, "/api/sourcing/searches", {
+      name: "All places on Tech Labs",
+      businessLineId: TECH,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      website: "all",
+    });
+    expect((res.body as { search: { website: string } }).search.website).toBe("without");
+    const study = await post(admin, "/api/sourcing/searches", {
+      name: "Study abroad",
+      businessLineId: STUDY,
+      searchTerms: ["cafe"],
+      areas: ["Koramangala, Bengaluru, India"],
+      website: "with",
+    });
+    expect((study.body as { search: { website: string } }).search.website).toBe("with");
+  });
+
   it("drops places that fail the website filter, and allows the same place in another line", async () => {
     await prisma.prospect.create({
       data: { businessLineId: STUDY, name: "Cafe 1", placeId: "place-1", e164: "+919845010001" },
@@ -1898,7 +2131,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     });
     const list = (
       await admin.get(
-        `/api/sourcing/prospects?phone=any&act=interested&actBy=${a.id}&actFrom=${report.from}&actTo=${report.to}`,
+        `/api/sourcing/prospects?act=interested&actBy=${a.id}&actFrom=${report.from}&actTo=${report.to}`,
       )
     ).body as { total: number };
     expect(list.total).toBe(1);
@@ -2502,7 +2735,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
         status: "pool",
       });
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: follow } })).ownerId).toBe(a.id);
-    const list = (await admin.get(`/api/sourcing/prospects?phone=any&owner=${a.id}`)).body as {
+    const list = (await admin.get(`/api/sourcing/prospects?owner=${a.id}`)).body as {
       prospects: { id: string; notTheirLine: boolean }[];
     };
     expect(list.prospects.find((x) => x.id === follow)?.notTheirLine).toBe(true);
@@ -2518,12 +2751,12 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     await task(sooner, adminId, new Date(Date.now() + 3_600_000));
     await make({ status: "closed" });
     await make({ status: "converted" });
-    const res = (await admin.get("/api/sourcing/prospects?phone=any&tab=follow_ups")).body as {
+    const res = (await admin.get("/api/sourcing/prospects?tab=follow_ups")).body as {
       total: number;
       tabs: Record<string, number>;
       prospects: { id: string; nextStep: { type: string } | null }[];
     };
-    expect(res.tabs).toEqual({ to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
+    expect(res.tabs).toEqual({ all: 7, to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
     expect(res.total).toBe(2);
     expect(res.prospects.map((x) => x.id)).toEqual([sooner, later]);
     expect(res.prospects[0]?.nextStep?.type).toBe("callback");
@@ -2583,9 +2816,8 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     const row = report.rows.find((r) => r.agent.id === a.id);
     expect(row?.pending).toEqual({ untouched: 1, retry: 1, due: 1, later: 1, total: 4 });
     for (const [group, n] of Object.entries(row?.pending ?? {})) {
-      const list = (
-        await admin.get(`/api/sourcing/prospects?phone=any&pending=${group}&pendingBy=${a.id}`)
-      ).body as { total: number };
+      const list = (await admin.get(`/api/sourcing/prospects?pending=${group}&pendingBy=${a.id}`))
+        .body as { total: number };
       expect(list.total, group).toBe(n);
     }
     expect(report.attention).toMatchObject({
@@ -2599,10 +2831,54 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       ["overdue", report.attention.overdueFollowUps],
     ] as const;
     for (const [kind, n] of items) {
-      const list = (await admin.get(`/api/sourcing/prospects?phone=any&attention=${kind}`))
-        .body as { total: number };
+      const list = (await admin.get(`/api/sourcing/prospects?attention=${kind}`)).body as {
+        total: number;
+      };
       expect(list.total, kind).toBe(n);
     }
+  });
+
+  it("narrows Needs attention to the chosen line, like the list it opens", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const past = new Date(Date.now() - 30 * 3_600_000);
+    const tech = await make({ ownerId: a.id, status: "follow_up" });
+    await task(tech, a.id, past);
+    const study = await make({ ownerId: a.id, status: "follow_up", businessLineId: STUDY });
+    await task(study, a.id, past);
+    const att = async (q: string) =>
+      (
+        (await admin.get(`/api/team-performance${q}`)).body as {
+          attention: { overdueFollowUps: number };
+        }
+      ).attention.overdueFollowUps;
+    expect(await att("")).toBe(2);
+    expect(await att(`?line=${STUDY}`)).toBe(1);
+    const list = (await admin.get(`/api/sourcing/prospects?attention=overdue&line=${STUDY}`))
+      .body as { total: number };
+    expect(list.total).toBe(1);
+  });
+
+  it("checks the report dates and counts each recycled prospect once", async () => {
+    const reversed = await admin.get("/api/team-performance?from=2026-12-08&to=2026-12-07");
+    expect(reversed.status).toBe(400);
+    expect(reversed.body.error.message).toBe("The start date is after the end date.");
+    expect((await admin.get("/api/team-performance?to=2999-01-01")).status).toBe(400);
+    const oneDay = (await admin.get("/api/team-performance?to=2026-12-07")).body as {
+      from: string;
+      to: string;
+    };
+    expect(oneDay).toMatchObject({ from: "2026-12-07", to: "2026-12-07" });
+
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const p = await make({ status: "pool" });
+    for (let i = 0; i < 2; i++)
+      await prisma.prospectEvent.create({
+        data: { prospectId: p, userId: a.id, kind: "recycled" },
+      });
+    const report = (await admin.get("/api/team-performance")).body as {
+      rows: { agent: { id: string }; lostToRecycling: number }[];
+    };
+    expect(report.rows.find((r) => r.agent.id === a.id)?.lostToRecycling).toBe(1);
   });
 
   it("counts Declined, Connected and DND blocked calls as the calls list shows them", async () => {

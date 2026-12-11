@@ -4,7 +4,6 @@ import { can, prospectClosedReasonLabels, type ProspectClosedReason } from "@lea
 import {
   Badge,
   EmptyState,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -17,16 +16,22 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
 } from "@leadbase/ui";
 import { ChartColumn, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { formatDuration } from "@/components/calls";
+import { DateRange, rangeLabel } from "@/components/date-range";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { useTeams } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { useBusinessLines, usePerformance, type PerformanceRow } from "@/lib/sourcing-api";
+import {
+  useBusinessLines,
+  usePerformance,
+  useSourcingTeams,
+  type PerformanceRow,
+} from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
 
 // Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
@@ -137,8 +142,10 @@ export function PerformanceView() {
   const lines = useBusinessLines();
   const report = usePerformance(url.query);
   const me = useMe().data;
-  // Teams are listed for admins (users.manage); others see their own scope only.
-  const teams = useTeams(me ? can(me.permissions, "users.manage") : false);
+  // Anyone who sees everyone can pick a team, including a manager with no team (11 Dec 2026).
+  const teams = useSourcingTeams(
+    report.data?.scope === "all" && (me ? can(me.permissions, "sourcing.manage") : false),
+  );
   // Ranked by who found interest (owner decision, 4 Dec 2026).
   const [sort, setSort] = useState<string>("interested");
   const from = report.data?.from ?? "";
@@ -146,9 +153,9 @@ export function PerformanceView() {
   const line = url.get("line");
   const team = url.get("team");
   const lineQ = line ? `&line=${line}` : "";
-  const range = from === to ? from : `${from} to ${to}`;
+  const range = from && to ? rangeLabel(from, to) : "";
 
-  const prospects = (q: string) => `/sourcing/prospects/?phone=any&${q}${lineQ}`;
+  const prospects = (q: string) => `/sourcing/prospects/?${q}${lineQ}`;
   const acted = (r: PerformanceRow, act: string, extra = "") =>
     prospects(`act=${act}&actBy=${r.agent.id}&actFrom=${from}&actTo=${to}${extra}`);
   const pending = (r: PerformanceRow, group: string) =>
@@ -388,24 +395,9 @@ export function PerformanceView() {
         }
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <label className="flex items-center gap-1.5 text-13 text-text-muted">
-          From
-          <Input
-            type="date"
-            value={url.get("from")}
-            onChange={(e) => url.set({ from: e.target.value || null })}
-            className="h-8 w-36"
-          />
-        </label>
-        <label className="flex items-center gap-1.5 text-13 text-text-muted">
-          To
-          <Input
-            type="date"
-            value={url.get("to")}
-            onChange={(e) => url.set({ to: e.target.value || null })}
-            className="h-8 w-36"
-          />
-        </label>
+        {/* Shows the dates the report used, so a defaulted end or start is visible. */}
+        <DateRange label="Dates" from={from} to={to} onChange={(r) => url.set(r)} />
+
         <Select
           value={line || "any"}
           onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
@@ -492,7 +484,7 @@ export function PerformanceView() {
                 ) : null}
                 {att.noActivity.length ? (
                   <li>
-                    No outcome saved today (checked at {att.attentionTime} IST) by:{" "}
+                    No outcome saved today by:{" "}
                     {att.noActivity.map((a, i) => (
                       <span key={a.id}>
                         {i ? ", " : ""}
@@ -503,7 +495,8 @@ export function PerformanceView() {
                           {a.name}
                         </Link>
                       </span>
-                    ))}
+                    ))}{" "}
+                    (checked after {att.attentionTime} IST on working days)
                   </li>
                 ) : null}
                 {att.oldUntouched ? (
@@ -514,7 +507,7 @@ export function PerformanceView() {
                     >
                       {att.oldUntouched} prospects
                     </Link>{" "}
-                    assigned more than {att.oldUntouchedDays} days ago and not called yet.
+                    assigned more than {att.oldUntouchedDays} working days ago and not called yet.
                   </li>
                 ) : null}
                 {att.recycledThisWeek ? (
@@ -535,11 +528,16 @@ export function PerformanceView() {
             </h2>
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {rows.map((r) => {
-                const pct = r.today.limit
-                  ? Math.min(100, Math.round((r.today.worked / r.today.limit) * 100))
-                  : 0;
+                // Worked today and the hold limit are different numbers, so no progress bar
+                // (owner decision, 11 Dec 2026).
+                const worked = `${String(r.today.worked)} worked today`;
+                const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
                 return (
-                  <li key={r.agent.id} className="rounded-card border border-border bg-surface p-4">
+                  <li
+                    key={r.agent.id}
+                    aria-label={`${r.agent.name}: ${worked}, ${held}`}
+                    className="rounded-card border border-border bg-surface p-4"
+                  >
                     <div className="mb-2 flex items-center gap-2">
                       <span className="font-medium text-text">{r.agent.name}</span>
                       {r.agent.paused ? (
@@ -548,19 +546,14 @@ export function PerformanceView() {
                         <Badge>Off duty</Badge>
                       ) : null}
                     </div>
-                    <p className="mb-2 text-13 tabular-nums text-text-muted">
-                      {r.today.worked} of {r.today.limit} worked
-                    </p>
-                    <div
-                      role="progressbar"
-                      aria-label={`${r.agent.name}: ${String(r.today.worked)} of ${String(r.today.limit)} worked today`}
-                      aria-valuemin={0}
-                      aria-valuemax={r.today.limit}
-                      aria-valuenow={r.today.worked}
-                      className="h-2 overflow-hidden rounded-full bg-subtle"
+                    <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
+                    <Tooltip
+                      content={`Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`}
                     >
-                      <div className="h-full bg-primary" style={{ width: `${String(pct)}%` }} />
-                    </div>
+                      <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
+                        {held}
+                      </p>
+                    </Tooltip>
                   </li>
                 );
               })}

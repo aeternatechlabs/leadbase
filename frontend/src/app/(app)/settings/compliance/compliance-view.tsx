@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -348,9 +349,16 @@ export function ComplianceView() {
       ) : compliance.isError ? (
         <ListError error={compliance.error} onRetry={() => void compliance.refetch()} />
       ) : (
-        <ComplianceForm initial={compliance.data.compliance} />
+        <>
+          <FreshSessionNotice />
+          <FreshSessionFields>
+            <ComplianceForm initial={compliance.data.compliance} />
+          </FreshSessionFields>
+        </>
       )}
-      <Suppressions />
+      <FreshSessionFields>
+        <Suppressions />
+      </FreshSessionFields>
     </>
   );
 }

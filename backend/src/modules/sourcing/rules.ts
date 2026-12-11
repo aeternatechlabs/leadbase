@@ -1,4 +1,11 @@
 import {
+  APIFY_START_FEE_MICRO,
+  effectiveCapMicroUsd,
+  estimateMicroUsd,
+  filterCount,
+  fitPlacesPerTerm,
+  maxPlacesForCap,
+  runCostMicroUsd,
   websiteDomain,
   type CallMode,
   type ProspectClosedReason,
@@ -86,13 +93,15 @@ export type MatchedOn = "place" | "phone" | "website";
 
 export type ImportDecision =
   | { action: "drop_closed" }
+  | { action: "no_phone" }
   | { action: "website_filter" }
   | { action: "existing_contact"; matchedOn: MatchedOn }
   | { action: "duplicate"; matchedOn: MatchedOn }
   | { action: "create"; suppressed: boolean };
 
 /**
- * What to do with one scraped place (§11.5 step 3): drop closed places; drop a place the search's
+ * What to do with one scraped place (§11.5 step 3): drop closed places; skip a place with no phone
+ * (11 Dec 2026); drop a place the search's
  * website filter should have excluded (Apify's filter is not checked again otherwise, owner
  * decision 4 Dec 2026); skip a place matching an existing contact (counted as "existing
  * contact"); skip one matching a prospect of the same business line on Google place ID, phone or
@@ -105,9 +114,14 @@ export function decidePlace(
   keys: DedupKeys,
   known: KnownKeys,
   suppressedPhones: Set<string>,
-  websiteFilter: string = "all",
+  searchWebsite: string = "all",
+  /** The line's rule decides when it isn't "any"; only then does the search's option count (D2) */
+  lineRule: WebsiteRule = "any",
 ): ImportDecision {
+  const websiteFilter = lineRule === "any" ? searchWebsite : lineRule;
   if (isClosedPlace(place)) return { action: "drop_closed" };
+  // A place with no phone can never be called, so it is not stored (owner decision, 11 Dec 2026).
+  if (!keys.e164) return { action: "no_phone" };
   // Its own website is a domain: a social page or listing is no website (5 Dec 2026).
   if (websiteFilter === "without" && keys.domain) return { action: "website_filter" };
   if (websiteFilter === "with" && !keys.domain) return { action: "website_filter" };
@@ -127,40 +141,16 @@ export function decidePlace(
   return { action: "create", suppressed: keys.e164 ? suppressedPhones.has(keys.e164) : false };
 }
 
-/** Filters a search applies, which Apify charges per place (owner decision, 1 Dec 2026). */
-export function filterCount(s: {
-  categories: string[];
-  website: string;
-  skipClosed: boolean;
-  minRating: number | null;
-}): number {
-  return (
-    (s.categories.length ? 1 : 0) +
-    (s.website !== "all" ? 1 : 0) +
-    (s.skipClosed ? 1 : 0) +
-    (s.minRating ? 1 : 0)
-  );
-}
-
-/**
- * The cost estimate shown before every run, in micro-USD: search terms × max places × (price per
- * 1,000 + filter price per 1,000 × filters used) ÷ 1,000.
- */
-export function estimateMicroUsd(
-  s: {
-    searchTerms: string[];
-    maxPlaces: number;
-    categories: string[];
-    website: string;
-    skipClosed: boolean;
-    minRating: number | null;
-  },
-  settings: Pick<SourcingSettings, "pricePer1000Usd" | "filterPricePer1000Usd">,
-): number {
-  const perPlace =
-    (settings.pricePer1000Usd + settings.filterPricePer1000Usd * filterCount(s)) / 1000;
-  return Math.round(s.searchTerms.length * s.maxPlaces * perPlace * MICRO);
-}
+// The cost formula lives in shared code, so the modal, the card and the server agree (11 Dec 2026).
+export {
+  APIFY_START_FEE_MICRO,
+  effectiveCapMicroUsd,
+  estimateMicroUsd,
+  filterCount,
+  fitPlacesPerTerm,
+  maxPlacesForCap,
+  runCostMicroUsd,
+};
 
 /** Why a run may not start (§11.5 step 2), or null. Every run holds its full cap until charged. */
 export function runBlock(
@@ -299,7 +289,10 @@ export type PoolProspect = {
 /**
  * Tops every agent up to their daily limit with prospects from their lines (§11.5 step 5).
  * Recycled prospects go out first, never to a previous owner; new prospects then go round-robin,
- * one at a time starting after `lastAgentId`. Pure: returns prospect id → agent id.
+ * one at a time starting after `lastAgentId`. The limit is one number per person, split evenly
+ * across their lines (owner decision, 11 Dec 2026): the first pass gives each line at most
+ * ceil(room ÷ lines); a second pass moves room a line could not use to the agent's other lines.
+ * Pure: returns prospect id → agent id.
  */
 export function planDistribution(
   agents: Agent[],
@@ -312,21 +305,62 @@ export function planDistribution(
   const start = lastAgentId ? sorted.findIndex((a) => a.id > lastAgentId) : 0;
   const ring = [...sorted.slice(Math.max(start, 0)), ...sorted.slice(0, Math.max(start, 0))];
   const room = new Map(ring.map((a) => [a.id, Math.max(0, a.limit - a.untouched)]));
+  // Per agent and line: how many more this line may take in the first pass.
+  const share = new Map<string, number>();
+  const key = (agentId: string, lineId: string) => `${agentId} ${lineId}`;
+  for (const a of ring) {
+    const each = Math.ceil((room.get(a.id) ?? 0) / Math.max(1, a.lines.length));
+    for (const l of a.lines) share.set(key(a.id, l), each);
+  }
   const ordered = [...pool.filter((p) => p.recycled), ...pool.filter((p) => !p.recycled)];
   let turn = 0;
-  for (const p of ordered) {
-    for (let i = 0; i < ring.length; i++) {
-      const agent = ring[(turn + i) % ring.length];
-      if (!agent) continue;
-      const left = room.get(agent.id) ?? 0;
-      if (left <= 0 || !agent.lines.includes(p.businessLineId)) continue;
-      if (p.previousOwnerIds.includes(agent.id)) continue;
-      out.set(p.id, agent.id);
-      room.set(agent.id, left - 1);
-      turn = (turn + i + 1) % ring.length;
-      break;
+  const pass = (capByLine: boolean, list: PoolProspect[]) => {
+    const left: PoolProspect[] = [];
+    for (const p of list) {
+      let placed = false;
+      for (let i = 0; i < ring.length; i++) {
+        const agent = ring[(turn + i) % ring.length];
+        if (!agent) continue;
+        const r = room.get(agent.id) ?? 0;
+        if (r <= 0 || !agent.lines.includes(p.businessLineId)) continue;
+        if (p.previousOwnerIds.includes(agent.id)) continue;
+        const k = key(agent.id, p.businessLineId);
+        if (capByLine && (share.get(k) ?? 0) <= 0) continue;
+        out.set(p.id, agent.id);
+        room.set(agent.id, r - 1);
+        share.set(k, (share.get(k) ?? 0) - 1);
+        turn = (turn + i + 1) % ring.length;
+        placed = true;
+        break;
+      }
+      if (!placed) left.push(p);
     }
-  }
+    return left;
+  };
+  // Second pass: what a line's share left unused goes to the agent's other lines.
+  pass(false, pass(true, ordered));
+  return out;
+}
+
+/**
+ * Picks up to `take` ids from each line's candidates (best first), split evenly across the lines
+ * (owner decision, 11 Dec 2026): each line gives at most ceil(take ÷ lines) first, then what a
+ * short line left unused comes from the other lines. Used by "Get more".
+ */
+export function pickAcrossLines(lists: string[][], take: number): string[] {
+  if (take <= 0 || !lists.length) return [];
+  const share = Math.ceil(take / lists.length);
+  const out: string[] = [];
+  const used = lists.map(() => 0);
+  lists.forEach((list, i) => {
+    const n = Math.min(share, list.length, take - out.length);
+    out.push(...list.slice(0, n));
+    used[i] = n;
+  });
+  lists.forEach((list, i) => {
+    const n = Math.min(list.length - (used[i] ?? 0), take - out.length);
+    if (n > 0) out.push(...list.slice(used[i], (used[i] ?? 0) + n));
+  });
   return out;
 }
 
@@ -340,9 +374,45 @@ export function getMoreAllowance(input: {
   return Math.max(0, input.getMoreMax - input.pulledToday);
 }
 
-/** True when the prospect has had no activity for the set number of days (§11.5 step 5). */
-export function isStale(lastActivityAt: Date, recycleDays: number, now: Date): boolean {
-  return now.getTime() - lastActivityAt.getTime() >= recycleDays * 24 * 60 * 60 * 1000;
+/** The IST calendar day, YYYY-MM-DD. */
+const istDayOf = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
+
+/**
+ * A working day (owner decision, 11 Dec 2026): one of the outbound days in Settings → Hours, and
+ * not a holiday, in IST. Hand-out, recycling, attention alerts and ages use working days only.
+ */
+export function isWorkingDay(hours: Pick<HoursSettings, "outbound" | "holidays">, now: Date) {
+  return hours.outbound.days.includes(istWeekday(now)) && !hours.holidays.includes(istDayOf(now));
+}
+
+/**
+ * IST working days strictly after `from`'s day, up to and including `to`'s day. Assigned on a
+ * Friday with Sunday off, Monday is 2 (Saturday, Monday).
+ */
+export function workingDaysBetween(
+  hours: Pick<HoursSettings, "outbound" | "holidays">,
+  from: Date,
+  to: Date,
+): number {
+  const DAY = 24 * 60 * 60 * 1000;
+  const start = Date.parse(`${istDayOf(from)}T12:00:00+05:30`);
+  const end = Date.parse(`${istDayOf(to)}T12:00:00+05:30`);
+  let n = 0;
+  for (let t = start + DAY; t <= end; t += DAY) if (isWorkingDay(hours, new Date(t))) n++;
+  return n;
+}
+
+/**
+ * True when the prospect has had no activity for the set number of working days (§11.5 step 5,
+ * working days from 11 Dec 2026).
+ */
+export function isStale(
+  hours: Pick<HoursSettings, "outbound" | "holidays">,
+  lastActivityAt: Date,
+  recycleDays: number,
+  now: Date,
+): boolean {
+  return workingDaysBetween(hours, lastActivityAt, now) >= recycleDays;
 }
 
 // ---------- Prospect calls (§3.1) ----------
@@ -507,3 +577,14 @@ export const istWeekday = (now: Date) => new Date(now.getTime() + IST_OFFSET_MS)
 /** The IST month, YYYY-MM, for the monthly Apify budget. */
 export const istMonth = (now: Date) =>
   new Date(now.getTime() + IST_OFFSET_MS).toISOString().slice(0, 7);
+
+/**
+ * The digit strings a phone search matches in E.164 (11 Dec 2026): one leading 0 is dropped, and
+ * a 10-digit number also matches with 91 in front, so "098…", "98…", "+91 98…" and "91 98…" all
+ * find the same prospect. Fewer than 4 digits is not a phone search.
+ */
+export function phoneSearch(text: string): string[] {
+  const digits = text.replace(/\D/g, "").replace(/^0/, "");
+  if (digits.length < 4) return [];
+  return digits.length === 10 ? [digits, `91${digits}`] : [digits];
+}

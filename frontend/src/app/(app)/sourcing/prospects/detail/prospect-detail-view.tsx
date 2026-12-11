@@ -115,7 +115,7 @@ export function ProspectDetailView() {
               <Button asChild variant="secondary">
                 <Link href={`/leads/detail/?id=${p.convertedLeadId}`}>Open the lead</Link>
               </Button>
-            ) : p.qualifiedAt && mine ? (
+            ) : p.qualifiedAt && mine && open ? (
               <Button onClick={() => void convert()} disabled={converting}>
                 {converting ? (
                   <Loader2 aria-hidden className="animate-spin" />

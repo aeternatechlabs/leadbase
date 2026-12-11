@@ -25,6 +25,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Trash2 } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError, useUsers, type User } from "@/lib/admin-api";
@@ -575,14 +576,17 @@ export function CallSettingsView() {
         <ListSkeleton label="Loading call settings" rows={6} />
       ) : (
         <div className="flex max-w-4xl flex-col gap-6">
-          <CallTypes types={types.data.callTypes} />
-          <RecordingForm initial={recording.data.recording} />
-          <DialerForm
-            initial={dialer.data.dialer}
-            vobiz={dialer.data.vobiz}
-            callerId={dialer.data.callerId}
-            has140={dialer.data.has140}
-          />
+          <FreshSessionNotice className="" />
+          <FreshSessionFields>
+            <CallTypes types={types.data.callTypes} />
+            <RecordingForm initial={recording.data.recording} />
+            <DialerForm
+              initial={dialer.data.dialer}
+              vobiz={dialer.data.vobiz}
+              callerId={dialer.data.callerId}
+              has140={dialer.data.has140}
+            />
+          </FreshSessionFields>
         </div>
       )}
     </>

@@ -26,7 +26,7 @@ export const refusalMessages: Record<RefusalCode, string> = {
 export const SESSION_IDLE_SECONDS = 12 * 60 * 60;
 export const SESSION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Role changes and sensitive settings need a sign-in this recent. */
-export const FRESH_SIGN_IN_MS = 30 * 60 * 1000;
+export const FRESH_SIGN_IN_MS = 12 * 60 * 60 * 1000;
 /** Invite links are single use and expire after 48 hours. */
 export const INVITE_TTL_MS = 48 * 60 * 60 * 1000;
 

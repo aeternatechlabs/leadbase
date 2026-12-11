@@ -30,6 +30,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, Trash2, Users } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -53,9 +54,24 @@ type NumKey = {
 }[keyof SourcingSettings];
 type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
 
-const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: number }[] = [
-  { key: "dailyLimit", label: "Daily limit per agent", min: 0 },
-  { key: "teamLeadDailyLimit", label: "Daily limit for a team lead", min: 0 },
+const numbers: {
+  key: NumKey;
+  /** A label, or one that names the current value */
+  label: string | ((n: number) => string);
+  /** A hint, or one that uses the other settings */
+  hint?: string | ((s: SourcingSettings) => string);
+  step?: string;
+  min: number;
+}[] = [
+  // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
+  {
+    key: "dailyLimit",
+    label: "Prospects held at once (agents)",
+    hint: (s) =>
+      `Each working day at ${s.distributionTime}, everyone is topped up to this many untouched prospects. Retries and follow-ups don't count. Someone who works in two lines gets half from each.`,
+    min: 0,
+  },
+  { key: "teamLeadDailyLimit", label: "Prospects held at once (team leads)", min: 0 },
   {
     key: "refillDays",
     label: "Days of prospects to keep ready",
@@ -68,9 +84,20 @@ const numbers: { key: NumKey; label: string; hint?: string; step?: string; min: 
     min: 1,
   },
   { key: "getMoreMax", label: "Get-more daily maximum", min: 0 },
-  { key: "recycleDays", label: "Days before recycling", min: 1 },
+  // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
+  {
+    key: "recycleDays",
+    label: (n) => `Recycle after ${String(n)} working days`,
+    hint: "With no activity and no open next step. Days off and holidays don't count.",
+    min: 1,
+  },
   { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
-  { key: "attentionAgeDays", label: "Needs-attention age (days)", min: 1 },
+  {
+    key: "attentionAgeDays",
+    label: (n) => `Flag untouched after ${String(n)} working days`,
+    hint: "Shown in Needs attention. Days off and holidays don't count.",
+    min: 1,
+  },
   { key: "defaultMaxPlaces", label: "Default places to search for, per run", min: 1 },
   { key: "pricePer1000Usd", label: "Price per 1,000 places (USD)", step: "0.01", min: 0 },
   {
@@ -142,8 +169,8 @@ function SettingsForm({
           <Field
             key={n.key}
             id={`ss-${n.key}`}
-            label={n.label}
-            hint={n.hint}
+            label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
+            hint={typeof n.hint === "function" ? n.hint(s) : n.hint}
             error={errors[n.key]?.[0]}
           >
             <Input
@@ -379,7 +406,7 @@ function AgentRow({
           <Label htmlFor={`ap-${a.id}`}>Pause sourcing</Label>
         </div>
         <div className="flex items-center gap-2">
-          <Label htmlFor={`ao-${a.id}`}>Limit override</Label>
+          <Label htmlFor={`ao-${a.id}`}>Prospects held at once</Label>
           <Input
             id={`ao-${a.id}`}
             type="number"
@@ -391,7 +418,7 @@ function AgentRow({
             onBlur={() =>
               void update(
                 { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                `${a.name}: limit saved`,
+                `${a.name}: prospects held at once saved`,
               )
             }
             className="h-8 w-24"
@@ -777,11 +804,16 @@ export function SourcingSettingsView() {
             </div>
           ) : null}
           {canSettings ? (
-            <SettingsForm
-              initial={settings.data.sourcing}
-              isAdmin={me?.user.role.name === "Admin"}
-              automaticCalling={settings.data.automaticCalling}
-            />
+            <>
+              <FreshSessionNotice />
+              <FreshSessionFields>
+                <SettingsForm
+                  initial={settings.data.sourcing}
+                  isAdmin={me?.user.role.name === "Admin"}
+                  automaticCalling={settings.data.automaticCalling}
+                />
+              </FreshSessionFields>
+            </>
           ) : (
             <p className="max-w-3xl text-13 text-text-muted">
               An admin sets the limits, times, budget and 140-series number. You manage your
