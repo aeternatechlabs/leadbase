@@ -56,6 +56,18 @@ const LINKED = [
   "reason",
 ];
 
+/** Chip wording for an `act` link (the Home "Worked today" figure and Team performance). */
+const actLabels: Record<string, string> = {
+  assigned: "Assigned",
+  worked: "Worked",
+  interested: "Interested",
+  callback: "Callback",
+  closed: "Closed",
+  unreachable: "Unreachable",
+  converted: "Converted",
+  recycled: "Recycled",
+};
+
 const websiteLabels: Record<string, string> = { yes: "Yes", no: "No" };
 const ratings = ["3", "3.5", "4", "4.5"];
 const reviews = ["10", "50", "100", "500"];
@@ -351,7 +363,15 @@ export function ProspectFilterBar({
     );
   if (url.get("next"))
     chip("next", url.get("next") === "overdue" ? "Next step: overdue" : "Next step: due today");
-  if (LINKED.some((k) => url.get(k))) chip("linked", "From Team performance", LINKED);
+  const act = url.get("act");
+  const onlyAct = LINKED.every((k) => k.startsWith("act") || !url.get(k));
+  if (act && onlyAct && url.get("actFrom") && url.get("actTo"))
+    chip(
+      "linked",
+      `${actLabels[act] ?? "Worked"}: ${rangeLabel(url.get("actFrom"), url.get("actTo"))}`,
+      LINKED,
+    );
+  else if (LINKED.some((k) => url.get(k))) chip("linked", "From Team performance", LINKED);
 
   function clearAll() {
     const kept = new URLSearchParams();
