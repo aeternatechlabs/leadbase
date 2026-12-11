@@ -57,12 +57,20 @@ const numbers: {
   key: NumKey;
   /** A label, or one that names the current value */
   label: string | ((n: number) => string);
-  hint?: string;
+  /** A hint, or one that uses the other settings */
+  hint?: string | ((s: SourcingSettings) => string);
   step?: string;
   min: number;
 }[] = [
-  { key: "dailyLimit", label: "Daily limit per agent", min: 0 },
-  { key: "teamLeadDailyLimit", label: "Daily limit for a team lead", min: 0 },
+  // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
+  {
+    key: "dailyLimit",
+    label: "Prospects held at once (agents)",
+    hint: (s) =>
+      `Each working day at ${s.distributionTime}, everyone is topped up to this many untouched prospects. Retries and follow-ups don't count. Someone who works in two lines gets half from each.`,
+    min: 0,
+  },
+  { key: "teamLeadDailyLimit", label: "Prospects held at once (team leads)", min: 0 },
   {
     key: "refillDays",
     label: "Days of prospects to keep ready",
@@ -161,7 +169,7 @@ function SettingsForm({
             key={n.key}
             id={`ss-${n.key}`}
             label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
-            hint={n.hint}
+            hint={typeof n.hint === "function" ? n.hint(s) : n.hint}
             error={errors[n.key]?.[0]}
           >
             <Input
@@ -397,7 +405,7 @@ function AgentRow({
           <Label htmlFor={`ap-${a.id}`}>Pause sourcing</Label>
         </div>
         <div className="flex items-center gap-2">
-          <Label htmlFor={`ao-${a.id}`}>Limit override</Label>
+          <Label htmlFor={`ao-${a.id}`}>Prospects held at once</Label>
           <Input
             id={`ao-${a.id}`}
             type="number"
@@ -409,7 +417,7 @@ function AgentRow({
             onBlur={() =>
               void update(
                 { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                `${a.name}: limit saved`,
+                `${a.name}: prospects held at once saved`,
               )
             }
             className="h-8 w-24"

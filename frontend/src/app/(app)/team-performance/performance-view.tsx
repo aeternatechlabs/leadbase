@@ -17,6 +17,7 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tooltip,
 } from "@leadbase/ui";
 import { ChartColumn, TriangleAlert } from "lucide-react";
 import Link from "next/link";
@@ -535,11 +536,16 @@ export function PerformanceView() {
             </h2>
             <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {rows.map((r) => {
-                const pct = r.today.limit
-                  ? Math.min(100, Math.round((r.today.worked / r.today.limit) * 100))
-                  : 0;
+                // Worked today and the hold limit are different numbers, so no progress bar
+                // (owner decision, 11 Dec 2026).
+                const worked = `${String(r.today.worked)} worked today`;
+                const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
                 return (
-                  <li key={r.agent.id} className="rounded-card border border-border bg-surface p-4">
+                  <li
+                    key={r.agent.id}
+                    aria-label={`${r.agent.name}: ${worked}, ${held}`}
+                    className="rounded-card border border-border bg-surface p-4"
+                  >
                     <div className="mb-2 flex items-center gap-2">
                       <span className="font-medium text-text">{r.agent.name}</span>
                       {r.agent.paused ? (
@@ -548,19 +554,14 @@ export function PerformanceView() {
                         <Badge>Off duty</Badge>
                       ) : null}
                     </div>
-                    <p className="mb-2 text-13 tabular-nums text-text-muted">
-                      {r.today.worked} of {r.today.limit} worked
-                    </p>
-                    <div
-                      role="progressbar"
-                      aria-label={`${r.agent.name}: ${String(r.today.worked)} of ${String(r.today.limit)} worked today`}
-                      aria-valuemin={0}
-                      aria-valuemax={r.today.limit}
-                      aria-valuenow={r.today.worked}
-                      className="h-2 overflow-hidden rounded-full bg-subtle"
+                    <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
+                    <Tooltip
+                      content={`Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`}
                     >
-                      <div className="h-full bg-primary" style={{ width: `${String(pct)}%` }} />
-                    </div>
+                      <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
+                        {held}
+                      </p>
+                    </Tooltip>
                   </li>
                 );
               })}
