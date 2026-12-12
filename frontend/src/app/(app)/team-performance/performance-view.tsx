@@ -532,6 +532,8 @@ export function PerformanceView() {
                 // (owner decision, 11 Dec 2026).
                 const worked = `${String(r.today.worked)} worked today`;
                 const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
+                // Managers may assign above the limit; distribution then gives this person nothing.
+                const over = r.pending.untouched > r.today.limit;
                 return (
                   <li
                     key={r.agent.id}
@@ -545,10 +547,15 @@ export function PerformanceView() {
                       ) : !r.agent.onDuty ? (
                         <Badge>Off duty</Badge>
                       ) : null}
+                      {over ? <Badge tone="warning">Over limit</Badge> : null}
                     </div>
                     <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
                     <Tooltip
-                      content={`Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`}
+                      content={
+                        over
+                          ? `${String(r.pending.untouched - r.today.limit)} above the limit of ${String(r.today.limit)}, from manual assigning. Distribution gives this person no new prospects until they are below it.`
+                          : `Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`
+                      }
                     >
                       <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
                         {held}
