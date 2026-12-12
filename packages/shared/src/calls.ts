@@ -124,6 +124,32 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
   called_today: "This number was already called today for another business line.",
 };
 
+const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** "Monday–Saturday" for a run of days, else the days listed. 0 is Sunday. */
+function daysText(days: number[]): string {
+  const d = [...new Set(days)].sort((a, b) => a - b);
+  if (d.length === 7) return "every day";
+  const run = d.every((x, i) => i === 0 || x === (d[i - 1] ?? 0) + 1);
+  if (run && d.length > 2) return `${dayNames[d[0] ?? 0]}–${dayNames[d.at(-1) ?? 0]}`;
+  return d.map((x) => dayNames[x]).join(", ");
+}
+
+/**
+ * The hours block with the hours actually saved in Settings → Hours, so the message never shows
+ * defaults that were changed. Prospect calls are also kept inside 09:00–21:00 IST (TRAI).
+ */
+export function outsideHoursReason(
+  block: "outside_hours" | "outside_prospect_hours",
+  outbound: { days: number[]; start: string; end: string },
+): string {
+  if (block === "outside_hours")
+    return `Outside the outbound calling hours (${daysText(outbound.days)} ${outbound.start}–${outbound.end} IST).`;
+  const start = outbound.start > "09:00" ? outbound.start : "09:00";
+  const end = outbound.end < "21:00" ? outbound.end : "21:00";
+  return `Outside the calling hours for prospects (${daysText(outbound.days)} ${start}–${end} IST). An admin sets the hours in Settings → Hours.`;
+}
+
 /** The reason shown for "called_today", with the line and the person who called. */
 export const calledTodayReason = (line: string, name: string) =>
   `Called today for ${line} by ${name}`;

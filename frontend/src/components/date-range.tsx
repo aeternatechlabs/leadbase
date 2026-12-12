@@ -107,7 +107,7 @@ export function DateRange({
         </ul>
         <fieldset className="border-t border-border pt-3">
           <legend className="mb-2 text-13 font-medium text-text">Custom range</legend>
-          <div className="flex items-center gap-2">
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
             <label htmlFor={`${id}-from`} className="sr-only">
               From
             </label>
@@ -117,7 +117,7 @@ export function DateRange({
               value={from}
               max={to || today}
               onChange={(e) => onChange({ from: e.target.value || null, to: to || null })}
-              className="h-8"
+              className="h-8 min-w-0 px-2"
             />
             <span aria-hidden className="text-text-muted">
               –
@@ -132,7 +132,7 @@ export function DateRange({
               min={from || undefined}
               max={today}
               onChange={(e) => onChange({ from: from || null, to: e.target.value || null })}
-              className="h-8"
+              className="h-8 min-w-0 px-2"
             />
           </div>
         </fieldset>

@@ -1068,6 +1068,38 @@ describe("team performance daily limit", () => {
     expect(limit(a.id)).toBe(20);
     expect(limit(b.id)).toBe(15);
   });
+
+  it("leaves out a first call made before a reassign from the minutes to first call", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const calledAt = new Date(Date.now() - 60 * 60_000);
+    // Called an hour ago by someone else, then reassigned to this agent 10 minutes ago.
+    const [id] = await prospects(1, STUDY, {
+      ownerId: a.id,
+      status: "retry",
+      assignedAt: new Date(Date.now() - 10 * 60_000),
+      firstCallAt: calledAt,
+    });
+    await prisma.call.create({
+      data: {
+        channel: "human",
+        direction: "outbound",
+        agentId: a.id,
+        prospectId: id ?? "",
+        providerCallId: "before-reassign",
+        e164: "+919845012345",
+        status: "no_answer",
+        createdAt: calledAt,
+      },
+    });
+    const rows = (
+      (await admin.get("/api/team-performance")).body as {
+        rows: { agent: { id: string }; callsMade: number; avgFirstCallMin: number | null }[];
+      }
+    ).rows;
+    const row = rows.find((r) => r.agent.id === a.id);
+    expect(row?.callsMade).toBe(1);
+    expect(row?.avgFirstCallMin).toBeNull();
+  });
 });
 
 describe("team lead and default line", () => {

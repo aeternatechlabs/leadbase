@@ -144,11 +144,13 @@ function PinnedSelect({
   const text = options.find((o) => o.value === value)?.label;
   return (
     <Select value={value} onValueChange={(v) => onChange(v || null)}>
+      {/* The trigger keeps its label and width when set; the chip below shows the value, so the
+          controls after it never move. */}
       <SelectTrigger
         aria-label={text ? `${label}: ${text}` : label}
-        className={cn(control, "w-auto max-w-64", value && "border-primary text-primary")}
+        className={cn(control, "w-auto", value && "border-primary text-primary")}
       >
-        <span>{text ? `${label}: ${text}` : label}</span>
+        <span>{label}</span>
       </SelectTrigger>
       <SelectContent>
         {options.map((o) => (
@@ -180,9 +182,10 @@ function PinnedText({
             type="button"
             variant="secondary"
             size="sm"
-            className={cn("max-w-64 font-normal", value && "border-primary text-primary")}
+            aria-label={value ? `${label}: ${value}` : label}
+            className={cn("font-normal", value && "border-primary text-primary")}
           >
-            <span className="truncate">{value ? `${label}: ${value}` : label}</span>
+            {label}
           </Button>
         </PopoverTrigger>
         <PopoverContent className="w-64">
@@ -416,8 +419,15 @@ export function ProspectFilterBar({
               )}
             >
               {label}
-              {n === null || n === undefined ? null : (
-                <span className="tabular-nums">{n.toLocaleString("en-IN")}</span>
+              {/* A placeholder holds the count's place on the first load, so the tabs don't
+                  widen when the numbers arrive. */}
+              {/* Room for three digits, so counts up to 999 never change the tab's width. */}
+              {n === null || n === undefined ? (
+                <span aria-hidden className="h-3 w-[3ch] rounded-sm bg-subtle" />
+              ) : (
+                <span className="min-w-[3ch] text-left tabular-nums">
+                  {n.toLocaleString("en-IN")}
+                </span>
               )}
             </button>
           ))}
