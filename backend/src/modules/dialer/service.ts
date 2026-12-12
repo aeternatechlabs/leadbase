@@ -7,6 +7,7 @@ import {
   isDndHangup,
   isUnansweredOutcome,
   liveTeamCallStatuses,
+  outsideHoursReason,
   unansweredCallStatuses,
   type CallMode,
   teamCallBlockLabels,
@@ -248,6 +249,13 @@ export function createDialerService(
     if (!block) return null;
     if (block === "called_today")
       return (await calledToday(p.e164, p.businessLineId, now)) ?? teamCallBlockLabels.called_today;
+    return blockText(block);
+  }
+
+  /** The text for a block; the hours blocks quote the hours saved in Settings → Hours. */
+  async function blockText(block: TeamCallBlock): Promise<string> {
+    if (block === "outside_hours" || block === "outside_prospect_hours")
+      return outsideHoursReason(block, (await settings.hours()).outbound);
     return teamCallBlockLabels[block];
   }
 
@@ -901,7 +909,7 @@ export function createDialerService(
       }
       return {
         block: f.block,
-        reason: f.block ? teamCallBlockLabels[f.block] : null,
+        reason: f.block ? await blockText(f.block) : null,
         series: f.series,
         e164: phone?.e164 ?? null,
         doNotRecord: contact.doNotRecord,
@@ -951,7 +959,7 @@ export function createDialerService(
             true,
           );
       }
-      if (f.block) throw new AppError("conflict", teamCallBlockLabels[f.block], { block: f.block });
+      if (f.block) throw new AppError("conflict", await blockText(f.block), { block: f.block });
       const { vobiz, urls } = requireVobiz();
       const e164 = phone?.e164 ?? "";
       const mobile = agent.mobileE164 ?? "";
@@ -1657,7 +1665,7 @@ export function createDialerService(
           ...l,
           e164: l.contact.phones[0]?.e164 ?? null,
           block,
-          reason: block ? teamCallBlockLabels[block] : null,
+          reason: block ? await blockText(block) : null,
         });
       }
       return out;
