@@ -83,6 +83,9 @@ export function withoutPanel(query: string, drop: string[] = []): string {
 
 const control = "h-8 whitespace-nowrap";
 
+/** A borderless select trigger, for the view tools beside the filters. */
+export const quiet = "border-transparent bg-transparent shadow-none hover:bg-subtle";
+
 /** A text filter that commits on Enter or blur and empties when the URL value is cleared. */
 function TextFilter({
   id,
@@ -124,21 +127,8 @@ function TextFilter({
   );
 }
 
-/** A pinned filter's clear button, shown only while it is set. */
-function ClearButton({ label, onClear }: { label: string; onClear: () => void }) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      size="icon"
-      aria-label={`Clear ${label}`}
-      onClick={onClear}
-      className="-ml-1.5 size-8"
-    >
-      <X aria-hidden />
-    </Button>
-  );
-}
+// A pinned filter has no clear button of its own: its chip in row 3 removes it, so a set
+// filter never grows a control and pushes the ones after it to a new place.
 
 function PinnedSelect({
   label,
@@ -153,24 +143,21 @@ function PinnedSelect({
 }) {
   const text = options.find((o) => o.value === value)?.label;
   return (
-    <span className="flex items-center">
-      <Select value={value} onValueChange={(v) => onChange(v || null)}>
-        <SelectTrigger
-          aria-label={text ? `${label}: ${text}` : label}
-          className={cn(control, "w-auto max-w-64", value && "border-primary text-primary")}
-        >
-          <span>{text ? `${label}: ${text}` : label}</span>
-        </SelectTrigger>
-        <SelectContent>
-          {options.map((o) => (
-            <SelectItem key={o.value} value={o.value}>
-              {o.label}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {value ? <ClearButton label={label} onClear={() => onChange(null)} /> : null}
-    </span>
+    <Select value={value} onValueChange={(v) => onChange(v || null)}>
+      <SelectTrigger
+        aria-label={text ? `${label}: ${text}` : label}
+        className={cn(control, "w-auto max-w-64", value && "border-primary text-primary")}
+      >
+        <span>{text ? `${label}: ${text}` : label}</span>
+      </SelectTrigger>
+      <SelectContent>
+        {options.map((o) => (
+          <SelectItem key={o.value} value={o.value}>
+            {o.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -186,7 +173,7 @@ function PinnedText({
   const id = useId();
   const [open, setOpen] = useState(false);
   return (
-    <span className="flex items-center">
+    <>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button
@@ -213,10 +200,23 @@ function PinnedText({
           />
         </PopoverContent>
       </Popover>
-      {value ? <ClearButton label={label} onClear={() => onChange(null)} /> : null}
-    </span>
+    </>
   );
 }
+
+const rowGrid = "grid grid-cols-[96px_minmax(0,1fr)] items-center gap-3";
+
+/** The keys the Filters popover sets, cleared together by its Reset. */
+const PANEL_FILTERS = [
+  "status",
+  "minRating",
+  "minReviews",
+  "phoneType",
+  "area",
+  "search",
+  "from",
+  "to",
+];
 
 /** One label/value row of the Filters popover. */
 function Row({
@@ -229,7 +229,7 @@ function Row({
   children: ReactNode;
 }) {
   return (
-    <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-3">
+    <div className={rowGrid}>
       <label htmlFor={htmlFor} className="text-13 text-text-muted">
         {label}
       </label>
@@ -253,7 +253,7 @@ function RowSelect({
 }) {
   return (
     <Select value={value || "any"} onValueChange={(v) => onChange(v === "any" ? null : v)}>
-      <SelectTrigger id={id} className={control}>
+      <SelectTrigger id={id} className={cn(control, value && "border-primary text-primary")}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -394,10 +394,12 @@ export function ProspectFilterBar({
   const lineChoices = [{ id: "", name: "All lines", count: linesTotal }, ...lines];
 
   return (
+    // The common list anatomy (Linear, Attio, Primer): row 1 says which set (work tabs, and the
+    // line on the right), row 2 is the toolbar (search and filters left, borderless view tools
+    // right), row 3 the active filters. Only filters carry borders, so the eye finds them first.
     <div className="mb-4 flex flex-col gap-3">
-      {/* Row 1: work tabs, and the line control when the user works more than one line. */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div role="tablist" aria-label="Work" className="flex flex-wrap gap-1">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border">
+        <div role="tablist" aria-label="Work" className="-mb-px flex flex-wrap">
           {workTabs.map(([tid, label, n]) => (
             <button
               key={tid || "all"}
@@ -407,8 +409,10 @@ export function ProspectFilterBar({
               // A tab click keeps the status filter and the sort (§3.10).
               onClick={() => url.set({ tab: tid || null })}
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-input px-3 text-13 font-medium transition-colors duration-150",
-                tab === tid ? "bg-primary-tint text-primary" : "text-text-muted hover:bg-subtle",
+                "inline-flex h-9 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-13 font-medium transition-colors duration-150",
+                tab === tid
+                  ? "border-primary text-primary"
+                  : "border-transparent text-text-muted hover:text-text",
               )}
             >
               {label}
@@ -418,59 +422,37 @@ export function ProspectFilterBar({
             </button>
           ))}
         </div>
-        {lines.length > 1 ? (
-          <>
-            <div
-              role="group"
-              aria-label="Business line"
-              className="hidden rounded-input border border-border-control p-0.5 xl:inline-flex"
+        <div className="mb-1 ml-auto flex items-center">
+          {/* One select at every width, so the line control never changes shape or place. */}
+          {lines.length > 1 ? (
+            <Select
+              value={line || "all"}
+              onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
             >
-              {lineChoices.map((l) => (
-                <button
-                  key={l.id || "all"}
-                  type="button"
-                  aria-pressed={line === l.id}
-                  onClick={() => url.set({ line: l.id || null })}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-[calc(var(--radius-input)-2px)] px-2.5 text-13",
-                    line === l.id ? "bg-primary text-on-primary" : "text-text hover:bg-subtle",
-                  )}
-                >
-                  {l.name}
-                  {l.count === undefined ? null : (
-                    <span className="tabular-nums opacity-80">
-                      {l.count.toLocaleString("en-IN")}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
-            <div className="xl:hidden">
-              <Select
-                value={line || "all"}
-                onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
+              <SelectTrigger
+                aria-label="Business line"
+                className={cn(control, quiet, "w-auto font-medium", line && "text-primary")}
               >
-                <SelectTrigger aria-label="Business line" className={cn(control, "w-auto")}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {lineChoices.map((l) => (
-                    <SelectItem key={l.id || "all"} value={l.id || "all"}>
-                      {l.name}
-                      {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </>
-        ) : null}
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {lineChoices.map((l) => (
+                  <SelectItem key={l.id || "all"} value={l.id || "all"}>
+                    {l.name}
+                    {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : null}
+        </div>
       </div>
 
-      {/* Row 2: search, pinned filters and the Filters popover; sort, views, columns right. */}
-      <div className="flex flex-col gap-2 md:flex-row md:items-center">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <form role="search" onSubmit={onSearch}>
+      {/* Row 2: search and filters left; sort, views and columns right, borderless. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {/* Wide enough for the whole placeholder; it never shrinks into a clipped hint. */}
+          <form role="search" onSubmit={onSearch} className="w-full sm:w-60 sm:shrink-0">
             <label htmlFor={`${id}-q`} className="sr-only">
               Search prospects
             </label>
@@ -481,8 +463,8 @@ export function ProspectFilterBar({
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search name, phone or website"
-                className="h-8 w-full pl-8 sm:w-64"
+                placeholder="Name, phone or website"
+                className="h-8 w-full pl-8"
               />
             </div>
           </form>
@@ -520,81 +502,104 @@ export function ProspectFilterBar({
                 ) : null}
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="flex w-[min(480px,calc(100vw-2rem))] flex-col gap-3 p-4">
-              <Row label="Phone type" htmlFor={`${id}-phone`}>
-                <RowSelect
-                  id={`${id}-phone`}
-                  value={url.get("phoneType")}
-                  any="Any phone type"
-                  options={phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] }))}
-                  onChange={(v) => url.set({ phoneType: v })}
-                />
-              </Row>
-              <Row label="Rating" htmlFor={`${id}-rating`}>
-                <RowSelect
-                  id={`${id}-rating`}
-                  value={url.get("minRating")}
-                  any="Any rating"
-                  options={ratings.map((r) => ({
-                    value: r,
-                    label: `${Number(r).toFixed(1)} and up`,
-                  }))}
-                  onChange={(v) => url.set({ minRating: v })}
-                />
-              </Row>
-              <Row label="Reviews" htmlFor={`${id}-reviews`}>
-                <RowSelect
-                  id={`${id}-reviews`}
-                  value={url.get("minReviews")}
-                  any="Any number"
-                  options={reviews.map((r) => ({ value: r, label: `${r} or more` }))}
-                  onChange={(v) => url.set({ minReviews: v })}
-                />
-              </Row>
-              <Row label="Area" htmlFor={`${id}-area`}>
-                <TextFilter
-                  id={`${id}-area`}
-                  value={url.get("area")}
-                  placeholder="Area or pincode"
-                  onCommit={(v) => url.set({ area: v })}
-                />
-              </Row>
-              {canManage ? (
-                <Row label="Saved search" htmlFor={`${id}-search`}>
-                  <RowSelect
-                    id={`${id}-search`}
-                    value={url.get("search")}
-                    any="Any saved search"
-                    options={searches.map((s) => ({ value: s.id, label: s.name }))}
-                    onChange={(v) => url.set({ search: v })}
-                  />
-                </Row>
-              ) : null}
-              <div className="grid grid-cols-[120px_minmax(0,1fr)] items-center gap-3">
-                <span className="text-13 text-text-muted">Imported</span>
-                <DateRange
-                  label="Imported"
-                  from={url.get("from")}
-                  to={url.get("to")}
-                  onChange={(r) => url.set(r)}
-                  className="justify-start"
-                />
+            <PopoverContent
+              align="start"
+              className="flex w-[min(400px,calc(100vw-2rem))] flex-col gap-2.5 p-0 pb-4"
+            >
+              {/* A title bar with Reset, then the filters in two groups split by a rule. */}
+              <div className="flex h-11 items-center justify-between border-b border-border px-4">
+                <span className="text-13 font-medium text-text">More filters</span>
+                {panelCount ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="-mr-2 h-7"
+                    onClick={() => url.set(Object.fromEntries(PANEL_FILTERS.map((k) => [k, null])))}
+                  >
+                    Reset
+                  </Button>
+                ) : null}
               </div>
-              {statusShown ? (
-                <Row label="Status" htmlFor={`${id}-status`}>
+              <div className="flex flex-col gap-2.5 px-4 pt-1.5">
+                <Row label="Phone type" htmlFor={`${id}-phone`}>
                   <RowSelect
-                    id={`${id}-status`}
-                    value={url.get("status")}
-                    any="Any status"
-                    options={statusOptions}
-                    onChange={(v) => url.set({ status: v })}
+                    id={`${id}-phone`}
+                    value={url.get("phoneType")}
+                    any="Any phone type"
+                    options={phoneTypes.map((t) => ({ value: t, label: phoneTypeLabels[t] }))}
+                    onChange={(v) => url.set({ phoneType: v })}
                   />
                 </Row>
-              ) : null}
+                <Row label="Rating" htmlFor={`${id}-rating`}>
+                  <RowSelect
+                    id={`${id}-rating`}
+                    value={url.get("minRating")}
+                    any="Any rating"
+                    options={ratings.map((r) => ({
+                      value: r,
+                      label: `${Number(r).toFixed(1)} and up`,
+                    }))}
+                    onChange={(v) => url.set({ minRating: v })}
+                  />
+                </Row>
+                <Row label="Reviews" htmlFor={`${id}-reviews`}>
+                  <RowSelect
+                    id={`${id}-reviews`}
+                    value={url.get("minReviews")}
+                    any="Any number"
+                    options={reviews.map((r) => ({ value: r, label: `${r} or more` }))}
+                    onChange={(v) => url.set({ minReviews: v })}
+                  />
+                </Row>
+                <Row label="Area" htmlFor={`${id}-area`}>
+                  <TextFilter
+                    id={`${id}-area`}
+                    value={url.get("area")}
+                    placeholder="Area or pincode"
+                    onCommit={(v) => url.set({ area: v })}
+                  />
+                </Row>
+              </div>
+              <div className="mx-4 border-t border-border" />
+              <div className="flex flex-col gap-2.5 px-4">
+                {canManage ? (
+                  <Row label="Saved search" htmlFor={`${id}-search`}>
+                    <RowSelect
+                      id={`${id}-search`}
+                      value={url.get("search")}
+                      any="Any saved search"
+                      options={searches.map((s) => ({ value: s.id, label: s.name }))}
+                      onChange={(v) => url.set({ search: v })}
+                    />
+                  </Row>
+                ) : null}
+                <div className={rowGrid}>
+                  <span className="text-13 text-text-muted">Imported</span>
+                  <DateRange
+                    label="Imported"
+                    from={url.get("from")}
+                    to={url.get("to")}
+                    onChange={(r) => url.set(r)}
+                    className="justify-start"
+                  />
+                </div>
+                {statusShown ? (
+                  <Row label="Status" htmlFor={`${id}-status`}>
+                    <RowSelect
+                      id={`${id}-status`}
+                      value={url.get("status")}
+                      any="Any status"
+                      options={statusOptions}
+                      onChange={(v) => url.set({ status: v })}
+                    />
+                  </Row>
+                ) : null}
+              </div>
             </PopoverContent>
           </Popover>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center gap-2 md:justify-end">{end}</div>
+        <div className="ml-auto flex items-center gap-1">{end}</div>
       </div>
 
       {/* Row 3: only when something non-default is set. */}

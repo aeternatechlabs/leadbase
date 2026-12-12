@@ -115,8 +115,10 @@ test("filters and a saved view survive a reload", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Stage, 1 selected" })).toBeVisible();
   await expect(page.getByRole("button", { name: viewName })).toBeVisible();
 
-  // Applying the view from a clean list restores the same filters.
-  await page.goto("/leads/");
+  // Applying the view from a clean list restores the same filters. A bare /leads/ would bring
+  // back the tab's last filters, so clear them first.
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(page).not.toHaveURL(/stage=/);
   await page.getByRole("button", { name: "Views" }).click();
   await page.getByRole("menuitem", { name: viewName }).click();
   await expect(page).toHaveURL(/stage=new/);

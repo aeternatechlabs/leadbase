@@ -61,15 +61,18 @@ export function ColumnPicker({
   columns,
   isVisible,
   onToggle,
+  quiet,
 }: {
   columns: readonly { id: string; label: string }[];
   isVisible: (id: string) => boolean;
   onToggle: (id: string, visible: boolean) => void;
+  /** Borderless, for a toolbar whose filters carry the borders */
+  quiet?: boolean;
 }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="secondary" size="sm">
+        <Button variant={quiet ? "ghost" : "secondary"} size="sm">
           <Columns3 aria-hidden />
           Columns
         </Button>

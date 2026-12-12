@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { ApiError, api, authApi } from "./api";
+import { forgetListState } from "./url-state";
 
 export type Me = {
   user: {
@@ -89,6 +90,7 @@ export function useSignOut() {
   return async () => {
     await authApi("/sign-out").catch(() => undefined);
     queryClient.clear();
+    forgetListState();
     router.replace("/login/");
   };
 }

@@ -278,7 +278,8 @@ function SearchCard({
             </DropdownMenu>
           </div>
         </div>
-        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-[2fr_2fr_1.5fr_1fr_1fr]">
+        {/* Wide columns for the terms and the area, which carry place names; short ones last. */}
+        <dl className="grid grid-cols-2 gap-x-6 gap-y-3 md:grid-cols-[2fr_1.5fr_2fr_1fr_1fr]">
           <Meta label="Search terms">
             <span className="line-clamp-2">{terms.join(", ")}</span>
             {moreTerms > 0 ? <span className="text-text-muted">+{moreTerms} more</span> : null}
