@@ -227,7 +227,9 @@ export function createPerformanceService(
         const firsts = mine.flatMap((c) =>
           c.prospect?.assignedAt &&
           c.prospect.firstCallAt &&
-          c.prospect.firstCallAt.getTime() === c.createdAt.getTime()
+          c.prospect.firstCallAt.getTime() === c.createdAt.getTime() &&
+          // A reassign moves the assigned time but keeps the first call, which would go negative.
+          c.prospect.firstCallAt >= c.prospect.assignedAt
             ? [c.prospect.firstCallAt.getTime() - c.prospect.assignedAt.getTime()]
             : [],
         );
