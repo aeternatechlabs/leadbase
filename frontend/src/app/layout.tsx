@@ -11,7 +11,9 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${fontVariables} h-full antialiased`}>
+    // The scrollbar's space is always kept, so a list growing past the window height doesn't
+    // move the page sideways.
+    <html lang="en" className={`${fontVariables} h-full antialiased [scrollbar-gutter:stable]`}>
       <body className="flex min-h-full flex-col bg-bg text-text">
         <Providers>{children}</Providers>
       </body>

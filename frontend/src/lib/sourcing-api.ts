@@ -490,6 +490,8 @@ export const useProspects = (q: string) =>
         lines?: Record<string, number>;
         linesTotal?: number;
       }>(withQuery("/api/sourcing/prospects", q)),
+    // The last rows and counts stay up while a new filter loads, so the page keeps its shape.
+    placeholderData: (prev) => prev,
   });
 
 export const useProspect = (id: string) =>
@@ -534,6 +536,7 @@ export const usePerformance = (q: string) =>
   useQuery({
     queryKey: sourcingKeys.performance(q),
     queryFn: () => api<Performance>(withQuery("/api/team-performance", q)),
+    placeholderData: (prev) => prev,
   });
 
 /** The agent's Manual call still waiting for its outcome, so a reload never loses it. */

@@ -390,135 +390,150 @@ export function ProspectsView() {
               </Button>
             </div>
           ) : null}
-          <Table>
-            <TableCaption>Prospects</TableCaption>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {canManage ? (
-                  <TableHead pin="select">
-                    <Checkbox
-                      aria-label="Select all prospects on this page"
-                      checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
-                      onCheckedChange={(v) => selection.setAll(allIds, v === true)}
-                    />
-                  </TableHead>
-                ) : null}
-                <TableHead pin={canManage ? "afterSelect" : "lead"}>Name</TableHead>
-                {columns
-                  .filter((c) => cols.isVisible(c.id))
-                  .map((c) => (
-                    <TableHead key={c.id}>{c.label}</TableHead>
-                  ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((p) => (
-                <TableRow key={p.id}>
+          {/* While a new filter loads, the last rows stay, dimmed, instead of a skeleton. */}
+          <div
+            aria-busy={prospects.isPlaceholderData}
+            className={cn(
+              "transition-opacity duration-150",
+              prospects.isPlaceholderData && "pointer-events-none opacity-60",
+            )}
+          >
+            <Table>
+              <TableCaption>Prospects</TableCaption>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
                   {canManage ? (
-                    <TableCell pin="select">
+                    <TableHead pin="select">
                       <Checkbox
-                        aria-label={`Select ${p.name}`}
-                        checked={selection.has(p.id)}
-                        onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                        aria-label="Select all prospects on this page"
+                        checked={
+                          allSelected ? true : selection.ids.length ? "indeterminate" : false
+                        }
+                        onCheckedChange={(v) => selection.setAll(allIds, v === true)}
                       />
-                    </TableCell>
+                    </TableHead>
                   ) : null}
-                  <TableCell pin={canManage ? "afterSelect" : "lead"}>
-                    <Link
-                      href={`/sourcing/prospects/detail/?id=${p.id}`}
-                      data-row-link
-                      title={p.name}
-                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
-                    >
-                      {p.name}
-                    </Link>
-                  </TableCell>
-                  {cols.isVisible("phone") ? (
-                    <TableCell className="text-13">
-                      <span className="font-mono">{formatPhone(p.e164)}</span>
-                      {p.phoneType && p.phoneType !== "mobile" ? (
-                        <Badge className="ml-2">
-                          {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
-                        </Badge>
-                      ) : null}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("category") ? <TableCell>{p.category ?? "—"}</TableCell> : null}
-                  {cols.isVisible("area") ? (
-                    <TableCell>
-                      {p.area ?? "—"}
-                      {p.pincode ? <span className="ml-1 text-text-muted">{p.pincode}</span> : null}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("rating") ? (
-                    <TableCell className="tabular-nums">
-                      {p.rating === null
-                        ? "—"
-                        : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("website") ? (
-                    <TableCell className="max-w-44 truncate">
-                      {p.website ? (
-                        <a
-                          href={p.website}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="text-primary hover:underline"
-                        >
-                          {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
-                  {cols.isVisible("owner") ? (
-                    <TableCell>
-                      {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("status") ? (
-                    <TableCell>
-                      <StatusBadge p={p} />
-                      {p.outsideRule ? (
-                        <Tooltip
-                          content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
-                        >
-                          <span tabIndex={0} className="mt-1 inline-flex">
-                            <Badge tone="neutral">Outside line rule</Badge>
-                          </span>
-                        </Tooltip>
-                      ) : null}
-                      {p.notTheirLine ? (
-                        <Badge tone="warning" className="mt-1">
-                          Not your line any more
-                        </Badge>
-                      ) : null}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("nextStep") ? (
-                    <TableCell className="text-13">
-                      {p.nextStep ? (
-                        <span className="flex flex-col">
-                          <span>
-                            {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
-                          </span>
-                          <span className="text-text-muted">{dueLabel(p.nextStep.dueAt).text}</span>
-                        </span>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("imported") ? (
-                    <TableCell>{formatDate(p.createdAt)}</TableCell>
-                  ) : null}
+                  <TableHead pin={canManage ? "afterSelect" : "lead"}>Name</TableHead>
+                  {columns
+                    .filter((c) => cols.isVisible(c.id))
+                    .map((c) => (
+                      <TableHead key={c.id}>{c.label}</TableHead>
+                    ))}
                 </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+              </TableHeader>
+              <TableBody>
+                {rows.map((p) => (
+                  <TableRow key={p.id}>
+                    {canManage ? (
+                      <TableCell pin="select">
+                        <Checkbox
+                          aria-label={`Select ${p.name}`}
+                          checked={selection.has(p.id)}
+                          onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                        />
+                      </TableCell>
+                    ) : null}
+                    <TableCell pin={canManage ? "afterSelect" : "lead"}>
+                      <Link
+                        href={`/sourcing/prospects/detail/?id=${p.id}`}
+                        data-row-link
+                        title={p.name}
+                        className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                      >
+                        {p.name}
+                      </Link>
+                    </TableCell>
+                    {cols.isVisible("phone") ? (
+                      <TableCell className="text-13">
+                        <span className="font-mono">{formatPhone(p.e164)}</span>
+                        {p.phoneType && p.phoneType !== "mobile" ? (
+                          <Badge className="ml-2">
+                            {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
+                          </Badge>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("category") ? <TableCell>{p.category ?? "—"}</TableCell> : null}
+                    {cols.isVisible("area") ? (
+                      <TableCell>
+                        {p.area ?? "—"}
+                        {p.pincode ? (
+                          <span className="ml-1 text-text-muted">{p.pincode}</span>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("rating") ? (
+                      <TableCell className="tabular-nums">
+                        {p.rating === null
+                          ? "—"
+                          : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("website") ? (
+                      <TableCell className="max-w-44 truncate">
+                        {p.website ? (
+                          <a
+                            href={p.website}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            className="text-primary hover:underline"
+                          >
+                            {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                          </a>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
+                    {cols.isVisible("owner") ? (
+                      <TableCell>
+                        {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("status") ? (
+                      <TableCell>
+                        <StatusBadge p={p} />
+                        {p.outsideRule ? (
+                          <Tooltip
+                            content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
+                          >
+                            <span tabIndex={0} className="mt-1 inline-flex">
+                              <Badge tone="neutral">Outside line rule</Badge>
+                            </span>
+                          </Tooltip>
+                        ) : null}
+                        {p.notTheirLine ? (
+                          <Badge tone="warning" className="mt-1">
+                            Not your line any more
+                          </Badge>
+                        ) : null}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("nextStep") ? (
+                      <TableCell className="text-13">
+                        {p.nextStep ? (
+                          <span className="flex flex-col">
+                            <span>
+                              {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
+                            </span>
+                            <span className="text-text-muted">
+                              {dueLabel(p.nextStep.dueAt).text}
+                            </span>
+                          </span>
+                        ) : (
+                          "—"
+                        )}
+                      </TableCell>
+                    ) : null}
+                    {cols.isVisible("imported") ? (
+                      <TableCell>{formatDate(p.createdAt)}</TableCell>
+                    ) : null}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
           {overAssign ? (
             <Dialog open onOpenChange={(v) => !v && setOverAssign(null)}>
               <DialogContent>
