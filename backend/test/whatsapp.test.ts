@@ -82,7 +82,12 @@ const integrations: Integrations = {
   store,
   configured: { meta: true, gemini: true, sarvam: false, r2: true, vobiz: false },
 };
-const services = createServices(prisma, { integrations, mailer, logger: silentLogger });
+const services = createServices(prisma, {
+  integrations,
+  mailer,
+  logger: silentLogger,
+  queue: () => queue,
+});
 const queue = createInlineQueue(() => jobHandlers(services), silentLogger);
 const app = createApp({
   env,

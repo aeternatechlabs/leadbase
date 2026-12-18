@@ -135,6 +135,24 @@ describe("jobs run through pg-boss in the worker, not the API", () => {
     );
   });
 
+  it("queues the WhatsApp follow-up 24 hours ahead, with retries and a dead-letter job", async () => {
+    const queue = createPgBossQueue(apiBoss);
+    const at = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    await queue.send(
+      jobNames.whatsappFollowUp,
+      { leadId: "lead-1", kind: "follow_up" },
+      { startAfter: at, deadLetter: jobNames.whatsappAutoFailed },
+    );
+    const [job] = await apiBoss.findJobs(jobNames.whatsappFollowUp);
+    expect(job?.data).toEqual({ leadId: "lead-1", kind: "follow_up" });
+    expect(job?.state).toBe("created");
+    expect(Math.abs((job?.startAfter.getTime() ?? 0) - at.getTime())).toBeLessThan(1000);
+    expect(job?.retryLimit).toBe(5);
+    expect((job as { deadLetter?: string } | undefined)?.deadLetter).toBe(
+      jobNames.whatsappAutoFailed,
+    );
+  });
+
   it("schedules the due sweep every minute and its job sends the 15-minute notice once", async () => {
     const user = await prisma.user.findFirstOrThrow();
     const contact = await prisma.contact.create({ data: { name: "Asha", source: "manual" } });

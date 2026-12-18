@@ -3,7 +3,7 @@ import { loadEnv } from "./config/env.js";
 import { integrationsFromEnv } from "./integrations/index.js";
 import { createLogger } from "./lib/logger.js";
 import { createMailer } from "./lib/mailer.js";
-import { startPgBoss, startWorkers } from "./lib/queue.js";
+import { createPgBossQueue, startPgBoss, startWorkers } from "./lib/queue.js";
 import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 
 // The leadbase-worker process (MASTER-PLAN §2, §6). It runs every pg-boss job: website form
@@ -15,15 +15,18 @@ import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 const env = loadEnv();
 const logger = createLogger(env.LOG_LEVEL);
 const prisma = createPrismaClient(env.DATABASE_URL);
+// Only the worker runs cron schedules; the API's pg-boss instance only sends.
+const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });
+// Jobs that start other jobs: the website form's first WhatsApp reply, then its follow-up.
+const queue = createPgBossQueue(boss);
 const services = createServices(prisma, {
   integrations: integrationsFromEnv(env),
   mailer: createMailer(env),
   logger,
   webhookBaseUrl: env.WEBHOOK_BASE_URL,
   apifyWebhookUrl: apifyWebhookUrl(env.WEBHOOK_BASE_URL ?? env.API_URL, env.APIFY_WEBHOOK_SECRET),
+  queue: () => queue,
 });
-// Only the worker runs cron schedules; the API's pg-boss instance only sends.
-const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });
 await startWorkers(boss, jobHandlers(services), logger);
 
 logger.info("leadbase worker running");

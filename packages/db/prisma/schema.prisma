@@ -455,6 +455,7 @@ model Lead {
   consents           Consent[]
   campaignRows       CampaignMember[]
   calls              Call[]
+  autoSends          WhatsappAutoSend[]
 
   businessLine BusinessLine? @relation(fields: [businessLineId], references: [id])
 
@@ -687,6 +688,37 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@map("messages")
+}
+
+/// The automatic WhatsApp sends of the website reply flow (§11.1 step 6): one first reply and one
+/// follow-up per website lead at most. The unique key makes every job retry safe.
+model WhatsappAutoSend {
+  id        String    @id @default(cuid())
+  leadId    String
+  contactId String
+  /// "first_reply" | "follow_up"
+  kind      String
+  e164      String
+  /// The website submission id
+  sourceRef String?
+  /// "pending" | "sending" | "sent" | "blocked" | "skipped" | "failed"
+  status    String    @default("pending")
+  reason              String?
+  messageId           String?
+  /// The accepted template's cost, fixed before Meta is called so recovery uses the same amount.
+  budgetAmountMicro   Int?
+  /// Set atomically with the budget-ledger increment, making accepted-send recovery idempotent.
+  budgetRecordedAt    DateTime?
+  sentAt              DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  lead      Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@unique([leadId, kind])
+  @@index([e164, kind, sentAt])
+  @@index([messageId])
+  @@index([sourceRef])
+  @@map("whatsapp_auto_sends")
 }
 
 /// Message templates (§3.3), one row per name and language.

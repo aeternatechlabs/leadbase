@@ -45,6 +45,56 @@ export const updateTaskSchema = z
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
+ * A fallback task for a lead's owner (§11.1 step 9): the reply flow could not reach the customer
+ * by itself, so a person acts. One task per lead and title, so a retried job or webhook never
+ * adds a second. The owner is the lead's, else the contact's, else an active admin. The task is
+ * due at once, so the due-task sweep notifies the owner. Must run inside a transaction.
+ */
+export async function ensureOwnerTask(
+  tx: Prisma.TransactionClient,
+  input: { leadId: string; title: string; type?: TaskType },
+): Promise<{ id: string; created: boolean } | null> {
+  const title = input.title.slice(0, 200);
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`owner-task:${input.leadId}:${title}`}))`;
+  const existing = await tx.task.findFirst({
+    where: { leadId: input.leadId, title },
+    select: { id: true },
+  });
+  if (existing) return { id: existing.id, created: false };
+  const lead = await tx.lead.findUnique({
+    where: { id: input.leadId },
+    select: { ownerId: true, contactId: true, contact: { select: { ownerId: true } } },
+  });
+  if (!lead) return null;
+  const assigneeId =
+    lead.ownerId ??
+    lead.contact.ownerId ??
+    (
+      await tx.user.findFirst({
+        where: {
+          status: "active",
+          isBreakGlass: false,
+          roleRef: { permissions: { some: { permission: "users.manage" } } },
+        },
+        orderBy: { createdAt: "asc" },
+        select: { id: true },
+      })
+    )?.id;
+  if (!assigneeId) return null;
+  const task = await tx.task.create({
+    data: {
+      type: input.type ?? "follow_up",
+      title,
+      dueAt: new Date(),
+      assigneeId,
+      contactId: lead.contactId,
+      leadId: input.leadId,
+    },
+  });
+  return { id: task.id, created: true };
+}
+
+/**
  * A prospect's call back or meeting is finished by saving the call's outcome on the prospect, so
  * the prospect always moves on with it (owner decision, 4 Dec 2026). Only "Send info" is ticked
  * done here, once the agent has sent it from their own WhatsApp or email.

@@ -115,6 +115,7 @@ const integrations: Integrations = {
   configured: { meta: false, gemini: false, sarvam: false, r2: true, vobiz: true, apify: true },
 };
 const services = createServices(prisma, {
+  queue: () => queue,
   integrations,
   mailer,
   logger: silentLogger,

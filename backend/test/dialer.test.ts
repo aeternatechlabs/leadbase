@@ -90,6 +90,7 @@ const integrations: Integrations = {
   configured: { meta: false, gemini: false, sarvam: false, r2: true, vobiz: true },
 };
 const services = createServices(prisma, {
+  queue: () => queue,
   integrations,
   mailer,
   logger: silentLogger,
@@ -587,6 +588,47 @@ describe("mandatory outcome (§11.4 step 7)", () => {
     expect(call.status).toBe("no_answer");
     expect(call.outcome).toBe("no_answer");
     expect((await place(contactId)).status).toBe(201);
+  });
+});
+
+describe("Phone-call fallback (§11.1 step 7)", () => {
+  /** Places a call the customer does not answer, then moves it back past the attempt window. */
+  async function unanswered(contactId: string) {
+    expect((await place(contactId)).status).toBe(201);
+    const uuid = placed.at(-1)?.uuid ?? "";
+    await vobiz("/webhooks/vobiz/answer", { CallUUID: uuid, Direction: "outbound" });
+    await hangup(uuid);
+    await prisma.call.update({
+      where: { providerCallId: uuid },
+      data: { createdAt: new Date(Date.now() - 25 * 60 * 60 * 1000) },
+    });
+  }
+  const fallbackTasks = (leadId: string) =>
+    prisma.task.findMany({
+      where: { leadId, title: { startsWith: "Send the customer one email" } },
+    });
+
+  it("gives the owner one email task after 2 unanswered calls to a website Phone-call lead", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    await prisma.lead.update({ where: { id: leadId }, data: { preferredChannel: "phone" } });
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(0);
+    await unanswered(contactId);
+    const tasks = await fallbackTasks(leadId);
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]).toMatchObject({ assigneeId: adminId, contactId, status: "open" });
+    // Another unanswered call adds no second task, and nothing goes on WhatsApp.
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(1);
+    expect(await prisma.message.count()).toBe(0);
+  });
+
+  it("does nothing for a website lead that chose another channel", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    await prisma.lead.update({ where: { id: leadId }, data: { preferredChannel: "email" } });
+    await unanswered(contactId);
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(0);
   });
 });
 

@@ -1,5 +1,6 @@
 import {
   handoffReasons,
+  serviceName,
   templateLanguages,
   WINDOW_MS,
   type HandoffReason,
@@ -134,6 +135,115 @@ export function templateProblems(body: string, variables: TemplateVariable[]): s
 /** Fills named variables for a preview or the stored copy of a sent template. */
 export function fillTemplate(body: string, params: Record<string, string>): string {
   return body.replace(/\{\{([a-z_][a-z0-9_]*)\}\}/g, (all, name: string) => params[name] ?? all);
+}
+
+// The website reply flow (§11.1 step 6, owner decision 18 Dec 2026: the follow-up goes 24 hours
+// after the first reply, not 2 days).
+
+export const FIRST_REPLY_TEMPLATE = "enquiry_whatsapp_reply";
+export const FOLLOW_UP_TEMPLATE = "enquiry_follow_up";
+/** Both automatic messages are English: the form does not ask for a language. */
+export const AUTO_TEMPLATE_LANGUAGE = "en";
+/** The one follow-up goes this long after the first reply, if the customer has not replied. */
+export const FOLLOW_UP_DELAY_MS = 24 * 60 * 60 * 1000;
+/** No second automatic first reply to the same number within this time. */
+export const AUTO_REPLY_GAP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * `customer_name`: the first word of the name. Line breaks, tabs and repeated spaces are removed,
+ * because Meta rejects a variable that holds them. Empty when the name has no word.
+ */
+export function customerFirstName(name: string): string {
+  return (
+    name
+      .replace(/[\r\n\t]+/g, " ")
+      .trim()
+      .split(/\s+/)[0] ?? ""
+  );
+}
+
+/** `service`: the service's name for exactly one real service, else "your project". */
+export function serviceValue(slugs: readonly string[]): string {
+  const [only] = slugs;
+  if (slugs.length !== 1 || !only || only === "not-sure") return "your project";
+  return serviceName(only);
+}
+
+export type AutoBlockReason =
+  "suppressed" | "no_consent" | "template_not_approved" | "budget" | "recent_auto_reply";
+
+export const autoBlockText: Record<AutoBlockReason, string> = {
+  suppressed: "the contact asked us to stop",
+  no_consent: "there is no active WhatsApp consent",
+  template_not_approved: "the template is not approved by Meta",
+  budget: "the WhatsApp daily budget is used up",
+  recent_auto_reply: "this number had an automatic reply in the last 24 hours",
+};
+
+export type FirstReplyFacts = {
+  suppressed: boolean;
+  consentActive: boolean;
+  templateApproved: boolean;
+  budgetAvailable: boolean;
+  lastAutoReplyAt: Date | null;
+  windowExpiresAt: Date | null;
+  now: Date;
+};
+
+export type FirstReplyDecision =
+  { send: "template" } | { send: "text" } | { send: "none"; reason: AutoBlockReason };
+
+/**
+ * The automatic first reply (§11.1 step 6), checked in order. Any failed check sends nothing and
+ * gives the owner a task with the reason. An open window sends the same text as a free message.
+ */
+export function decideFirstReply(f: FirstReplyFacts): FirstReplyDecision {
+  if (f.suppressed) return { send: "none", reason: "suppressed" };
+  if (!f.consentActive) return { send: "none", reason: "no_consent" };
+  if (!f.templateApproved) return { send: "none", reason: "template_not_approved" };
+  if (!f.budgetAvailable) return { send: "none", reason: "budget" };
+  if (f.lastAutoReplyAt && f.now.getTime() - f.lastAutoReplyAt.getTime() < AUTO_REPLY_GAP_MS)
+    return { send: "none", reason: "recent_auto_reply" };
+  return isWindowOpen(f.windowExpiresAt, f.now) ? { send: "text" } : { send: "template" };
+}
+
+export type FollowUpFacts = {
+  alreadySent: boolean;
+  /** When the first reply was accepted by Meta; null if it never was */
+  firstSentAt: Date | null;
+  /** The first reply later failed (for example Meta error 131026) */
+  firstFailed: boolean;
+  /** Any message from the customer since the first reply */
+  repliedSince: boolean;
+  suppressed: boolean;
+  consentActive: boolean;
+  templateApproved: boolean;
+  budgetAvailable: boolean;
+  now: Date;
+};
+
+export type FollowUpDecision =
+  | { send: "template" }
+  | { send: "not_due" }
+  | { send: "skip"; why: "sent" | "no_first_reply" | "first_failed" | "replied" | AutoBlockReason }
+  | { send: "none"; reason: "template_not_approved" | "budget" };
+
+/**
+ * The one follow-up (§11.1 step 6): 24 hours after the first reply, only without a reply from the
+ * customer, never twice. A reply, a stop request or an ended consent skips it quietly; an
+ * unapproved template or a used-up budget sends nothing and gives the owner a task.
+ */
+export function decideFollowUp(f: FollowUpFacts): FollowUpDecision {
+  if (f.alreadySent) return { send: "skip", why: "sent" };
+  if (!f.firstSentAt) return { send: "skip", why: "no_first_reply" };
+  if (f.firstFailed) return { send: "skip", why: "first_failed" };
+  if (f.repliedSince) return { send: "skip", why: "replied" };
+  if (f.suppressed) return { send: "skip", why: "suppressed" };
+  if (!f.consentActive) return { send: "skip", why: "no_consent" };
+  if (f.now.getTime() < f.firstSentAt.getTime() + FOLLOW_UP_DELAY_MS) return { send: "not_due" };
+  if (!f.templateApproved) return { send: "none", reason: "template_not_approved" };
+  if (!f.budgetAvailable) return { send: "none", reason: "budget" };
+  return { send: "template" };
 }
 
 /** Daily cap state for a provider (§4.1): alerts at 80%, automated actions stop at 100%. */

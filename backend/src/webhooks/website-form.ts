@@ -6,9 +6,10 @@ import { z } from "zod";
 import { writeAudit } from "../lib/audit.js";
 import { safeEqual } from "../lib/crypto.js";
 import { AppError } from "../lib/errors.js";
-import { toE164 } from "../lib/phone.js";
+import { emailKey, toE164 } from "../lib/phone.js";
 import { jobNames, type JobQueue } from "../lib/queue.js";
 import { handler } from "../http/handler.js";
+import { ensureOwnerTask } from "../modules/activity/service.js";
 import { pickAssignee } from "../modules/assignment/service.js";
 import type { ConsentService } from "../modules/consent/service.js";
 import { findOrCreateContact } from "../modules/contacts/service.js";
@@ -71,9 +72,8 @@ export const websiteFormSchema = z
         message: "A phone number is required for this reply choice.",
       });
     }
-    if (v.phone && !toE164(v.phone)) {
-      ctx.addIssue({ code: "custom", path: ["phone"], message: "Not a valid phone number." });
-    }
+    // A number Leadbase cannot read is not rejected: the website has already emailed the team and
+    // the customer, so the lead is kept without the phone and its owner gets a task (§11.1).
   });
 export type WebsiteForm = z.infer<typeof websiteFormSchema>;
 
@@ -140,14 +140,41 @@ export function evidenceText(form: WebsiteForm): string {
  * Processes one stored submission (§11.1): match or create the contact, create the lead, store the
  * consents with their evidence, assign round-robin and notify the assignee. Runs once per event.
  */
+export const SUPPRESSED_FORM_TASK =
+  "Confirm by email before lifting the suppression. This contact asked us to stop earlier and sent a new website form; Leadbase did not lift it and sent nothing automatically";
+export const BAD_PHONE_TASK =
+  "Reply by email: the phone number on the website form could not be read, so no call or WhatsApp was started";
+
+/**
+ * Queues the automatic first WhatsApp reply for every row still pending from this submission.
+ * Called after the transaction commits, and again on a retry, so a crash between the commit and
+ * the enqueue never loses the reply. The job itself is idempotent.
+ */
+async function enqueueFirstReplies(prisma: PrismaClient, queue: JobQueue, submissionId: string) {
+  const rows = await prisma.whatsappAutoSend.findMany({
+    where: { sourceRef: submissionId, kind: "first_reply", status: "pending" },
+    select: { leadId: true },
+  });
+  for (const r of rows)
+    await queue.send(
+      jobNames.whatsappFirstReply,
+      { leadId: r.leadId, kind: "first_reply" },
+      { deadLetter: jobNames.whatsappAutoFailed },
+    );
+}
+
 export function createWebsiteFormProcessor(
   prisma: PrismaClient,
-  deps: { consent: ConsentService; notifications: NotificationService },
+  deps: { consent: ConsentService; notifications: NotificationService; queue: () => JobQueue },
 ) {
   return async function process({ eventId }: { eventId: string }): Promise<void> {
     const event = await prisma.webhookEvent.findUnique({ where: { id: eventId } });
-    if (!event || event.status === "processed") return;
+    if (!event) return;
     const form = websiteFormSchema.parse(event.payload);
+    if (event.status === "processed") {
+      await enqueueFirstReplies(prisma, deps.queue(), form.submissionId);
+      return;
+    }
     const e164 = form.phone ? toE164(form.phone) : null;
     const at = new Date(form.submittedAt);
     try {
@@ -158,6 +185,12 @@ export function createWebsiteFormProcessor(
           data: { status: "processed", processedAt: new Date(), error: null },
         });
         if (!claim.count) return;
+        // Checked before the consents are stored: a form never lifts a suppression (§11.1 step 10).
+        const key = emailKey(form.email);
+        const suppressed = await tx.suppression.findMany({
+          where: { OR: [...(e164 ? [{ e164 }] : []), ...(key ? [{ emailKey: key }] : [])] },
+          select: { channels: true },
+        });
 
         const contact = await findOrCreateContact(tx, {
           name: form.name,
@@ -223,6 +256,23 @@ export function createWebsiteFormProcessor(
             consentsRenewed: consents.renewed,
           },
         });
+        // The reply flow (§11.1 steps 6–10). Only a WhatsApp choice starts automatic messages.
+        if (suppressed.length)
+          await ensureOwnerTask(tx, { leadId: lead.id, title: SUPPRESSED_FORM_TASK });
+        if (form.phone && !e164 && form.reply !== "email")
+          await ensureOwnerTask(tx, { leadId: lead.id, title: BAD_PHONE_TASK });
+        // Any existing suppression blocks automatic action from a new form. A person confirms the
+        // customer's intent through an allowed channel before lifting it by hand (§11.1 step 10).
+        if (form.reply === "whatsapp" && e164 && suppressed.length === 0)
+          await tx.whatsappAutoSend.create({
+            data: {
+              leadId: lead.id,
+              contactId: contact.id,
+              kind: "first_reply",
+              e164,
+              sourceRef: form.submissionId,
+            },
+          });
         if (ownerId) {
           await deps.notifications.notify(tx, {
             userId: ownerId,
@@ -243,5 +293,8 @@ export function createWebsiteFormProcessor(
       });
       throw err;
     }
+    // Never inside the transaction: Meta is called only by the job, after the commit. If this
+    // throws, pg-boss retries the job, which then re-enqueues the pending reply above.
+    await enqueueFirstReplies(prisma, deps.queue(), form.submissionId);
   };
 }
