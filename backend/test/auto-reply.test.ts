@@ -8,6 +8,7 @@ import { MetaApiError, type MetaClient, type MetaWebhook } from "../src/integrat
 import { createMemoryStore } from "../src/integrations/r2.js";
 import { createInlineQueue, jobNames } from "../src/lib/queue.js";
 import { createAuth } from "../src/modules/auth/auth.js";
+import * as activity from "../src/modules/activity/service.js";
 import { knowledgeV1 } from "../src/modules/knowledge/seed-data.js";
 import { approvedTemplates } from "../src/modules/templates/seed-data.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -409,6 +410,53 @@ describe("automatic first reply (§11.1 step 6)", () => {
     expect(Number(ledger.amount)).toBe(115_000);
   });
 
+  it("does not resend when Meta accepts the first reply but its response is lost", async () => {
+    const send = fakeMeta.sendTemplate.bind(fakeMeta);
+    const spy = vi.spyOn(fakeMeta, "sendTemplate").mockImplementationOnce(async (to, template) => {
+      await send(to, template);
+      throw new Error("connection lost after acceptance");
+    });
+    await submit(form());
+    spy.mockRestore();
+    const row = await prisma.whatsappAutoSend.findFirstOrThrow();
+    expect(sent).toHaveLength(1);
+    expect((await outbound())[0]).toMatchObject({ status: "queued", waMessageId: null });
+    // Simulate a worker crash with a live lease. A retry must not acknowledge the job silently.
+    await prisma.whatsappAutoSend.update({ where: { id: row.id }, data: { status: "sending" } });
+    await expect(
+      handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" }),
+    ).rejects.toThrow("still claimed");
+    await prisma.whatsappAutoSend.update({
+      where: { id: row.id },
+      data: { updatedAt: new Date(Date.now() - 11 * 60_000) },
+    });
+    await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
+    await handlers[jobNames.whatsappAutoFailed]({ leadId: row.leadId, kind: "first_reply" });
+    expect(sent).toHaveLength(1);
+    expect(queue.scheduled).toHaveLength(0);
+    expect(await prisma.whatsappAutoSend.findFirstOrThrow()).toMatchObject({
+      status: "failed",
+      reason: "delivery_unknown",
+    });
+    expect(await tasks()).toHaveLength(1);
+    expect((await tasks())[0]?.title).toMatch(/Check WhatsApp delivery/);
+  });
+
+  it("does not resend when the accepted Meta id could not be persisted", async () => {
+    const persist = vi
+      .spyOn(prisma.message, "update")
+      .mockRejectedValueOnce(new Error("message database unavailable"));
+    await submit(form());
+    persist.mockRestore();
+    const row = await prisma.whatsappAutoSend.findFirstOrThrow();
+    expect(sent).toHaveLength(1);
+    expect((await outbound())[0]).toMatchObject({ status: "queued", waMessageId: null });
+    await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
+    expect(sent).toHaveLength(1);
+    expect(await tasks()).toHaveLength(1);
+    expect(queue.scheduled).toHaveLength(0);
+  });
+
   it("recovers budget accounting from the dead-letter job after Meta accepted the reply", async () => {
     const record = vi
       .spyOn(services.budget, "record")
@@ -442,6 +490,25 @@ describe("automatic first reply (§11.1 step 6)", () => {
 });
 
 describe("blocked first reply (§11.1 steps 6, 10)", () => {
+  it("retries a blocked first reply when its owner task could not be created", async () => {
+    await prisma.template.update({
+      where: { name_language: { name: "enquiry_whatsapp_reply", language: "en" } },
+      data: { status: "PENDING" },
+    });
+    const task = vi
+      .spyOn(activity, "ensureOwnerTask")
+      .mockRejectedValueOnce(new Error("task database unavailable"));
+    await submit(form());
+    task.mockRestore();
+    const row = await prisma.whatsappAutoSend.findFirstOrThrow();
+    expect(row.status).toBe("pending");
+    expect(await tasks()).toHaveLength(0);
+    await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
+    await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
+    expect(await tasks()).toHaveLength(1);
+    expect(await prisma.whatsappAutoSend.findFirstOrThrow()).toMatchObject({ status: "blocked" });
+    expect(sent).toHaveLength(0);
+  });
   it("never lifts a suppression: nothing is sent and the owner gets one task", async () => {
     await prisma.suppression.create({
       data: { e164: E164, channels: ["whatsapp", "call", "ai_call", "email"], reason: "STOP" },
@@ -515,6 +582,48 @@ describe("the one follow-up 24 hours later (§11.1 step 6)", () => {
   async function runFollowUp() {
     await queue.runScheduled(jobNames.whatsappFollowUp);
   }
+
+  it("does not resend an unconfirmed follow-up even from dead-letter recovery", async () => {
+    await submit(form());
+    await ageFirstReply(FOLLOW_UP_DELAY_MS);
+    const send = fakeMeta.sendTemplate.bind(fakeMeta);
+    const spy = vi.spyOn(fakeMeta, "sendTemplate").mockImplementationOnce(async (to, template) => {
+      await send(to, template);
+      throw new Error("connection lost after acceptance");
+    });
+    await expect(runFollowUp()).rejects.toThrow();
+    spy.mockRestore();
+    const { id } = await lead();
+    await handlers[jobNames.whatsappAutoFailed]({ leadId: id, kind: "follow_up" });
+    await handlers[jobNames.whatsappFollowUp]({ leadId: id, kind: "follow_up" });
+    expect(sent).toHaveLength(2);
+    expect(await tasks()).toHaveLength(1);
+    expect(
+      await prisma.whatsappAutoSend.findFirstOrThrow({ where: { kind: "follow_up" } }),
+    ).toMatchObject({ status: "failed", reason: "delivery_unknown" });
+  });
+
+  it("retries an exhausted follow-up fallback when the task transaction fails", async () => {
+    await submit(form());
+    await ageFirstReply(FOLLOW_UP_DELAY_MS);
+    failNext = 10;
+    await expect(runFollowUp()).rejects.toThrow();
+    const { id } = await lead();
+    const task = vi
+      .spyOn(activity, "ensureOwnerTask")
+      .mockRejectedValueOnce(new Error("task database unavailable"));
+    await expect(
+      handlers[jobNames.whatsappAutoFailed]({ leadId: id, kind: "follow_up" }),
+    ).rejects.toThrow("task database unavailable");
+    task.mockRestore();
+    expect(
+      await prisma.whatsappAutoSend.findFirstOrThrow({ where: { kind: "follow_up" } }),
+    ).toMatchObject({ status: "pending" });
+    await handlers[jobNames.whatsappAutoFailed]({ leadId: id, kind: "follow_up" });
+    await handlers[jobNames.whatsappAutoFailed]({ leadId: id, kind: "follow_up" });
+    expect(await tasks()).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+  });
 
   it("sends once, 24 hours after the first reply, when the customer has not replied", async () => {
     await submit(form());
@@ -621,6 +730,30 @@ describe("the one follow-up 24 hours later (§11.1 step 6)", () => {
 });
 
 describe("Meta error 131026 (§11.1 step 9)", () => {
+  it("retries the delivery failure and owner task together when task creation fails", async () => {
+    await submit(form());
+    const [msg] = await outbound();
+    const status = {
+      id: msg?.waMessageId ?? "",
+      status: "failed" as const,
+      timestamp: "0",
+      recipient_id: WA_FROM,
+      errors: [{ code: 131026, title: "Message undeliverable" }],
+    };
+    const task = vi
+      .spyOn(activity, "ensureOwnerTask")
+      .mockRejectedValueOnce(new Error("task database unavailable"));
+    await expect(services.whatsapp.applyStatus(status)).rejects.toThrow(
+      "task database unavailable",
+    );
+    task.mockRestore();
+    expect((await outbound())[0]?.status).toBe("sent");
+    expect(await tasks()).toHaveLength(0);
+    await services.whatsapp.applyStatus(status);
+    await services.whatsapp.applyStatus(status);
+    expect((await outbound())[0]?.status).toBe("failed");
+    expect(await tasks()).toHaveLength(1);
+  });
   it("gives one email task, and the follow-up is not sent", async () => {
     await submit(form());
     const [msg] = await outbound();

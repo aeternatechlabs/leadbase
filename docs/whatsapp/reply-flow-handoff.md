@@ -21,13 +21,11 @@ Every statement below is one of three kinds, and the labels are used throughout:
 | Website change: confirmation email by channel, new updates label, version bump            | Done locally on `feat/leadbase-reply-form`; live setup pending                            |
 | Website repo address                                                                      | Verified: `C:\Workspace\aeterna-tech-labs-7`, `github.com/arun-aeterna/aeterna-tech-labs` |
 | Owner tasks outside the code (Meta, Vobiz, Vercel, lawyer, server)                        | **Pending**, owner (section 6.3)                                                          |
-| MASTER-PLAN §21 and the deferred list updated to say these are done now, not in "Phase 9" | **Pending**, after the work                                                               |
+| MASTER-PLAN §21 and the deferred list updated to record Leadbase completion               | Done locally, 18 Dec 2026                                                                 |
 
 **Owner instruction, 17 Dec 2026:** there is no waiting for "Phase 9". Code work is complete on the two local branches. Production setup and live acceptance remain owner-only work and are not claimed here.
 
-**Leadbase validation, 18 Dec 2026:** the focused automatic-reply suite passed 25/25; the full repository suite passed 443 backend tests plus all package tests; format, lint, typecheck and build passed; the final Playwright/axe run passed 38/38. The additive migration `20261218143000_whatsapp_auto_send_budget` was applied to `leadbase_test`. No production provider, website host or live customer test was performed.
-
-The status row above that previously said the MASTER-PLAN tracker update was pending is now resolved by the tracker entry dated 18 Dec 2026; only production setup and live acceptance remain deferred.
+**Leadbase validation, 18 Dec 2026:** the focused automatic-reply suite passed 31/31; the full repository suite passed 449 backend tests and 30 package tests; format, lint, typecheck and build passed; the final Playwright/axe run passed 38/38. The additive migration `20261218143000_whatsapp_auto_send_budget` was applied to `leadbase_test`. No additional migration was needed for the recovery fixes. An unknown delivery outcome creates one owner task to verify delivery and stops the automatic sequence. Fallback task creation and terminal send status are atomic. No production provider, website host or live customer test was performed.
 
 ## 2. The final flow (all Decided unless marked)
 

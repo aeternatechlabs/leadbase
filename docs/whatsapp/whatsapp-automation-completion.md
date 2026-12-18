@@ -1,7 +1,9 @@
 # Complete the website-to-WhatsApp reply flow
 
-**Prepared:** 18 December 2026  
-**Scope:** Finish the remaining website form, Leadbase automation, production setup and end-to-end verification.  
+**Prepared:** 18 December 2026
+
+**Scope:** Finish the remaining website form, Leadbase automation, production setup and end-to-end verification.
+
 **Source of truth:** `CLAUDE.md` and `docs/MASTER-PLAN.md`. This document records the owner's later decision that the unanswered WhatsApp follow-up is sent after **24 hours**, replacing the older two-day wording in the plan and `docs/whatsapp/reply-flow-handoff.md`.
 
 ## Execution priority
@@ -106,15 +108,17 @@ Completed in this fix branch:
 - unit, integration and worker-queue tests for the documented cases;
 - documentation updated from two days to 24 hours.
 
+Automatic delivery recovery also covers the gap between sending the request and storing Meta's accepted message ID. If the outcome is unknown, the worker records `delivery_unknown`, stops that automatic sequence and creates one owner task to check delivery before contacting the customer. A confirmed rejection remains retryable. If a stored Meta message ID exists, recovery accounts for the accepted template once. Terminal failures and their fallback tasks commit together, including Meta error `131026`. These changes require no additional migration.
+
 ### Validation completed on 18 December 2026
 
 - `pnpm format:check` — passed.
 - `pnpm lint` — passed.
 - `pnpm typecheck` — passed.
-- `pnpm test` — passed: 443 backend tests plus all shared, UI and frontend tests.
+- `pnpm test` — passed: 449 backend tests and 30 shared, UI and frontend tests.
 - `pnpm build` — passed.
 - `pnpm test:e2e` — passed: 38 Playwright tests, including axe accessibility checks.
-- Focused `backend/test/auto-reply.test.ts` — passed: 25 tests.
+- Focused `backend/test/auto-reply.test.ts` — passed: 31 tests, including lost Meta responses, failure to save an accepted message ID, retries after a stale claim, and failed fallback-task transactions.
 
 The final checks used the additive budget migration and regenerated Prisma client. Production setup and live acceptance remain owner-only and are not claimed here.
 
