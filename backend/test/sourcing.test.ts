@@ -1072,12 +1072,13 @@ describe("team performance daily limit", () => {
 
   it("leaves out a first call made before a reassign from the minutes to first call", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
-    const calledAt = new Date(Date.now() - 60 * 60_000);
-    // Called an hour ago by someone else, then reassigned to this agent 10 minutes ago.
+    const reportDay = "2026-12-15";
+    const calledAt = new Date(`${reportDay}T10:00:00+05:30`);
+    // Keep the call and reassignment on the date queried by the report.
     const [id] = await prospects(1, STUDY, {
       ownerId: a.id,
       status: "retry",
-      assignedAt: new Date(Date.now() - 10 * 60_000),
+      assignedAt: new Date(`${reportDay}T10:50:00+05:30`),
       firstCallAt: calledAt,
     });
     await prisma.call.create({
@@ -1093,7 +1094,7 @@ describe("team performance daily limit", () => {
       },
     });
     const rows = (
-      (await admin.get("/api/team-performance")).body as {
+      (await admin.get(`/api/team-performance?to=${reportDay}`)).body as {
         rows: { agent: { id: string }; callsMade: number; avgFirstCallMin: number | null }[];
       }
     ).rows;
