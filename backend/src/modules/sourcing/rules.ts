@@ -422,7 +422,8 @@ export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean 
   if (!isWithinOutboundHours(hours, now)) return false;
   const ist = new Date(now.getTime() + IST_OFFSET_MS);
   const hhmm = `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
-  return hhmm >= "09:00" && hhmm < "21:00";
+  // Effective prospect calling window (§5.1): 09:00–17:00 IST, narrowed by outbound hours.
+  return hhmm >= "09:00" && hhmm < "17:00";
 }
 
 export type ProspectCallFacts = {

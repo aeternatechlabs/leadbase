@@ -42,6 +42,6 @@ createServer((req, res) => {
     "content-type": types[path.extname(target)] ?? "application/octet-stream",
   });
   createReadStream(target).pipe(res);
-}).listen(3000, () => {
+}).listen(process.env.LB_ISOLATED ? 3308 : 3000, () => {
   console.log("static CRM on :3000");
 });

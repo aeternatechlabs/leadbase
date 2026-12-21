@@ -47,7 +47,7 @@ async function whatsapp(page: Page, from: string, text: string, name = "Priya Sh
 
 async function goOnDuty(page: Page) {
   await page.goto("/home/");
-  const duty = page.getByRole("checkbox", { name: "On duty" });
+  const duty = page.getByRole("switch", { name: "On duty" });
   await expect(duty).toBeVisible();
   if ((await duty.getAttribute("aria-checked")) !== "true") {
     await duty.click();
@@ -93,14 +93,20 @@ test("a customer gets an AI reply, a price question hands off live, and STOP sto
     page.getByText("This contact asked us to stop. Nothing can be sent to them."),
   ).toBeVisible();
   await expect(page.getByLabel(`Reply to ${name}`)).toHaveCount(0);
+  // On a narrower window the contact rail opens from the Contact button.
+  const contactButton = page.getByRole("button", { name: "Contact", exact: true });
+  if (await contactButton.isVisible()) await contactButton.click();
   const consent = page.getByRole("list", { name: "Consent by channel" });
-  await expect(consent.getByText(/WhatsApp: (Withdrawn|No consent)/)).toBeVisible();
+  await expect(consent.getByText(/WhatsApp: (Stopped|Withdrawn|No consent)/)).toBeVisible();
 
   // 5. The API refuses a free-form send too, not just the UI.
   const csrf = (await (await page.request.get(`${API}/api/csrf`)).json()) as { token: string };
   const id = new URL(page.url()).searchParams.get("c") ?? "";
   const res = await page.request.post(`${API}/api/inbox/${id}/messages`, {
-    headers: { origin: "http://localhost:3000", "x-csrf-token": csrf.token },
+    headers: {
+      origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
+      "x-csrf-token": csrf.token,
+    },
     data: { body: "Are you still there?" },
   });
   expect(res.status()).toBe(409);
@@ -128,6 +134,7 @@ test("the inbox, templates, knowledge base and AI settings pass axe", async ({ p
 
   await page.goto("/knowledge/");
   await expect(page.getByLabel(/Version 1 content/)).toBeVisible();
+  await page.getByRole("button", { name: "Test the AI" }).click();
   await page.getByLabel("Customer message").fill("Do you build mobile apps?");
   await page.getByRole("button", { name: "Ask the AI" }).click();
   await expect(page.getByText("Would send")).toBeVisible();

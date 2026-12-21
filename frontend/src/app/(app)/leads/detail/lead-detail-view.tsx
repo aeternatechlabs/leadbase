@@ -2,8 +2,14 @@
 
 import { can, leadStages, services, type LeadStage } from "@leadbase/shared";
 import {
+  Avatar,
   Button,
-  Checkbox,
+  Card,
+  CardBody,
+  CardHeader,
+  CardTitle,
+  ChipToggle,
+  Detail,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -19,11 +25,10 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  cn,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, KanbanSquare, Mail, Phone } from "lucide-react";
+import { ArrowLeft, Check, KanbanSquare, Mail, Phone } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -62,24 +67,12 @@ function Section({
   // aria-labelledby takes a space-separated list, so the id must not contain spaces.
   const headingId = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
-    <section
-      aria-labelledby={headingId}
-      className={cn("min-w-0 rounded-card border border-border bg-surface p-5", className)}
-    >
-      <h2 id={headingId} className="mb-3 text-base font-semibold text-text">
-        {title}
-      </h2>
-      {children}
-    </section>
-  );
-}
-
-function Detail({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <dt className="text-xs font-medium uppercase tracking-wide text-text-muted">{label}</dt>
-      <dd className="text-sm text-text">{children}</dd>
-    </div>
+    <Card aria-labelledby={headingId} className={className}>
+      <CardHeader>
+        <CardTitle id={headingId}>{title}</CardTitle>
+      </CardHeader>
+      <CardBody>{children}</CardBody>
+    </Card>
   );
 }
 
@@ -346,24 +339,29 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
       {canWrite ? (
         <fieldset className="mt-5 flex flex-col gap-2">
           <legend className="mb-1 text-13 font-medium text-text">Service interest</legend>
-          <div className="grid gap-2 sm:grid-cols-3">
-            {services.map((s) => (
-              <div key={s.slug} className="flex items-center gap-2">
-                <Checkbox
-                  id={`lead-svc-${s.slug}`}
-                  checked={picked.includes(s.slug)}
-                  onCheckedChange={(on) => {
-                    const nextPicked =
-                      on === true ? [...picked, s.slug] : picked.filter((p) => p !== s.slug);
+          <div className="flex flex-wrap gap-1.5">
+            {services.map((s) => {
+              const on = picked.includes(s.slug);
+              return (
+                <ChipToggle
+                  key={s.slug}
+                  on={on}
+                  aria-label={`${s.name}${on ? ", selected" : ""}`}
+                  onClick={() => {
+                    const nextPicked = on
+                      ? picked.filter((p) => p !== s.slug)
+                      : [...picked, s.slug];
                     setPicked(nextPicked);
                     void save({ serviceInterest: nextPicked }, "Services saved").catch(() =>
                       setPicked(picked),
                     );
                   }}
-                />
-                <Label htmlFor={`lead-svc-${s.slug}`}>{s.name}</Label>
-              </div>
-            ))}
+                >
+                  {on ? <Check aria-hidden className="size-3.5" /> : null}
+                  {s.name}
+                </ChipToggle>
+              );
+            })}
           </div>
         </fieldset>
       ) : (
@@ -428,6 +426,7 @@ export function LeadDetailView() {
         Leads
       </Link>
       <PageHeader
+        leading={<Avatar name={l.contact.name} size="lg" />}
         title={l.contact.name}
         description={
           <>
@@ -441,36 +440,56 @@ export function LeadDetailView() {
           </Button>
         }
       />
-      {/* Below lg the two columns dissolve into one list, ordered by what an agent needs first:
-          call, who they are, the lead, then tasks. */}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
-        <div className="contents lg:flex lg:flex-col lg:gap-5">
-          <div className="order-1 empty:hidden lg:order-none">
+      <nav aria-label="On this page" className="mb-5 flex flex-wrap gap-x-4 gap-y-1 text-13">
+        {[
+          ["Call", "sec-call"],
+          ["Contact and consent", "sec-contact"],
+          ["Lead", "sec-lead"],
+          ["Tasks", "sec-tasks"],
+          ["Notes", "sec-notes"],
+          ["Timeline", "sec-timeline"],
+          ["Stage history", "sec-stage-history"],
+        ].map(([label, id]) => (
+          <a
+            key={id}
+            href={`#${id}`}
+            className="inline-flex min-h-8 items-center text-text-muted hover:text-text hover:underline"
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
+      {/* Below 1280 the two columns dissolve into one list, ordered by what an agent needs first:
+          call, who they are and consent, the lead, tasks, then longer histories. The side column
+          scrolls with the page; it is never an independently scrolling rail. */}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:items-start">
+        <div className="contents xl:flex xl:flex-col xl:gap-5">
+          <div className="order-1 empty:hidden xl:order-none">
             <LiveCallPanel />
           </div>
-          <Section title="Call" className="order-2 lg:order-none">
+          <Section title="Call" className="order-2 xl:order-none">
             {readable ? <CallButton contactId={l.contact.id} leadId={l.id} /> : notMine}
           </Section>
-          <Section title="Lead" className="order-4 lg:order-none">
+          <Section title="Lead" className="order-4 xl:order-none">
             <LeadFields key={l.updatedAt} lead={l} />
           </Section>
           {l.message ? (
-            <Section title="Their message" className="order-5 lg:order-none">
+            <Section title="Their message" className="order-5 xl:order-none">
               <p className="whitespace-pre-line text-sm text-text">{l.message}</p>
             </Section>
           ) : null}
-          <Section title="Notes" className="order-7 lg:order-none">
+          <Section title="Notes" className="order-7 xl:order-none">
             {readable ? <NoteForm contactId={l.contact.id} leadId={l.id} /> : notMine}
           </Section>
-          <Section title="AI calls" className="order-8 lg:order-none">
+          <Section title="AI calls" className="order-8 xl:order-none">
             <LeadCalls leadId={l.id} />
           </Section>
-          <Section title="Timeline" className="order-9 lg:order-none">
+          <Section title="Timeline" className="order-9 xl:order-none">
             {readable ? <Timeline contactId={l.contact.id} /> : notMine}
           </Section>
         </div>
-        <div className="contents lg:flex lg:flex-col lg:gap-5">
-          <Section title="Contact" className="order-3 lg:order-none">
+        <div className="contents xl:flex xl:flex-col xl:gap-5">
+          <Section title="Contact" className="order-3 xl:order-none">
             <dl className="flex flex-col gap-3">
               <Detail label="Phone">
                 {l.contact.phone ? (
@@ -524,7 +543,7 @@ export function LeadDetailView() {
               <p className="text-13 text-text-muted">Loading…</p>
             )}
           </Section>
-          <Section title="Tasks" className="order-6 lg:order-none">
+          <Section title="Tasks" className="order-6 xl:order-none">
             {readable ? (
               <div className="flex flex-col gap-4">
                 <ContactTasks contactId={l.contact.id} />
@@ -534,7 +553,7 @@ export function LeadDetailView() {
               notMine
             )}
           </Section>
-          <Section title="Stage history" className="order-10 lg:order-none">
+          <Section title="Stage history" className="order-10 xl:order-none">
             <ol className="flex flex-col gap-2">
               {l.stageHistory
                 .slice()

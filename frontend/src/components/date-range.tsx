@@ -78,8 +78,9 @@ export function DateRange({
       <PopoverTrigger asChild>
         <Button
           type="button"
-          variant="secondary"
+          variant="filter"
           size="sm"
+          data-active={Boolean(from || to)}
           aria-label={`${label}: ${text}`}
           className={cn("font-normal", className)}
         >

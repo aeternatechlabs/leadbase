@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
@@ -12,6 +13,7 @@ import {
   vobizSignatureV3,
   type VobizClient,
 } from "../src/integrations/vobiz.js";
+import type { PlivoClient } from "../src/integrations/plivo.js";
 import { createInlineQueue } from "../src/lib/queue.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
@@ -28,8 +30,13 @@ import { startMockIdp, type MockIdp } from "./mock-idp.js";
 // calls. Vobiz is a fake; nothing leaves the machine.
 
 const AUTH_TOKEN = "test-vobiz-auth-token-0123456789abcdef";
+const PLIVO_TOKEN = "synthetic-plivo-auth-token-0123456789";
 const BASE = "https://dev-api.test.example";
-const env = testEnv({ VOBIZ_AUTH_TOKEN: AUTH_TOKEN, WEBHOOK_BASE_URL: BASE });
+const env = testEnv({
+  VOBIZ_AUTH_TOKEN: AUTH_TOKEN,
+  PLIVO_AUTH_TOKEN: PLIVO_TOKEN,
+  WEBHOOK_BASE_URL: BASE,
+});
 const prisma = testPrisma();
 const mailer = memoryMailer();
 const auth = createAuth({ env, prisma, logger: silentLogger, mailer });
@@ -41,6 +48,8 @@ const DID = "+918064264631";
 
 type Placed = { to: string; answerUrl: string; uuid: string };
 const placed: Placed[] = [];
+const plivoPlaced: { to: string; from: string | undefined; answerUrl: string }[] = [];
+const plivoRecordingsStarted: string[] = [];
 const recordingsStarted: string[] = [];
 const played: { uuid: string; url: string; legs: string }[] = [];
 const deletedAtVobiz: string[] = [];
@@ -76,6 +85,31 @@ const fakeVobiz: VobizClient = {
   balance: () => Promise.resolve({ available: 25, currency: "INR" }),
   configureInbound: () => Promise.resolve({ appId: "app-1" }),
 };
+const fakePlivo: PlivoClient = {
+  callerId: DID,
+  callerId140: null,
+  makeCall(input) {
+    plivoPlaced.push({ to: input.to, from: input.from, answerUrl: input.answerUrl });
+    return Promise.resolve({ requestUuid: `plivo-request-${String(plivoPlaced.length)}` });
+  },
+  ownsNumber: (e164) => Promise.resolve(e164 === DID),
+  cancelRequest: () => Promise.resolve(),
+  hangup: () => Promise.resolve(),
+  startRecording(uuid) {
+    plivoRecordingsStarted.push(uuid);
+    return Promise.resolve({
+      recordingId: "plivo-recording-e2e",
+      url: "https://s3.amazonaws.com/recordings_e2e/file.mp3",
+    });
+  },
+  stopRecording: () => Promise.resolve(),
+  play: () => Promise.resolve(),
+  speak: () => Promise.resolve(),
+  downloadRecording: () => Promise.resolve({ bytes: MP3, mime: "audio/mpeg", ext: "mp3" }),
+  deleteRecording: () => Promise.resolve(),
+  balance: () => Promise.resolve({ available: 10, currency: "unknown" }),
+  configureInbound: () => Promise.resolve({ appId: "plivo-inbound-app", previousAppId: null }),
+};
 const fakeTts: SpeechModel = { synthesize: () => Promise.resolve(Buffer.from("RIFF-notice")) };
 
 const store = createMemoryStore("leadbase-files");
@@ -89,6 +123,32 @@ const integrations: Integrations = {
   store,
   configured: { meta: false, gemini: false, sarvam: false, r2: true, vobiz: true },
 };
+const plivoIntegrations: Integrations = {
+  ...integrations,
+  plivo: fakePlivo,
+  humanCallProvider: "plivo",
+  plivoMode: "test",
+  plivoMaxLegs: 2,
+  plivoOutboundCps: 10,
+  configured: { ...integrations.configured, plivo: true },
+};
+const plivoServices = createServices(prisma, {
+  integrations: plivoIntegrations,
+  mailer,
+  logger: silentLogger,
+  webhookBaseUrl: BASE,
+});
+const plivoQueue = createInlineQueue(() => jobHandlers(plivoServices), silentLogger);
+const plivoApp = createApp({
+  env,
+  prisma,
+  logger: silentLogger,
+  mailer,
+  auth,
+  queue: plivoQueue,
+  services: plivoServices,
+  rateLimits: { authPerMinute: 10_000, apiPerMinute: 10_000, webhookPerMinute: 10_000 },
+});
 const services = createServices(prisma, {
   queue: () => queue,
   integrations,
@@ -134,14 +194,43 @@ async function vobiz(
   return res;
 }
 
-async function setCompliance(over: { teamCallsToCustomers?: boolean } = {}) {
+let plivoNonce = 0;
+async function plivoPost(
+  path: string,
+  fields: Record<string, string>,
+  query: Record<string, string> = {},
+) {
+  const nonceValue = `plivo-offline-${Date.now()}-${++plivoNonce}`;
+  const url = new URL(path, BASE);
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+  const canonicalQuery = [...url.searchParams]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("&");
+  const canonicalFields = Object.keys(fields)
+    .sort()
+    .map((key) => `${key}${fields[key] ?? ""}`)
+    .join("");
+  const canonical = `${url.origin}${url.pathname}${canonicalQuery ? `?${canonicalQuery}.` : Object.keys(fields).length ? "?" : ""}${canonicalFields}.${nonceValue}`;
+  const signature = createHmac("sha256", PLIVO_TOKEN).update(canonical).digest("base64");
+  return request(plivoApp)
+    .post(`${url.pathname}${url.search}`)
+    .set("content-type", "application/x-www-form-urlencoded")
+    .set("X-Plivo-Signature-V3", signature)
+    .set("X-Plivo-Signature-V3-Nonce", nonceValue)
+    .send(new URLSearchParams(fields).toString());
+}
+
+async function setCompliance(
+  over: { teamCallsToCustomers?: boolean; testNumbers?: string[] } = {},
+) {
   const value = {
     enquiryDays: 7,
     applicationDays: 90,
     stageBasis: { application: ["proposal_sent"], relationship: ["won"] },
     aiCallsToCustomers: false,
     teamCallsToCustomers: over.teamCallsToCustomers ?? false,
-    testNumbers: [TESTER, AGENT_MOBILE],
+    testNumbers: over.testNumbers ?? [TESTER, AGENT_MOBILE],
   };
   await prisma.setting.upsert({
     where: { key: "compliance" },
@@ -232,6 +321,8 @@ beforeEach(async () => {
   await resetDatabase(prisma);
   await seedCallTypes(prisma);
   placed.length = 0;
+  plivoPlaced.length = 0;
+  plivoRecordingsStarted.length = 0;
   recordingsStarted.length = 0;
   played.length = 0;
   deletedAtVobiz.length = 0;
@@ -323,6 +414,268 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
       callTypeId: await typeId("Lead call"),
     });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("Plivo inbound test-mode routing", () => {
+  it("creates one provider-owned inbound call, announces recording, and ignores a duplicate answer", async () => {
+    const fields = {
+      CallUUID: "plivo-inbound-call-1",
+      RequestUUID: "plivo-inbound-request-1",
+      Direction: "inbound",
+      From: TESTER,
+      To: DID,
+    };
+    const first = await plivoPost("/webhooks/plivo/answer", fields);
+    expect(first.status).toBe(200);
+    const call = await prisma.call.findFirst({
+      where: { telephonyProvider: "plivo", providerCallId: "plivo:plivo-inbound-call-1" },
+    });
+    expect(call).toMatchObject({ direction: "inbound", status: "dialing_agent" });
+    expect(first.text).toContain("<Speak");
+    expect(first.text).toContain("<Dial");
+    expect(first.text.indexOf("<Speak")).toBeLessThan(first.text.indexOf("<Dial"));
+    expect(first.text).toContain(`<Number>${AGENT_MOBILE}</Number>`);
+    if (!call) throw new Error("Expected the inbound Plivo call row.");
+    expect(call.recordingDecision).toBe("always");
+
+    const retry = await plivoPost("/webhooks/plivo/answer", fields);
+    expect(retry.status).toBe(200);
+    expect(retry.text).toContain("<Hangup");
+    expect(
+      await prisma.call.count({
+        where: { telephonyProvider: "plivo", providerCallId: "plivo:plivo-inbound-call-1" },
+      }),
+    ).toBe(1);
+  });
+
+  it("hangs up for an unapproved caller or an unbound DID without creating a call", async () => {
+    const unknownCaller = await plivoPost("/webhooks/plivo/answer", {
+      CallUUID: "plivo-inbound-unknown-caller",
+      Direction: "inbound",
+      From: CUSTOMER,
+      To: DID,
+    });
+    expect(unknownCaller.text).toContain("<Hangup");
+    const unknownDid = await plivoPost("/webhooks/plivo/answer", {
+      CallUUID: "plivo-inbound-unknown-did",
+      Direction: "inbound",
+      From: TESTER,
+      To: CUSTOMER,
+    });
+    expect(unknownDid.text).toContain("<Hangup");
+    expect(await prisma.call.count({ where: { telephonyProvider: "plivo" } })).toBe(0);
+  });
+});
+
+describe("Plivo outbound recorded call lifecycle", () => {
+  it("uses the selected Plivo provider for an authorized test prospect and rechecks its owner", async () => {
+    const plivoAgent = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    await prisma.user.update({ where: { id: adminId }, data: { callMode: "automatic" } });
+    const line = await prisma.businessLine.findFirstOrThrow({ select: { id: true } });
+    const prospect = await prisma.prospect.create({
+      data: {
+        businessLineId: line.id,
+        name: "Plivo test prospect",
+        e164: TESTER,
+        status: "assigned",
+        ownerId: adminId,
+        assignedAt: new Date(),
+        assignedBy: "manual",
+      },
+    });
+    const placedResponse = await post(plivoAgent, `/api/sourcing/prospects/${prospect.id}/call`, {
+      callTypeId: await typeId("Lead call"),
+    });
+    expect(placedResponse.status).toBe(201);
+    expect(plivoPlaced).toHaveLength(1);
+    expect(plivoPlaced[0]).toMatchObject({ to: AGENT_MOBILE, from: DID });
+    const answerUrl = new URL(plivoPlaced[0]?.answerUrl ?? "https://invalid.example");
+    const attempt = answerUrl.searchParams.get("attempt");
+    if (!attempt) throw new Error("Expected a Plivo attempt correlation.");
+    const answer = await plivoPost(
+      "/webhooks/plivo/answer",
+      {
+        CallUUID: "plivo-prospect-agent-leg",
+        RequestUUID: "plivo-request-1",
+        Direction: "outbound",
+        From: DID,
+        To: AGENT_MOBILE,
+      },
+      { attempt },
+    );
+    expect(answer.text).toContain(`<Number>${TESTER}</Number>`);
+    expect(
+      await prisma.call.findFirstOrThrow({ where: { providerAttemptId: attempt } }),
+    ).toMatchObject({
+      telephonyProvider: "plivo",
+      numberSeries: "ordinary",
+      prospectId: prospect.id,
+    });
+  });
+
+  it("uses the signed attempt to reconcile a hangup before the live call UUID is stored", async () => {
+    const plivoAdmin = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    const { contactId } = await contact("Early hangup contact", TESTER);
+    const created = await post(plivoAdmin, "/api/dialer/calls", {
+      contactId,
+      callTypeId: await typeId("Lead call"),
+    });
+    expect(created.status).toBe(201);
+    const answerUrl = new URL(plivoPlaced[0]?.answerUrl ?? "https://invalid.example");
+    const attempt = answerUrl.searchParams.get("attempt");
+    if (!attempt) throw new Error("Expected a Plivo attempt correlation.");
+    const res = await plivoPost(
+      "/webhooks/plivo/hangup",
+      { RequestUUID: "plivo-request-1", CallStatus: "no-answer" },
+      { attempt },
+    );
+    expect(res.status).toBe(200);
+    const call = await prisma.call.findFirstOrThrow({ where: { providerAttemptId: attempt } });
+    expect(call.status).toBe("agent_no_answer");
+    expect(call.endedAt).not.toBeNull();
+    expect(call.providerReservedLegs).toBe(0);
+  });
+
+  it("reserves the shared leg cap before starting a second agent's call", async () => {
+    const secondMobile = "+919876540321";
+    await setCompliance({ testNumbers: [TESTER, AGENT_MOBILE, secondMobile] });
+    await seedAdmins(prisma, ["second.agent@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
+    await prisma.user.update({
+      where: { email: "second.agent@aeternatechlabs.com" },
+      data: { mobileE164: secondMobile, onDuty: true },
+    });
+    const secondAgent = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "second.agent@aeternatechlabs.com",
+        name: "Second Agent",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    const firstAgent = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    const firstContact = await contact("First Plivo contact", TESTER);
+    const secondContact = await contact("Second Plivo contact", TESTER);
+    const callTypeId = await typeId("Lead call");
+    expect(
+      (
+        await post(firstAgent, "/api/dialer/calls", {
+          contactId: firstContact.contactId,
+          callTypeId,
+        })
+      ).status,
+    ).toBe(201);
+    const second = await post(secondAgent, "/api/dialer/calls", {
+      contactId: secondContact.contactId,
+      callTypeId,
+    });
+    expect(second.status).toBe(409);
+    expect((second.body as { error: { message: string } }).error.message).toMatch(/capacity/i);
+    expect(plivoPlaced).toHaveLength(1);
+    expect(
+      await prisma.call.aggregate({
+        where: { telephonyProvider: "plivo", endedAt: null },
+        _sum: { providerReservedLegs: true },
+      }),
+    ).toMatchObject({ _sum: { providerReservedLegs: 2 } });
+  });
+
+  it("rings agent first, requires the notice confirmation, then starts recording after bridge", async () => {
+    const plivoAdmin = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    const { contactId } = await contact("Plivo test contact", TESTER);
+    const created = await post(plivoAdmin, "/api/dialer/calls", {
+      contactId,
+      callTypeId: await typeId("Lead call"),
+    });
+    expect(created.status).toBe(201);
+    expect(plivoPlaced).toHaveLength(1);
+    expect(plivoPlaced[0]).toMatchObject({ to: AGENT_MOBILE, from: DID });
+
+    const answerUrl = new URL(plivoPlaced[0]?.answerUrl ?? "https://invalid.example");
+    const attempt = answerUrl.searchParams.get("attempt");
+    expect(attempt).toMatch(/^[0-9a-f-]{36}$/i);
+    if (!attempt) throw new Error("Expected a Plivo attempt correlation.");
+    const answered = await plivoPost(
+      "/webhooks/plivo/answer",
+      {
+        CallUUID: "plivo-agent-call-1",
+        RequestUUID: "plivo-request-1",
+        Direction: "outbound",
+        From: DID,
+        To: AGENT_MOBILE,
+      },
+      { attempt },
+    );
+    expect(answered.text).toContain("confirmSound=");
+    expect(answered.text).toContain('confirmKey="1"');
+    expect(answered.text).toContain("/webhooks/plivo/notice");
+
+    const notice = await plivoPost(
+      "/webhooks/plivo/notice",
+      { CallUUID: "plivo-customer-call-1" },
+      { attempt, notice: "en" },
+    );
+    expect(notice.text).toContain("press 1 to continue");
+    expect(notice.text).toContain("This call is recorded for quality and our records.");
+
+    const connected = await plivoPost(
+      "/webhooks/plivo/status",
+      {
+        CallUUID: "plivo-agent-call-1",
+        RequestUUID: "plivo-request-1",
+        DialAction: "connected",
+        DialALegUUID: "plivo-agent-call-1",
+        DialBLegUUID: "plivo-customer-call-1",
+        DialBLegStatus: "answer",
+      },
+      { attempt },
+    );
+    expect(connected.status).toBe(200);
+    expect(plivoRecordingsStarted).toEqual(["plivo-agent-call-1"]);
+
+    const action = await plivoPost(
+      "/webhooks/plivo/status",
+      {
+        CallUUID: "plivo-agent-call-1",
+        RequestUUID: "plivo-request-1",
+        DialALegUUID: "plivo-agent-call-1",
+        DialBLegUUID: "plivo-customer-call-1",
+        DialStatus: "completed",
+        DialBLegStatus: "completed",
+      },
+      { attempt, step: "0" },
+    );
+    expect(action.text).toContain("<Hangup");
+    expect(plivoRecordingsStarted).toEqual(["plivo-agent-call-1"]);
+    const call = await prisma.call.findFirstOrThrow({
+      where: { telephonyProvider: "plivo", providerCallId: "plivo:plivo-agent-call-1" },
+      include: { recordings: true },
+    });
+    expect(call.recordingOn).toBe(true);
+    expect(call.recordings[0]?.providerRecordingId).toBe("plivo:plivo-recording-e2e");
   });
 });
 

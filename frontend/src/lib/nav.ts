@@ -1,29 +1,32 @@
 import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
 import {
   BookOpenText,
-  Bot,
+  BrainCircuit,
   Building2,
   CalendarCheck,
   ChartColumn,
-  MapPinned,
-  Store,
-  Clock,
+  ChartPie,
+  Target,
+  ScanSearch,
+  CalendarClock,
   Contact,
   FileText,
-  Headphones,
-  House,
+  AudioLines,
+  Megaphone,
+  LayoutDashboard,
   KanbanSquare,
   MessageSquare,
   Phone,
-  PhoneCall,
-  PlugZap,
-  Scale,
-  ScrollText,
-  Settings2,
+  MicVocal,
+  Cable,
+  Search,
   ShieldCheck,
-  Tags,
-  Users,
-  UsersRound,
+  ClipboardList,
+  PhoneForwarded,
+  ShieldUser,
+  Tag,
+  ContactRound,
+  Network,
   type LucideIcon,
 } from "lucide-react";
 
@@ -38,19 +41,14 @@ export type NavItem = {
 export type NavSection = { label?: string; items: NavItem[] };
 
 /**
- * Sidebar navigation, grouped by the work it supports. Admin pages live in the Settings area
- * (settingsSections), reached from the Settings link at the foot of the sidebar. Import is an
- * action on Leads and Contacts and in the New menu, not a module of its own.
+ * Workspaces share one navigation shell and the same CRM records. Settings is reached from the account menu.
  */
 export const navSections: NavSection[] = [
   {
-    items: [
-      { href: "/home/", label: "Home", icon: House },
-      { href: "/inbox/", label: "Inbox", icon: MessageSquare, permission: "inbox.read" },
-    ],
+    items: [{ href: "/home/", label: "Home", icon: LayoutDashboard }],
   },
   {
-    label: "Sales",
+    label: "Sales CRM",
     items: [
       { href: "/leads/", label: "Leads", icon: KanbanSquare, permission: "leads.read" },
       { href: "/contacts/", label: "Contacts", icon: Contact, permission: "contacts.read" },
@@ -59,31 +57,30 @@ export const navSections: NavSection[] = [
     ],
   },
   {
-    label: "Calling",
-    items: [
-      { href: "/dialer/", label: "Dialer", icon: Phone, permission: "dialer.use" },
-      {
-        href: "/calls/",
-        label: "Calls and recordings",
-        icon: Headphones,
-        permission: "calls.read",
-      },
-      { href: "/ai-calls/", label: "AI calls", icon: PhoneCall, permission: "ai_calls.manage" },
-    ],
-  },
-  {
     label: "Lead sourcing",
     items: [
       {
+        href: "/sourcing/overview/",
+        label: "Overview",
+        icon: ChartPie,
+        permission: "sourcing.manage",
+      },
+      {
         href: "/sourcing/searches/",
         label: "Searches",
-        icon: MapPinned,
+        icon: Search,
+        permission: "sourcing.manage",
+      },
+      {
+        href: "/sourcing/campaigns/",
+        label: "Campaigns",
+        icon: Megaphone,
         permission: "sourcing.manage",
       },
       {
         href: "/sourcing/prospects/",
         label: "Prospects",
-        icon: Store,
+        icon: ScanSearch,
         // Agents work their own prospects; managers see and assign everyone's.
         anyPermission: ["sourcing.work", "sourcing.manage"],
       },
@@ -96,8 +93,22 @@ export const navSections: NavSection[] = [
     ],
   },
   {
+    label: "Phone calls",
+    items: [
+      { href: "/dialer/", label: "Dialer", icon: Phone, permission: "dialer.use" },
+      { href: "/calls/", label: "Call history", icon: AudioLines, permission: "calls.read" },
+      {
+        href: "/ai-calls/",
+        label: "AI call campaigns",
+        icon: MicVocal,
+        permission: "ai_calls.manage",
+      },
+    ],
+  },
+  {
     label: "WhatsApp",
     items: [
+      { href: "/inbox/", label: "Inbox", icon: MessageSquare, permission: "inbox.read" },
       { href: "/templates/", label: "Templates", icon: FileText, permission: "templates.manage" },
       {
         href: "/knowledge/",
@@ -114,10 +125,10 @@ export const settingsSections: NavSection[] = [
   {
     label: "People and access",
     items: [
-      { href: "/settings/users/", label: "Users", icon: Users, permission: "users.manage" },
-      { href: "/settings/roles/", label: "Roles", icon: ShieldCheck, permission: "users.manage" },
-      { href: "/settings/teams/", label: "Teams", icon: UsersRound, permission: "users.manage" },
-      { href: "/settings/tags/", label: "Tags", icon: Tags, permission: "users.manage" },
+      { href: "/settings/users/", label: "Users", icon: ContactRound, permission: "users.manage" },
+      { href: "/settings/roles/", label: "Roles", icon: ShieldUser, permission: "users.manage" },
+      { href: "/settings/teams/", label: "Teams", icon: Network, permission: "users.manage" },
+      { href: "/settings/tags/", label: "Tags", icon: Tag, permission: "users.manage" },
     ],
   },
   {
@@ -126,20 +137,25 @@ export const settingsSections: NavSection[] = [
       {
         href: "/settings/hours/",
         label: "Business hours",
-        icon: Clock,
+        icon: CalendarClock,
         permission: "users.manage",
       },
       {
         href: "/settings/calls/",
         label: "Calls and dialer",
-        icon: Settings2,
+        icon: PhoneForwarded,
         permission: "recording_policy.manage",
       },
-      { href: "/settings/ai/", label: "AI settings", icon: Bot, permission: "integrations.manage" },
+      {
+        href: "/settings/ai/",
+        label: "AI settings",
+        icon: BrainCircuit,
+        permission: "integrations.manage",
+      },
       {
         href: "/settings/sourcing/",
-        label: "Lead sourcing",
-        icon: MapPinned,
+        label: "Lead Generation",
+        icon: Target,
         // Admins edit the settings; managers and team leads manage their agents here.
         anyPermission: ["sourcing.settings", "sourcing.manage"],
       },
@@ -151,10 +167,10 @@ export const settingsSections: NavSection[] = [
       {
         href: "/settings/compliance/",
         label: "Compliance",
-        icon: Scale,
+        icon: ShieldCheck,
         permission: "compliance.manage",
       },
-      { href: "/audit/", label: "Audit log", icon: ScrollText, permission: "audit.read" },
+      { href: "/audit/", label: "Audit log", icon: ClipboardList, permission: "audit.read" },
     ],
   },
   {
@@ -163,7 +179,7 @@ export const settingsSections: NavSection[] = [
       {
         href: "/settings/integrations/",
         label: "Integrations",
-        icon: PlugZap,
+        icon: Cable,
         permission: "integrations.manage",
       },
     ],
@@ -187,7 +203,7 @@ export function visibleNav(
     .filter((s) => s.items.length > 0);
 }
 
-/** Where the sidebar's Settings link goes: the first settings page this user may open, if any. */
+/** The first settings page this user may open, if any. */
 export function settingsHome(perms: PermissionMap): string | null {
   return visibleNav(perms, settingsSections)[0]?.items[0]?.href ?? null;
 }

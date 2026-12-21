@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  states,
   phoneTypeLabels,
   phoneTypes,
   prospectStatusLabels,
@@ -11,6 +12,7 @@ import {
 import {
   Button,
   Input,
+  CheckLabel,
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -81,10 +83,7 @@ export function withoutPanel(query: string, drop: string[] = []): string {
   return p.toString();
 }
 
-const control = "h-8 whitespace-nowrap";
-
-/** A borderless select trigger, for the view tools beside the filters. */
-export const quiet = "border-transparent bg-transparent shadow-none hover:bg-subtle";
+const control = "h-9 whitespace-nowrap";
 
 /** A text filter that commits on Enter or blur and empties when the URL value is cleared. */
 function TextFilter({
@@ -122,7 +121,7 @@ function TextFilter({
           commit();
         }
       }}
-      className={cn("h-8", className)}
+      className={cn("h-9", className)}
     />
   );
 }
@@ -148,7 +147,8 @@ function PinnedSelect({
           controls after it never move. */}
       <SelectTrigger
         aria-label={text ? `${label}: ${text}` : label}
-        className={cn(control, "w-auto", value && "border-primary text-primary")}
+        data-active={Boolean(value)}
+        className={cn(control, "w-auto max-w-36 overflow-hidden")}
       >
         <span>{label}</span>
       </SelectTrigger>
@@ -180,10 +180,10 @@ function PinnedText({
         <PopoverTrigger asChild>
           <Button
             type="button"
-            variant="secondary"
+            variant="filter"
             size="sm"
+            data-active={Boolean(value)}
             aria-label={value ? `${label}: ${value}` : label}
-            className={cn("font-normal", value && "border-primary text-primary")}
           >
             {label}
           </Button>
@@ -207,6 +207,41 @@ function PinnedText({
   );
 }
 
+/** The business line control: one select, so it keeps its shape and place at every width. */
+function LinePicker({
+  value,
+  lines,
+  total,
+  onChange,
+}: {
+  value: string;
+  lines: LineChip[];
+  total: number | undefined;
+  onChange: (v: string | null) => void;
+}) {
+  if (lines.length < 2) return null;
+  const choices = [{ id: "", name: "All lines", count: total }, ...lines];
+  return (
+    <Select value={value || "all"} onValueChange={(v) => onChange(v === "all" ? null : v)}>
+      <SelectTrigger
+        aria-label="Business line"
+        className={cn(control, "w-auto max-w-full font-medium")}
+        data-active={Boolean(value)}
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {choices.map((l) => (
+          <SelectItem key={l.id || "all"} value={l.id || "all"}>
+            {l.name}
+            {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
 const rowGrid = "grid grid-cols-[96px_minmax(0,1fr)] items-center gap-3";
 
 /** The keys the Filters popover sets, cleared together by its Reset. */
@@ -215,6 +250,7 @@ const PANEL_FILTERS = [
   "minRating",
   "minReviews",
   "phoneType",
+  "states",
   "area",
   "search",
   "from",
@@ -256,7 +292,7 @@ function RowSelect({
 }) {
   return (
     <Select value={value || "any"} onValueChange={(v) => onChange(v === "any" ? null : v)}>
-      <SelectTrigger id={id} className={cn(control, value && "border-primary text-primary")}>
+      <SelectTrigger id={id} className={control} data-active={Boolean(value)}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -282,7 +318,21 @@ export function ProspectFilterBar({
   end,
 }: {
   url: Url;
-  tabs: Partial<Record<"all" | "to_call" | "retry" | "follow_ups" | "closed", number | null>>;
+  tabs: Partial<
+    Record<
+      | "all"
+      | "to_call"
+      | "my_work"
+      | "unassigned"
+      | "awaiting"
+      | "retry"
+      | "follow_ups"
+      | "converted"
+      | "closed"
+      | "history",
+      number | null
+    >
+  >;
   /** The user's lines with counts; the line control shows only when there are two or more */
   lines: LineChip[];
   linesTotal: number | undefined;
@@ -293,10 +343,11 @@ export function ProspectFilterBar({
   end: ReactNode;
 }) {
   const id = useId();
-  const tab = url.get("tab");
+  const tab = url.get("tab") || (canManage ? "" : "my_work");
   const line = url.get("line");
   const q = url.get("q");
   const [search, setSearch] = useState(q);
+  const [expanded, setExpanded] = useState(false);
   const [seenQ, setSeenQ] = useState(q);
   if (seenQ !== q) {
     setSeenQ(q);
@@ -319,6 +370,7 @@ export function ProspectFilterBar({
     url.get("phoneType"),
     url.get("minRating"),
     url.get("minReviews"),
+    url.get("states"),
     url.get("area"),
     canManage ? url.get("search") : "",
     url.get("from") || url.get("to"),
@@ -332,6 +384,7 @@ export function ProspectFilterBar({
   const chip = (key: string, label: string, keys: string[] = [key]) => {
     chips.push({ key, label, clear: Object.fromEntries(keys.map((k) => [k, null])) });
   };
+  if (url.get("sourceMode")) chip("sourceMode", "Source · " + url.get("sourceMode"));
   if (q) chip("q", `Search: ${q}`);
   if (url.get("website"))
     chip("website", `Own website: ${websiteLabels[url.get("website")] ?? ""}`);
@@ -346,6 +399,15 @@ export function ProspectFilterBar({
   if (url.get("minRating"))
     chip("minRating", `Rating: ${Number(url.get("minRating")).toFixed(1)} and up`);
   if (url.get("minReviews")) chip("minReviews", `Reviews: ${url.get("minReviews")} or more`);
+  if (url.get("states"))
+    chip(
+      "states",
+      url
+        .get("states")
+        .split(",")
+        .map((c) => states[c as keyof typeof states] ?? "Unknown state")
+        .join(", "),
+    );
   if (url.get("area")) chip("area", `Area: ${url.get("area")}`);
   if (canManage && url.get("search"))
     chip("search", `Saved search: ${searchName(url.get("search"))}`);
@@ -387,22 +449,53 @@ export function ProspectFilterBar({
     url.set({ q: search.trim() || null });
   }
 
-  const workTabs = [
-    ["", "All", tabs.all],
-    ["to_call", "To call", tabs.to_call],
-    ["retry", "Retry", tabs.retry],
-    ["follow_ups", "Follow-ups", tabs.follow_ups],
-    ["closed", "Done", tabs.closed],
-  ] as const;
-  const lineChoices = [{ id: "", name: "All lines", count: linesTotal }, ...lines];
+  // Managers see the whole line: All, Unassigned, Awaiting first action, Retry, Follow-up,
+  // Converted, Closed. Agents default to My work with a separate History (§7).
+  const workTabs: readonly (readonly [string, string, number | null | undefined])[] = canManage
+    ? [
+        ["", "All", tabs.all],
+        ["unassigned", "Unassigned", tabs.unassigned],
+        ["awaiting", "Awaiting first action", tabs.awaiting],
+        ["retry", "Retry", tabs.retry],
+        ["follow_ups", "Follow-up", tabs.follow_ups],
+        ["converted", "Converted", tabs.converted],
+        ["closed", "Closed", tabs.closed],
+      ]
+    : [
+        ["my_work", "My work", tabs.my_work],
+        ["to_call", "To call", tabs.to_call],
+        ["awaiting", "Awaiting first action", tabs.awaiting],
+        ["retry", "Retry", tabs.retry],
+        ["follow_ups", "Follow-up", tabs.follow_ups],
+        ["history", "History", tabs.history],
+      ];
 
   return (
-    // The common list anatomy (Linear, Attio, Primer): row 1 says which set (work tabs, and the
-    // line on the right), row 2 is the toolbar (search and filters left, borderless view tools
-    // right), row 3 the active filters. Only filters carry borders, so the eye finds them first.
-    <div className="mb-4 flex flex-col gap-3">
-      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2 border-b border-border">
-        <div role="tablist" aria-label="Work" className="-mb-px flex flex-wrap">
+    <div className="@container mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
+      {/* Use one work selector whenever the full tab row would compete with the line picker. */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 @min-[880px]:pb-0">
+        <div className="min-w-0 flex-[1_1_9rem] @min-[880px]:hidden">
+          <Select
+            value={tab || "all"}
+            onValueChange={(v) => url.set({ tab: v === "all" ? null : v })}
+          >
+            <SelectTrigger aria-label="Work queue" className="font-medium @min-[480px]:max-w-72">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {workTabs.map(([key, label, count]) => (
+                <SelectItem key={key || "all"} value={key || "all"}>
+                  {label} ({count?.toLocaleString("en-IN") ?? "..."})
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div
+          role="tablist"
+          aria-label="Work"
+          className="-mb-px hidden min-w-0 flex-wrap @min-[880px]:flex"
+        >
           {workTabs.map(([tid, label, n]) => (
             <button
               key={tid || "all"}
@@ -412,97 +505,123 @@ export function ProspectFilterBar({
               // A tab click keeps the status filter and the sort (§3.10).
               onClick={() => url.set({ tab: tid || null })}
               className={cn(
-                "inline-flex h-9 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 text-13 font-medium transition-colors duration-150",
+                "inline-flex h-11 shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 text-sm font-medium transition-colors duration-150",
                 tab === tid
                   ? "border-primary text-primary"
                   : "border-transparent text-text-muted hover:text-text",
               )}
             >
               {label}
-              {/* A placeholder holds the count's place on the first load, so the tabs don't
-                  widen when the numbers arrive. */}
-              {/* Room for three digits, so counts up to 999 never change the tab's width. */}
               {n === null || n === undefined ? (
                 <span aria-hidden className="h-3 w-[3ch] rounded-sm bg-subtle" />
               ) : (
-                <span className="min-w-[3ch] text-left tabular-nums">
+                <span className="rounded-sm bg-subtle px-1.5 text-13 tabular-nums">
                   {n.toLocaleString("en-IN")}
                 </span>
               )}
             </button>
           ))}
         </div>
-        <div className="mb-1 ml-auto flex items-center">
-          {/* One select at every width, so the line control never changes shape or place. */}
-          {lines.length > 1 ? (
-            <Select
-              value={line || "all"}
-              onValueChange={(v) => url.set({ line: v === "all" ? null : v })}
-            >
-              <SelectTrigger
-                aria-label="Business line"
-                className={cn(control, quiet, "w-auto font-medium", line && "text-primary")}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {lineChoices.map((l) => (
-                  <SelectItem key={l.id || "all"} value={l.id || "all"}>
-                    {l.name}
-                    {l.count === undefined ? "" : ` (${l.count.toLocaleString("en-IN")})`}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          ) : null}
+        <div className="min-w-0 max-w-full @min-[880px]:mb-2">
+          <LinePicker
+            value={line}
+            lines={lines}
+            total={linesTotal}
+            onChange={(v) => url.set({ line: v })}
+          />
         </div>
       </div>
 
-      {/* Row 2: search and filters left; sort, views and columns right, borderless. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          {/* Wide enough for the whole placeholder; it never shrinks into a clipped hint. */}
-          <form role="search" onSubmit={onSearch} className="w-full sm:w-60 sm:shrink-0">
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <form
+            role="search"
+            onSubmit={onSearch}
+            className="min-w-0 flex-[1_1_16rem] @min-[720px]:max-w-sm"
+          >
             <label htmlFor={`${id}-q`} className="sr-only">
               Search prospects
             </label>
             <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2 size-4 text-text-muted" />
+              <Search
+                aria-hidden
+                className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+              />
               <Input
                 id={`${id}-q`}
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name, phone or website"
-                className="h-8 w-full pl-8"
+                className="h-9 w-full pl-9"
               />
             </div>
           </form>
-          <PinnedSelect
-            label="Own website"
-            value={url.get("website")}
-            options={[
-              { value: "yes", label: "Yes" },
-              { value: "no", label: "No" },
-            ]}
-            onChange={(v) => url.set({ website: v })}
-          />
-          <PinnedText
-            label="Category"
-            value={url.get("category")}
-            onChange={(v) => url.set({ category: v })}
-          />
-          {canManage ? (
+          <div
+            id={id + "-tools"}
+            className={cn(
+              "min-w-0 flex-wrap items-center gap-2 @min-[600px]:flex [&>button]:max-w-full",
+              expanded ? "flex" : "hidden",
+            )}
+          >
+            {end}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Button
+            variant="filter"
+            size="sm"
+            aria-expanded={expanded}
+            aria-controls={id + "-tools " + id + "-quick"}
+            className="@min-[600px]:hidden"
+            onClick={() => setExpanded(!expanded)}
+          >
+            {expanded ? "Hide options" : "View options"}
+          </Button>
+          <div
+            id={id + "-quick"}
+            className={cn(
+              "flex-wrap items-center gap-2.5 @min-[600px]:contents",
+              expanded ? "contents" : "hidden",
+            )}
+          >
             <PinnedSelect
-              label="Owner"
-              value={url.get("owner")}
-              options={owners}
-              onChange={(v) => url.set({ owner: v })}
+              label="Source"
+              value={url.get("sourceMode")}
+              options={[
+                { value: "maps", label: "Maps" },
+                { value: "strict", label: "Strict B2B" },
+                { value: "confirmed", label: "Confirmed B2B" },
+              ]}
+              onChange={(v) => url.set({ sourceMode: v })}
             />
-          ) : null}
+            <PinnedSelect
+              label="Own website"
+              value={url.get("website")}
+              options={[
+                { value: "yes", label: "Yes" },
+                { value: "no", label: "No" },
+              ]}
+              onChange={(v) => url.set({ website: v })}
+            />
+            <PinnedText
+              label="Category"
+              value={url.get("category")}
+              onChange={(v) => url.set({ category: v })}
+            />
+            {canManage ? (
+              <PinnedSelect
+                label="Owner"
+                value={url.get("owner")}
+                options={owners}
+                onChange={(v) => url.set({ owner: v })}
+              />
+            ) : null}
+          </div>
           <Popover open={open} onOpenChange={(o) => url.set({ [PANEL_KEY]: o ? "open" : null })}>
             <PopoverTrigger asChild>
-              <Button type="button" variant="secondary" size="sm" className="font-normal">
+              <Button type="button" variant="filter" size="sm" data-active={panelCount > 0}>
                 <SlidersHorizontal aria-hidden />
                 Filters
                 {panelCount ? (
@@ -514,11 +633,12 @@ export function ProspectFilterBar({
             </PopoverTrigger>
             <PopoverContent
               align="start"
-              className="flex w-[min(400px,calc(100vw-2rem))] flex-col gap-2.5 p-0 pb-4"
+              collisionPadding={12}
+              className="flex max-h-[var(--radix-popover-content-available-height)] w-[min(440px,calc(100vw-2rem))] flex-col gap-4 overflow-y-auto overscroll-contain p-0 pb-5 [&>*]:shrink-0"
             >
               {/* A title bar with Reset, then the filters in two groups split by a rule. */}
-              <div className="flex h-11 items-center justify-between border-b border-border px-4">
-                <span className="text-13 font-medium text-text">More filters</span>
+              <div className="sticky top-0 z-10 flex h-14 items-center justify-between border-b border-border bg-surface px-5">
+                <span className="text-base font-semibold text-text">More filters</span>
                 {panelCount ? (
                   <Button
                     type="button"
@@ -531,7 +651,7 @@ export function ProspectFilterBar({
                   </Button>
                 ) : null}
               </div>
-              <div className="flex flex-col gap-2.5 px-4 pt-1.5">
+              <div className="flex flex-col gap-3 px-5 pt-1.5">
                 <Row label="Phone type" htmlFor={`${id}-phone`}>
                   <RowSelect
                     id={`${id}-phone`}
@@ -562,7 +682,8 @@ export function ProspectFilterBar({
                     onChange={(v) => url.set({ minReviews: v })}
                   />
                 </Row>
-                <Row label="Area" htmlFor={`${id}-area`}>
+                <StateFilter url={url} />
+                <Row label="City or area" htmlFor={`${id}-area`}>
                   <TextFilter
                     id={`${id}-area`}
                     value={url.get("area")}
@@ -572,7 +693,7 @@ export function ProspectFilterBar({
                 </Row>
               </div>
               <div className="mx-4 border-t border-border" />
-              <div className="flex flex-col gap-2.5 px-4">
+              <div className="flex flex-col gap-3 px-5">
                 {canManage ? (
                   <Row label="Saved search" htmlFor={`${id}-search`}>
                     <RowSelect
@@ -609,21 +730,20 @@ export function ProspectFilterBar({
             </PopoverContent>
           </Popover>
         </div>
-        <div className="ml-auto flex items-center gap-1">{end}</div>
       </div>
 
-      {/* Row 3: only when something non-default is set. */}
+      {/* Row 4: the active filters, only when something non-default is set. */}
       {chips.length ? (
-        <ul aria-label="Active filters" className="flex flex-wrap items-center gap-2">
+        <ul aria-label="Active filters" className="flex flex-wrap items-center gap-2 px-1">
           {chips.map((c) => (
             <li key={c.key}>
-              <span className="inline-flex h-7 items-center gap-1 rounded-full border border-border bg-subtle pl-2.5 pr-1 text-13 text-text">
+              <span className="inline-flex min-h-8 items-center gap-2 rounded-input py-1 [overflow-wrap:anywhere] border border-border bg-subtle pl-2.5 pr-1 text-13 text-text">
                 {c.label}
                 <button
                   type="button"
                   aria-label={`Remove ${c.label}`}
                   onClick={() => url.set(c.clear)}
-                  className="inline-flex size-5 items-center justify-center rounded-full text-text-muted hover:bg-border hover:text-text"
+                  className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-text-muted hover:bg-border hover:text-text"
                 >
                   <X aria-hidden className="size-3.5" />
                 </button>
@@ -638,5 +758,50 @@ export function ProspectFilterBar({
         </ul>
       ) : null}
     </div>
+  );
+}
+
+function StateFilter({ url }: { url: Url }) {
+  const [term, setTerm] = useState("");
+  const selected = new Set(url.get("states").split(",").filter(Boolean));
+  return (
+    <fieldset className="space-y-2">
+      <legend className="font-medium">State</legend>
+      <Input
+        aria-label="Search states"
+        placeholder="Search states"
+        value={term}
+        onChange={(e) => setTerm(e.target.value)}
+      />
+      <button
+        type="button"
+        className="min-h-8 font-medium text-primary hover:underline"
+        onClick={() => url.set({ states: null })}
+      >
+        All states
+      </button>
+      <div className="max-h-44 overflow-y-auto rounded-input border border-border">
+        {Object.entries({ ...states, unknown: "Unknown state" })
+          .sort((a, b) => a[1].localeCompare(b[1]))
+          .filter(([, name]) => name.toLowerCase().includes(term.toLowerCase()))
+          .map(([code, name]) => (
+            <CheckLabel
+              key={code}
+              className="rounded-none px-3 hover:bg-subtle has-checked:bg-primary-tint"
+            >
+              <input
+                type="checkbox"
+                checked={selected.has(code)}
+                onChange={(e) => {
+                  if (e.target.checked) selected.add(code);
+                  else selected.delete(code);
+                  url.set({ states: [...selected].join(",") || null });
+                }}
+              />
+              {name}
+            </CheckLabel>
+          ))}
+      </div>
+    </fieldset>
   );
 }

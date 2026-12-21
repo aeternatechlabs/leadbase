@@ -24,21 +24,21 @@ export function EmptyState({
     <div
       role={tone === "danger" ? "alert" : undefined}
       className={cn(
-        "flex flex-col items-center justify-center gap-3 rounded-card border border-dashed border-border px-6 py-12 text-center",
+        "flex flex-col items-center justify-center gap-3 rounded-card border border-dashed border-border-strong bg-surface px-6 py-14 text-center",
         className,
       )}
     >
       {Icon ? (
         <span
           className={cn(
-            "flex size-10 items-center justify-center rounded-full",
+            "flex size-11 items-center justify-center rounded-full",
             tone === "danger" ? "bg-danger-tint text-danger" : "bg-primary-tint text-primary",
           )}
         >
           <Icon aria-hidden className="size-5" />
         </span>
       ) : null}
-      <h2 className="font-display text-xl text-text">{title}</h2>
+      <h2 className="text-lg font-semibold text-text">{title}</h2>
       {description ? <p className="max-w-sm text-sm text-text-muted">{description}</p> : null}
       {action ? <div className="pt-1">{action}</div> : null}
     </div>

@@ -335,12 +335,40 @@ export function dialerRoutes({
   );
   r.get(
     "/settings/dialer",
+    requirePermission("integrations.manage"),
     handler(async (_req, res) => {
+      const dialer = await s.settings.dialer();
+      const sourcing = await s.settings.sourcing();
+      const provider = dialer.provider ?? s.integrations.humanCallProvider ?? "vobiz";
+      const effectivePlivoMode = dialer.plivoMode ?? s.integrations.plivoMode ?? "test";
+      const plivoCallerId = s.integrations.plivo?.callerId ?? null;
+      const plivoBinding = plivoCallerId
+        ? await prisma.setting.findUnique({
+            where: { key: `telephony.plivo.inbound:${plivoCallerId}` },
+            select: { key: true },
+          })
+        : null;
       res.json({
-        dialer: await s.settings.dialer(),
-        vobiz: s.integrations.configured.vobiz,
-        callerId: s.integrations.vobiz?.callerId ?? null,
-        has140: Boolean(s.integrations.vobiz?.callerId140),
+        dialer: {
+          ...dialer,
+          provider,
+          vobizCallerId: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
+          plivoCallerId: dialer.plivoCallerId ?? plivoCallerId,
+          plivoMode: dialer.plivoMode ?? s.integrations.plivoMode ?? "test",
+        },
+        vobiz: s.dialer.providerReady("vobiz"),
+        callerId: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
+        has140: Boolean(sourcing.callerId140),
+        provider,
+        inboundConfigured: provider === "plivo" ? Boolean(plivoBinding) : false,
+        plivo: {
+          configured: s.integrations.configured.plivo ?? false,
+          mode: effectivePlivoMode,
+          callerId: dialer.plivoCallerId ?? s.integrations.plivo?.callerId ?? null,
+          has140: Boolean(sourcing.plivoCallerId140),
+          missingKeys: s.integrations.plivoMissingKeys ?? [],
+          automaticCallingReady: s.dialer.providerReady("plivo"),
+        },
       });
     }),
   );
@@ -349,8 +377,36 @@ export function dialerRoutes({
     requirePermission("integrations.manage"),
     requireFreshSession,
     handler(async (req, res) => {
+      const input = dialerSchema.parse(req.body);
+      const currentProvider = await s.dialer.selectedProvider();
+      const provider = input.provider ?? currentProvider;
+      if (input.vobizCallerId)
+        await s.dialer.assertOwnsNumber(input.vobizCallerId, "vobiz", "vobizCallerId");
+      if (input.plivoCallerId)
+        await s.dialer.assertOwnsNumber(input.plivoCallerId, "plivo", "plivoCallerId");
+      const current = await s.settings.dialer();
+      const chosenCallerId =
+        provider === "plivo"
+          ? (input.plivoCallerId ?? current.plivoCallerId ?? s.integrations.plivo?.callerId)
+          : (input.vobizCallerId ?? current.vobizCallerId ?? s.integrations.vobiz?.callerId);
+      if (!s.dialer.providerReady(provider) || !chosenCallerId)
+        throw new AppError(
+          "service_unavailable",
+          `${provider === "plivo" ? "Plivo" : "Vobiz"} is missing its caller ID, credentials, or webhook URL.`,
+        );
+      if (
+        provider !== currentProvider ||
+        (provider === "plivo" && input.plivoCallerId) ||
+        (provider === "vobiz" && input.vobizCallerId)
+      ) {
+        await s.dialer.assertOwnsNumber(
+          chosenCallerId,
+          provider,
+          provider === "plivo" ? "plivoCallerId" : "vobizCallerId",
+        );
+      }
       res.json({
-        dialer: await s.settings.setDialer(dialerSchema.parse(req.body), requestMeta(req)),
+        dialer: await s.settings.setDialer({ ...input, provider }, requestMeta(req)),
       });
     }),
   );

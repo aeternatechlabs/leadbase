@@ -1,3 +1,56 @@
+import { choose, sources, structuredInput, employer, type Source } from "./discovery.js";
+import { istMinutes, mergeBands, parseClock } from "@leadbase/shared";
+import { createHash } from "node:crypto";
+import { allowance, issued, quote } from "./pricing.js";
+import {
+  rights,
+  fresh,
+  allowedSource,
+  hasSourceRights,
+  sharedNumber,
+  internallyAssignable,
+  permitted,
+  conflictOf,
+  digest,
+  type NetworkAdapter,
+} from "./research.js";
+import { filterCount } from "@leadbase/shared";
+import { directory } from "./directory.js";
+import { checkPhone } from "./network.js";
+import { quality } from "./quality.js";
+import { comparison } from "./comparison.js";
+import { campaigns, budget } from "./campaigns.js";
+import {
+  ROLLOUT_KEY,
+  V2_QUOTE_TTL_MS,
+  asMapsPlace,
+  filteredNoWebsite,
+  countResults,
+  mapsRunCapUsd,
+  mapsRunEstimateMicro,
+  maxCompaniesForCap,
+  rolloutOf,
+  shapeRows,
+  splitAllowance,
+  stableStringify,
+  upsertMapsResult,
+} from "./company.js";
+import { guard, policy, eligible, block as heldBack } from "./coverage.js";
+import { applyTransition, closeOwnership } from "./unified/transitions.js";
+import {
+  companySearchDraftSchema,
+  companyV2RolloutSchema,
+  normalizeCompanySearchDraft,
+  strictSchema,
+  languageSchema,
+  policySchema,
+  providers,
+  type CompanyLocation,
+  type CompanySearchDraft,
+  type CompanySearchPreview,
+  type StrictSearch,
+} from "@leadbase/shared";
+import { cost, decodeRow, estimate, norm, proofSchema } from "./strict.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   GOOGLE_MAPS_ACTOR,
@@ -22,6 +75,7 @@ import {
 import { z } from "zod";
 import {
   ApifyError,
+  apifyErrorMessage,
   type ApifyClient,
   type ApifyLimits,
   type ApifyPlace,
@@ -30,9 +84,11 @@ import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
-import { phoneType } from "../../lib/phone.js";
+import { phoneType, toE164 } from "../../lib/phone.js";
 import { inScope, scopeFor } from "../access/scope.js";
-import type { AuthContext } from "../auth/types.js";
+import type { AuthContext as RequestAuth } from "../auth/types.js";
+import { toPermissionMap } from "../auth/middleware.js";
+type AuthContext = Omit<RequestAuth, "session">;
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
 import type { SourcingSettings } from "../settings/schema.js";
@@ -81,7 +137,7 @@ const MICRO = 1_000_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const APIFY_PROVIDER = "apify";
 /** A run that never reported back is checked with Apify after this long. */
-const POLL_AFTER_MS = 3 * 60 * 1000;
+const POLL_AFTER_MS = 5000;
 const MAX_ITEMS = 5_000;
 
 /**
@@ -150,50 +206,56 @@ const istDayEnd = (d: string) => new Date(`${d}T23:59:59.999+05:30`);
 const trimmedList = (max: number, itemMax: number) =>
   z.array(z.string().trim().min(1).max(itemMax)).max(max);
 
-export const searchInputSchema = z.object({
-  name: z.string().trim().min(1, "Name the search.").max(80),
-  businessLineId: z.string().min(1, "Choose a business line.").max(64),
-  searchTerms: trimmedList(20, 80).min(1, "Add at least one search term."),
-  // Apify accepts only Google's own category names, lowercase (the actor's input schema).
-  // Optional (owner decision, 4 Dec 2026): a category is a paid filter that drops places Google
-  // filed under a synonym, so search terms alone are the default.
-  categories: trimmedList(50, 80)
-    .default([])
-    .transform((list) => [...new Set(list.map((c) => c.toLowerCase()))])
-    .superRefine((list, ctx) => {
-      const known = new Set(googleCategories);
-      const bad = list.filter((c) => !known.has(c));
-      if (bad.length)
-        ctx.addIssue({
-          code: "custom",
-          message: `Not a Google Maps category: ${bad.join(", ")}. Use Google's names, for example cafe, coffee shop, dental clinic.`,
-        });
-    }),
-  areas: trimmedList(50, 120).min(1, "Add at least one area.").default(["Bengaluru, India"]),
-  /** Left out: a new search takes its line's website rule, an edit keeps its own (5 Dec 2026) */
-  website: z.enum(["all", "with", "without"]).optional(),
-  maxPlaces: z.number().int().min(1).max(1000).optional(),
-  /** Places to search for in one run, split evenly across the terms (owner decision, 4 Dec 2026) */
-  totalPlaces: z.number().int().min(1).max(5000).nullable().optional(),
-  // The import drops closed places for free, so Apify's paid filter is off by default.
-  skipClosed: z.boolean().default(false),
-  /** Used by the automatic refill (owner decision, 2 Dec 2026) */
-  autoRefill: z.boolean().default(true),
-  minRating: z
-    .union([
-      z.literal(2),
-      z.literal(2.5),
-      z.literal(3),
-      z.literal(3.5),
-      z.literal(4),
-      z.literal(4.5),
-    ])
-    .nullable()
-    .default(null),
-  enrichmentRecords: z.number().int().min(0).max(100).default(0),
-  schedule: z.enum(["off", "daily", "weekly"]).default("off"),
-  scheduleDay: z.number().int().min(0).max(6).default(1),
-});
+export const searchInputSchema = z
+  .object({
+    name: z.string().trim().min(1, "Name the search.").max(80),
+    businessLineId: z.string().min(1, "Choose a business line.").max(64),
+    strict: strictSchema.optional(),
+    searchTerms: trimmedList(20, 80).default([]),
+    // Apify accepts only Google's own category names, lowercase (the actor's input schema).
+    // Optional (owner decision, 4 Dec 2026): a category is a paid filter that drops places Google
+    // filed under a synonym, so search terms alone are the default.
+    categories: trimmedList(50, 80)
+      .default([])
+      .transform((list) => [...new Set(list.map((c) => c.toLowerCase()))])
+      .superRefine((list, ctx) => {
+        const known = new Set(googleCategories);
+        const bad = list.filter((c) => !known.has(c));
+        if (bad.length)
+          ctx.addIssue({
+            code: "custom",
+            message: `Not a Google Maps category: ${bad.join(", ")}. Use Google's names, for example cafe, coffee shop, dental clinic.`,
+          });
+      }),
+    areas: trimmedList(50, 120).min(1, "Add at least one area.").default(["Bengaluru, India"]),
+    /** Left out: a new search takes its line's website rule, an edit keeps its own (5 Dec 2026) */
+    website: z.enum(["all", "with", "without"]).optional(),
+    maxPlaces: z.number().int().min(1).max(1000).optional(),
+    /** Places to search for in one run, split evenly across the terms (owner decision, 4 Dec 2026) */
+    totalPlaces: z.number().int().min(1).max(5000).nullable().optional(),
+    // The import drops closed places for free, so Apify's paid filter is off by default.
+    skipClosed: z.boolean().default(false),
+    /** Used by the automatic refill (owner decision, 2 Dec 2026) */
+    autoRefill: z.boolean().default(true),
+    minRating: z
+      .union([
+        z.literal(2),
+        z.literal(2.5),
+        z.literal(3),
+        z.literal(3.5),
+        z.literal(4),
+        z.literal(4.5),
+      ])
+      .nullable()
+      .default(null),
+    enrichmentRecords: z.number().int().min(0).max(100).default(0),
+    schedule: z.enum(["off", "daily", "weekly"]).default("off"),
+    scheduleDay: z.number().int().min(0).max(6).default(1),
+  })
+  .refine((x) => x.strict || x.searchTerms.length > 0, {
+    path: ["searchTerms"],
+    error: "Add at least one search term.",
+  });
 export type SearchInput = z.infer<typeof searchInputSchema>;
 
 const csv = <T extends z.ZodType>(item: T) =>
@@ -212,6 +274,11 @@ export const prospectQuerySchema = z.object({
   minReviews: z.coerce.number().int().min(0).max(1_000_000).optional(),
   category: z.string().trim().max(80).optional(),
   area: z.string().trim().max(80).optional(),
+  states: z
+    .string()
+    .regex(/^(?:[A-Z]{2}|unknown)(?:,(?:[A-Z]{2}|unknown))*$/)
+    .max(150)
+    .optional(),
   line: z.string().max(64).optional(),
   search: z.string().max(64).optional(),
   from: z.iso.date().optional(),
@@ -220,9 +287,22 @@ export const prospectQuerySchema = z.object({
   status: csv(z.enum(prospectStatuses)).optional(),
   outcome: z.string().max(40).optional(),
   reason: z.string().max(40).optional(),
+  sourceMode: z.enum(["strict", "maps", "confirmed"]).optional(),
   view: z.enum(["mine", "pool", "follow_ups"]).optional(),
   /** List tabs with counts (owner decision, 5 Dec 2026); follow-ups sort by the next step's date */
-  tab: z.enum(["to_call", "retry", "follow_ups", "closed"]).optional(),
+  tab: z
+    .enum([
+      "to_call",
+      "my_work",
+      "unassigned",
+      "awaiting",
+      "retry",
+      "follow_ups",
+      "converted",
+      "closed",
+      "history",
+    ])
+    .optional(),
   /**
    * Team performance "Pending now" (owner decision, 5 Dec 2026): a person's untouched prospects,
    * retries, or open prospects whose next step is due by today or later. Live, not by dates.
@@ -291,6 +371,7 @@ export const lineInputSchema = z.object({
 });
 
 export const agentInputSchema = z.object({
+  workingLanguages: z.array(languageSchema).max(12).optional(),
   businessLineIds: z.array(z.string().min(1).max(64)).max(10).optional(),
   onDuty: z.boolean().optional(),
   sourcingPaused: z.boolean().optional(),
@@ -413,11 +494,21 @@ export function tabWhere(tab: NonNullable<ProspectQuery["tab"]>): Prisma.Prospec
   switch (tab) {
     case "to_call":
       return { status: "assigned" };
+    case "my_work":
+      return { status: { in: ["assigned", "retry", "follow_up"] } };
+    case "unassigned":
+      return { status: "pool" };
+    case "awaiting":
+      return { status: "assigned", tasks: { none: { status: "open" } } };
     case "retry":
       return { status: "retry" };
     case "follow_ups":
       return { status: "follow_up" };
+    case "converted":
+      return { status: "converted" };
     case "closed":
+      return { status: "closed" };
+    case "history":
       return { status: { in: ["closed", "converted"] } };
   }
 }
@@ -487,17 +578,62 @@ const blockLabels = {
   webhook_not_configured: "APIFY_WEBHOOK_SECRET is not set on this server.",
 } as const;
 
+export const companySearchStartSchema = companySearchDraftSchema.extend({
+  quoteFingerprint: z.string().min(16).max(128),
+  idempotencyKey: z.string().min(8).max(100),
+});
+export const companyReleaseSchema = z.object({
+  assignment: z
+    .object({
+      key: z.uuid(),
+      agentId: z.string().min(1).max(100).optional(),
+      teamId: z.string().min(1),
+    })
+    .optional(),
+  items: z
+    .array(
+      z.object({
+        resultId: z.string().min(1).max(64),
+        phoneId: z.string().min(1).max(64).nullable().optional(),
+        revision: z.number().int().min(1),
+      }),
+    )
+    .min(1)
+    .max(100),
+});
+export const enrichmentInputSchema = z.object({
+  resultIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+});
+export const enrichmentStartSchema = enrichmentInputSchema.extend({
+  quoteFingerprint: z.string().min(16).max(128),
+  idempotencyKey: z.string().min(8).max(100),
+});
+export const evidenceCorrectionSchema = z.object({
+  target: z.enum(["website", "phone"]),
+  targetId: z.string().min(1).max(64).optional(),
+  evidence: z.string().trim().min(2).max(300),
+  note: z.string().trim().max(500).optional(),
+  /** website: own_site_listed | no_own_site_listed | confirmed_absent | unknown; phone: suppressed | confirmed | conflict */
+  effective: z.string().trim().min(2).max(40),
+  revision: z.number().int().min(1),
+});
+export const companyRunQuerySchema = z.object({
+  cursor: z.coerce.number().int().min(0).default(0),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
 export function createSourcingService(
   prisma: PrismaClient,
   deps: {
     settings: SettingsService;
     notifications: NotificationService;
+    network?: NetworkAdapter;
     apify: ApifyClient | null;
     logger: Logger;
     /** {API_URL}/webhooks/apify/{secret}, or null when the secret is not set */
     webhookUrl: string | null;
     /** A calling provider is connected (keys and webhook base URL), so Automatic can be chosen */
-    automaticAvailable: boolean;
+    automaticAvailable: () => Promise<boolean>;
   },
 ) {
   const { settings, notifications, logger } = deps;
@@ -524,7 +660,10 @@ export function createSourcingService(
   async function spend(db: Db, now: Date, real: ApifyLimits | null) {
     const ledgerMicro = await monthSpentMicro(db, now);
     const held = await db.sourcingRun.aggregate({
-      where: { status: { in: ["starting", "running", "importing"] } },
+      where: {
+        OR: [{ stage: null }, { stage: { not: "verification" } }],
+        status: { in: ["starting", "running", "importing", "uncertain"] },
+      },
       _sum: { ledgerMicroUsd: true },
     });
     const heldMicro = held._sum.ledgerMicroUsd ?? 0;
@@ -573,7 +712,10 @@ export function createSourcingService(
     const key = `sourcing.budget_alerts.${istMonth(now)}`;
     const row = await prisma.setting.findUnique({ where: { key } });
     const sent = (row?.value ?? {}) as { a80?: boolean; a100?: boolean };
-    const level = budget <= 0 || spent >= budget ? 100 : spent >= budget * 0.8 ? 80 : 0;
+    const b = await policy(prisma);
+    const inr = cost(b, spent / MICRO);
+    const ratio = Math.max(budget <= 0 ? 1 : spent / budget, b.enabled ? inr / b.inr : 0);
+    const level = ratio >= 1 ? 100 : ratio >= 0.8 ? 80 : 0;
     if (!level || (level === 100 ? sent.a100 : sent.a80 || sent.a100)) return;
     const next = level === 100 ? { a80: true, a100: true } : { ...sent, a80: true };
     await prisma.setting.upsert({
@@ -587,7 +729,11 @@ export function createSourcingService(
         kind: "budget_alert",
         title:
           level === 100 ? "Apify: monthly budget used up" : "Apify: 80% of the monthly budget used",
-        body: `$${usd(spent).toFixed(2)} of $${s.monthlyBudgetUsd.toFixed(2)} this month.${level === 100 ? " No new runs start until next month." : ""}`,
+        body:
+          (b.enabled
+            ? "₹" + inr.toFixed(2) + " of ₹" + b.inr.toFixed(2) + " including reserves. "
+            : "") +
+          `$${usd(spent).toFixed(2)} of $${s.monthlyBudgetUsd.toFixed(2)} this month.${level === 100 ? " No new runs start until next month." : ""}`,
         link: "/settings/sourcing/",
       });
   }
@@ -627,20 +773,41 @@ export function createSourcingService(
     return teamLines(m.teamId, await settings.sourcing());
   }
 
-  /** Returns prospects to the pool, unowned, and closes their open callback tasks. */
-  async function unassign(tx: Tx, ids: string[], fromId: string, actorId: string | null) {
+  /** True when now is inside the lead generation shift (§5.1): 09:00–17:00 IST on a working day. */
+  async function workShiftStatus(now: Date) {
+    const hours = await settings.hours();
+    const minutes = istMinutes(now);
+    const working = isWorkingDay(hours, now);
+    const start = Math.max(9 * 60, parseClock(hours.outbound.start));
+    const end = Math.min(17 * 60, parseClock(hours.outbound.end));
+    const open = working && start < end && minutes >= start && minutes < end;
+    return { open, working, minutes, start, end, day: istDay(now) };
+  }
+
+  /** Blocks new ordinary assignments outside the shift; transfer and removal stay allowed. */
+  async function assertShift(now: Date) {
+    const status = await workShiftStatus(now);
+    if (!status.open) {
+      throw new AppError(
+        "conflict",
+        "Outside working hours (09:00–17:00 IST on working days). New assignments wait for the next shift.",
+      );
+    }
+  }
+
+  /** Returns prospects to the pool through the unified transition service (§4.2). */
+  async function unassign(tx: Tx, ids: string[], _fromId: string, actorId: string | null) {
     if (!ids.length) return;
-    await tx.prospect.updateMany({
-      where: { id: { in: ids } },
-      data: { ownerId: null, status: "pool", assignedAt: null },
-    });
-    await tx.prospectEvent.createMany({
-      data: ids.map((prospectId) => ({ prospectId, userId: fromId, actorId, kind: "unassigned" })),
-    });
-    await tx.task.updateMany({
-      where: { prospectId: { in: ids }, status: "open" },
-      data: { status: "done", completedAt: new Date() },
-    });
+    const now = new Date();
+    for (const prospectId of ids)
+      await applyTransition(tx, {
+        prospectId,
+        action: "remove",
+        actorId,
+        reason: "returned",
+        cancelOpenTasksReason: "returned",
+        occurredAt: now,
+      });
   }
 
   /** Tells admins and team leads, once a day, that refill could not keep a pool full. */
@@ -708,7 +875,7 @@ export function createSourcingService(
     const s = await settings.sourcing();
     const held = await db.prospect.findMany({
       where: { ownerId: userId, status: { in: ["assigned", "follow_up", "retry"] } },
-      select: { id: true, status: true, businessLineId: true },
+      select: { id: true, status: true, businessLineId: true, candidateId: true },
     });
     const busy = await inCallIds(
       db,
@@ -748,6 +915,19 @@ export function createSourcingService(
         } else {
           to = leads.find((l) => linesOf(l, s).includes(p.businessLineId))?.id ?? null;
           if (to) counts.toTeamLead++;
+        }
+      }
+      if (to && p.candidateId) {
+        const row = await db.prospect.findUniqueOrThrow({ where: { id: p.id } });
+        if (
+          !isWorkingDay(await settings.hours(), now) ||
+          !(await eligible(db, row, s, now)).some(
+            (x) => x.id === to && x.room > (byTaker.get(x.id)?.length ?? 0),
+          )
+        ) {
+          if (to === toId) counts.toChosen--;
+          else counts.toTeamLead--;
+          to = null;
         }
       }
       if (to) byTaker.set(to, [...(byTaker.get(to) ?? []), p.id]);
@@ -819,9 +999,11 @@ export function createSourcingService(
 
   /** Agents who may receive prospects now (§11.5 step 5). */
   async function eligibleAgents(s: SourcingSettings) {
+    const strictTeams = (await policy(prisma)).strictTeams;
     const users = await prisma.user.findMany({
       where: {
         status: "active",
+        OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
         onDuty: true,
         sourcingPaused: false,
         isBreakGlass: false,
@@ -857,18 +1039,19 @@ export function createSourcingService(
     now: Date,
   ) {
     for (const id of prospectIds) {
-      await tx.prospect.update({
+      const before = await tx.prospect.findUnique({
         where: { id },
-        data: {
-          ownerId,
-          status: "assigned",
-          assignedAt: now,
-          assignedBy: by,
-          lastActivityAt: now,
-        },
+        select: { ownerId: true },
       });
-      await tx.prospectEvent.create({
-        data: { prospectId: id, userId: ownerId, actorId, kind: "assigned", detail: by },
+      if (!before || before.ownerId === ownerId) continue;
+      await applyTransition(tx, {
+        prospectId: id,
+        action: before.ownerId ? "transfer" : "assign",
+        actorId,
+        toOwnerId: ownerId,
+        method: by,
+        occurredAt: now,
+        lastActivityAt: now,
       });
     }
   }
@@ -890,6 +1073,22 @@ export function createSourcingService(
    * and the unassigned pool in their team's lines; agents see the prospects they own.
    */
   async function scopeWhere(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
+    // Retain historical attribution, but never expose expired v2 research through the prospect endpoints.
+    return {
+      AND: [
+        await ownerScope(auth),
+        {
+          OR: [
+            { candidateId: null },
+            { search: null },
+            { search: { kind: { not: "company_v2" } } },
+            { expiresAt: { gt: new Date() } },
+          ],
+        },
+      ],
+    };
+  }
+  async function ownerScope(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
     const m = manageScope(auth);
     if (m === "all") return {};
     if (m?.teamId) {
@@ -897,7 +1096,11 @@ export function createSourcingService(
       return {
         OR: [
           { owner: { teamId: m.teamId } },
-          { status: "pool", businessLineId: { in: await teamLines(m.teamId, s) } },
+          {
+            status: "pool",
+            OR: [{ strictTeamId: null }, { strictTeamId: m.teamId }],
+            businessLineId: { in: await teamLines(m.teamId, s) },
+          },
         ],
       };
     }
@@ -910,7 +1113,7 @@ export function createSourcingService(
    * open lead someone else owns (owner decision, 5 Dec 2026), which an agent with "own" lead
    * access cannot open, so the page names the owner instead of sending them to an error.
    */
-  async function leadAccess(auth: AuthContext, leadId: string) {
+  async function leadAccess(auth: RequestAuth, leadId: string) {
     const lead = await prisma.lead.findUnique({
       where: { id: leadId },
       select: { ownerId: true, owner: { select: { name: true, teamId: true } } },
@@ -926,10 +1129,36 @@ export function createSourcingService(
     auth: AuthContext,
     q: Partial<ProspectQuery>,
   ): Promise<Prisma.ProspectWhereInput> {
-    const and: Prisma.ProspectWhereInput[] = [await scopeWhere(auth)];
+    // A person's own historical activity stays visible to them after the prospect leaves their
+    // ownership (§4.2, T02): the event filter is part of the permitted scope for that person.
+    const ownAct =
+      q.act && q.actBy && q.actFrom && q.actTo
+        ? {
+            events: {
+              some: {
+                userId: q.actBy,
+                createdAt: { gte: istDayStart(q.actFrom), lte: istDayEnd(q.actTo) },
+                ...actEvent(q.act),
+              },
+            },
+          }
+        : null;
+    const scope = await scopeWhere(auth);
+    const and: Prisma.ProspectWhereInput[] = [
+      ownAct && q.actBy === auth.user.id ? { OR: [scope, ownAct] } : scope,
+    ];
     // Places waiting for review or discarded are shown only when asked for by status.
     if (!q.status?.some((st) => st === "review" || st === "discarded"))
       and.push({ status: { notIn: ["review", "discarded"] } });
+    if (q.sourceMode)
+      and.push(
+        q.sourceMode === "maps"
+          ? { candidateId: null }
+          : {
+              candidateId: { not: null },
+              ...(q.sourceMode === "confirmed" ? { verified: true } : {}),
+            },
+      );
     if (q.phoneType) and.push({ phoneType: q.phoneType });
     if (q.website === "yes") and.push({ domain: { not: null } });
     if (q.website === "no") and.push({ domain: null });
@@ -942,9 +1171,22 @@ export function createSourcingService(
           { categories: { has: q.category } },
         ],
       });
+    if (q.states) {
+      const codes = q.states.split(",");
+      and.push({
+        OR: [
+          { stateCode: { in: codes } },
+          ...codes
+            .filter((c) => c !== "unknown")
+            .map((c) => ({ locationEvidence: { array_contains: [{ stateCode: c }] } })),
+          ...(codes.includes("unknown") ? [{ stateCode: null }] : []),
+        ],
+      });
+    }
     if (q.area)
       and.push({
         OR: [
+          { businessCity: { contains: q.area, mode: "insensitive" } },
           { area: { contains: q.area, mode: "insensitive" } },
           { pincode: { startsWith: q.area } },
           { address: { contains: q.area, mode: "insensitive" } },
@@ -964,16 +1206,7 @@ export function createSourcingService(
       and.push({ ownerId: auth.user.id, status: { in: ["assigned", "follow_up", "retry"] } });
     if (q.view === "pool") and.push({ status: "pool" });
     if (q.assignedBefore) and.push({ assignedAt: { lt: istDayStart(q.assignedBefore) } });
-    if (q.act && q.actBy && q.actFrom && q.actTo)
-      and.push({
-        events: {
-          some: {
-            userId: q.actBy,
-            createdAt: { gte: istDayStart(q.actFrom), lte: istDayEnd(q.actTo) },
-            ...actEvent(q.act),
-          },
-        },
-      });
+    if (ownAct) and.push(ownAct);
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
     if (q.tab) and.push(tabWhere(q.tab));
     if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
@@ -1006,6 +1239,8 @@ export function createSourcingService(
       and.push({
         OR: [
           { name: { contains: q.q, mode: "insensitive" } },
+          { contactName: { contains: q.q, mode: "insensitive" } },
+          { jobTitle: { contains: q.q, mode: "insensitive" } },
           { website: { contains: q.q, mode: "insensitive" } },
           { address: { contains: q.q, mode: "insensitive" } },
           ...phoneSearch(q.q).map((d) => ({ e164: { contains: d } })),
@@ -1034,13 +1269,64 @@ export function createSourcingService(
     }
   }
 
+  // Only join secondary evidence after applying prospect ownership and line scope.
+  async function businessPhones(rows: { id: string; e164: string | null }[]) {
+    const numbers = new Map<string, string[]>();
+    if (!rows.length) return numbers;
+    const now = new Date();
+    const results = await prisma.sourcingCompanyResult.findMany({
+      where: { existingProspectIds: { hasSome: rows.map((r) => r.id) }, expiresAt: { gt: now } },
+      include: { phones: true },
+    });
+    if (!results.length) return numbers;
+    const suppressed = new Set(
+      (
+        await prisma.suppression.findMany({
+          where: {
+            e164: { in: results.flatMap((r) => r.phones.flatMap((p) => (p.e164 ? [p.e164] : []))) },
+          },
+          select: { e164: true },
+        })
+      ).map((p) => p.e164),
+    );
+    for (const r of results) {
+      const phones: string[] = [];
+      if (!r.phones.some((p) => p.suppressed || suppressed.has(p.e164 ?? ""))) {
+        for (const phone of r.phones) {
+          if (
+            !phone.e164 ||
+            phone.expiresAt <= now ||
+            phone.verification === "conflict" ||
+            !(await allowedSource(prisma, r, phone)) ||
+            (await sharedNumber(prisma, r, phone.e164, now))
+          )
+            continue;
+          phones.push(phone.e164);
+        }
+      }
+      for (const id of r.existingProspectIds) numbers.set(id, phones);
+    }
+    return numbers;
+  }
   const prospectSelect = {
+    contactName: true,
+    jobTitle: true,
+    sizeLow: true,
+    sizeHigh: true,
+    preferredLanguage: true,
+    verified: true,
+    expiresAt: true,
+    recommendation: true,
+    territoryId: true,
+    roleKey: true,
     id: true,
     name: true,
     category: true,
     e164: true,
     website: true,
     address: true,
+    businessCity: true,
+    stateCode: true,
     area: true,
     pincode: true,
     rating: true,
@@ -1075,7 +1361,1810 @@ export function createSourcingService(
     },
   } as const;
 
+  // ---------- Company search v2 (blueprint 17 Dec 2026) ----------
+  const locLabel = (l: CompanyLocation) =>
+    [l.locality, l.pin, l.city, l.state, l.country].filter(Boolean).join(", ");
+  const v2Lock = (tx: Tx) =>
+    tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+
+  async function v2Context(auth: AuthContext, draft: CompanySearchDraft) {
+    const s = await settings.sourcing();
+    const lines = await searchLines(auth);
+    const lineId = draft.businessLineId ?? s.defaultLineId;
+    if (lines && !lines.includes(lineId))
+      throw new AppError("forbidden", "You can only search your team's business lines.");
+    const line = await prisma.businessLine.findUnique({ where: { id: lineId } });
+    if (!line || !line.active)
+      throw new AppError("validation_failed", "Choose an active business line.", {
+        businessLineId: ["Business line not found."],
+      });
+    const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
+    let teamId = draft.teamId ?? auth.user.teamId ?? null;
+    if (draft.teamId) {
+      const team = await prisma.team.findUnique({ where: { id: draft.teamId } });
+      if (!team)
+        throw new AppError("validation_failed", "Choose an existing team.", {
+          teamId: ["Team not found."],
+        });
+      const scope = manageScope(auth);
+      if (scope !== "all" && scope?.teamId !== draft.teamId)
+        throw new AppError("forbidden", "You can only search for your own team.");
+    }
+    const team = teamId
+      ? await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, name: true } })
+      : null;
+    if (!team) teamId = null;
+    return { s, line, rule, teamId, team };
+  }
+
+  async function v2Preview(
+    auth: AuthContext,
+    input: unknown,
+    now = new Date(),
+    accepted?: string,
+  ): Promise<
+    CompanySearchPreview & { price: number; card: string; provider: Source; actor: string }
+  > {
+    const draft = normalizeCompanySearchDraft(companySearchDraftSchema.parse(input));
+    const rollout = await rolloutOf(prisma);
+    const { s, line, rule, teamId, team } = await v2Context(auth, draft);
+    const blockers: string[] = [];
+    const warnings: string[] = [];
+    const a = await rights(prisma);
+    const pricing = await policy(prisma);
+    const provider = choose(draft, pricing);
+    const actor = provider === "maps" ? GOOGLE_MAPS_ACTOR : providers[provider];
+    const rate = provider === "maps" ? null : pricing[provider];
+    if (provider !== "maps") {
+      if (
+        !pricing.enabled ||
+        !rate?.approved ||
+        !a?.structured ||
+        !a.discoverySources.includes(provider)
+      )
+        blockers.push("This source needs storage and reuse approval.");
+      if (
+        !fresh(pricing.rateDate, now) ||
+        !rate?.perThousand ||
+        !rate.minimum ||
+        !deps.apify?.validateInput
+      )
+        blockers.push("Confirm provider access and rates.");
+      if (
+        provider === "crafter" &&
+        (pricing.plan.toLowerCase() === "free" || !(await strict.providerAllowed(provider)))
+      )
+        blockers.push("Leads Finder requires confirmed paid account access.");
+      if (
+        draft.locations.length !== 1 ||
+        draft.locations[0]?.country !== "IN" ||
+        draft.terms.length !== 1 ||
+        draft.geography !== "hq" ||
+        draft.filters.categories.length ||
+        draft.filters.minimumRating != null ||
+        draft.filters.website === "without" ||
+        rule === "without" ||
+        draft.locations[0].pin ||
+        draft.locations[0].locality
+      )
+        blockers.push(
+          "No available source supports this combination. Use one employer headquarters location without listing filters.",
+        );
+      if (provider === "b2bsearch" && mergeBands(draft.filters.employeeRanges).length > 1)
+        blockers.push("Choose one continuous size range.");
+      warnings.push(
+        "The source searches contact locations. Only reported employer headquarters can match. Coverage in India may be low.",
+      );
+      if (!blockers.length)
+        try {
+          await deps.apify?.validateInput?.(
+            actor,
+            structuredInput(provider, draft, draft.companyLimit),
+          );
+        } catch {
+          blockers.push("The source cannot accept these filters.");
+        }
+    }
+    if (draft.refillBelow || draft.autoAssign) {
+      if (!team || draft.policyVersion !== 3 || !pricing.enabled || !rollout.manualAssignment)
+        blockers.push("Choose a team and enable internal assignment first.");
+      if (draft.refillBelow && !rollout.refill)
+        blockers.push("Automatic refill is off in Lead Generation settings.");
+      if (draft.autoAssign && !rollout.autoAssign)
+        blockers.push("Automatic assignment is off in Lead Generation settings.");
+      if (
+        draft.refillBelow &&
+        (await prisma.savedSearch.count({
+          where: {
+            businessLineId: line.id,
+            paused: false,
+            kind: { not: "company_v2" },
+            OR: [{ autoRefill: true }, { schedule: { not: "off" } }],
+          },
+        }))
+      )
+        blockers.push("Pause overlapping schedules for this line before enabling refill.");
+    }
+    if (draft.policyVersion === 3) {
+      if (!team) warnings.unshift("Research only. Choose a receiving team to allow assignment.");
+      if (!rollout.manualAssignment || !(await policy(prisma)).enabled)
+        warnings.unshift(
+          "Research only. Ask an admin to enable manual assignment before assigning results.",
+        );
+      if (draft.rawLimit && draft.rawLimit > draft.companyLimit)
+        blockers.push("Listing limit exceeds the requested number.");
+      if (draft.jobTitle && provider === "maps")
+        blockers.push(
+          "No approved source supports these business location filters. Choose Automatic and remove job title.",
+        );
+    }
+    if (provider === "maps" && !a?.maps) blockers.push("Maps storage and reuse rights required.");
+    if (provider === "maps" && draft.geography === "hq")
+      blockers.push("HQ discovery requires an approved company directory.");
+    if (draft.namedRequired && (!rollout.enrichment || !(await policy(prisma)).b2bsearch.approved))
+      blockers.push("Named contacts need approved enrichment.");
+    if (!rollout.discovery) blockers.push("Company search is not enabled yet.");
+    if (!deps.apify) blockers.push("Apify is not connected on this server.");
+    if (!deps.webhookUrl) blockers.push("The Apify webhook is not configured.");
+    if (provider === "maps" && draft.filters.employeeRanges.length)
+      blockers.push(
+        "Employee size needs the company directory, which is not enabled yet. Remove the size filter to search local companies.",
+      );
+    if (provider === "maps" && draft.filters.industries.length)
+      blockers.push(
+        "Structured industry search needs the company directory, which is not enabled yet. Use a business type phrase instead.",
+      );
+    const effectiveWebsite =
+      rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
+    if (
+      rule !== "any" &&
+      draft.filters.website !== "any" &&
+      searchWebsiteForRule[rule] !== (draft.filters.website === "listed" ? "with" : "without")
+    )
+      blockers.push(
+        `This business line requires searches ${rule === "without" ? "without a website" : "with a website"}.`,
+      );
+    const price = rate
+      ? rate.perThousand + rate.mobilePerThousand
+      : Math.ceil(s.pricePer1000Usd * 1000) / 1000 +
+        filterCount({
+          categories: draft.filters.categories,
+          website: effectiveWebsite === "any" ? "all" : effectiveWebsite,
+          skipClosed: false,
+          minRating: draft.filters.minimumRating ?? null,
+        }) *
+          Math.max(s.filterPricePer1000Usd, (a?.filterMicro ?? 1000) / 1000);
+    if (!rate && (!s.pricePer1000Usd || (a && ![50, 200].includes(a.startMicro))))
+      blockers.push("Review the Maps rate card before starting.");
+    const groups = draft.terms.length * draft.locations.length;
+    const effectiveLimit = Math.min(
+      draft.rawLimit ?? draft.companyLimit,
+      rate ? 100 : maxCompaniesForCap(price, s.runCapUsd) * groups,
+      100,
+    );
+    if (effectiveLimit < groups) blockers.push("Insufficient raw rows for the selected jobs.");
+    const alloc = splitAllowance(effectiveLimit, groups);
+    const structuredEstimate = rate
+      ? Math.ceil(rate.start * MICRO + effectiveLimit * price * 1000)
+      : 0;
+    const maximumMicroUsd = rate
+      ? Math.ceil(Math.max(rate.minimum * MICRO, structuredEstimate) / 10000) * 10000
+      : alloc.reduce((n, k) => n + Math.round(mapsRunCapUsd(k, price) * MICRO), 0);
+    if (maximumMicroUsd > s.runCapUsd * MICRO && rate)
+      blockers.push("Reduce the number of leads to fit the spending limit.");
+    const estimateMicroUsd = rate
+      ? structuredEstimate
+      : alloc.reduce((n, k) => n + mapsRunEstimateMicro(k, price), 0);
+    const real = rollout.discovery && (rate ? a?.structured : a?.maps) ? await realUsage() : null;
+    const sp = await spend(prisma, now, real);
+    const funds = await allowance(
+      prisma,
+      now,
+      real,
+      sp.spentMicro,
+      s.monthlyBudgetUsd,
+      maximumMicroUsd,
+    );
+    const verification =
+      draft.verifyMobiles &&
+      draft.policyVersion === 3 &&
+      deps.network &&
+      pricing.enabled &&
+      a?.network &&
+      a.networkBudgetMicro > 0 &&
+      (!deps.network.unitMicro || deps.network.unitMicro === a.networkMicro)
+        ? {
+            limit: effectiveLimit,
+            unit: a.networkMicro,
+            maximum: effectiveLimit * a.networkMicro,
+            provider: deps.network.provider,
+          }
+        : undefined;
+    if (draft.verifyMobiles && !verification)
+      blockers.push("Mobile checks are unavailable. Turn them off to search.");
+    if (verification) {
+      const networkFunds = await allowance(
+        prisma,
+        now,
+        real,
+        sp.spentMicro + maximumMicroUsd,
+        s.monthlyBudgetUsd,
+        verification.maximum,
+        true,
+      );
+      blockers.push(...networkFunds.blockers);
+      funds.maximumInr = networkFunds.maximumInr;
+      warnings.push(
+        "Includes up to " +
+          String(verification.limit) +
+          " individual mobile checks. A network check does not confirm ownership.",
+      );
+    }
+    const availableMicro = real ? funds.available : null;
+    blockers.push(...funds.blockers);
+    const prior = await prisma.savedSearch.findMany({
+      where: {
+        kind: "company_v2",
+        actor,
+        businessLineId: line.id,
+        strictTeamId: teamId,
+        searchTerms: { equals: draft.terms },
+        areas: { equals: draft.locations.map(locLabel) },
+        website:
+          effectiveWebsite === "any" ? "all" : effectiveWebsite === "listed" ? "with" : "without",
+      },
+      include: {
+        runs: { where: { stage: "discovery", status: "succeeded" } },
+        _count: { select: { prospects: true } },
+      },
+      take: 20,
+      orderBy: { createdAt: "desc" },
+    });
+    const measured = prior.reduce((n, x) => n + x.runs.reduce((v, r) => v + r.deliveredRows, 0), 0);
+    const released = prior.reduce((n, x) => n + x._count.prospects, 0);
+    if (measured)
+      warnings.push(
+        "Past releases for this segment: " +
+          String(released) +
+          " of " +
+          String(measured) +
+          " raw rows. " +
+          (released
+            ? "At this rate the target would take about " +
+              String(Math.ceil((draft.companyLimit * measured) / released)) +
+              " rows."
+            : "No yield estimate available."),
+      );
+    warnings.push(
+      draft.refillBelow
+        ? "Refill uses this same plan."
+        : "Some listings may have no phone or already be in Prospects.",
+    );
+    const filters = [
+      "Local operating address. Target " +
+        String(draft.companyLimit) +
+        " new qualified companies. " +
+        String(effectiveLimit) +
+        " raw rows in " +
+        String(groups) +
+        " jobs.",
+      `Business type: ${draft.terms.join(", ")}`,
+      `Location: ${draft.locations.map(locLabel).join("; ")}`,
+      `Website: ${effectiveWebsite === "without" ? "No website listed" : effectiveWebsite === "listed" ? "Website listed" : "Any"}${rule !== "any" ? " (required by line)" : ""}`,
+      ...(draft.filters.minimumRating != null
+        ? [`Rating: ${String(draft.filters.minimumRating)}+`]
+        : []),
+      ...(draft.filters.categories.length
+        ? [`Categories: ${draft.filters.categories.join(", ")}`]
+        : []),
+      ...(draft.filters.exclude.length ? [`Exclude: ${draft.filters.exclude.join(", ")}`] : []),
+    ];
+    if (draft.refillBelow)
+      warnings.unshift(
+        "Below " +
+          String(draft.refillBelow) +
+          " ready businesses, repeat this quantity at most once per working day after " +
+          s.searchTime +
+          " IST. Same maximum per order. Monthly workspace cap $" +
+          String(s.monthlyBudgetUsd) +
+          ".",
+      );
+    const t = issued(now, accepted);
+    const quoteFingerprint = quote(t, {
+      verification,
+      provider,
+      actor,
+      estimateMicroUsd,
+      schedule: s.searchTime,
+      draft,
+      effectiveWebsite,
+      effectiveLimit,
+      maximumMicroUsd,
+      lineId: line.id,
+      teamId,
+      price,
+      cap: s.runCapUsd,
+      card: funds.card,
+      rollout,
+      user: auth.user.id,
+    });
+    return {
+      ...(verification ? { verification } : {}),
+      provider,
+      actor,
+      price,
+      card: funds.card,
+      maximumInr: funds.maximumInr,
+      rateDate: a?.rateDate ?? "",
+      request: draft,
+      filters,
+      plan:
+        sources[provider].name +
+        (provider === "maps"
+          ? " · Contact details when available"
+          : " · Employer details checked after delivery"),
+      steps: [
+        {
+          label: "Find companies",
+          detail: `${String(effectiveLimit)} companies across ${String(groups)} search ${groups === 1 ? "job" : "jobs"}`,
+        },
+      ],
+      warnings,
+      blockers,
+      estimateMicroUsd,
+      maximumMicroUsd,
+      availableMicroUsd: availableMicro,
+      effectiveLimit,
+      requestedLimit: draft.companyLimit,
+      quoteFingerprint,
+      quoteExpiresAt: new Date(+now + V2_QUOTE_TTL_MS).toISOString(),
+      line: { id: line.id, name: line.name, websiteRule: rule },
+      team,
+    };
+  }
+
+  async function v2Create(
+    auth: AuthContext,
+    input: CompanySearchDraft & { quoteFingerprint: string; idempotencyKey: string },
+    meta: AuditMeta,
+    now = new Date(),
+    scheduled?: { id: string; card: string; actor: string; cap: number; time: string },
+  ) {
+    if (!deps.apify || !deps.webhookUrl)
+      throw new AppError("service_unavailable", "Apify is not connected on this server.");
+    const draft = normalizeCompanySearchDraft(companySearchDraftSchema.parse(input));
+    await v2Context(auth, draft);
+    const requestHash = createHash("sha256")
+      .update(stableStringify({ draft, user: auth.user.id }))
+      .digest("hex");
+    const existing = await prisma.sourcingBatch.findUnique({
+      where: { requestKey: input.idempotencyKey },
+    });
+    if (existing) {
+      if (existing.requestHash !== requestHash)
+        throw new AppError("conflict", "This request key was used for a different search.");
+      const version = await prisma.searchVersion.findUniqueOrThrow({
+        where: { id: existing.versionId },
+      });
+      await service.assertSearch(auth, version.searchId);
+      return {
+        searchId: version.searchId,
+        batchId: existing.id,
+        rootRunId: existing.rootRunId ?? "",
+        runs: await prisma.sourcingRun.findMany({ where: { batchId: existing.id } }),
+      };
+    }
+    const preview = await v2Preview(auth, draft, now, input.quoteFingerprint);
+    if (preview.blockers.length || preview.quoteFingerprint !== input.quoteFingerprint)
+      heldBack(preview.blockers[0] ?? "The plan changed. Preview again.");
+    const { s, line, rule, teamId } = await v2Context(auth, draft);
+    const effectiveWebsite =
+      rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
+    const groups: { term: string; loc: CompanyLocation; n: number }[] = [];
+    const alloc = splitAllowance(
+      preview.effectiveLimit,
+      draft.terms.length * draft.locations.length,
+    );
+    let gi = 0;
+    for (const loc of draft.locations)
+      for (const term of draft.terms) {
+        const n = alloc[gi] ?? 0;
+        gi += 1;
+        if (n > 0) groups.push({ term, loc, n });
+      }
+    const real = await realUsage();
+    const created = await prisma.$transaction(
+      async (tx) => {
+        await v2Lock(tx);
+        if (scheduled) {
+          const parent = await tx.savedSearch.findUniqueOrThrow({ where: { id: scheduled.id } });
+          if (
+            !parent.autoRefill ||
+            parent.paused ||
+            scheduled.time !== s.searchTime ||
+            !(await rolloutOf(tx)).refill ||
+            scheduled.card !== preview.card ||
+            scheduled.actor !== preview.actor ||
+            scheduled.cap < preview.maximumMicroUsd ||
+            parent.businessLineId !== line.id ||
+            parent.strictTeamId !== teamId
+          )
+            heldBack("Schedule changed. Review the plan.");
+        }
+        const again = await tx.sourcingBatch.findUnique({
+          where: { requestKey: input.idempotencyKey },
+        });
+        if (again && again.requestHash !== requestHash) heldBack("Request key already used.");
+        if (again)
+          return { batchId: again.id, rootRunId: again.rootRunId ?? "", runs: [] as never[] };
+        const sp = await spend(tx, now, real);
+        const funds = await allowance(
+          tx,
+          now,
+          real,
+          sp.spentMicro,
+          s.monthlyBudgetUsd,
+          preview.maximumMicroUsd,
+        );
+        if (preview.verification) {
+          const net = await allowance(
+            tx,
+            now,
+            real,
+            sp.spentMicro + preview.maximumMicroUsd,
+            s.monthlyBudgetUsd,
+            preview.verification.maximum,
+            true,
+          );
+          if (net.blockers.length) heldBack("Verification budget changed.");
+        }
+        const currentLine = await tx.businessLine.findUnique({ where: { id: line.id } });
+        const liveFlags = await rolloutOf(tx);
+        if (
+          !currentLine?.active ||
+          currentLine.websiteRule !== rule ||
+          (draft.autoAssign && !liveFlags.autoAssign) ||
+          (draft.refillBelow && !liveFlags.refill)
+        )
+          heldBack("Line or automation settings changed.");
+        if (funds.blockers.length || funds.card !== preview.card || !liveFlags.discovery)
+          heldBack("Budget or approval changed. Preview again.");
+        await budget(tx, real, sp.spentMicro / MICRO, preview.maximumMicroUsd / MICRO, now);
+        const label = `${draft.terms[0] ?? "Companies"} · ${draft.locations[0] ? locLabel(draft.locations[0]) : ""}`;
+        const search = await tx.savedSearch.create({
+          data: {
+            kind: "company_v2",
+            name: label.slice(0, 120),
+            businessLineId: line.id,
+            strictTeamId: teamId,
+            strict: undefined,
+            website:
+              effectiveWebsite === "without"
+                ? "without"
+                : effectiveWebsite === "listed"
+                  ? "with"
+                  : "all",
+            actor: preview.actor,
+            searchTerms: draft.terms,
+            categories: draft.filters.categories,
+            areas: draft.locations.map(locLabel),
+            maxPlaces: preview.effectiveLimit,
+            totalPlaces: preview.effectiveLimit,
+            autoRefill: !!draft.refillBelow && !scheduled,
+            schedule: "off",
+            createdById: auth.user.id,
+          },
+        });
+        const snapshot = {
+          kind: "company_v2",
+          draft,
+          lineId: line.id,
+          teamId,
+          websiteRule: rule,
+          effectiveWebsite,
+          effectiveLimit: preview.effectiveLimit,
+          requestedLimit: draft.companyLimit,
+          scheduleTime: s.searchTime,
+          parent: scheduled?.id ?? null,
+          mapping: 1,
+          provider: preview.provider,
+          actor: preview.actor,
+          groups,
+        };
+        const version = await tx.searchVersion.create({
+          data: {
+            searchId: search.id,
+            snapshot,
+            author: auth.user.id,
+          },
+        });
+        await tx.savedSearch.update({ where: { id: search.id }, data: { versionId: version.id } });
+        const batch = await tx.sourcingBatch.create({
+          data: {
+            versionId: version.id,
+            segmentId: null,
+            requestKey: input.idempotencyKey,
+            requestHash,
+            quote: preview,
+            state: "running",
+            createdById: auth.user.id,
+          },
+        });
+        const runs: Awaited<ReturnType<typeof tx.sourcingRun.create>>[] = [];
+        let totalCap = 0;
+        for (const [i, g] of groups.entries()) {
+          const capMicro =
+            preview.provider === "maps"
+              ? Math.round(mapsRunCapUsd(g.n, preview.price) * MICRO)
+              : preview.maximumMicroUsd;
+          totalCap += capMicro;
+          const inputJson =
+            preview.provider !== "maps"
+              ? structuredInput(preview.provider, draft, g.n)
+              : actorInput(
+                  {
+                    searchTerms: [g.term],
+                    maxPlaces: g.n,
+                    categories: draft.filters.categories,
+                    website: effectiveWebsite === "listed" ? "with" : effectiveWebsite,
+                    skipClosed: false,
+                    minRating: draft.filters.minimumRating ?? null,
+                    enrichmentRecords: 0,
+                  },
+                  locLabel(g.loc),
+                  false,
+                );
+          runs.push(
+            await tx.sourcingRun.create({
+              data: {
+                kind: "company_v2",
+                versionId: version.id,
+                batchId: batch.id,
+                stage: "discovery",
+                ordinal: i,
+                jobKey: `${batch.id}:discovery:${String(i)}`,
+                requested: g.n,
+                provider: preview.provider,
+                searchId: search.id,
+                trigger: "company_search",
+                area: locLabel(g.loc),
+                startedById: auth.user.id,
+                fingerprint: createHash("sha256").update(JSON.stringify(inputJson)).digest("hex"),
+                estimateMicroUsd:
+                  preview.provider === "maps"
+                    ? mapsRunEstimateMicro(g.n, preview.price)
+                    : preview.estimateMicroUsd,
+                capMicroUsd: capMicro,
+                ledgerMicroUsd: capMicro,
+                status: "starting",
+                createdAt: now,
+              },
+            }),
+          );
+        }
+        await ledger(tx, totalCap, now);
+        const rootRunId = runs[0]?.id ?? null;
+        if (rootRunId) {
+          await tx.sourcingBatch.update({ where: { id: batch.id }, data: { rootRunId } });
+          await tx.sourcingRun.updateMany({ where: { batchId: batch.id }, data: { rootRunId } });
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.company_search_start",
+          entity: "sourcing_batch",
+          entityId: batch.id,
+          after: {
+            searchId: search.id,
+            effectiveLimit: preview.effectiveLimit,
+            maximumMicroUsd: preview.maximumMicroUsd,
+            jobs: groups.length,
+          },
+        });
+        return { batchId: batch.id, rootRunId: rootRunId ?? "", runs };
+      },
+      { timeout: 30000 },
+    );
+    // Start each planned job. A definite refusal releases its hold; an uncertain start keeps it.
+    let stop = false;
+    for (const run of created.runs) {
+      const liveRights = await rights(prisma);
+      const authorized =
+        preview.provider === "maps"
+          ? liveRights?.maps
+          : liveRights?.structured &&
+            liveRights.discoverySources.includes(preview.provider) &&
+            (await policy(prisma))[preview.provider].approved;
+      if (
+        stop ||
+        !(await rolloutOf(prisma)).discovery ||
+        !authorized ||
+        !(await prisma.savedSearch.count({ where: { id: run.searchId, paused: false } })) ||
+        (scheduled &&
+          !(await prisma.savedSearch.count({
+            where: { id: scheduled.id, autoRefill: true, paused: false },
+          })))
+      ) {
+        await prisma.$transaction(async (tx) => {
+          await v2Lock(tx);
+          const cancelled = await tx.sourcingRun.updateMany({
+            where: { id: run.id, status: "starting", providerRunId: null },
+            data: {
+              status: "refused",
+              outcome: "cancelled",
+              chargedMicroUsd: 0,
+              chargeCheckedAt: now,
+              ledgerMicroUsd: 0,
+              finishedAt: now,
+            },
+          });
+          if (cancelled.count) await ledger(tx, -run.ledgerMicroUsd, run.createdAt);
+        });
+        continue;
+      }
+      const snapshot = (
+        await prisma.searchVersion.findUniqueOrThrow({ where: { id: run.versionId ?? "" } })
+      ).snapshot as unknown as {
+        groups: { term: string; loc: CompanyLocation; n: number }[];
+        effectiveWebsite: string;
+        draft: CompanySearchDraft;
+      };
+      const g = snapshot.groups[run.ordinal];
+      if (!g) continue;
+      const inputJson =
+        preview.provider !== "maps"
+          ? structuredInput(preview.provider, snapshot.draft, g.n)
+          : actorInput(
+              {
+                searchTerms: [g.term],
+                maxPlaces: g.n,
+                categories: snapshot.draft.filters.categories,
+                website:
+                  snapshot.effectiveWebsite === "listed" ? "with" : snapshot.effectiveWebsite,
+                skipClosed: false,
+                minRating: snapshot.draft.filters.minimumRating ?? null,
+                enrichmentRecords: 0,
+              },
+              locLabel(g.loc),
+              false,
+            );
+      let submitted = false;
+      try {
+        await deps.apify.validateInput?.(preview.actor, inputJson);
+        submitted = true;
+        const remote = await deps.apify.startRun({
+          actor: preview.actor,
+          input: inputJson,
+          maxTotalChargeUsd: run.capMicroUsd / MICRO,
+          webhookUrl: deps.webhookUrl,
+        });
+        await prisma.sourcingRun.update({
+          where: { id: run.id },
+          data: {
+            providerRunId: remote.id,
+            datasetId: remote.datasetId,
+            status: "running",
+            build: remote.build ?? null,
+          },
+        });
+        logger.info(
+          { runId: run.id, accepted: run.createdAt, submitted: new Date() },
+          "Discovery submitted",
+        );
+      } catch (error) {
+        stop = true;
+        const detail = apifyErrorMessage(error);
+        const refused =
+          !submitted ||
+          (error instanceof ApifyError &&
+            error.status >= 400 &&
+            error.status < 500 &&
+            error.status !== 408);
+        await prisma.$transaction(async (tx) => {
+          await v2Lock(tx);
+          await tx.sourcingRun.update({
+            where: { id: run.id },
+            data: {
+              status: refused ? "refused" : "uncertain",
+              outcome: refused ? "input_rejected" : null,
+              error: detail,
+              ...(refused
+                ? { ledgerMicroUsd: 0, chargedMicroUsd: 0, finishedAt: now, chargeCheckedAt: now }
+                : {}),
+            },
+          });
+          if (refused) await ledger(tx, -run.ledgerMicroUsd, run.createdAt);
+        });
+      }
+    }
+    const runs = await prisma.sourcingRun.findMany({
+      where: { batchId: created.batchId },
+      orderBy: { ordinal: "asc" },
+    });
+    if (runs.length && runs.every((r) => r.status === "refused"))
+      await prisma.sourcingBatch.update({
+        where: { id: created.batchId },
+        data: { state: "failed" },
+      });
+    return {
+      searchId: runs[0]?.searchId ?? "",
+      batchId: created.batchId,
+      rootRunId: created.rootRunId,
+      runs,
+    };
+  }
+
+  async function v2Finish(
+    run: Awaited<ReturnType<typeof prisma.sourcingRun.findUniqueOrThrow>>,
+    final: string,
+    datasetId: string | null,
+    charge: number | null,
+    now: Date,
+  ) {
+    if (!deps.apify) return;
+    const batch = await prisma.sourcingBatch.findUniqueOrThrow({
+      where: { id: run.batchId ?? "" },
+    });
+    const snapshot = (
+      await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } })
+    ).snapshot as unknown as {
+      draft: CompanySearchDraft;
+      lineId: string;
+      websiteRule: "any" | "with" | "without";
+      effectiveWebsite: string;
+    };
+    const p = await policy(prisma);
+    const a = await rights(prisma);
+    const recovery =
+      !!a?.maps && p.enabled && p.b2bsearch.approved && (await rolloutOf(prisma)).enrichment;
+    const expiresAt = new Date(
+      +run.createdAt + DAY_MS * Math.min(p.retentionDays, p.expiryDays, a?.retentionDays ?? 1),
+    );
+    let offset = run.cursor;
+    let diagnostics = 0;
+    let delivered = 0;
+    let excluded = 0;
+    const reasons = { ...(run.rejectionCounts as Record<string, number>) };
+    let duplicates = 0;
+    let malformed = 0;
+    let unsupported = 0;
+    let inputProblem: string | null = null;
+    let accessDenied: string | null = null;
+    let actorError: string | null = null;
+    let noContactNote: { message: string; count: number | null } | null = null;
+    let sawEmpty = false;
+    let error: string | null = null;
+    let outcome: string | null = null;
+    let outcomeNote: string | null = null;
+    const PAGE = 50;
+    const MAX_PAGES = 40;
+    const allowance = Math.max(run.requested * 4, run.requested + 100);
+    try {
+      if (!datasetId) throw Error("No dataset for this run.");
+      let pages = 0;
+      for (;;) {
+        if (pages >= MAX_PAGES || offset - run.cursor >= allowance) {
+          unsupported += 1;
+          break;
+        }
+        const items = await deps.apify.datasetItems(datasetId, PAGE, offset);
+        pages += 1;
+        if (!items.length) {
+          if (offset === 0) sawEmpty = true;
+          break;
+        }
+        const places: { row: number; place: ReturnType<typeof asMapsPlace> }[] = [];
+        for (const [i, item] of items.entries()) {
+          const source =
+            run.provider === "crafter" || run.provider === "b2bsearch" ? run.provider : "maps";
+          const unified = snapshot.draft.policyVersion === 3;
+          const listing = source === "maps" && unified ? asMapsPlace(item, true) : null;
+          const d = decodeRow(
+            listing?.placeId && !listing.title
+              ? { ...(item as object), title: listing.placeId }
+              : item,
+            source,
+          );
+          if (d.kind === "data") {
+            const place = source === "maps" ? (listing ?? asMapsPlace(item)) : employer(item, d);
+            if (place && offset + i >= run.requested) unsupported++;
+            if (place) {
+              places.push({ row: offset + i, place });
+              delivered += 1;
+            } else malformed += 1;
+          } else if (d.kind === "diagnostic") {
+            diagnostics += 1;
+            if (d.code === "skipped_no_contact")
+              noContactNote = { message: d.message, count: d.reportedCount };
+          } else if (d.kind === "input_problem") {
+            diagnostics += 1;
+            inputProblem ??= d.message;
+          } else if (d.kind === "access_denied") {
+            diagnostics += 1;
+            accessDenied ??= d.message;
+          } else if (d.kind === "error") {
+            diagnostics += 1;
+            actorError ??= d.message;
+          } else if (d.kind === "malformed") malformed += 1;
+          else unsupported += 1;
+        }
+        await prisma.$transaction(
+          async (tx) => {
+            await v2Lock(tx);
+            for (const { row, place } of places) {
+              if (!place) continue;
+              const source =
+                run.provider === "crafter" || run.provider === "b2bsearch" ? run.provider : "maps";
+              if (
+                (source === "maps"
+                  ? !a?.maps
+                  : !a?.structured ||
+                    !a.discoverySources.includes(source) ||
+                    !p[source].approved) ||
+                expiresAt <= now ||
+                row >= run.requested
+              ) {
+                excluded++;
+                reasons["Outside authorized scope"] =
+                  (reasons["Outside authorized scope"] ?? 0) + 1;
+                continue;
+              }
+              const res = await upsertMapsResult(tx, {
+                batchId: batch.id,
+                runId: run.id,
+                place,
+                draft: snapshot.draft,
+                row,
+                recovery,
+                lineWebsite: snapshot.websiteRule,
+                expiresAt,
+                observedAt: run.createdAt,
+                sourceKey: source,
+                source: sources[source].name,
+              });
+              if (res.duplicate) duplicates++;
+              if (res.reason) {
+                excluded++;
+                reasons[res.reason] = (reasons[res.reason] ?? 0) + 1;
+              }
+              if (snapshot.draft.policyVersion === 3 && !res.resultId) continue;
+              await tx.sourcingObservation.upsert({
+                where: {
+                  runId_rowIndex_itemIndex: { runId: run.id, rowIndex: row, itemIndex: 0 },
+                },
+                create: {
+                  runId: run.id,
+                  rowIndex: row,
+                  itemIndex: 0,
+                  resultId: res.resultId,
+                  kind: res.decision,
+                },
+                update: { resultId: res.resultId, kind: res.decision },
+              });
+            }
+            await tx.sourcingRun.update({
+              where: { id: run.id, cursor: offset, status: "importing" },
+              data: {
+                cursor: offset + items.length,
+                duplicates: { increment: duplicates },
+                excluded: { increment: excluded },
+                rejectionCounts: reasons,
+                diagnosticRows: { increment: diagnostics },
+                deliveredRows: { increment: delivered },
+              },
+            });
+            diagnostics = 0;
+            duplicates = 0;
+            excluded = 0;
+            delivered = 0;
+          },
+          { timeout: 30000 },
+        );
+        if (offset === 0)
+          logger.info({ runId: run.id, firstPageCommitted: new Date() }, "Discovery progress");
+        offset += items.length;
+        if (items.length < PAGE) break;
+      }
+    } catch (cause) {
+      logger.warn({ runId: run.id }, "company search import failed");
+      if (!(cause instanceof ApifyError) && run.failures < 2 && datasetId) {
+        await prisma.sourcingRun.updateMany({
+          where: { id: run.id, status: "importing" },
+          data: { status: "running", failures: { increment: 1 } },
+        });
+        return;
+      }
+      error = "Dataset incomplete or contract changed. Review provider.";
+      final = "failed";
+      outcome = "contract_error";
+    }
+    const results = await prisma.sourcingCompanyResult.count({ where: { batchId: batch.id } });
+    if (!outcome) {
+      if (results === 0) {
+        if (accessDenied) {
+          final = "failed";
+          outcome = "access_denied";
+          outcomeNote = "Lead Finder API access is unavailable on this plan.";
+        } else if (inputProblem) {
+          final = "failed";
+          outcome = "input_rejected";
+          error = `Provider reported: ${inputProblem}`;
+          outcomeNote = /countr/i.test(inputProblem)
+            ? "The source rejected the country format. Review the location."
+            : "The source rejected the request input. Review the location and filters.";
+        } else if (actorError) {
+          final = "failed";
+          outcome = "actor_error";
+          error = `Provider reported: ${actorError}`;
+          outcomeNote = "The source could not finish this request. No new search was started.";
+        } else if (noContactNote) {
+          final = "succeeded";
+          outcome = "no_contacts";
+          outcomeNote = `${noContactNote.count !== null ? `${String(noContactNote.count)} people matched. ` : ""}None met the source’s phone and email requirements.`;
+        } else if (sawEmpty) {
+          final = "succeeded";
+          outcome = "empty";
+          outcomeNote = "The source returned no records for these filters.";
+        } else if (unsupported || malformed) {
+          final = "failed";
+          outcome = "contract_error";
+          outcomeNote = "We couldn’t read the result. No new search was started.";
+        } else {
+          final = "succeeded";
+          outcome = "empty";
+          outcomeNote = "The source returned no records for these filters.";
+        }
+      } else if (unsupported > 0) {
+        final = "failed";
+        outcome = "contract_error";
+        outcomeNote = "Some rows could not be read. Review this run before using it.";
+      } else {
+        outcome = malformed > 0 || actorError || inputProblem ? "partial" : "completed";
+        if (outcome === "partial")
+          outcomeNote = "Some rows could not be read. The rest was imported.";
+      }
+    }
+    const actual = charge === null ? run.capMicroUsd : Math.round(charge * MICRO);
+    const ok = final === "succeeded" && actual <= run.capMicroUsd && outcome !== "contract_error";
+    if (actual > run.capMicroUsd) outcome = "over_cap";
+    const noteForRun = outcomeNote ?? error ?? null;
+    await prisma.$transaction(async (tx) => {
+      await v2Lock(tx);
+      await tx.sourcingRun.update({
+        where: { id: run.id, status: "importing" },
+        data: {
+          status: ok ? final : "failed",
+          finishedAt: now,
+          datasetId,
+          outcome,
+          outcomeNote: noteForRun,
+          datasetExpiresAt: new Date(Math.min(+expiresAt, +now + DAY_MS)),
+          placesFound: (await tx.sourcingRun.findUniqueOrThrow({ where: { id: run.id } }))
+            .deliveredRows,
+          chargedMicroUsd: charge === null ? null : actual,
+          ledgerMicroUsd: actual,
+          error: error ?? (ok ? null : (noteForRun ?? "Incomplete or over cap")),
+        },
+      });
+      await ledger(tx, actual - run.ledgerMicroUsd, run.createdAt);
+      const active = await tx.sourcingRun.count({
+        where: {
+          batchId: batch.id,
+          id: { not: run.id },
+          status: { in: ["starting", "running", "importing", "uncertain"] },
+        },
+      });
+      await tx.sourcingBatch.update({
+        where: { id: batch.id },
+        data: {
+          state: active
+            ? "running"
+            : snapshot.draft.verifyMobiles && ok && charge !== null
+              ? "checking"
+              : "completed",
+        },
+      });
+    });
+  }
+
+  async function v2BatchOf(id: string) {
+    const run = await prisma.sourcingRun.findUnique({ where: { id } });
+    if (run) {
+      const batchId = run.batchId ?? run.rootRunId ?? run.id;
+      const batch = await prisma.sourcingBatch.findUnique({ where: { id: batchId } });
+      if (batch?.state === "archived")
+        heldBack("This search has been archived. Assigned prospects remain in Prospects.");
+      if (batch) return batch;
+    }
+    const batch = await prisma.sourcingBatch.findUnique({ where: { id } });
+    if (batch?.state === "archived")
+      heldBack("This search has been archived. Assigned prospects remain in Prospects.");
+    if (batch) return batch;
+    throw notFound("Search");
+  }
+
+  // ---------- Optional B2BSearch contact lookup for matched companies (blueprint §4, §6) ----------
+  async function enrichmentTargets(
+    db: Db,
+    batchId: string,
+    resultIds?: string[],
+    now = new Date(),
+  ) {
+    const a = await rights(db);
+    const rows = await db.sourcingCompanyResult.findMany({
+      where: { batchId, expiresAt: { gt: now } },
+      include: { phones: true },
+      orderBy: { id: "asc" },
+    });
+    const chosen = resultIds ? rows.filter((r) => resultIds.includes(r.id)) : rows;
+    if (resultIds && (!resultIds.length || chosen.length !== resultIds.length))
+      heldBack("Invalid company selection.");
+    const candidates = [];
+    for (const r of chosen) {
+      if (
+        !r.domain ||
+        r.matchState !== "match" ||
+        r.lookupRunId ||
+        rows.filter((x) => x.domain === r.domain).length !== 1 ||
+        !(r.sourceKey === "maps" ? a?.maps : r.sourceKey === a?.directory) ||
+        r.phones.some((p) => p.personId || p.suppressed || p.verification === "conflict") ||
+        (await conflictOf(db, r))
+      )
+        continue;
+      const key = digest("people:" + r.domain);
+      if (await db.sourcingPurchase.findFirst({ where: { key, expiresAt: { gt: now } } })) continue;
+      candidates.push({ id: r.id, revision: r.revision, domain: r.domain, key });
+    }
+    return {
+      candidates,
+      domains: candidates.map((c) => c.domain),
+      skipped: chosen.length - candidates.length,
+    };
+  }
+
+  async function v2EnrichPreview(
+    auth: AuthContext,
+    id: string,
+    input: z.infer<typeof enrichmentInputSchema>,
+    now = new Date(),
+    accepted?: string,
+  ) {
+    const batch = await v2BatchOf(id);
+    const version = await prisma.searchVersion.findUniqueOrThrow({
+      where: { id: batch.versionId },
+    });
+    const snapshot = version.snapshot as unknown as { kind?: string };
+    if (snapshot.kind !== "company_v2") throw notFound("Search");
+    const lines = await searchLines(auth);
+    const search = await prisma.savedSearch.findUnique({
+      where: { id: version.searchId },
+      select: { businessLineId: true, strictTeamId: true, paused: true, businessLine: true },
+    });
+    if (
+      search?.strictTeamId &&
+      manageScope(auth) !== "all" &&
+      auth.user.teamId !== search.strictTeamId
+    )
+      throw notFound("Search");
+    if (!search || (lines && !lines.includes(search.businessLineId))) throw notFound("Search");
+    const rollout = await rolloutOf(prisma);
+    const p = await policy(prisma);
+    const targets = await enrichmentTargets(prisma, batch.id, input.resultIds, now);
+    const blockers: string[] = [];
+    if (
+      batch.state !== "completed" ||
+      search.paused ||
+      !search.businessLine.active ||
+      (snapshot as { websiteRule?: string }).websiteRule !== search.businessLine.websiteRule
+    )
+      blockers.push("Check discovery status and line rules.");
+    if (!rollout.enrichment) blockers.push("Contact lookup is not enabled yet.");
+    if (!p.enabled || !p.b2bsearch.approved)
+      blockers.push("B2BSearch is not approved for this workspace.");
+    if (!(Date.parse(p.rateDate) <= +now && +now - Date.parse(p.rateDate) < 31 * DAY_MS))
+      blockers.push("Confirm current provider rates.");
+    if (!deps.apify) blockers.push("Apify is not connected on this server.");
+    if (!deps.webhookUrl) blockers.push("The Apify webhook is not configured.");
+    if (!targets.domains.length)
+      blockers.push(
+        "None of the selected companies has a unique website domain to look up. Contact details cannot be fetched.",
+      );
+    const maxResults = targets.domains.length * 2;
+    const estimated = targets.domains.length
+      ? estimate(p, { provider: "b2bsearch" } as StrictSearch, maxResults)
+      : 0;
+    const capUsd = targets.domains.length
+      ? Math.ceil(Math.max(p.b2bsearch.minimum, estimated) * 100) / 100
+      : 0;
+    const maximumMicroUsd = Math.round(capUsd * MICRO);
+    const real = rollout.enrichment && p.enabled && p.b2bsearch.approved ? await realUsage() : null;
+    const sp = await spend(prisma, now, real),
+      s = await settings.sourcing();
+    const funds = await allowance(
+      prisma,
+      now,
+      real,
+      sp.spentMicro,
+      s.monthlyBudgetUsd,
+      maximumMicroUsd,
+    );
+    const availableMicroUsd = funds.available;
+    blockers.push(...funds.blockers);
+    if (capUsd > s.runCapUsd) blockers.push("The contact lookup exceeds the per-run cap.");
+    const quoteFingerprint = quote(issued(now, accepted), {
+      batchId: batch.id,
+      targets,
+      maxResults,
+      maximumMicroUsd,
+      phoneRequired: true,
+      provider: "b2bsearch",
+      card: funds.card,
+      cap: s.runCapUsd,
+      user: auth.user.id,
+    });
+    return {
+      targets: targets.candidates,
+      card: funds.card,
+      maximumInr: funds.maximumInr,
+      companies: targets.candidates.length,
+      domains: targets.domains,
+      skipped: targets.skipped,
+      maxResults,
+      estimateMicroUsd: Math.round(estimated * MICRO),
+      maximumMicroUsd,
+      availableMicroUsd,
+      blockers,
+      quoteFingerprint,
+      quoteExpiresAt: new Date(+now + V2_QUOTE_TTL_MS).toISOString(),
+    };
+  }
+
+  async function v2EnrichStart(
+    auth: AuthContext,
+    id: string,
+    input: z.infer<typeof enrichmentStartSchema>,
+    meta: AuditMeta,
+    now = new Date(),
+  ) {
+    if (!deps.apify || !deps.webhookUrl)
+      throw new AppError("service_unavailable", "Apify is not connected on this server.");
+    const batch = await v2BatchOf(id);
+    const existing = await prisma.sourcingRun.findUnique({
+      where: { jobKey: `${batch.id}:enrich:${input.idempotencyKey}` },
+    });
+    if (existing) {
+      await service.assertSearch(auth, existing.searchId);
+      if (
+        existing.startedById !== auth.user.id ||
+        existing.attemptKey !== digest(input.quoteFingerprint)
+      )
+        heldBack("Lookup key already used.");
+      return { run: runView(existing), batchId: batch.id };
+    }
+    const preview = await v2EnrichPreview(auth, id, input, now, input.quoteFingerprint);
+    if (preview.blockers.length) throw new AppError("conflict", preview.blockers[0] ?? "Blocked.");
+    if (preview.quoteFingerprint !== input.quoteFingerprint)
+      throw new AppError("conflict", "The plan changed. Review the fresh summary and try again.", {
+        preview,
+      });
+
+    const version = await prisma.searchVersion.findUniqueOrThrow({
+      where: { id: batch.versionId },
+    });
+    const real = await realUsage();
+    const inputJson = {
+      companyDomains: preview.domains,
+      phoneRequired: true,
+      includeSocialLinks: false,
+      maxPerCompany: 2,
+      maxResults: preview.maxResults,
+    };
+    const created = await prisma.$transaction(async (tx) => {
+      await v2Lock(tx);
+      const sp = await spend(tx, now, real);
+      const funds = await allowance(
+        tx,
+        now,
+        real,
+        sp.spentMicro,
+        (await settings.sourcing()).monthlyBudgetUsd,
+        preview.maximumMicroUsd,
+      );
+      if (
+        funds.card !== preview.card ||
+        funds.blockers.length ||
+        !(await rolloutOf(tx)).enrichment ||
+        stableStringify(
+          (await enrichmentTargets(tx, batch.id, input.resultIds, now)).candidates,
+        ) !== stableStringify(preview.targets)
+      )
+        heldBack("Selection, budget or permissions changed.");
+      await budget(tx, real, sp.spentMicro / MICRO, preview.maximumMicroUsd / MICRO, now);
+      const count = await tx.sourcingRun.count({ where: { batchId: batch.id } });
+      const run = await tx.sourcingRun.create({
+        data: {
+          kind: "company_v2",
+          batchId: batch.id,
+          versionId: batch.versionId,
+          rootRunId: batch.rootRunId,
+          parentRunId: batch.rootRunId,
+          stage: "enrichment",
+          attemptKey: digest(input.quoteFingerprint),
+          selectedIds: preview.targets.map((x) => x.id),
+          ordinal: count,
+          jobKey: `${batch.id}:enrich:${input.idempotencyKey}`,
+          requested: preview.maxResults,
+          provider: "b2bsearch",
+          searchId: version.searchId,
+          trigger: "company_enrichment",
+          area: "Contact details",
+          startedById: auth.user.id,
+          fingerprint: createHash("sha256").update(JSON.stringify(inputJson)).digest("hex"),
+          estimateMicroUsd: preview.estimateMicroUsd,
+          capMicroUsd: preview.maximumMicroUsd,
+          ledgerMicroUsd: preview.maximumMicroUsd,
+          status: "starting",
+          createdAt: now,
+        },
+      });
+      for (const c of preview.targets) {
+        const row = await tx.sourcingCompanyResult.update({
+          where: { id: c.id, revision: c.revision, lookupRunId: null },
+          data: { lookupRunId: run.id },
+        });
+        await tx.sourcingPurchase.upsert({
+          where: { key: c.key },
+          create: { key: c.key, runId: run.id, expiresAt: row.retentionUntil ?? row.expiresAt },
+          update: { runId: run.id, expiresAt: row.retentionUntil ?? row.expiresAt },
+        });
+      }
+      await ledger(tx, preview.maximumMicroUsd, now);
+      await tx.sourcingBatch.update({
+        where: { id: batch.id },
+        data: { state: "running" },
+      });
+      await writeAudit(tx, {
+        ...meta,
+        action: "sourcing.company_enrichment_start",
+        entity: "sourcing_run",
+        entityId: run.id,
+        after: { domains: preview.domains.length, maximumMicroUsd: preview.maximumMicroUsd },
+      });
+      return run;
+    });
+    try {
+      await deps.apify.validateInput?.(providers.b2bsearch, inputJson);
+      const remote = await deps.apify.startRun({
+        actor: providers.b2bsearch,
+        input: inputJson,
+        maxTotalChargeUsd: preview.maximumMicroUsd / MICRO,
+        webhookUrl: deps.webhookUrl,
+      });
+      const run = await prisma.sourcingRun.update({
+        where: { id: created.id },
+        data: {
+          providerRunId: remote.id,
+          datasetId: remote.datasetId,
+          status: "running",
+          build: remote.build ?? null,
+        },
+      });
+      return { run: runView(run), batchId: batch.id };
+    } catch (error) {
+      const detail = apifyErrorMessage(error);
+      const refused =
+        error instanceof ApifyError &&
+        error.status >= 400 &&
+        error.status < 500 &&
+        error.status !== 408;
+      await prisma.$transaction(async (tx) => {
+        await v2Lock(tx);
+        await tx.sourcingRun.update({
+          where: { id: created.id },
+          data: {
+            status: refused ? "refused" : "uncertain",
+            error: detail,
+            ...(refused
+              ? { ledgerMicroUsd: 0, chargedMicroUsd: 0, finishedAt: now, chargeCheckedAt: now }
+              : {}),
+          },
+        });
+        if (refused) {
+          await ledger(tx, -created.ledgerMicroUsd, created.createdAt);
+          await discardMisses(tx, created.id);
+        }
+        const active = await tx.sourcingRun.count({
+          where: {
+            batchId: batch.id,
+            id: { not: created.id },
+            status: { in: ["starting", "running", "importing", "uncertain"] },
+          },
+        });
+        if (refused && !active)
+          await tx.sourcingBatch.update({ where: { id: batch.id }, data: { state: "completed" } });
+      });
+      if (refused) throw new AppError("conflict", `Contact lookup not started. ${detail}`);
+      return {
+        run: runView(await prisma.sourcingRun.findUniqueOrThrow({ where: { id: created.id } })),
+        batchId: batch.id,
+      };
+    }
+  }
+
+  async function v2EnrichFinish(
+    run: Awaited<ReturnType<typeof prisma.sourcingRun.findUniqueOrThrow>>,
+    final: string,
+    datasetId: string | null,
+    charge: number | null,
+    now: Date,
+  ) {
+    if (!deps.apify) return;
+    const batch = await prisma.sourcingBatch.findUniqueOrThrow({
+      where: { id: run.batchId ?? "" },
+    });
+    const p = await policy(prisma);
+    const a = await rights(prisma);
+    let delivered = 0,
+      matched = 0,
+      diagnostics = 0;
+    let error: string | null = null,
+      outcome: string | null = null,
+      outcomeNote: string | null = null;
+    try {
+      if (!datasetId) throw Error();
+      // The quote bounds the dataset. Read the complete page before writing any person.
+      const items = await deps.apify.datasetItems(datasetId, run.requested + 1, 0);
+      if (items.length > run.requested)
+        throw new ApifyError(400, "contract", "Unexpected row count");
+      const decoded = items.map((item) => decodeRow(item, "b2bsearch"));
+      diagnostics = decoded.filter((d) => d.kind !== "data").length;
+      delivered = items.length - diagnostics;
+      if (decoded.some((d) => d.kind !== "diagnostic" && d.kind !== "data")) {
+        outcome = decoded.some((d) => d.kind === "input_problem")
+          ? "input_rejected"
+          : "contract_error";
+        final = "failed";
+      } else if (!delivered && diagnostics) outcome = "no_contacts";
+      if (
+        final === "succeeded" &&
+        charge !== null &&
+        Math.round(charge * MICRO) <= run.capMicroUsd &&
+        p.b2bsearch.approved &&
+        a
+      ) {
+        await prisma.$transaction(
+          async (tx) => {
+            await v2Lock(tx);
+            const rows = await tx.sourcingCompanyResult.findMany({
+              where: {
+                batchId: batch.id,
+                id: { in: run.selectedIds },
+                lookupRunId: run.id,
+                matchState: "match",
+                expiresAt: { gt: now },
+              },
+              include: { phones: true },
+            });
+            for (const [rowIndex, item] of items.entries()) {
+              if (decoded[rowIndex]?.kind !== "data") continue;
+              const r = item as Record<string, unknown>;
+              const str = (k: string) => (typeof r[k] === "string" ? r[k].trim() : "");
+              const domain = (str("companyDomain") || str("company_domain"))
+                .toLowerCase()
+                .replace(/^www\./, "");
+              const result = rows.find(
+                (x) =>
+                  domain &&
+                  x.domain === domain &&
+                  norm(x.displayName) === norm(str("companyName") || str("company_name")),
+              );
+              if (
+                !result ||
+                r._employerUnconfirmed === true ||
+                (await conflictOf(tx, result)) ||
+                !(result.sourceKey === "maps" ? a.maps : a.directory === result.sourceKey)
+              )
+                continue;
+              if (await tx.sourcingObservation.findFirst({ where: { runId: run.id, rowIndex } })) {
+                matched++;
+                continue;
+              }
+              const name =
+                str("fullName") ||
+                str("full_name") ||
+                [str("firstName"), str("lastName")].join(" ").trim();
+              const role = str("jobTitle") || str("job_title");
+              const current = r.currentEmployment === true && !!name && !!role;
+              const office = toE164(str("company_phone"));
+              const nums = [
+                ...new Set(
+                  [
+                    str("mobile_number"),
+                    str("phone"),
+                    ...(Array.isArray(r.phones)
+                      ? r.phones.map((x: unknown) =>
+                          typeof x === "string"
+                            ? x
+                            : ((x as { number?: string } | null)?.number ?? ""),
+                        )
+                      : []),
+                  ].flatMap((n) => (typeof n === "string" ? (toE164(n) ?? []) : [])),
+                ),
+              ].filter((n) => n !== office && phoneType(n) === "mobile");
+              if (!office && !nums.length) continue;
+              const expiresAt = new Date(
+                Math.min(
+                  +(result.retentionUntil ?? result.expiresAt),
+                  +now + DAY_MS * Math.min(a.retentionDays, p.retentionDays, p.expiryDays),
+                ),
+              );
+              const person =
+                name && nums.length
+                  ? await tx.sourcingPerson.create({
+                      data: {
+                        resultId: result.id,
+                        name,
+                        role: role || null,
+                        employerEvidence: current ? "current" : "unconfirmed",
+                      },
+                    })
+                  : null;
+              for (const n of [...nums, ...(office ? [office] : [])]) {
+                if (await tx.suppression.findFirst({ where: { e164: n } })) continue;
+                const previous = await tx.sourcingPhone.findFirst({
+                  where: { resultId: result.id, e164: n },
+                });
+                if (previous) {
+                  if (previous.personId)
+                    await tx.sourcingPhone.update({
+                      where: { id: previous.id },
+                      data: { verification: "conflict", attribution: "shared", personId: null },
+                    });
+                  continue;
+                }
+                const personal = n !== office && person;
+                await tx.sourcingPhone.create({
+                  data: {
+                    resultId: result.id,
+                    personId: personal ? personal.id : null,
+                    phoneKey: n,
+                    e164: n,
+                    phoneType: phoneType(n),
+                    source: "B2BSearch",
+                    attribution: n === office ? "company" : personal ? "person" : "unknown",
+                    verification: n !== office && !current ? "conflict" : "reported",
+                    observedAt: now,
+                    expiresAt,
+                  },
+                });
+              }
+              await tx.sourcingObservation.create({
+                data: {
+                  runId: run.id,
+                  rowIndex,
+                  itemIndex: 0,
+                  resultId: result.id,
+                  kind: "enrichment",
+                },
+              });
+              await tx.sourcingCompanyResult.update({
+                where: { id: result.id },
+                data: { revision: { increment: 1 }, expiresAt },
+              });
+              matched++;
+            }
+          },
+          { timeout: 30000 },
+        );
+      }
+    } catch (cause) {
+      if (!(cause instanceof ApifyError) && run.failures < 2 && datasetId) {
+        await prisma.sourcingRun.updateMany({
+          where: { id: run.id, status: "importing" },
+          data: { status: "running", failures: { increment: 1 } },
+        });
+        return;
+      }
+      final = "failed";
+      outcome = "contract_error";
+    }
+    outcome ??= matched > 0 ? "completed" : delivered ? "partial" : "empty";
+    if (!matched) outcomeNote = "No usable contact details were added.";
+    const actual = charge === null ? run.capMicroUsd : Math.round(charge * MICRO);
+    const ok = final === "succeeded" && actual <= run.capMicroUsd && outcome !== "contract_error";
+    if (actual > run.capMicroUsd) outcome = "over_cap";
+    if (!ok) error = "Contact lookup could not finish. The company results are unchanged.";
+    await prisma.$transaction(async (tx) => {
+      await v2Lock(tx);
+      await tx.sourcingRun.update({
+        where: { id: run.id, status: "importing" },
+        data: {
+          status: ok ? final : "failed",
+          finishedAt: now,
+          datasetId,
+          outcome,
+          outcomeNote: outcomeNote ?? error ?? null,
+          placesFound: delivered,
+          diagnosticRows: diagnostics,
+          deliveredRows: delivered,
+          cursor: delivered + diagnostics,
+          datasetExpiresAt: new Date(+now + DAY_MS),
+          chargedMicroUsd: charge === null ? null : actual,
+          ledgerMicroUsd: actual,
+          error: ok ? null : (error ?? "Incomplete or over cap"),
+        },
+      });
+      await ledger(tx, actual - run.ledgerMicroUsd, run.createdAt);
+      await discardMisses(tx, run.id);
+      const active = await tx.sourcingRun.count({
+        where: {
+          batchId: batch.id,
+          status: { in: ["running", "uncertain", "starting", "importing"] },
+        },
+      });
+      await tx.sourcingBatch.update({
+        where: { id: batch.id },
+        data: { state: active ? "running" : "completed" },
+      });
+    });
+  }
+
+  async function discardMisses(tx: Tx, lookupRunId: string) {
+    const misses = await tx.sourcingCompanyResult.findMany({
+      where: {
+        lookupRunId,
+        phones: {
+          none: { e164: { not: null }, suppressed: false, verification: { not: "conflict" } },
+        },
+      },
+      select: { id: true },
+    });
+    if (!misses.length) return;
+    const ids = misses.map((r) => r.id);
+    await tx.sourcingEvidenceCorrection.deleteMany({ where: { resultId: { in: ids } } });
+    await tx.sourcingObservation.deleteMany({ where: { resultId: { in: ids } } });
+    await tx.sourcingCompanyResult.deleteMany({ where: { id: { in: ids } } });
+    await tx.sourcingRun.update({
+      where: { id: lookupRunId },
+      data: { noPhone: misses.length, rejectionCounts: { "Recovery missed": misses.length } },
+    });
+  }
+  const strict = campaigns(prisma, settings, deps.apify, deps.webhookUrl, ledger, spend, realUsage);
   const service = {
+    async providerIndustries(provider: string) {
+      if (provider !== "crafter" && provider !== "b2bsearch")
+        throw new AppError("bad_request", "Unknown provider.");
+      if (!deps.apify?.inputIndustries) return { industries: [] };
+      try {
+        return { industries: await deps.apify.inputIndustries(providers[provider]) };
+      } catch (error) {
+        throw new AppError(
+          "service_unavailable",
+          `Unable to load provider industries. ${apifyErrorMessage(error)}`,
+        );
+      }
+    },
+    async reportEvidence(auth: AuthContext, id: string, body: unknown, meta: AuditMeta) {
+      const change = z
+        .discriminatedUnion("kind", [
+          z.object({ kind: z.literal("language"), language: languageSchema }),
+          z.object({
+            kind: z.enum([
+              "wrong_person",
+              "left_company",
+              "size_mismatch",
+              "wrong_number",
+              "correct_business",
+              "decision_maker",
+            ]),
+          }),
+        ])
+        .parse(body);
+      const where = await scopeWhere(auth);
+      const s = await settings.sourcing();
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+        const p = await tx.prospect.findFirst({
+          where: {
+            AND: [
+              where,
+              {
+                id,
+                candidateId: { not: null },
+                status: { in: ["assigned", "retry", "follow_up", "pool"] },
+              },
+            ],
+          },
+        });
+        if (!p?.candidateId) throw notFound("Prospect");
+        if (change.kind === "correct_business" || change.kind === "decision_maker") {
+          if (!p.firstCallAt || p.ownerId !== auth.user.id)
+            heldBack("Record a call before confirming who answered.");
+        } else if (change.kind === "language") {
+          const row = await tx.prospect.update({
+            where: { id },
+            data: { preferredLanguage: change.language },
+          });
+          if (
+            p.ownerId &&
+            !(await eligible(tx, row, s, new Date(), true)).some((x) => x.id === p.ownerId)
+          )
+            await unassign(tx, [p.id], p.ownerId, auth.user.id);
+        } else {
+          await tx.sourcingCandidate.update({
+            where: { id: p.candidateId },
+            data: { state: "rejected", decision: "FAIL", reasons: [change.kind] },
+          });
+          await tx.prospect.update({
+            where: { id },
+            data: {
+              status: "closed",
+              qualifiedAt: null,
+              closedReason: change.kind,
+              expiresAt: new Date(),
+            },
+          });
+          await tx.task.updateMany({
+            where: { prospectId: id, status: "open" },
+            data: { status: "done", completedAt: new Date() },
+          });
+        }
+        await tx.prospectEvent.create({
+          data: {
+            prospectId: id,
+            kind: "evidence",
+            detail: change.kind,
+            actorId: auth.user.id,
+            userId: p.ownerId,
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          entity: "prospect",
+          entityId: id,
+          action: "sourcing.evidence",
+          after: change,
+        });
+      });
+    },
+    async reconcile(id: string, body: unknown, meta: AuditMeta) {
+      const input = z
+        .object({
+          reference: z.string().trim().min(5).max(240),
+          chargeUsd: z.number().min(0).max(1000),
+        })
+        .parse(body);
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+        const r = await tx.sourcingRun.findUniqueOrThrow({ where: { id } });
+        if (
+          !r.versionId ||
+          r.stage === "verification" ||
+          r.providerRunId ||
+          !(
+            r.status === "uncertain" ||
+            (r.status === "starting" && Date.now() - +r.createdAt > 600000)
+          )
+        )
+          heldBack("Only uncertain submissions can be reconciled.");
+        await tx.searchSegment.updateMany({
+          where: { leaseRunId: id },
+          data: {
+            leaseRunId: null,
+            leaseUntil: null,
+            paused: true,
+            reason: "Reconciled. Review before reset.",
+          },
+        });
+        const amount = Math.ceil(input.chargeUsd * MICRO);
+        await ledger(tx, amount - r.ledgerMicroUsd, r.createdAt);
+        await tx.sourcingRun.update({
+          where: { id },
+          data: {
+            chargedMicroUsd: amount,
+            ledgerMicroUsd: amount,
+            status: "failed",
+            finishedAt: new Date(),
+            chargeCheckedAt: new Date(),
+            error: "Reconciled by administrator. No import.",
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          entity: "sourcing_run",
+          entityId: id,
+          action: "sourcing.reconciled",
+          after: input,
+        });
+      });
+    },
+    async compare(auth: AuthContext) {
+      const lines = await searchLines(auth);
+      return comparison(
+        prisma,
+        lines ? { businessLineId: { in: lines }, strictTeamId: auth.user.teamId ?? "none" } : {},
+        await settings.sourcing(),
+        new Date(),
+      );
+    },
+    async policy(auth: AuthContext) {
+      const p = await policy(prisma);
+      const m = manageScope(auth);
+      if (!m) throw notFound("Settings");
+      if (can(auth.permissions, "sourcing.settings")) return p;
+      return {
+        ...p,
+        approval: "",
+        territories: p.territories.filter((t) => m === "all" || t.teams.includes(m.teamId ?? "")),
+      };
+    },
+    async configure(input: unknown, meta: AuditMeta) {
+      await strict.configure(policySchema.parse(input), meta);
+    },
+    async control(auth: AuthContext, id: string, input: unknown, meta: AuditMeta) {
+      await this.assertSearch(auth, id);
+      const { action, segment } = z
+        .object({
+          action: z.enum(["pause", "resume", "skip", "reset"]),
+          segment: z.string().optional(),
+        })
+        .parse(input);
+      const search = await prisma.savedSearch.findUniqueOrThrow({ where: { id } });
+      if (search.kind === "company_v2") {
+        if (action !== "pause" || segment || !search.autoRefill)
+          heldBack("Only active refills can be stopped here.");
+        await prisma.$transaction(async (tx) => {
+          await v2Lock(tx);
+          await tx.savedSearch.update({ where: { id }, data: { autoRefill: false } });
+          await writeAudit(tx, {
+            ...meta,
+            action: "sourcing.stop_refill",
+            entity: "saved_search",
+            entityId: id,
+          });
+        });
+        return;
+      }
+      if (search.kind !== "strict_v1") heldBack("Select a strict campaign.");
+      if (Boolean(segment) !== ["skip", "reset"].includes(action))
+        heldBack("Select a segment for this action.");
+      await prisma.$transaction(async (tx) => {
+        if (segment) {
+          if (
+            !(
+              await tx.searchSegment.updateMany({
+                where: { id: segment, leaseRunId: null, versionId: search.versionId ?? "" },
+                data: {
+                  paused: action === "skip",
+                  due: action === "reset" ? null : undefined,
+                  lastAttempt: action === "reset" ? new Date() : undefined,
+                  reason: null,
+                },
+              })
+            ).count
+          )
+            heldBack("Unknown or leased segment.");
+        } else await tx.savedSearch.update({ where: { id }, data: { paused: action === "pause" } });
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing." + action,
+          entity: "saved_search",
+          entityId: id,
+          after: { segment },
+        });
+      });
+    },
+    async decide(auth: AuthContext, id: string, input: unknown) {
+      const row = await prisma.sourcingCandidate.findUnique({ where: { id } });
+      if (!row) throw notFound("Candidate");
+      const r = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: row.runId } });
+      await this.assertSearch(auth, r.searchId);
+      const data = z
+        .object({ action: z.enum(["verify", "reject", "release"]), proof: proofSchema.optional() })
+        .parse(input);
+      if (data.action === "verify" && !data.proof) heldBack("Independent evidence required.");
+      if (r.kind !== "strict_v1") heldBack("Use company evidence review.");
+      return strict.review(id, data.action, auth.user.id, data.proof);
+    },
     blockLabels,
     /** Automatic call mode can be chosen only with a calling provider connected (§11.5 step 11) */
     automaticAvailable: deps.automaticAvailable,
@@ -1160,6 +3249,7 @@ export function createSourcingService(
       const m = manageScope(auth);
       if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
       const s = await settings.sourcing();
+      const automaticAvailable = await deps.automaticAvailable();
       const users = await prisma.user.findMany({
         where: {
           status: "active",
@@ -1174,6 +3264,7 @@ export function createSourcingService(
           email: true,
           onDuty: true,
           mobileE164: true,
+          workingLanguages: true,
           businessLineIds: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
@@ -1200,7 +3291,7 @@ export function createSourcingService(
         effectiveCallMode: effectiveCallMode(
           (u.callMode as CallMode | null) ?? null,
           s.defaultCallMode,
-          deps.automaticAvailable,
+          automaticAvailable,
         ),
         /** Whether the caller may change this agent's call mode (§8) */
         canSetCallMode: canSetCallMode(
@@ -1254,7 +3345,7 @@ export function createSourcingService(
               : "You do not have permission to do this.",
           );
         // Automatic is locked until a calling provider is connected on this server.
-        if (input.callMode === "automatic" && !deps.automaticAvailable)
+        if (input.callMode === "automatic" && !(await deps.automaticAvailable()))
           throw new AppError("conflict", teamCallBlockLabels.automatic_unavailable);
       }
       if (input.businessLineIds) {
@@ -1270,6 +3361,18 @@ export function createSourcingService(
         // A line taken away (owner decision, 5 Dec 2026): the person's untouched prospects and
         // retries in it go back to the pool; their follow-ups stay with them, shown with a "Not
         // your line any more" badge.
+        if (input.workingLanguages || input.businessLineIds) {
+          const assigned = await tx.prospect.findMany({
+            where: {
+              ownerId: id,
+              candidateId: { not: null },
+              status: { in: ["assigned", "retry", "follow_up"] },
+            },
+          });
+          for (const p of assigned)
+            if (!(await eligible(tx, p, s, new Date(), true)).some((x) => x.id === id))
+              await unassign(tx, [p.id], id, auth.user.id);
+        }
         if (input.businessLineIds) {
           const keep = new Set(linesOf({ businessLineIds: input.businessLineIds }, s));
           const removed = linesOf(before, s).filter((l) => !keep.has(l));
@@ -1309,16 +3412,30 @@ export function createSourcingService(
     // ---------- Saved searches and runs ----------
 
     async searches(auth: AuthContext) {
+      const archived = (
+        await prisma.sourcingBatch.findMany({
+          where: { state: "archived" },
+          select: { versionId: true },
+        })
+      ).map((r) => r.versionId);
       const lines = await searchLines(auth);
-      const rows = await prisma.savedSearch.findMany({
-        where: lines ? { businessLineId: { in: lines } } : {},
-        orderBy: { createdAt: "desc" },
-        include: {
-          businessLine: { select: { id: true, name: true } },
-          runs: { orderBy: { createdAt: "desc" }, take: 1 },
-        },
-      });
+      const rows = (
+        await prisma.savedSearch.findMany({
+          where: lines
+            ? {
+                businessLineId: { in: lines },
+                OR: [{ strictTeamId: null }, { strictTeamId: auth.user.teamId ?? "none" }],
+              }
+            : {},
+          orderBy: { createdAt: "desc" },
+          include: {
+            businessLine: { select: { id: true, name: true } },
+            runs: { orderBy: { createdAt: "desc" }, take: 1 },
+          },
+        })
+      ).filter((r) => !r.versionId || !archived.includes(r.versionId));
       const s = await settings.sourcing();
+      const prices = await policy(prisma);
       // The same query as the list the card links to, so the number always matches it (owner
       // decision, 11 Dec 2026).
       const counts = await Promise.all(
@@ -1346,7 +3463,10 @@ export function createSourcingService(
       };
       return rows.map(({ runs, ...r }, i) => ({
         ...r,
-        estimateUsd: usd(sizedEstimateMicro(r, s)),
+        estimateUsd:
+          r.kind === "strict_v1" && r.versionId && r.strict
+            ? estimate(prices, strictSchema.parse(r.strict), r.maxPlaces)
+            : usd(sizedEstimateMicro(r, s)),
         nextArea: r.areas.length ? r.areas[r.nextAreaIndex % r.areas.length] : null,
         lastRun: runs[0] ? runView(runs[0]) : null,
         prospects: counts[i] ?? 0,
@@ -1354,12 +3474,226 @@ export function createSourcingService(
       }));
     },
 
+    /**
+     * Campaign history for Lead Generation: runs of saved searches this person may manage,
+     * newest first with a stable id tie-break. Server filters run before paging; page size is 25
+     * by default and at most 100. Only stored fields are returned. A missing charge is null, so
+     * the UI can label it "Unavailable" instead of showing zero.
+     */
+    async runHistory(
+      auth: AuthContext,
+      q: {
+        search?: string;
+        status?: string;
+        line?: string;
+        from?: string;
+        to?: string;
+        page?: number;
+        pageSize?: number;
+      },
+    ) {
+      const lines = await searchLines(auth);
+      const scope = manageScope(auth);
+      const pageSize = Math.min(100, Math.max(1, Math.floor(q.pageSize ?? 25)));
+      const page = Math.max(1, Math.floor(q.page ?? 1));
+      const searchWhere: Prisma.SavedSearchWhereInput = {};
+      if (lines) searchWhere.businessLineId = { in: lines };
+      if (q.line) {
+        searchWhere.businessLineId = lines ? { in: lines.filter((l) => l === q.line) } : q.line;
+      }
+      if (q.search) searchWhere.name = { contains: q.search, mode: "insensitive" };
+      if (scope !== "all" && scope) searchWhere.strictTeamId = scope.teamId ?? "none";
+      const where: Prisma.SourcingRunWhereInput = {
+        parentRunId: null,
+        search: searchWhere,
+      };
+      const statuses = [
+        "starting",
+        "running",
+        "importing",
+        "succeeded",
+        "failed",
+        "aborted",
+        "timed_out",
+      ];
+      if (q.status && statuses.includes(q.status)) where.status = q.status;
+      if (q.from || q.to) {
+        const createdAt: Prisma.DateTimeFilter = {};
+        // Calendar dates in the UI are IST days: [start of date IST, start of next date IST).
+        // Full ISO timestamps are kept as instants for older API callers.
+        if (q.from) {
+          const from = q.from.includes("T")
+            ? new Date(q.from)
+            : new Date(`${q.from}T00:00:00+05:30`);
+          if (!Number.isNaN(from.getTime())) createdAt.gte = from;
+        }
+        if (q.to) {
+          if (q.to.includes("T")) {
+            const to = new Date(q.to);
+            if (!Number.isNaN(to.getTime())) createdAt.lte = to;
+          } else {
+            const start = new Date(`${q.to}T00:00:00+05:30`);
+            if (!Number.isNaN(start.getTime())) {
+              createdAt.lt = new Date(start.getTime() + 86_400_000);
+            }
+          }
+        }
+        if (createdAt.gte || createdAt.lte || createdAt.lt) where.createdAt = createdAt;
+      }
+      const [total, rows] = await Promise.all([
+        prisma.sourcingRun.count({ where }),
+        prisma.sourcingRun.findMany({
+          where,
+          orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+          skip: (page - 1) * pageSize,
+          take: pageSize,
+          select: {
+            id: true,
+            searchId: true,
+            status: true,
+            outcome: true,
+            kind: true,
+            area: true,
+            trigger: true,
+            review: true,
+            createdAt: true,
+            finishedAt: true,
+            placesFound: true,
+            created: true,
+            duplicates: true,
+            estimateMicroUsd: true,
+            chargedMicroUsd: true,
+            chargeCheckedAt: true,
+            search: {
+              select: {
+                name: true,
+                businessLineId: true,
+                businessLine: { select: { name: true } },
+              },
+            },
+          },
+        }),
+      ]);
+      // Campaign history totals (T06): Added, Ever assigned and Currently owned, computed from
+      // the prospects of these runs so a later removal never changes what the run added.
+      const runIds = rows.map((r) => r.id);
+      const runProspects = runIds.length
+        ? await prisma.prospect.findMany({
+            where: { runId: { in: runIds } },
+            select: {
+              id: true,
+              runId: true,
+              status: true,
+              ownerId: true,
+              assignedAt: true,
+              previousOwnerIds: true,
+            },
+          })
+        : [];
+      const everAssignedIds = new Set(
+        runProspects
+          .filter((p) => p.assignedAt || p.ownerId || p.previousOwnerIds.length > 0)
+          .map((p) => p.id),
+      );
+      if (runProspects.length) {
+        const events = await prisma.prospectEvent.findMany({
+          where: { kind: "assigned", prospectId: { in: runProspects.map((p) => p.id) } },
+          distinct: ["prospectId"],
+          select: { prospectId: true },
+        });
+        for (const e of events) everAssignedIds.add(e.prospectId);
+      }
+      const runCounts = new Map<
+        string,
+        { added: number; everAssigned: number; currentlyOwned: number }
+      >();
+      for (const p of runProspects) {
+        if (!p.runId || p.status === "review" || p.status === "discarded") continue;
+        const c = runCounts.get(p.runId) ?? { added: 0, everAssigned: 0, currentlyOwned: 0 };
+        c.added++;
+        if (everAssignedIds.has(p.id)) c.everAssigned++;
+        if (p.ownerId && ["assigned", "retry", "follow_up"].includes(p.status)) c.currentlyOwned++;
+        runCounts.set(p.runId, c);
+      }
+      // Campaign spend summary over the selected filters (§7.1): settled charges against
+      // distinct prospects added, pending held estimates shown separately.
+      const allRuns = await prisma.sourcingRun.findMany({
+        where,
+        select: {
+          id: true,
+          status: true,
+          chargedMicroUsd: true,
+          estimateMicroUsd: true,
+          placesFound: true,
+        },
+      });
+      const allIds = allRuns.map((r) => r.id);
+      const allAdded = allIds.length
+        ? await prisma.prospect.groupBy({
+            by: ["runId"],
+            where: { runId: { in: allIds }, status: { notIn: ["review", "discarded"] } },
+            _count: { _all: true },
+          })
+        : [];
+      const addedTotal = allAdded.reduce((n, g) => n + g._count._all, 0);
+      const settledMicro = allRuns.reduce((n, r) => n + (r.chargedMicroUsd ?? 0), 0);
+      const pendingMicro = allRuns.reduce(
+        (n, r) =>
+          n + (["starting", "running", "importing"].includes(r.status) ? r.estimateMicroUsd : 0),
+        0,
+      );
+      const deliveredRows = allRuns.reduce((n, r) => n + r.placesFound, 0);
+      return {
+        total,
+        page,
+        pageSize,
+        pages: Math.max(1, Math.ceil(total / pageSize)),
+        spend: {
+          currency: "USD",
+          runs: allRuns.length,
+          settledUsd: usd(settledMicro),
+          pendingUsd: usd(pendingMicro),
+          addedProspects: addedTotal,
+          deliveredRows,
+          costPerAddedUsd: addedTotal > 0 ? usd(Math.round(settledMicro / addedTotal)) : null,
+          source:
+            "Settled charges and held estimates for the filtered runs; added counts prospects retained in inventory",
+        },
+        runs: rows.map((r) => ({
+          id: r.id,
+          searchId: r.searchId,
+          searchName: r.search.name,
+          lineId: r.search.businessLineId,
+          lineName: r.search.businessLine.name,
+          status: r.status,
+          outcome: r.outcome,
+          kind: r.kind,
+          area: r.area,
+          trigger: r.trigger,
+          review: r.review,
+          createdAt: r.createdAt,
+          finishedAt: r.finishedAt,
+          placesFound: r.placesFound,
+          created: r.created,
+          added: runCounts.get(r.id)?.added ?? 0,
+          everAssigned: runCounts.get(r.id)?.everAssigned ?? 0,
+          currentlyOwned: runCounts.get(r.id)?.currentlyOwned ?? 0,
+          duplicates: r.duplicates,
+          estimateUsd: usd(r.estimateMicroUsd),
+          chargedUsd: r.chargedMicroUsd === null ? null : usd(r.chargedMicroUsd),
+          chargeFinal: Boolean(r.chargeCheckedAt),
+        })),
+      };
+    },
+
     /** A search outside a team lead's lines reads as not found, as other scoped records do. */
     async assertSearch(auth: AuthContext, id: string) {
       const row = await prisma.savedSearch.findUnique({
         where: { id },
-        select: { businessLineId: true },
+        select: { businessLineId: true, strictTeamId: true },
       });
+      if (row?.strictTeamId && manageScope(auth) !== "all" && auth.user.teamId !== row.strictTeamId)
+        throw notFound("Search");
       const lines = await searchLines(auth);
       if (!row || (lines && !lines.includes(row.businessLineId))) throw notFound("Search");
     },
@@ -1376,8 +3710,22 @@ export function createSourcingService(
       const s = await settings.sourcing();
       return {
         ...row,
+        segments:
+          row.kind === "strict_v1" && row.versionId && row.strict
+            ? (await prisma.searchSegment.findMany({ where: { versionId: row.versionId } })).map(
+                (x) => ({
+                  ...x,
+                  area: row.areas[
+                    strictSchema.parse(row.strict).territories.indexOf(x.territoryId)
+                  ],
+                }),
+              )
+            : [],
         runs: row.runs.map(runView),
-        estimateUsd: usd(sizedEstimateMicro(row, s)),
+        estimateUsd:
+          row.kind === "strict_v1" && row.versionId && row.strict
+            ? estimate(await policy(prisma), strictSchema.parse(row.strict), row.maxPlaces)
+            : usd(sizedEstimateMicro(row, s)),
         nextArea: row.areas.length ? row.areas[row.nextAreaIndex % row.areas.length] : null,
       };
     },
@@ -1400,14 +3748,29 @@ export function createSourcingService(
       // then starts with "all" and an edit keeps its own.
       const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
       const current = id
-        ? await prisma.savedSearch.findUnique({ where: { id }, select: { website: true } })
+        ? await prisma.savedSearch.findUnique({
+            where: { id },
+            select: { website: true, versionId: true, kind: true },
+          })
         : null;
+      if (current?.kind === "company_v2")
+        heldBack("Company searches cannot be edited as legacy searches.");
       const website =
         rule !== "any"
           ? searchWebsiteForRule[rule]
           : (input.website ?? current?.website ?? searchWebsiteForRule[rule]);
+      if (input.strict) {
+        if (manageScope(auth) !== "all" && auth.user.teamId !== input.strict.team)
+          throw notFound("Team");
+        if (input.website && input.website !== website)
+          heldBack("Website conflicts with business line.");
+        return strict.save(id, input.strict, input.name, line.id, website, auth.user.id, meta);
+      }
+      if (current?.versionId) heldBack("Keep strict searches separate.");
+      const legacy = { ...input };
+      delete legacy.strict;
       const data = {
-        ...input,
+        ...legacy,
         website,
         maxPlaces: input.maxPlaces ?? s.defaultMaxPlaces,
         // Company-size enrichment stays 0 until the Phase 9 lawyer review turns it on.
@@ -1442,9 +3805,96 @@ export function createSourcingService(
       return row;
     },
 
+    async archiveCompany(auth: AuthContext, id: string, meta: AuditMeta, commit: boolean) {
+      await this.assertSearch(auth, id);
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+        await v2Lock(tx);
+        const search = await tx.savedSearch.findUniqueOrThrow({ where: { id } });
+        if (search.kind !== "company_v2" || !search.versionId) throw notFound("Search");
+        const batch = await tx.sourcingBatch.findFirstOrThrow({
+          where: { versionId: search.versionId },
+        });
+        const pending = await tx.sourcingRun.count({
+          where: {
+            searchId: id,
+            OR: [
+              { status: { in: ["starting", "running", "importing", "uncertain"] } },
+              { chargedMicroUsd: null, ledgerMicroUsd: { gt: 0 } },
+            ],
+          },
+        });
+        const results = await tx.sourcingCompanyResult.findMany({
+          where: { batchId: batch.id, existingProspectIds: { isEmpty: true } },
+          select: { id: true },
+        });
+        const linked = await tx.sourcingCandidate.findMany({
+          where: { resultId: { in: results.map((r) => r.id) } },
+          select: { resultId: true },
+        });
+        const ids = results.map((r) => r.id).filter((i) => !linked.some((l) => l.resultId === i));
+        const preview = {
+          pending,
+          removable: ids.length,
+          protected: await tx.prospect.count({ where: { searchId: id } }),
+        };
+        if (commit && batch.state !== "archived") {
+          await tx.savedSearch.update({
+            where: { id },
+            data: { autoRefill: false, paused: true, schedule: "off" },
+          });
+          if (!pending) {
+            await tx.sourcingBatch.update({ where: { id: batch.id }, data: { state: "archived" } });
+            await tx.sourcingEvidenceCorrection.deleteMany({ where: { resultId: { in: ids } } });
+            await tx.sourcingObservation.deleteMany({ where: { resultId: { in: ids } } });
+            await tx.sourcingCompanyResult.deleteMany({ where: { id: { in: ids } } });
+          }
+          await writeAudit(tx, {
+            ...meta,
+            action: pending ? "sourcing.archive_deferred" : "sourcing.archived",
+            entity: "saved_search",
+            entityId: id,
+            after: preview,
+          });
+        }
+        return preview;
+      });
+    },
+    async exportCompanies(auth: AuthContext, id: string, meta: AuditMeta, filter?: unknown) {
+      if (!can(auth.permissions, "data.export"))
+        throw new AppError("forbidden", "Export permission required.");
+      const detail = await this.companyRun(auth, id, { cursor: 0, limit: 100 });
+      const selection = z
+        .object({ ids: z.string().max(7000).optional() })
+        .parse(filter ?? {})
+        .ids?.split(",");
+      const rows = detail.rows.filter(
+        (r) => (!selection || selection.includes(r.id)) && !r.existing && r.phones.length,
+      );
+      if (!rows.length) heldBack("No new businesses available for export.");
+      await writeAudit(prisma, {
+        ...meta,
+        action: "sourcing.results_exported",
+        entity: "sourcing_batch",
+        entityId: detail.batch.id,
+        after: { rows: rows.length },
+      });
+      return toCsv([
+        ["Business", "Phones", "City", "State", "Website", "Status"],
+        ...rows.map((r) => [
+          r.name,
+          r.phones.map((p) => p.display).join(" / "),
+          r.city ?? "",
+          r.stateCode ?? "",
+          r.website ?? "",
+          r.state,
+        ]),
+      ]);
+    },
     async deleteSearch(id: string, meta: AuditMeta) {
       const row = await prisma.savedSearch.findUnique({ where: { id } });
       if (!row) throw notFound("Search");
+      if (row.versionId) heldBack("Pause strict searches to retain billing and history.");
       await prisma.savedSearch.delete({ where: { id } });
       await writeAudit(prisma, {
         ...meta,
@@ -1461,6 +3911,30 @@ export function createSourcingService(
       if (!search) throw notFound("Search");
       const s = await settings.sourcing();
       const sp = await spend(prisma, now, await realUsage());
+      if (search.kind === "company_v2") heldBack("Use the company search preview.");
+      if (search.kind === "strict_v1") {
+        const a = await strict.preview(search, now);
+        return {
+          strict: a,
+          estimateUsd: a.estimated ?? 0,
+          capUsd: a.reserve ?? 0,
+          capLimitsRun: false,
+          maxPlacesForCap: null,
+          placesAsked: a.n ?? 0,
+          placesPerTerm: a.n ?? 0,
+          pastYield: null,
+          spentUsd: usd(sp.spentMicro),
+          apifyUsedUsd: sp.apifyMicro === null ? null : usd(sp.apifyMicro),
+          heldUsd: usd(sp.heldMicro),
+          cycleEnd: sp.cycleEnd,
+          budgetUsd: s.monthlyBudgetUsd,
+          remainingUsd: Math.max(0, s.monthlyBudgetUsd - usd(sp.spentMicro)),
+          area: a.area ?? null,
+          areaSearchedAt: null,
+          block: a.reason ? "strict" : null,
+          reason: a.reason,
+        };
+      }
       const block = !deps.apify
         ? "apify_not_configured"
         : !deps.webhookUrl
@@ -1530,6 +4004,17 @@ export function createSourcingService(
       if (!deps.webhookUrl)
         throw new AppError("service_unavailable", blockLabels.webhook_not_configured);
       const s = await settings.sourcing();
+      const found = await prisma.savedSearch.findUnique({
+        where: { id: searchId },
+        select: { versionId: true, kind: true },
+      });
+      if (found?.kind === "company_v2")
+        heldBack("Company searches cannot be started as legacy searches.");
+      if (found?.kind === "strict_v1") {
+        const result = await strict.start(searchId, trigger, actorId, now);
+        await budgetAlerts(now);
+        return runView(result);
+      }
       const capMicro = effectiveCapMicroUsd(s.runCapUsd);
       // Read outside the lock: an HTTP call must not hold the database lock.
       const real = await realUsage();
@@ -1538,7 +4023,10 @@ export function createSourcingService(
         const search = await tx.savedSearch.findUnique({ where: { id: searchId } });
         if (!search) throw notFound("Search");
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
-        const block = runBlock((await spend(tx, now, real)).spentMicro, s);
+        if (search.versionId) heldBack("Reload campaign.");
+        const meter = (await spend(tx, now, real)).spentMicro;
+        await budget(tx, real, meter / MICRO, capMicro / MICRO, now);
+        const block = runBlock(meter, s);
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
         const index = at >= 0 ? at : search.nextAreaIndex % search.areas.length;
@@ -1553,6 +4041,7 @@ export function createSourcingService(
         await ledger(tx, capMicro, now);
         const created = await tx.sourcingRun.create({
           data: {
+            kind: "maps_v1",
             searchId,
             area,
             trigger,
@@ -1645,6 +4134,7 @@ export function createSourcingService(
       if (!event || event.status === "processed") return;
       const runId = (event.payload as { runId?: string }).runId ?? "";
       try {
+        logger.info({ eventId, received: new Date() }, "Search callback");
         await this.syncRun(runId);
         await prisma.webhookEvent.update({
           where: { id: eventId },
@@ -1663,10 +4153,28 @@ export function createSourcingService(
     },
 
     /** Fetches one run from Apify and, once it has finished, imports its places. */
-    async syncRun(providerRunId: string, now = new Date()) {
+    async syncRun(
+      providerRunId: string,
+      now = new Date(),
+      recovery?: {
+        runId: string;
+        fingerprint: string;
+        datasetId: string;
+        chargedMicroUsd: number;
+        status: string;
+      },
+    ) {
       const apify = deps.apify;
       if (!apify) throw new AppError("service_unavailable", blockLabels.apify_not_configured);
       const run = await prisma.sourcingRun.findUnique({ where: { providerRunId } });
+      if (
+        recovery &&
+        (!run ||
+          run.id !== recovery.runId ||
+          !recovery.fingerprint ||
+          run.fingerprint !== recovery.fingerprint)
+      )
+        heldBack("Verify local run and input fingerprint.");
       if (!run) {
         logger.warn({ providerRunId }, "apify webhook for an unknown run");
         return;
@@ -1679,7 +4187,25 @@ export function createSourcingService(
         ABORTED: "aborted",
         "TIMED-OUT": "timed_out",
       };
+      if (
+        (run.kind === "company_v2" || run.kind === "strict_v1" || recovery) &&
+        (remote.id !== providerRunId ||
+          (run.datasetId && remote.datasetId && run.datasetId !== remote.datasetId) ||
+          (remote.usageTotalUsd !== null &&
+            (!Number.isFinite(remote.usageTotalUsd) || remote.usageTotalUsd < 0)))
+      )
+        heldBack("Verify remote identity, dataset and charge.");
       const final = finished[remote.status];
+      if (
+        recovery &&
+        (!final ||
+          remote.status !== recovery.status ||
+          !recovery.datasetId ||
+          remote.datasetId !== recovery.datasetId ||
+          remote.usageTotalUsd === null ||
+          Math.round(remote.usageTotalUsd * MICRO) !== recovery.chargedMicroUsd)
+      )
+        heldBack("Verify terminal status, dataset and actual charge before recovery.");
       if (!final) {
         await prisma.sourcingRun.update({ where: { id: run.id }, data: { updatedAt: now } });
         return;
@@ -1692,9 +4218,50 @@ export function createSourcingService(
       if (!claimed.count) return;
       const charged = Math.round((remote.usageTotalUsd ?? run.capMicroUsd / MICRO) * MICRO);
       const datasetId = remote.datasetId ?? run.datasetId;
+      if (run.kind === "company_v2") {
+        if (run.stage === "enrichment")
+          await v2EnrichFinish(run, final, datasetId, remote.usageTotalUsd, now);
+        else {
+          logger.info(
+            { runId: run.id, providerFinished: remote.finishedAt, importStarted: new Date() },
+            "Discovery import",
+          );
+          await v2Finish(run, final, datasetId, remote.usageTotalUsd, now);
+          logger.info({ runId: run.id, completed: new Date() }, "Discovery settled");
+        }
+        await budgetAlerts(now);
+        return;
+      }
+      if (run.kind === "strict_v1") {
+        await strict.finish(run, final, datasetId, remote.usageTotalUsd, now);
+        await budgetAlerts(now);
+        return;
+      }
       // A run stopped at its charge cap still has the places it scraped; import them.
       const items = datasetId ? await apify.datasetItems(datasetId, MAX_ITEMS) : [];
-      const counts = await this.importPlaces(run.id, items);
+      const places = items.filter((item): item is ApifyPlace => {
+        if (typeof item !== "object" || !item || Array.isArray(item)) return false;
+        const x = item as Record<string, unknown>;
+        return (
+          [
+            "placeId",
+            "title",
+            "categoryName",
+            "phone",
+            "phoneUnformatted",
+            "website",
+            "address",
+            "neighborhood",
+            "postalCode",
+            "city",
+            "url",
+          ].every((k) => x[k] == null || typeof x[k] === "string") &&
+          (x.categories == null ||
+            (Array.isArray(x.categories) && x.categories.every((v) => typeof v === "string"))) &&
+          ["totalScore", "reviewsCount"].every((k) => x[k] == null || typeof x[k] === "number")
+        );
+      });
+      const counts = await this.importPlaces(run.id, places);
       if (final !== "succeeded")
         logger.warn(
           { runId: run.id, providerRunId, status: remote.status },
@@ -1758,6 +4325,7 @@ export function createSourcingService(
         where: { id: runId },
         include: { search: { select: { id: true, businessLineId: true, website: true } } },
       });
+      if (run.versionId) heldBack("Strict records must be staged.");
       const line = run.search.businessLineId;
       const rows = items.map((p) => ({
         place: p,
@@ -1898,13 +4466,769 @@ export function createSourcingService(
         }
       }
       // skipDuplicates covers a place ID another import stored in the same line at the same moment.
-      if (data.length) await prisma.prospect.createMany({ data, skipDuplicates: true });
+      if (data.length)
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+          const claimed = await tx.prospect.findMany({
+            where: { businessLineId: line, candidateId: { not: null } },
+            select: { id: true, e164: true, domain: true, placeId: true, name: true },
+          });
+          const safe = data.filter((item) => {
+            const dup = claimed.find(
+              (x) =>
+                x.e164 === item.e164 ||
+                (x.domain && x.domain === item.domain) ||
+                (x.placeId && x.placeId === item.placeId) ||
+                x.name.toLowerCase() === item.name.toLowerCase(),
+            );
+            if (!dup) return true;
+            const event = record.find(
+              (x) => x.decision === "created" && x.placeId === item.placeId && x.e164 === item.e164,
+            );
+            if (event) {
+              event.decision = "duplicate";
+              event.prospectId = dup.id;
+            }
+            counts.created--;
+            counts.duplicates++;
+            return false;
+          });
+          if (safe.length) await tx.prospect.createMany({ data: safe, skipDuplicates: true });
+        });
       if (record.length) await prisma.sourcingRunPlace.createMany({ data: record });
       return counts;
     },
 
     /** One run with every place it returned and what the import did, for the review page. */
+    // ---------- Company search v2 (blueprint 17 Dec 2026) ----------
+    async recordReview(auth: AuthContext, id: string, body: unknown, meta: AuditMeta) {
+      const { minutes } = z.object({ minutes: z.number().int().min(0).max(6000) }).parse(body);
+      const batch = await v2BatchOf(id);
+      const v = await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } });
+      if ((v.snapshot as { kind: string }).kind !== "company_v2") throw notFound("Search");
+      await this.assertSearch(auth, v.searchId);
+      await prisma.$transaction(async (tx) => {
+        await tx.sourcingBatch.update({
+          where: { id: batch.id },
+          data: { summary: { reviewMinutes: minutes } },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.review_time",
+          entity: "sourcing_batch",
+          entityId: batch.id,
+          after: { minutes },
+        });
+      });
+    },
+    async directoryImport(auth: AuthContext, input: unknown, meta: AuditMeta) {
+      return directory(prisma, auth.user.id, input, (d) => v2Context(auth, d), meta);
+    },
+    async networkCheck(auth: AuthContext, id: string, input: unknown) {
+      const batch = await v2BatchOf(id);
+      const v = await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } });
+      await this.assertSearch(auth, v.searchId);
+      if (!deps.network || !(await rights(prisma))?.network)
+        heldBack("Mobile verification is disabled.");
+      const real = await realUsage(),
+        s = await settings.sourcing();
+      return checkPhone(
+        prisma,
+        deps.network,
+        input,
+        batch.id,
+        auth.user.id,
+        real,
+        s.monthlyBudgetUsd,
+        async (tx) => (await spend(tx, new Date(), real)).spentMicro,
+      );
+    },
+    async companyPreview(auth: AuthContext, input: unknown) {
+      return v2Preview(auth, input);
+    },
+
+    /** One scoped read model for Settings: source status, rollout, spend and holds. */
+    async capabilities(auth: AuthContext, now = new Date()) {
+      const p = await policy(prisma);
+      const rollout = await rolloutOf(prisma);
+      const s = await settings.sourcing();
+      const a = await rights(prisma);
+      const real = await realUsage();
+      const sp = await spend(prisma, now, real);
+      const monthly = Math.round(s.monthlyBudgetUsd * MICRO);
+      const apify = Boolean(deps.apify);
+      const stale = !(
+        Date.parse(p.rateDate) <= +now && +now - Date.parse(p.rateDate) < 31 * DAY_MS
+      );
+      const state = (approved: boolean) =>
+        !apify
+          ? "not_connected"
+          : !approved
+            ? "needs_approval"
+            : stale
+              ? "rates_out_of_date"
+              : "ready";
+      const crafter = !apify
+        ? "not_connected"
+        : (await strict.providerAllowed("crafter"))
+          ? stale
+            ? "rates_out_of_date"
+            : "ready"
+          : "plan_unavailable";
+      return {
+        sources: {
+          maps: !apify
+            ? "not_connected"
+            : !a?.maps
+              ? "needs_approval"
+              : !fresh(a.rateDate, now)
+                ? "rates_out_of_date"
+                : "ready",
+          crafter:
+            crafter === "ready"
+              ? state(p.crafter.approved && hasSourceRights(a, "crafter"))
+              : crafter,
+          b2bsearch: state(p.b2bsearch.approved && hasSourceRights(a, "b2bsearch")),
+          companyDirectory:
+            a?.directory && a.structured
+              ? fresh(a.rateDate, now)
+                ? "ready"
+                : "rates_out_of_date"
+              : "unavailable",
+        },
+        rollout,
+        spending: {
+          monthlyBudgetUsd: s.monthlyBudgetUsd,
+          runCapUsd: s.runCapUsd,
+          spentThisMonthMicroUsd: sp.spentMicro,
+          availableMicroUsd: !real
+            ? null
+            : Math.max(0, Math.min(monthly, Math.floor(real.maxUsd * MICRO)) - sp.spentMicro),
+        },
+        canManage: Boolean(auth.permissions["sourcing.settings"]),
+      };
+    },
+
+    async enrichmentPreview(
+      auth: AuthContext,
+      id: string,
+      input: z.infer<typeof enrichmentInputSchema>,
+      now = new Date(),
+    ) {
+      return v2EnrichPreview(auth, id, input, now);
+    },
+
+    async startCompanyEnrichment(
+      auth: AuthContext,
+      id: string,
+      input: z.infer<typeof enrichmentStartSchema>,
+      meta: AuditMeta,
+      now = new Date(),
+    ) {
+      return v2EnrichStart(auth, id, input, meta, now);
+    },
+
+    async setCompanyRollout(input: unknown, meta: AuditMeta) {
+      const value = companyV2RolloutSchema.parse(input);
+      await prisma.setting.upsert({
+        where: { key: ROLLOUT_KEY },
+        create: { key: ROLLOUT_KEY, value },
+        update: { value },
+      });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "sourcing.v2_rollout",
+        entity: "setting",
+        entityId: ROLLOUT_KEY,
+        after: value,
+      });
+      return value;
+    },
+
+    async createCompanySearch(
+      auth: AuthContext,
+      input: z.infer<typeof companySearchStartSchema>,
+      meta: AuditMeta,
+    ) {
+      return v2Create(auth, input, meta);
+    },
+
+    async companyRun(
+      auth: AuthContext,
+      id: string,
+      query: z.infer<typeof companyRunQuerySchema> = { cursor: 0, limit: 50 },
+    ) {
+      const batch = await v2BatchOf(id);
+      const version = await prisma.searchVersion.findUniqueOrThrow({
+        where: { id: batch.versionId },
+      });
+      const snapshot = version.snapshot as unknown as {
+        kind?: string;
+        draft: CompanySearchDraft;
+        lineId: string;
+        teamId?: string | null;
+        websiteRule: "any" | "with" | "without";
+        effectiveWebsite: string;
+        effectiveLimit: number;
+        requestedLimit: number;
+      };
+      if (snapshot.kind !== "company_v2") throw notFound("Search");
+      await this.assertSearch(auth, version.searchId);
+      const search = await prisma.savedSearch.findUniqueOrThrow({
+        where: { id: version.searchId },
+        select: { id: true, name: true, businessLineId: true, website: true },
+      });
+      const line = await prisma.businessLine.findUnique({
+        where: { id: snapshot.lineId },
+        select: { id: true, name: true, websiteRule: true },
+      });
+      const runs = await prisma.sourcingRun.findMany({
+        where: { batchId: batch.id },
+        orderBy: { ordinal: "asc" },
+      });
+      const filteredRunIds = new Set(
+        snapshot.draft.policyVersion === 3 && snapshot.effectiveWebsite === "without"
+          ? runs.filter((run) => run.provider === "maps").map((run) => run.id)
+          : [],
+      );
+      const shaped = await shapeRows(prisma, batch.id, snapshot.lineId, {
+        internal:
+          snapshot.draft.policyVersion === 3 && !!(await rolloutOf(prisma)).manualAssignment,
+        cursor: query.cursor,
+        limit: query.limit,
+        filteredRunIds,
+      });
+      if (shaped.rows.length)
+        logger.info({ batchId: batch.id, visible: new Date() }, "Discovery rows served");
+      const counts = await countResults(
+        prisma,
+        batch.id,
+        batch.rootRunId,
+        runs.reduce((a, r) => a + r.excluded, 0),
+        shaped.all,
+      );
+      const active = runs.some((r) =>
+        ["starting", "running", "importing", "uncertain"].includes(r.status),
+      );
+      return {
+        batch: {
+          id: batch.id,
+          state: active ? "running" : batch.state,
+          unified: snapshot.draft.policyVersion === 3,
+          manualEnabled:
+            !!snapshot.teamId &&
+            !!(await rolloutOf(prisma)).manualAssignment &&
+            (await policy(prisma)).enabled,
+          searchId: search.id,
+          rootRunId: batch.rootRunId,
+          line,
+          teamId: snapshot.teamId ?? snapshot.draft.teamId ?? null,
+          effectiveLimit: snapshot.effectiveLimit,
+          requestedLimit: snapshot.requestedLimit,
+          createdAt: batch.createdAt,
+        },
+        search,
+        request: snapshot.draft,
+        runs: runs.map(runView),
+        counts,
+        quality: await quality(
+          prisma,
+          runs,
+          shaped.all,
+          counts,
+          (batch.summary as { reviewMinutes?: number } | null)?.reviewMinutes ?? 0,
+        ),
+        rows: shaped.rows,
+        total: shaped.total,
+        cursor: query.cursor,
+        nextCursor:
+          query.cursor + shaped.rows.length < shaped.total
+            ? query.cursor + shaped.rows.length
+            : null,
+      };
+    },
+
+    async releaseCompanies(
+      auth: AuthContext,
+      id: string,
+      input: z.infer<typeof companyReleaseSchema>,
+      meta: AuditMeta,
+      now = new Date(),
+    ) {
+      const batch = await v2BatchOf(id);
+      const version = await prisma.searchVersion.findUniqueOrThrow({
+        where: { id: batch.versionId },
+      });
+      const snapshot = version.snapshot as unknown as {
+        kind?: string;
+        draft: CompanySearchDraft;
+        lineId: string;
+        teamId?: string | null;
+        websiteRule: "any" | "with" | "without";
+        effectiveWebsite?: string;
+      };
+      if (snapshot.kind !== "company_v2") throw notFound("Search");
+      await this.assertSearch(auth, version.searchId);
+      const rollout = await rolloutOf(prisma);
+      // The team resolved at start decides who can receive released prospects, even when the
+      // caller did not name a team in the draft.
+      const releaseTeamId = snapshot.teamId ?? snapshot.draft.teamId ?? null;
+      const p = await policy(prisma);
+      const direct = snapshot.draft.policyVersion === 3;
+      const assignment = input.assignment;
+      if (direct !== !!assignment || (assignment && assignment.teamId !== releaseTeamId))
+        heldBack("Check the receiving team and refresh the search.");
+      const config = await settings.sourcing();
+      const working = isWorkingDay(await settings.hours(), now);
+      const disabled =
+        !p.enabled || (direct ? !rollout.manualAssignment : !rollout.release || !p.release);
+      type Outcome = {
+        resultId: string;
+        status: "added" | "existing" | "blocked" | "stale";
+        reason: string | null;
+        prospectId: string | null;
+      };
+      if (disabled)
+        return {
+          released: 0,
+          outcomes: input.items.map((i): Outcome => ({
+            resultId: i.resultId,
+            status: "blocked",
+            reason: "Results saved. Adding to Prospects is disabled for this workspace.",
+            prospectId: null,
+          })),
+        };
+      const rootRunId = batch.rootRunId;
+      if (!rootRunId) throw new AppError("conflict", "This search has no discovery run.");
+      const outcomes = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+          const hash = digest(stableStringify({ input, id, user: auth.user.id }));
+          if (assignment) {
+            const receipt = await tx.assignmentReceipt.findUnique({
+              where: { key: assignment.key },
+            });
+            if (receipt) {
+              if (receipt.hash !== hash) heldBack("Assignment request changed.");
+              return receipt.outcomes as unknown as Outcome[];
+            }
+          }
+          const out: Outcome[] = [];
+          let released = 0;
+          await v2Lock(tx);
+          const line = await tx.businessLine.findUniqueOrThrow({ where: { id: snapshot.lineId } });
+          const search = await tx.savedSearch.findUniqueOrThrow({
+            where: { id: version.searchId },
+          });
+          const current = await policy(tx);
+          const root = await tx.sourcingRun.findUniqueOrThrow({ where: { id: rootRunId } });
+          const filteredRunIds = new Set(
+            direct && snapshot.effectiveWebsite === "without"
+              ? (
+                  await tx.sourcingRun.findMany({
+                    where: { batchId: batch.id, provider: "maps" },
+                    select: { id: true },
+                  })
+                ).map((run) => run.id)
+              : [],
+          );
+          if (
+            ["checking", "archived"].includes(
+              (await tx.sourcingBatch.findUniqueOrThrow({ where: { id: batch.id } })).state,
+            ) ||
+            (!meta.actorId &&
+              assignment &&
+              (!(await rolloutOf(tx)).autoAssign || !snapshot.draft.autoAssign)) ||
+            !current.enabled ||
+            (direct
+              ? !(await rolloutOf(tx)).manualAssignment
+              : !current.release || !(await rolloutOf(tx)).release) ||
+            !line.active ||
+            line.websiteRule !== snapshot.websiteRule ||
+            search.paused ||
+            search.businessLineId !== line.id ||
+            search.strictTeamId !== releaseTeamId ||
+            !releaseTeamId ||
+            !(await tx.team.findUnique({ where: { id: releaseTeamId } })) ||
+            root.status !== "succeeded" ||
+            root.chargedMicroUsd === null ||
+            (await tx.sourcingRun.count({
+              where: {
+                batchId: batch.id,
+                stage: "discovery",
+                OR: [{ status: { not: "succeeded" } }, { chargedMicroUsd: null }],
+              },
+            }))
+          )
+            heldBack("Review current team, line, permissions and settlement.");
+          let remaining =
+            snapshot.draft.companyLimit -
+            (await tx.prospect.count({ where: { runId: rootRunId } }));
+          for (const item of input.items) {
+            const result = await tx.sourcingCompanyResult.findUnique({
+              where: { id: item.resultId },
+              include: { phones: true, people: true },
+            });
+            if (!result || result.batchId !== batch.id) {
+              out.push({
+                resultId: item.resultId,
+                status: "stale",
+                reason: "This company is not part of this search.",
+                prospectId: null,
+              });
+              continue;
+            }
+            if (result.revision !== item.revision || result.expiresAt <= now) {
+              out.push({
+                resultId: item.resultId,
+                status: "stale",
+                reason: "This company changed or expired. Reload the results.",
+                prospectId: null,
+              });
+              continue;
+            }
+            const filteredWebsite = filteredNoWebsite(result, filteredRunIds);
+            if (result.matchState !== "match" && !filteredWebsite) {
+              out.push({
+                resultId: item.resultId,
+                status: "blocked",
+                reason: "This company needs confirmation before it can be added.",
+                prospectId: null,
+              });
+              continue;
+            }
+            if (
+              snapshot.websiteRule === "without" &&
+              result.websiteEvidence === "own_site_listed"
+            ) {
+              out.push({
+                resultId: item.resultId,
+                status: "blocked",
+                reason: "This business line requires companies without a website.",
+                prospectId: null,
+              });
+              continue;
+            }
+            const phone = item.phoneId
+              ? result.phones.find((x) => x.id === item.phoneId)
+              : result.phones.length === 1
+                ? result.phones[0]
+                : undefined;
+            const placeId = result.listingIds[0] ?? null;
+            const conflict = await conflictOf(tx, result);
+            if (conflict) {
+              out.push({
+                resultId: item.resultId,
+                status: conflict === "Suppressed" ? "blocked" : "existing",
+                reason: conflict,
+                prospectId: null,
+              });
+              continue;
+            }
+            if (
+              remaining <= 0 ||
+              !phone?.e164 ||
+              !(direct ? internallyAssignable : permitted)(phone, result.namedRequired, now) ||
+              !(await allowedSource(tx, result, phone)) ||
+              (phone.source === "B2BSearch" && !current.b2bsearch.approved) ||
+              (await sharedNumber(tx, result, phone.e164, now)) ||
+              result.sourceRefs === null ||
+              (line.websiteRule === "without" &&
+                !filteredWebsite &&
+                !["no_own_site_listed", "confirmed_absent"].includes(result.websiteEvidence)) ||
+              (line.websiteRule === "with" && result.websiteEvidence !== "own_site_listed")
+            ) {
+              out.push({
+                resultId: item.resultId,
+                status: "blocked",
+                reason:
+                  remaining <= 0
+                    ? "Qualified target reached"
+                    : "No permitted phone selected or evidence incomplete.",
+                prospectId: null,
+              });
+              continue;
+            }
+            const person = phone.personId
+              ? result.people.find((x) => x.id === phone.personId)
+              : undefined;
+            const last = await tx.sourcingCandidate.findFirst({
+              where: { runId: rootRunId },
+              orderBy: { row: "desc" },
+              select: { row: true },
+            });
+            const row = (last?.row ?? -1) + 1;
+            const candidate = await tx.sourcingCandidate.create({
+              data: {
+                runId: rootRunId,
+                resultId: result.id,
+                phoneId: phone.id,
+                row,
+                employer: result.legalKey ?? result.domain,
+                mobile: phone.e164,
+                facts: {
+                  company: result.displayName,
+                  person: person?.name ?? "",
+                  title: person?.role ?? "",
+                  domain: result.domain ?? "",
+                  website: result.website ?? "",
+                  industry: "",
+                  size: "",
+                  city: result.businessCity ?? (result.locations as string[])[0] ?? "",
+                  state: result.stateCode ?? "",
+                  country: result.businessCountry ?? "",
+                  locality: "",
+                  sizeScope: "employer",
+                  sizeEvidence: "unknown",
+                  observedAt: null,
+                  mobile: phone.e164,
+                  shared: false,
+                  conflict: false,
+                  closed: false,
+                  placeId: placeId ?? "",
+                  v2: true,
+                  phoneType: phone.phoneType,
+                  attribution: phone.attribution,
+                  source: phone.source,
+                },
+                decision: "PASS",
+                reasons: [direct ? "INTERNAL_ASSIGNMENT" : "V2_RELEASE"],
+                state: "released",
+                expiresAt: result.expiresAt,
+              },
+            });
+            const prospect = await tx.prospect.create({
+              data: {
+                candidateId: candidate.id,
+                strictTeamId: releaseTeamId,
+                businessLineId: snapshot.lineId,
+                searchId: version.searchId,
+                runId: rootRunId,
+                placeId,
+                name: result.displayName,
+                categories: [],
+                phoneRaw: phone.raw,
+                e164: phone.e164,
+                phoneType: phone.phoneType,
+                sizeLow: result.sizeLow,
+                sizeHigh: result.sizeHigh,
+                website: result.website,
+                domain: result.domain,
+                businessCity: result.businessCity,
+                stateCode: result.stateCode,
+                businessCountry: result.businessCountry,
+                locationEvidence: result.locationEvidence ?? undefined,
+                area: (result.locations as string[])[0] ?? "",
+                contactName: person?.name ?? null,
+                jobTitle: person?.role ?? null,
+                status: "pool",
+                verified: false,
+                expiresAt: result.expiresAt,
+              },
+            });
+            if (assignment) {
+              const target = working
+                ? (await eligible(tx, prospect, config, now)).find(
+                    (a) => !assignment.agentId || a.id === assignment.agentId,
+                  )
+                : undefined;
+              if (!target) {
+                await tx.prospect.delete({ where: { id: prospect.id } });
+                await tx.sourcingCandidate.delete({ where: { id: candidate.id } });
+                out.push({
+                  resultId: item.resultId,
+                  status: "blocked",
+                  reason: working
+                    ? "No eligible agent has capacity on this team."
+                    : "Outside working days.",
+                  prospectId: null,
+                });
+                continue;
+              }
+              await assignTo(tx, [prospect.id], target.id, "manual", auth.user.id, now);
+            }
+            remaining--;
+            const claims = [
+              `phone:${phone.e164}`,
+              `company:${result.domain ?? norm(result.displayName + " " + ((result.locations as string[])[0] ?? ""))}`,
+              ...(person?.name ? [`person:${norm(person.name + " " + result.displayName)}`] : []),
+            ];
+            await tx.identityClaim.createMany({
+              data: claims.map((identity) => ({
+                identity,
+                lineId: snapshot.lineId,
+                prospectId: prospect.id,
+              })),
+              skipDuplicates: true,
+            });
+            await tx.sourcingCompanyResult.update({
+              where: { id: result.id },
+              data: { existingProspectIds: { push: prospect.id } },
+            });
+            released += 1;
+            out.push({
+              resultId: item.resultId,
+              status: "added",
+              reason: null,
+              prospectId: prospect.id,
+            });
+          }
+          await writeAudit(tx, {
+            ...meta,
+            action: direct ? "sourcing.company_assign" : "sourcing.company_release",
+            entity: "sourcing_batch",
+            entityId: batch.id,
+            after: { released, outcomes: out },
+          });
+          if (assignment)
+            await tx.assignmentReceipt.create({
+              data: { key: assignment.key, hash, outcomes: out },
+            });
+          return out;
+        },
+        { timeout: 30000 },
+      );
+      return { released: outcomes.filter((o) => o.status === "added").length, outcomes };
+    },
+
+    async correctCompanyEvidence(
+      auth: AuthContext,
+      id: string,
+      companyId: string,
+      input: z.infer<typeof evidenceCorrectionSchema>,
+      meta: AuditMeta,
+    ) {
+      const batch = await v2BatchOf(id);
+      const version = await prisma.searchVersion.findUniqueOrThrow({
+        where: { id: batch.versionId },
+      });
+      const snapshot = version.snapshot as unknown as {
+        kind?: string;
+        websiteRule: "any" | "with" | "without";
+        effectiveWebsite?: string;
+      };
+      if (snapshot.kind !== "company_v2") throw notFound("Search");
+      await this.assertSearch(auth, version.searchId);
+      return prisma.$transaction(async (tx) => {
+        await v2Lock(tx);
+        const result = await tx.sourcingCompanyResult.findUnique({
+          where: { id: companyId },
+          include: { phones: true },
+        });
+        if (!result || result.batchId !== batch.id || result.expiresAt <= new Date())
+          throw notFound("Company");
+        if (result.revision !== input.revision)
+          throw new AppError("conflict", "This company changed. Reload the results.");
+        await tx.sourcingEvidenceCorrection.create({
+          data: {
+            resultId: result.id,
+            target: input.target,
+            targetId: input.targetId ?? null,
+            evidence: input.evidence,
+            note: input.note ?? null,
+            effective: input.effective,
+            reviewer: auth.user.id,
+          },
+        });
+        if (input.target === "website") {
+          const allowed = ["own_site_listed", "no_own_site_listed", "confirmed_absent", "unknown"];
+          if (!allowed.includes(input.effective))
+            throw new AppError("validation_failed", "Choose a valid website evidence value.");
+          const effective =
+            snapshot.effectiveWebsite ??
+            (snapshot.websiteRule === "without"
+              ? "without"
+              : snapshot.websiteRule === "with"
+                ? "listed"
+                : "any");
+          const conflict =
+            (effective === "without" &&
+              (input.effective === "own_site_listed" ||
+                input.effective === "unknown" ||
+                !!result.domain)) ||
+            (effective === "listed" && input.effective !== "own_site_listed");
+          const updated = await tx.sourcingCompanyResult.update({
+            where: { id: result.id },
+            data: {
+              websiteEvidence: input.effective,
+              matchState:
+                conflict ||
+                result.reasons.some((x) => x !== "website" && !x.startsWith("Website evidence"))
+                  ? "review"
+                  : "match",
+              reasons: [
+                ...result.reasons.filter(
+                  (x) => x !== "website" && !x.startsWith("Website evidence"),
+                ),
+                ...(conflict ? ["Website evidence conflicts with the search"] : []),
+              ],
+              expiresAt: conflict
+                ? new Date(Math.min(+result.expiresAt, Date.now() + 7 * DAY_MS))
+                : result.expiresAt,
+              revision: { increment: 1 },
+            },
+          });
+          await writeAudit(tx, {
+            ...meta,
+            action: "sourcing.company_evidence",
+            entity: "sourcing_company_result",
+            entityId: result.id,
+            after: { target: input.target, effective: input.effective },
+          });
+          return {
+            company: { id: updated.id, revision: updated.revision, state: updated.matchState },
+          };
+        }
+        const allowed = ["suppressed", "confirmed", "conflict"];
+        if (!allowed.includes(input.effective))
+          throw new AppError("validation_failed", "Choose a valid phone evidence value.");
+        const phone = result.phones.find((p) => p.id === input.targetId);
+        if (!phone || phone.expiresAt <= new Date()) throw notFound("Phone");
+        if (
+          input.effective === "confirmed" &&
+          (phone.verification === "conflict" || (await conflictOf(tx, result)))
+        )
+          heldBack("Conflicting or suppressed phone.");
+        await tx.sourcingPhone.update({
+          where: { id: phone.id },
+          data: {
+            associationAt: input.effective === "confirmed" ? new Date() : null,
+            suppressed: input.effective === "suppressed" ? true : phone.suppressed,
+            verification:
+              input.effective === "suppressed"
+                ? phone.verification
+                : input.effective === "confirmed"
+                  ? "confirmed"
+                  : "conflict",
+          },
+        });
+        const updated = await tx.sourcingCompanyResult.update({
+          where: { id: result.id },
+          data: { revision: { increment: 1 } },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.company_evidence",
+          entity: "sourcing_phone",
+          entityId: phone.id,
+          after: { target: input.target, effective: input.effective },
+        });
+        return {
+          company: { id: updated.id, revision: updated.revision, state: updated.matchState },
+        };
+      });
+    },
+
     async runDetail(auth: AuthContext, runId: string) {
+      const v2 = await prisma.sourcingRun.findUnique({
+        where: { id: runId },
+        select: { kind: true, batchId: true },
+      });
+      if (
+        v2?.kind === "company_v2" ||
+        (!v2 && (await prisma.sourcingBatch.findUnique({ where: { id: runId } })))
+      )
+        return this.companyRun(auth, runId);
       const run = await prisma.sourcingRun.findUnique({
         where: { id: runId },
         include: {
@@ -1940,6 +5264,12 @@ export function createSourcingService(
       });
       return {
         run: runView(run),
+        provider: run.provider,
+        batchId: run.batchId,
+        requested: run.requested,
+        candidates: run.versionId
+          ? await prisma.sourcingCandidate.findMany({ where: { runId }, orderBy: { row: "asc" } })
+          : [],
         search: run.search,
         review: run.review,
         reviewedAt: run.reviewedAt,
@@ -1965,6 +5295,7 @@ export function createSourcingService(
       const run = await prisma.sourcingRun.findUnique({ where: { id: runId } });
       if (!run) throw notFound("Run");
       await this.assertSearch(auth, run.searchId);
+      if (run.versionId) heldBack("Review strict candidates individually.");
       if (run.review !== "pending")
         throw new AppError("conflict", "This run has been reviewed already.");
       if (!["succeeded", "aborted", "failed", "timed_out"].includes(run.status))
@@ -2109,16 +5440,29 @@ export function createSourcingService(
       for (const r of runs) {
         try {
           const remote = await apify.getRun(r.providerRunId ?? "");
+          if (
+            remote.id !== r.providerRunId ||
+            (r.datasetId && remote.datasetId && remote.datasetId !== r.datasetId) ||
+            (remote.usageTotalUsd !== null &&
+              (!Number.isFinite(remote.usageTotalUsd) || remote.usageTotalUsd < 0))
+          )
+            continue;
           const charged =
             remote.usageTotalUsd === null
               ? r.ledgerMicroUsd
               : Math.round(remote.usageTotalUsd * MICRO);
           await prisma.$transaction(async (tx) => {
-            await tx.sourcingRun.update({
-              where: { id: r.id },
+            if (remote.usageTotalUsd === null) return;
+            const changed = await tx.sourcingRun.updateMany({
+              where: { id: r.id, chargeCheckedAt: null },
               data: { chargedMicroUsd: charged, ledgerMicroUsd: charged, chargeCheckedAt: now },
             });
-            await ledger(tx, charged - r.ledgerMicroUsd, r.finishedAt ?? now);
+            if (changed.count)
+              await ledger(
+                tx,
+                charged - r.ledgerMicroUsd,
+                r.versionId ? r.createdAt : (r.finishedAt ?? now),
+              );
           });
         } catch (err) {
           logger.warn({ err, runId: r.providerRunId }, "apify charge check failed; retried later");
@@ -2147,7 +5491,109 @@ export function createSourcingService(
     },
 
     /** Runs still waiting for Apify's webhook are checked directly (a missed webhook). */
+    async checkNextMobile() {
+      const network = deps.network;
+      if (!network) return;
+      const batch = await prisma.sourcingBatch.findFirst({
+        where: { state: "checking" },
+        orderBy: { updatedAt: "asc" },
+      });
+      if (!batch) return;
+      const finish = async (state: string) => {
+        await prisma.sourcingBatch.updateMany({
+          where: { id: batch.id, state: "checking" },
+          data: { state },
+        });
+      };
+      try {
+        const terms = batch.quote as { verification?: { limit: number } };
+        const limit = terms.verification?.limit;
+        if (
+          !limit ||
+          !(await prisma.savedSearch.count({
+            where: { versionId: batch.versionId, paused: false },
+          })) ||
+          !batch.createdById ||
+          !(await prisma.user.count({
+            where: {
+              id: batch.createdById,
+              status: "active",
+              roleRef: { permissions: { some: { permission: "sourcing.manage" } } },
+            },
+          }))
+        ) {
+          await finish("partial");
+          return;
+        }
+        const runs = await prisma.sourcingRun.findMany({
+          where: { batchId: batch.id },
+          select: { status: true, stage: true, chargedMicroUsd: true },
+        });
+        if (runs.some((r) => r.status !== "succeeded" || r.chargedMicroUsd === null)) {
+          await finish("partial");
+          return;
+        }
+        if (runs.filter((r) => r.stage === "verification").length >= limit) {
+          await finish("completed");
+          return;
+        }
+        const phones = await prisma.sourcingPhone.findMany({
+          where: {
+            attempts: 0,
+            phoneType: "mobile",
+            suppressed: false,
+            expiresAt: { gt: new Date() },
+            result: { batchId: batch.id, matchState: "match", expiresAt: { gt: new Date() } },
+          },
+          include: { result: { select: { revision: true } } },
+          orderBy: { id: "asc" },
+          take: 100,
+        });
+        const real = await realUsage();
+        const monthly = (await settings.sourcing()).monthlyBudgetUsd;
+        for (const phone of phones) {
+          if (!phone.e164 || !network.supports(phone.e164)) continue;
+          const request = { phoneId: phone.id, revision: phone.result.revision };
+          const spent = async (tx: Tx) => (await spend(tx, new Date(), real)).spentMicro;
+          const preview = await checkPhone(
+            prisma,
+            network,
+            request,
+            batch.id,
+            batch.createdById,
+            real,
+            monthly,
+            spent,
+            true,
+          ).catch(() => null);
+          if (!preview) continue;
+          await checkPhone(
+            prisma,
+            network,
+            { ...request, quoteFingerprint: preview.quoteFingerprint },
+            batch.id,
+            batch.createdById,
+            real,
+            monthly,
+            spent,
+            true,
+          );
+          return;
+        }
+        await finish("completed");
+      } catch {
+        await finish("partial");
+      }
+    },
     async pollRuns(now = new Date()) {
+      await prisma.sourcingRun.updateMany({
+        where: {
+          versionId: { not: null },
+          status: "importing",
+          updatedAt: { lt: new Date(+now - 600000) },
+        },
+        data: { status: "running" },
+      });
       const stuck = await prisma.sourcingRun.findMany({
         where: {
           status: "running",
@@ -2155,11 +5601,18 @@ export function createSourcingService(
           updatedAt: { lt: new Date(now.getTime() - POLL_AFTER_MS) },
         },
         take: 5,
-        select: { providerRunId: true },
+        orderBy: { updatedAt: "asc" },
+        select: { id: true, updatedAt: true, createdAt: true, providerRunId: true },
       });
       for (const r of stuck) {
         try {
-          await this.syncRun(r.providerRunId ?? "", now);
+          const age = +now - +r.createdAt;
+          if (age > 120000 && +now - +r.updatedAt < 30000) continue;
+          const claim = await prisma.sourcingRun.updateMany({
+            where: { id: r.id, status: "running", updatedAt: r.updatedAt },
+            data: { updatedAt: now },
+          });
+          if (claim.count) await this.syncRun(r.providerRunId ?? "", now);
         } catch (err) {
           logger.warn({ err, runId: r.providerRunId }, "apify run check failed; retried later");
         }
@@ -2173,13 +5626,41 @@ export function createSourcingService(
      * release, on duty-on and daily, on working days only (owner decision, 11 Dec 2026). A
      * manager's manual "Distribute" passes `force` and runs on any day.
      */
-    async distribute(now = new Date(), opts: { force?: boolean } = {}) {
+    async distribute(now = new Date(), opts: { force?: boolean; strictOnly?: boolean } = {}) {
       if (!opts.force && !isWorkingDay(await settings.hours(), now)) return { assigned: 0 };
       const s = await settings.sourcing();
+      const b2b = await policy(prisma);
+      let strictAssigned = 0;
+      if (b2b.enabled && b2b.release && isWorkingDay(await settings.hours(), now)) {
+        strictAssigned = await prisma.$transaction(
+          async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+            const rows = await tx.prospect.findMany({
+              where: { candidateId: { not: null }, status: "pool", expiresAt: { gt: now } },
+              orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
+            });
+            let n = 0;
+            const scarcity = new Map<string, number>();
+            for (const p of rows) scarcity.set(p.id, (await eligible(tx, p, s, now)).length);
+            for (const p of rows.sort(
+              (a, b) => (scarcity.get(a.id) ?? 0) - (scarcity.get(b.id) ?? 0),
+            )) {
+              const target = (await eligible(tx, p, s, now))[0];
+              if (target) {
+                await assignTo(tx, [p.id], target.id, "distribution", null, now);
+                n++;
+              }
+            }
+            return n;
+          },
+          { timeout: 30000 },
+        );
+      }
+      if (opts.strictOnly) return { assigned: strictAssigned };
       const agents = await eligibleAgents(s);
-      if (!agents.length) return { assigned: 0 };
+      if (!agents.length) return { assigned: strictAssigned };
       const room = agents.reduce((n, a) => n + Math.max(0, a.limit - a.untouched), 0);
-      if (!room) return { assigned: 0 };
+      if (!room) return { assigned: strictAssigned };
       const rules = await lineRules();
       const result = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
@@ -2192,6 +5673,7 @@ export function createSourcingService(
               tx.prospect.findMany({
                 where: {
                   status: "pool",
+                  candidateId: null,
                   e164: { not: null },
                   businessLineId: lineId,
                   ...websiteRuleWhere(rules.get(lineId) ?? "any"),
@@ -2240,7 +5722,7 @@ export function createSourcingService(
           });
         return plan.size;
       });
-      return { assigned: result };
+      return { assigned: result + strictAssigned };
     },
 
     /**
@@ -2270,31 +5752,21 @@ export function createSourcingService(
       const stale = candidates.filter(
         (p) => p.lastActivityAt && isStale(hours, p.lastActivityAt, s.recycleDays, now),
       );
+      let recycled = 0;
       for (const p of stale) {
         await prisma.$transaction(async (tx) => {
-          await tx.prospect.update({
-            where: { id: p.id },
-            data: {
-              status: "pool",
-              ownerId: null,
-              recycled: true,
-              previousOwnerIds: p.ownerId
-                ? [...new Set([...p.previousOwnerIds, p.ownerId])]
-                : p.previousOwnerIds,
-              assignedAt: null,
-              lastActivityAt: now,
-            },
+          const outcome = await applyTransition(tx, {
+            prospectId: p.id,
+            action: "recycle",
+            actorId: null,
+            reason: "inactive",
+            occurredAt: now,
+            lastActivityAt: now,
           });
-          await tx.prospectEvent.create({
-            data: { prospectId: p.id, userId: p.ownerId, kind: "recycled" },
-          });
-          await tx.task.updateMany({
-            where: { prospectId: p.id, status: "open" },
-            data: { status: "done", completedAt: now },
-          });
+          if (outcome.status === "changed") recycled++;
         });
       }
-      return { recycled: stale.length };
+      return { recycled };
     },
 
     /** "Get more" (§11.5 step 5): an agent with no untouched prospects pulls extra. */
@@ -2305,6 +5777,7 @@ export function createSourcingService(
           "Only lead-generation agents receive prospects. Admins and managers assign them.",
         );
       const s = await settings.sourcing();
+      await assertShift(now);
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: auth.user.id },
         select: {
@@ -2346,6 +5819,7 @@ export function createSourcingService(
               await tx.prospect.findMany({
                 where: {
                   status: "pool",
+                  candidateId: null,
                   e164: { not: null },
                   businessLineId: lineId,
                   ...websiteRuleWhere(rules.get(lineId) ?? "any"),
@@ -2358,7 +5832,20 @@ export function createSourcingService(
             ).map((p) => p.id),
           ),
         );
-        const picked = pickAcrossLines(perLine, take);
+        const team = (await tx.user.findUniqueOrThrow({ where: { id: auth.user.id } })).teamId;
+        const allowed = (await policy(tx)).strictTeams.includes(team ?? "") ? [] : perLine;
+        const strictIds: string[] = [];
+        if (team && isWorkingDay(await settings.hours(), now)) {
+          for (const p of await tx.prospect.findMany({
+            where: { status: "pool", strictTeamId: team, expiresAt: { gt: now } },
+            orderBy: { createdAt: "asc" },
+          })) {
+            const slot = (await eligible(tx, p, s, now)).find((x) => x.id === auth.user.id);
+            if (slot && slot.room > strictIds.length) strictIds.push(p.id);
+            if (strictIds.length === take) break;
+          }
+        }
+        const picked = [...strictIds, ...pickAcrossLines(allowed, take - strictIds.length)];
         await assignTo(tx, picked, auth.user.id, "get_more", auth.user.id, now);
         return picked.length;
       });
@@ -2379,6 +5866,7 @@ export function createSourcingService(
         throw new AppError("forbidden", "Join a team in Settings → Teams to assign prospects.");
       const now = new Date();
       if (input.ownerId) {
+        await assertShift(now);
         const ok = await prisma.user.count({
           where: {
             id: input.ownerId,
@@ -2431,26 +5919,31 @@ export function createSourcingService(
         return false;
       });
       await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
         for (const p of rows) {
           if (p.ownerId === input.ownerId) continue;
-          const previous = p.ownerId
-            ? [...new Set([...p.previousOwnerIds, p.ownerId])]
-            : p.previousOwnerIds;
-          await tx.prospect.update({
-            where: { id: p.id },
-            data: input.ownerId
-              ? {
-                  ownerId: input.ownerId,
-                  // A follow-up or retry stays one with its new owner; the rest are untouched.
-                  status: p.status === "pool" ? "assigned" : p.status,
-                  assignedAt: now,
-                  assignedBy: "manual",
-                  lastActivityAt: now,
-                  previousOwnerIds: previous,
-                }
-              : { ownerId: null, status: "pool", assignedAt: null, previousOwnerIds: previous },
+          if (input.ownerId) {
+            await guard(tx, p.id, input.ownerId, await settings.sourcing(), now);
+            if (
+              !isWorkingDay(await settings.hours(), now) &&
+              (await tx.prospect.findUnique({ where: { id: p.id } }))?.candidateId
+            )
+              heldBack("Strict distribution waits for a working day.");
+          }
+          await applyTransition(tx, {
+            prospectId: p.id,
+            action: input.ownerId ? (p.ownerId ? "transfer" : "assign") : "remove",
+            actorId: auth.user.id,
+            toOwnerId: input.ownerId ?? null,
+            method: "manual",
+            reason: input.ownerId ? undefined : "returned",
+            cancelOpenTasksReason: input.ownerId ? undefined : "returned",
+            occurredAt: now,
+            preserveStatus: true,
+            lastActivityAt: now,
           });
-          if (p.ownerId)
+          // Keep the old owner's unassigned event for historical attribution (§7).
+          if (input.ownerId && p.ownerId)
             await tx.prospectEvent.create({
               data: {
                 prospectId: p.id,
@@ -2459,22 +5952,6 @@ export function createSourcingService(
                 kind: "unassigned",
               },
             });
-          if (input.ownerId)
-            await tx.prospectEvent.create({
-              data: {
-                prospectId: p.id,
-                userId: input.ownerId,
-                actorId: auth.user.id,
-                kind: "assigned",
-                detail: "manual",
-              },
-            });
-          await tx.task.updateMany({
-            where: { prospectId: p.id, status: "open" },
-            data: input.ownerId
-              ? { assigneeId: input.ownerId }
-              : { status: "done", completedAt: now },
-          });
         }
         await writeAudit(tx, {
           ...meta,
@@ -2564,6 +6041,13 @@ export function createSourcingService(
       if (m !== "all" && !m.teamId)
         throw new AppError("forbidden", "Join a team in Settings → Teams to move prospects.");
       const s = await settings.sourcing();
+      if (input.mode !== "pool") await assertShift(now);
+      if (
+        await prisma.prospect.count({
+          where: { id: { in: input.ids }, candidateId: { not: null } },
+        })
+      )
+        heldBack("Strict prospects require a new line-specific review.");
       const target = await prisma.businessLine.findUnique({ where: { id: input.toLineId } });
       if (!target)
         throw new AppError("validation_failed", "Some fields are invalid.", {
@@ -2682,56 +6166,20 @@ export function createSourcingService(
         let websiteBlocked = 0;
         for (const r of moving) {
           const to = owners.get(r.id) ?? null;
-          const tasks = await tx.task.updateMany({
-            where: { prospectId: r.id, status: "open" },
-            data: { status: "done", completedAt: now },
+          // Every line move goes through the one transition service (§4.2): it ends old
+          // responsibility, starts the new period, logs line transfer out/in with one
+          // transition ID, closes open tasks as cancelled obligations and writes the events.
+          await applyTransition(tx, {
+            prospectId: r.id,
+            action: "line_move",
+            toLineId: target.id,
+            toOwnerId: to,
+            actorId: auth.user.id,
+            occurredAt: now,
+            lineId: r.businessLineId,
           });
-          await tx.prospect.update({
-            where: { id: r.id },
-            data: {
-              businessLineId: target.id,
-              status: to ? "assigned" : "pool",
-              ownerId: to,
-              assignedAt: to ? now : null,
-              assignedBy: to ? "manual" : null,
-              lastOutcome: null,
-              closedReason: null,
-              lostReason: null,
-              qualifiedAt: null,
-              firstCallAt: null,
-              lastActivityAt: now,
-              previousOwnerIds: r.ownerId
-                ? [...new Set([...r.previousOwnerIds, r.ownerId])]
-                : r.previousOwnerIds,
-            },
-          });
-          const events: Prisma.ProspectEventCreateManyInput[] = [
-            {
-              prospectId: r.id,
-              userId: r.ownerId,
-              actorId: auth.user.id,
-              kind: "line_changed",
-              data: { fromLineId: r.businessLineId, toLineId: target.id, tasksClosed: tasks.count },
-            },
-          ];
-          if (r.ownerId)
-            events.push({
-              prospectId: r.id,
-              userId: r.ownerId,
-              actorId: auth.user.id,
-              kind: "unassigned",
-            });
-          if (to) {
-            events.push({
-              prospectId: r.id,
-              userId: to,
-              actorId: auth.user.id,
-              kind: "assigned",
-              detail: "manual",
-            });
-            assignedPer.set(to, (assignedPer.get(to) ?? 0) + 1);
-          } else if (r.e164 && !matchesWebsiteRule(r.domain, rule)) websiteBlocked++;
-          await tx.prospectEvent.createMany({ data: events });
+          if (to) assignedPer.set(to, (assignedPer.get(to) ?? 0) + 1);
+          else if (r.e164 && !matchesWebsiteRule(r.domain, rule)) websiteBlocked++;
         }
         await writeAudit(tx, {
           ...meta,
@@ -2799,6 +6247,7 @@ export function createSourcingService(
         where: { AND: [{ id }, await scopeWhere(auth)] },
       });
       if (!p) throw notFound("Prospect");
+      if (p.candidateId) heldBack("Strict referrals require line-specific review.");
       // The owner, or a manager or team lead in scope.
       if (p.ownerId !== auth.user.id && !manageScope(auth))
         throw new AppError("forbidden", "Only the prospect's owner or a manager can refer it.");
@@ -2928,7 +6377,8 @@ export function createSourcingService(
       const where = await prospectWhere(auth, q);
       // Follow-ups sort by their next step's due date (owner decision, 5 Dec 2026). Prisma
       // cannot order by a related row, so the ids are sorted here; follow-ups per person are few.
-      const sort = q.sort ?? (q.tab === "follow_ups" ? "nextStep" : "-createdAt");
+      const sort =
+        q.sort ?? (q.tab === "follow_ups" || q.tab === "my_work" ? "nextStep" : "-createdAt");
       let rows;
       if (sort === "nextStep") {
         const all = await prisma.prospect.findMany({
@@ -2969,18 +6419,29 @@ export function createSourcingService(
       // The counts on the line chips: the same filters without the line (owner decision, 11 Dec
       // 2026), so each chip's number equals the rows it shows.
       const lineBase = await prospectWhere(auth, { ...q, line: undefined });
+      const tabKeys = [
+        "to_call",
+        "my_work",
+        "unassigned",
+        "awaiting",
+        "retry",
+        "follow_ups",
+        "converted",
+        "closed",
+        "history",
+      ] as const;
       const [total, all, byLine, ...counts] = await Promise.all([
         prisma.prospect.count({ where }),
         prisma.prospect.count({ where: base }),
         prisma.prospect.groupBy({ by: ["businessLineId"], where: lineBase, _count: true }),
-        ...(["to_call", "retry", "follow_ups", "closed"] as const).map((t) =>
-          prisma.prospect.count({ where: { AND: [base, tabWhere(t)] } }),
-        ),
+        ...tabKeys.map((t) => prisma.prospect.count({ where: { AND: [base, tabWhere(t)] } })),
       ]);
+      const numbers = await businessPhones(rows);
       const lines = Object.fromEntries(byLine.map((g) => [g.businessLineId, g._count]));
       return {
         prospects: rows.map(({ tasks, owner, domain, ...p }) => ({
           ...p,
+          additionalPhones: numbers.get(p.id)?.filter((n) => n !== p.e164),
           /**
            * Breaks its line's current website rule (an older import, or the rule changed later), so
            * it is not handed out automatically (owner decision, 11 Dec 2026)
@@ -3002,14 +6463,19 @@ export function createSourcingService(
         tabs: {
           all,
           to_call: counts[0] ?? 0,
-          retry: counts[1] ?? 0,
-          follow_ups: counts[2] ?? 0,
-          closed: counts[3] ?? 0,
+          my_work: counts[1] ?? 0,
+          unassigned: counts[2] ?? 0,
+          awaiting: counts[3] ?? 0,
+          retry: counts[4] ?? 0,
+          follow_ups: counts[5] ?? 0,
+          converted: counts[6] ?? 0,
+          closed: counts[7] ?? 0,
+          history: counts[8] ?? 0,
         },
       };
     },
 
-    async get(auth: AuthContext, id: string) {
+    async get(auth: RequestAuth, id: string) {
       const p = await prisma.prospect.findFirst({
         where: { AND: [{ id }, await scopeWhere(auth)] },
         select: {
@@ -3088,7 +6554,13 @@ export function createSourcingService(
           })
         : [];
       const convertedLead = p.convertedLeadId ? await leadAccess(auth, p.convertedLeadId) : null;
-      return { ...p, otherLines, convertedLead };
+      const numbers = await businessPhones([p]);
+      return {
+        ...p,
+        additionalPhones: numbers.get(p.id)?.filter((n) => n !== p.e164),
+        otherLines,
+        convertedLead,
+      };
     },
 
     /**
@@ -3096,7 +6568,7 @@ export function createSourcingService(
      * the same business line, owned by the same agent, source "Apify prospect", with no consent
      * basis, so they are called only as prospect calls until a basis is recorded.
      */
-    async convert(auth: AuthContext, id: string, meta: AuditMeta) {
+    async convert(auth: RequestAuth, id: string, meta: AuditMeta) {
       const p = await prisma.prospect.findFirst({
         where: { AND: [{ id }, await scopeWhere(auth)] },
       });
@@ -3115,15 +6587,35 @@ export function createSourcingService(
         );
       const ownerId = auth.user.id;
       const result = await prisma.$transaction(async (tx) => {
+        if (p.candidateId) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+          await guard(tx, id, ownerId, await settings.sourcing(), new Date(), true);
+          const latest = await tx.prospect.findUniqueOrThrow({ where: { id } });
+          if (!latest.qualifiedAt || latest.status === "converted" || latest.status === "closed")
+            heldBack("Already converted or no longer eligible.");
+        }
         // A contact who already has this phone gets the lead (owner decision, 5 Dec 2026); if
         // they already have an open lead in the same line, the prospect is linked to it instead.
-        const known = p.e164
+        let known = p.e164
           ? await tx.contactPhone.findFirst({
               where: { e164: p.e164, contact: { mergedIntoId: null } },
               orderBy: [{ primary: "desc" }, { createdAt: "asc" }],
               select: { contactId: true },
             })
           : null;
+        if (known && p.candidateId) {
+          const matched = await tx.contact.findUniqueOrThrow({
+            where: { id: known.contactId },
+            include: { company: true },
+          });
+          if (p.contactName) {
+            if (matched.name !== p.contactName || matched.company?.name !== p.name)
+              heldBack("Contact identity conflict.");
+          } else if (!(matched.isOrganization && matched.company?.name === p.name)) {
+            // A shared switchboard can belong to an unrelated contact. Never reuse or overwrite it.
+            known = null;
+          }
+        }
         let contactId: string;
         let leadId: string | null = null;
         let linked = false;
@@ -3146,12 +6638,36 @@ export function createSourcingService(
             linked = true;
           }
         } else {
-          const company = p.website
-            ? await tx.company.create({ data: { name: p.name, website: p.website } })
-            : null;
+          const company = p.candidateId
+            ? await tx.company.upsert({
+                where: { employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase() },
+                create: {
+                  name: p.name,
+                  website: p.website,
+                  employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase(),
+                  employeeEvidence: {
+                    min: p.sizeLow,
+                    max: p.sizeHigh,
+                    verified: p.verified,
+                    candidate: p.candidateId,
+                    source: p.runId,
+                    retrieved: p.createdAt.toISOString(),
+                  },
+                },
+                update: {},
+              })
+            : p.website
+              ? await tx.company.create({ data: { name: p.name, website: p.website } })
+              : null;
+          const organisation = !p.contactName;
           const contact = await tx.contact.create({
             data: {
-              name: p.name,
+              name: p.contactName ?? `${p.name} · Main office`,
+              jobTitle: p.jobTitle,
+              isOrganization: organisation,
+              ...(p.preferredLanguage
+                ? { language: p.preferredLanguage, languageConfirmedAt: new Date() }
+                : {}),
               source: "apify",
               ownerId,
               companyId: company?.id ?? null,
@@ -3177,6 +6693,45 @@ export function createSourcingService(
               },
             });
         const contact = { id: contactId };
+        // Move outstanding commitments into the CRM task workflow in the same transaction. The
+        // new CRM task keeps assignee, due time, title and reminder state; the old prospect task is
+        // closed as transferred, never as a completed follow-up.
+        const openTasks = await tx.task.findMany({
+          where: { prospectId: id, status: "open" },
+          orderBy: { dueAt: "asc" },
+        });
+        for (const t of openTasks) {
+          const moved = await tx.task.create({
+            data: {
+              type: t.type,
+              title: t.title,
+              dueAt: t.dueAt,
+              assigneeId: t.assigneeId,
+              dueNotifiedAt: t.dueNotifiedAt,
+              createdById: t.createdById ?? auth.user.id,
+              contactId,
+              leadId: lead.id,
+              prospectId: null,
+            },
+          });
+          await tx.task.update({
+            where: { id: t.id },
+            data: { status: "done", completedAt: new Date() },
+          });
+          await tx.workObligation.upsert({
+            where: { taskId: t.id },
+            create: {
+              prospectId: id,
+              taskId: t.id,
+              originalDueAt: t.dueAt,
+              accountableOwnerId: t.assigneeId,
+              state: "transferred",
+              completedAt: new Date(),
+              movedToCrmTaskId: moved.id,
+            },
+            update: { state: "transferred", movedToCrmTaskId: moved.id },
+          });
+        }
         await tx.prospect.update({
           where: { id },
           data: {
@@ -3188,6 +6743,14 @@ export function createSourcingService(
         });
         await tx.prospectEvent.create({
           data: { prospectId: id, userId: ownerId, actorId: auth.user.id, kind: "converted" },
+        });
+        // Converted work leaves active ownership: end the period and record one exit movement.
+        await closeOwnership(tx, {
+          prospectId: id,
+          action: "converted",
+          reason: linked ? "linked_existing" : "new_lead",
+          actorId: auth.user.id,
+          occurredAt: new Date(),
         });
         await tx.call.updateMany({ where: { prospectId: id }, data: { contactId: contact.id } });
         await writeAudit(tx, {
@@ -3231,19 +6794,47 @@ export function createSourcingService(
         orderBy: prospectOrder(q.sort),
         take: 10_000,
       });
+      const numbers = await businessPhones(rows);
+      const suppressed = new Set(
+        (
+          await prisma.suppression.findMany({
+            where: { e164: { in: rows.flatMap((p) => (p.e164 ? [p.e164] : [])) } },
+            select: { e164: true },
+          })
+        ).map((p) => p.e164),
+      );
+      const permittedRows = rows.filter(
+        (r) =>
+          (!r.expiresAt || r.expiresAt > new Date()) &&
+          !suppressed.has(r.e164 ?? "") &&
+          (!numbers.has(r.id) || numbers.get(r.id)?.includes(r.e164 ?? "")),
+      );
       await writeAudit(prisma, {
         ...meta,
         action: "prospect.exported",
         entity: "prospect",
-        after: { rows: rows.length, filters: { ...q, page: undefined, pageSize: undefined } },
+        after: {
+          rows: permittedRows.length,
+          filters: { ...q, page: undefined, pageSize: undefined },
+        },
       });
       return toCsv([
         [
           "Name",
+          "Contact",
+          "Designation",
+          "Minimum employees",
+          "Maximum employees",
+          "Evidence",
+          "Language",
+          "Discovery question",
           "Phone",
+          "Additional phones",
           "Website",
           "Category",
           "Area",
+          "City",
+          "State",
           "Pincode",
           "Rating",
           "Reviews",
@@ -3254,12 +6845,25 @@ export function createSourcingService(
           "Next step due",
           "Imported",
         ],
-        ...rows.map((r) => [
+        ...permittedRows.map((r) => [
           r.name,
+          r.contactName ?? "",
+          r.jobTitle ?? "",
+          String(r.sizeLow ?? ""),
+          String(r.sizeHigh ?? ""),
+          r.contactName ? (r.verified ? "confirmed" : "reported") : "",
+          r.preferredLanguage ?? "",
+          r.recommendation ?? "",
           r.e164 ?? "",
+          numbers
+            .get(r.id)
+            ?.filter((n) => n !== r.e164)
+            .join(" / ") ?? "",
           r.website ?? "",
           r.category ?? "",
           r.area ?? "",
+          r.businessCity ?? "",
+          r.stateCode ?? "",
           r.pincode ?? "",
           r.rating === null ? "" : String(r.rating),
           r.reviewCount === null ? "" : String(r.reviewCount),
@@ -3288,8 +6892,15 @@ export function createSourcingService(
     async refill(now = new Date()) {
       const [s, compliance] = await Promise.all([settings.sourcing(), settings.compliance()]);
       if (!refillOn(compliance) || !deps.apify || !deps.webhookUrl) return { started: 0 };
+      const strictTeams = (await policy(prisma)).strictTeams;
       const users = await prisma.user.findMany({
-        where: { status: "active", sourcingPaused: false, isBreakGlass: false, roleRef: agentRole },
+        where: {
+          status: "active",
+          sourcingPaused: false,
+          isBreakGlass: false,
+          roleRef: agentRole,
+          OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
+        },
         select: {
           businessLineIds: true,
           dailyLimitOverride: true,
@@ -3319,13 +6930,14 @@ export function createSourcingService(
           where: {
             businessLineId: lineId,
             status: "pool",
+            candidateId: null,
             e164: { not: null },
             ...websiteRuleWhere(rules.get(lineId) ?? "any"),
           },
         });
         if (pool >= Math.ceil(target)) continue;
         const searches = await prisma.savedSearch.findMany({
-          where: { businessLineId: lineId, autoRefill: true },
+          where: { kind: "maps_v1", businessLineId: lineId, autoRefill: true },
           orderBy: { createdAt: "asc" },
           include: {
             runs: {
@@ -3377,11 +6989,195 @@ export function createSourcingService(
      * distribution time, and the "Needs attention" alerts at their time, each once a day (IST).
      * A time missed while the worker was down runs at the next tick that day.
      */
+    async unifiedSchedules(now = new Date()) {
+      const flags = await rolloutOf(prisma);
+      if (!flags.discovery || !flags.manualAssignment || (!flags.refill && !flags.autoAssign))
+        return;
+      const settingsNow = await settings.sourcing();
+      if (!isWorkingDay(await settings.hours(), now) || istTime(now) < settingsNow.searchTime)
+        return;
+      const day = istDay(now);
+      const jobs = await prisma.savedSearch.findMany({
+        where: {
+          kind: "company_v2",
+          paused: false,
+          OR: [
+            { autoRefill: true },
+            ...(flags.autoAssign ? [{ createdAt: { gte: new Date(+now - 7 * DAY_MS) } }] : []),
+          ],
+        },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      for (const job of jobs) {
+        if (!job.versionId || !job.strictTeamId || !job.createdById) continue;
+        const version = await prisma.searchVersion.findUniqueOrThrow({
+          where: { id: job.versionId },
+        });
+        const snap = version.snapshot as unknown as {
+          draft?: CompanySearchDraft;
+          scheduleTime: string;
+          parent?: string;
+        };
+        const d = snap.draft;
+        if (!d || d.policyVersion !== 3 || (!d.autoAssign && !job.autoRefill)) continue;
+        try {
+          const user = await prisma.user.findUniqueOrThrow({
+            where: { id: job.createdById },
+            include: { roleRef: { include: { permissions: true } } },
+          });
+          const auth = {
+            user: { ...user, roleName: user.roleRef.name },
+            permissions: toPermissionMap(user.roleRef.permissions),
+          };
+          if (user.status !== "active" || !can(auth.permissions, "sourcing.manage"))
+            heldBack("Manager access changed.");
+          await this.assertSearch(auth, job.id);
+          const batch = await prisma.sourcingBatch.findFirstOrThrow({
+            where: { versionId: version.id },
+          });
+          if (batch.state === "running" && +now - +batch.createdAt > 60 * 60 * 1000)
+            heldBack("Unsettled order");
+          if (batch.state === "archived" || batch.state === "running" || batch.state === "checking")
+            continue;
+          if (batch.state !== "completed") heldBack("Search needs review.");
+          const quoteInfo = batch.quote as unknown as {
+            card: string;
+            actor: string;
+            maximumMicroUsd: number;
+          };
+          const scope = digest(
+            stableStringify({ line: job.businessLineId, team: job.strictTeamId, d }),
+          ).slice(0, 36);
+          const prefix = "refill-" + scope + "-";
+          const history = await prisma.sourcingBatch.findMany({
+            where: { requestKey: { startsWith: prefix } },
+            orderBy: { createdAt: "desc" },
+            take: 31,
+          });
+          const latest = history[0] ?? batch;
+          if (latest.state === "running") continue;
+          if (latest.state !== "completed") heldBack("Refill needs review");
+          const rows = (await shapeRows(prisma, batch.id, job.businessLineId, { internal: true }))
+            .all;
+          const ready = rows.filter(
+            (r) => r.eligible && r.phones.filter((p) => p.permitted).length === 1,
+          );
+          if (flags.autoAssign && d.autoAssign && ready.length && batch.rootRunId) {
+            const items = ready.map((r) => ({
+              resultId: r.id,
+              revision: r.revision,
+              phoneId: r.phones.find((p) => p.permitted)?.id,
+            }));
+            await this.releaseCompanies(
+              auth,
+              batch.rootRunId,
+              {
+                items,
+                assignment: {
+                  teamId: job.strictTeamId,
+                  key: digest(batch.id + day + stableStringify(items)),
+                },
+              },
+              { actorId: null },
+              now,
+            );
+          }
+          if (
+            !flags.refill ||
+            !job.autoRefill ||
+            !d.refillBelow ||
+            snap.parent ||
+            +now - +latest.createdAt < DAY_MS ||
+            ready.length >= d.refillBelow
+          )
+            continue;
+          if (
+            await prisma.sourcingRun.count({
+              where: {
+                batchId: latest.id,
+                OR: [{ status: { not: "succeeded" } }, { chargedMicroUsd: null }],
+              },
+            })
+          )
+            heldBack("Wait for settlement");
+          const inventory = new Set<string>();
+          for (const b of [batch, ...history]) {
+            if (b.state !== "completed") continue;
+            const list =
+              b.id === batch.id
+                ? rows
+                : (await shapeRows(prisma, b.id, job.businessLineId, { internal: true })).all;
+            if (b.id === latest.id && !list.some((r) => r.assigned || r.eligible))
+              heldBack("No new businesses");
+            for (const row of list)
+              if (row.eligible)
+                inventory.add(row.phones.find((p) => p.permitted)?.display ?? row.id);
+          }
+          if (inventory.size >= d.refillBelow) continue;
+          const preview = await v2Preview(auth, d, now);
+          if (preview.blockers.length) heldBack("Review refill plan.");
+          await v2Create(
+            auth,
+            { ...d, idempotencyKey: prefix + day, quoteFingerprint: preview.quoteFingerprint },
+            { actorId: null },
+            now,
+            {
+              id: job.id,
+              actor: quoteInfo.actor,
+              card: quoteInfo.card,
+              cap: quoteInfo.maximumMicroUsd,
+              time: snap.scheduleTime,
+            },
+          );
+        } catch {
+          await prisma.savedSearch.update({
+            where: { id: job.id },
+            data: { autoRefill: false, paused: true },
+          });
+          await writeAudit(prisma, {
+            action: "sourcing.automation_held",
+            entity: "saved_search",
+            entityId: job.id,
+          });
+        }
+      }
+    },
+    /** Unified work clock (§5.1): effective window and current state. */
+    async workShift(now = new Date()) {
+      const status = await workShiftStatus(now);
+      const hours = await settings.hours();
+      return {
+        asOf: now.toISOString(),
+        day: status.day,
+        workingDay: status.working,
+        open: status.open,
+        effectiveStartMinutes: status.start,
+        effectiveEndMinutes: status.end,
+        effectiveStart: `${String(Math.floor(status.start / 60)).padStart(2, "0")}:${String(status.start % 60).padStart(2, "0")}`,
+        effectiveEnd: `${String(Math.floor(status.end / 60)).padStart(2, "0")}:${String(status.end % 60).padStart(2, "0")}`,
+        window: hours.outbound,
+        shift: { start: "09:00", end: "17:00" },
+        holiday: hours.holidays.includes(status.day),
+      };
+    },
     async tick(now = new Date()) {
+      await this.unifiedSchedules(now).catch(() => {
+        logger.warn("Review search schedules.");
+      });
       const s = await settings.sourcing();
       const day = istDay(now);
       const time = istTime(now);
       await this.pollRuns(now);
+      await strict.tick(now).catch(() => {
+        logger.warn("Strict sourcing tick held. Check campaign status.");
+      });
+      if (
+        (await policy(prisma)).release &&
+        isWorkingDay(await settings.hours(), now) &&
+        (await prisma.prospect.count({ where: { candidateId: { not: null }, status: "pool" } }))
+      )
+        await this.distribute(now, { strictOnly: true });
       // Refill, recycling, distribution and the attention alerts run on working days only
       // (owner decision, 11 Dec 2026). Each is still marked done, so a non-working day is skipped,
       // not carried to the next tick.
@@ -3553,6 +7349,7 @@ export function createSourcingService(
         });
       const lines = linesOf(target, s);
       const now = new Date();
+      await assertShift(now);
       // The target's lines, each with its website rule, and nothing in a call now (5 Dec 2026).
       const movable: Prisma.ProspectWhereInput = {
         ...linesWhere(lines, await lineRules()),
@@ -3583,8 +7380,23 @@ export function createSourcingService(
           // Leave each donor at least half of what they hold, so nobody is emptied.
           const give = Math.min(room, Math.floor(d._count / 2));
           if (!give) continue;
+          const possible = await tx.prospect.findMany({
+            where: {
+              ownerId: d.ownerId,
+              status: "assigned",
+              candidateId: { not: null },
+              AND: [movable],
+            },
+          });
+          const strictIds: string[] = [];
+          if (isWorkingDay(await settings.hours(), now))
+            for (const p of possible) {
+              const slot = (await eligible(tx, p, s, now)).find((x) => x.id === target.id);
+              if (slot && slot.room > strictIds.length) strictIds.push(p.id);
+            }
           const picked = await tx.prospect.findMany({
             where: {
+              OR: [{ candidateId: null }, { id: { in: strictIds } }],
               ownerId: d.ownerId,
               status: "assigned",
               AND: [movable, { NOT: { previousOwnerIds: { has: target.id } } }],
@@ -3607,6 +7419,7 @@ export function createSourcingService(
               kind: "unassigned",
             })),
           });
+          for (const pid of pids) await guard(tx, pid, target.id, s, now);
           await assignTo(tx, pids, target.id, "manual", auth.user.id, now);
           room -= pids.length;
           total += pids.length;
@@ -3651,27 +7464,29 @@ export function createSourcingService(
       const plan = await planHandOver(tx, userId, toId, now);
       await unassign(tx, plan.back, userId, actorId);
       for (const [to, ids] of plan.byTaker) {
-        const rows = await tx.prospect.findMany({
-          where: { id: { in: ids } },
-          select: { id: true, previousOwnerIds: true },
-        });
-        for (const p of rows)
-          await tx.prospect.update({
-            where: { id: p.id },
-            data: {
-              ownerId: to,
-              assignedAt: now,
-              assignedBy: "manual",
-              lastActivityAt: now,
-              previousOwnerIds: [...new Set([...p.previousOwnerIds, userId])],
-            },
+        for (const pid of ids) await guard(tx, pid, to, await settings.sourcing(), now);
+        for (const pid of ids) {
+          const outcome = await applyTransition(tx, {
+            prospectId: pid,
+            action: "transfer",
+            actorId,
+            toOwnerId: to,
+            reason: "handover",
+            method: "transfer",
+            occurredAt: now,
+            lastActivityAt: now,
           });
-        await tx.prospectEvent.createMany({
-          data: ids.flatMap((id) => [
-            { prospectId: id, userId, actorId, kind: "unassigned" },
-            { prospectId: id, userId: to, actorId, kind: "assigned", detail: "manual" },
-          ]),
-        });
+          // Keep the old owner's unassigned event for historical attribution (§7).
+          if (outcome.status === "changed" && outcome.fromOwnerId)
+            await tx.prospectEvent.create({
+              data: {
+                prospectId: pid,
+                userId: outcome.fromOwnerId,
+                actorId,
+                kind: "unassigned",
+              },
+            });
+        }
         await tx.task.updateMany({
           where: { prospectId: { in: ids }, status: "open" },
           data: { assigneeId: to, dueNotifiedAt: null },
@@ -3708,12 +7523,38 @@ function csvStatus(status: string, closedReason: string | null): string {
 }
 
 /** Plain wording for a run's stored error; the raw Apify text stays in the database and the log. */
+/** Plain wording for a typed run outcome (§5, 17 Dec 2026). */
+function runOutcomeLabel(outcome: string | null, note: string | null): string | null {
+  switch (outcome) {
+    case "no_contacts":
+      return note ?? "None met the source’s phone and email requirements.";
+    case "empty":
+      return "The source returned no records for these filters.";
+    case "input_rejected":
+      return note ?? "The source rejected the request input. Review the location and filters.";
+    case "access_denied":
+      return "Lead Finder API access is unavailable on this plan.";
+    case "actor_error":
+      return "The source could not finish this request. No new search was started.";
+    case "contract_error":
+      return note ?? "We couldn’t read the result. No new search was started.";
+    case "partial":
+      return note ?? "Some rows could not be read. The rest was imported.";
+    case "over_cap":
+      return "The charge passed the per-run cap. Review this run.";
+    default:
+      return null;
+  }
+}
+
 function runErrorLabel(status: string, error: string | null): string | null {
   if (!error) return null;
+  if (status === "failed" && error.startsWith("Provider reported:"))
+    return apifyErrorMessage(new Error(error));
+  if (status === "uncertain")
+    return `Submission uncertain. Check Apify runs and billing before retrying. ${apifyErrorMessage(new Error(error))}`;
   if (status === "refused")
-    return /below-minimum/i.test(error)
-      ? "Apify refused the run because the per-run cap is below its minimum of $0.50. Nothing was charged."
-      : "Apify refused the run. Nothing was charged. Try again later.";
+    return `Run not started. Nothing was charged. ${apifyErrorMessage(new Error(error))}`;
   if (status === "aborted")
     return "Stopped at the per-run cap. The places found by then were imported.";
   if (status === "timed_out")
@@ -3725,6 +7566,10 @@ function runErrorLabel(status: string, error: string | null): string | null {
 
 function runView(r: {
   id: string;
+  outcome?: string | null;
+  outcomeNote?: string | null;
+  diagnosticRows?: number;
+  deliveredRows?: number;
   providerRunId: string | null;
   area: string;
   trigger: string;
@@ -3767,7 +7612,16 @@ function runView(r: {
     noPhone: r.noPhone,
     websiteDropped: r.websiteDropped,
     review: r.review,
-    error: runErrorLabel(r.status, r.error),
+    /** Typed terminal outcome: completed | empty | no_contacts | input_rejected | access_denied |
+     * actor_error | contract_error | partial | over_cap; null while unfinished */
+    outcome: r.outcome ?? null,
+    /** Redacted plain-language explanation for a zero or partial outcome */
+    outcomeNote: runOutcomeLabel(r.outcome ?? null, r.outcomeNote ?? null),
+    /** Provider diagnostic rows read for this run (never lead data) */
+    diagnosticRows: r.diagnosticRows ?? 0,
+    deliveredRows: r.deliveredRows ?? 0,
+    error:
+      runErrorLabel(r.status, r.error) ?? runOutcomeLabel(r.outcome ?? null, r.outcomeNote ?? null),
     createdAt: r.createdAt,
     finishedAt: r.finishedAt,
   };

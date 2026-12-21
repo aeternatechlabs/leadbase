@@ -2,8 +2,13 @@
 
 import { can, prospectClosedReasonLabels, type ProspectClosedReason } from "@leadbase/shared";
 import {
+  Avatar,
   Badge,
+  ChartContainer,
+  ChartTooltip,
+  ChartTooltipContent,
   EmptyState,
+  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -12,6 +17,7 @@ import {
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -21,7 +27,9 @@ import {
 import { ChartColumn, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { PageHeader } from "@/components/app-shell";
+import { useMediaQuery } from "@/lib/use-media";
 import { formatDuration } from "@/components/calls";
 import { DateRange, rangeLabel } from "@/components/date-range";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -33,6 +41,8 @@ import {
   type PerformanceRow,
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
+import { useUnifiedDaily, useUnifiedReconciliation, type DailyMetric } from "@/lib/unified-api";
+import { LeaderboardPanel } from "./leaderboard-panel";
 
 // Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
 // team, an agent only their own row. Three groups (owner decision, 5 Dec 2026): Pending now is
@@ -73,56 +83,92 @@ function Group({
   cols: Col[];
   rows: PerformanceRow[];
 }) {
+  // Below 640 px each agent becomes a row with every measure shown as a label and value.
+  const wideList = useMediaQuery("(min-width: 640px)");
   return (
-    <section aria-labelledby={id} className="flex flex-col gap-2">
-      <div>
-        <h2 id={id} className="text-base font-semibold text-text">
-          {title}
-        </h2>
-        <p className="text-13 text-text-muted">{intro}</p>
-      </div>
-      <Table>
-        <TableCaption>{caption}</TableCaption>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead pin="lead">Agent</TableHead>
-            {cols.map((c) => (
-              <TableHead key={c.id} className="text-right">
-                {c.label}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {rows.map((r) => (
-            <TableRow key={r.agent.id}>
-              <TableCell pin="lead" className="font-medium">
-                {r.agent.name}
-              </TableCell>
-              {cols.map((c) => {
-                const href = c.link?.(r);
-                const v = c.value(r);
-                return (
-                  <TableCell key={c.id} className="text-right tabular-nums">
-                    {href && v !== 0 ? (
-                      <Link
-                        href={href}
-                        className="text-primary hover:underline"
-                        aria-label={`${r.agent.name}, ${c.label}: ${String(v)}`}
-                      >
-                        {v}
-                      </Link>
-                    ) : (
-                      v
-                    )}
-                  </TableCell>
-                );
-              })}
+    <TableCard title={title} description={intro} labelledBy={id}>
+      {wideList ? (
+        <Table framed={false}>
+          <TableCaption>{caption}</TableCaption>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead pin="lead">Agent</TableHead>
+              {cols.map((c) => (
+                <TableHead key={c.id} className="text-right">
+                  {c.label}
+                </TableHead>
+              ))}
             </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.agent.id}>
+                <TableCell pin="lead" className="font-medium">
+                  <span className="flex items-center gap-2.5">
+                    <Avatar name={r.agent.name} size="sm" />
+                    {r.agent.name}
+                  </span>
+                </TableCell>
+                {cols.map((c) => {
+                  const href = c.link?.(r);
+                  const v = c.value(r);
+                  return (
+                    <TableCell key={c.id} className="text-right tabular-nums">
+                      {href && v !== 0 ? (
+                        <Link
+                          href={href}
+                          className="text-primary hover:underline"
+                          aria-label={`${r.agent.name}, ${c.label}: ${String(v)}`}
+                        >
+                          {v}
+                        </Link>
+                      ) : (
+                        v
+                      )}
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      ) : (
+        <ul aria-label={title} className="divide-y divide-border">
+          {rows.map((r) => (
+            <li key={r.agent.id} className="px-4 py-3">
+              <div className="flex items-center gap-2.5">
+                <Avatar name={r.agent.name} size="sm" />
+                <span className="break-words text-sm font-medium text-text">{r.agent.name}</span>
+              </div>
+              <dl className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1 text-13">
+                {cols.map((c) => {
+                  const href = c.link?.(r);
+                  const v = c.value(r);
+                  return (
+                    <div key={c.id} className="contents">
+                      <dt className="text-text-muted">{c.label}</dt>
+                      <dd className="text-right tabular-nums text-text">
+                        {href && v !== 0 ? (
+                          <Link
+                            href={href}
+                            className="text-primary hover:underline"
+                            aria-label={`${r.agent.name}, ${c.label}: ${String(v)}`}
+                          >
+                            {v}
+                          </Link>
+                        ) : (
+                          v
+                        )}
+                      </dd>
+                    </div>
+                  );
+                })}
+              </dl>
+            </li>
           ))}
-        </TableBody>
-      </Table>
-      <details className="text-13 text-text-muted">
+        </ul>
+      )}
+      <details className="border-t border-border px-5 py-3 text-13 text-text-muted">
         <summary className="cursor-pointer text-text">What these numbers mean</summary>
         <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-[max-content_1fr]">
           {cols.map((c) => (
@@ -133,8 +179,316 @@ function Group({
           ))}
         </dl>
       </details>
+    </TableCard>
+  );
+}
+
+export function WorkloadChart({ rows }: { rows: PerformanceRow[] }) {
+  const data = rows.map((r) => ({
+    name: r.agent.name,
+    untouched: r.pending.untouched,
+    retry: r.pending.retry,
+    due: r.pending.due,
+    later: r.pending.later,
+  }));
+  const height = Math.max(180, data.length * 44 + 60);
+  return (
+    <section
+      aria-labelledby="tp-workload-chart"
+      className="mb-6 rounded-card border border-border bg-surface p-5 shadow-xs"
+    >
+      <h3 id="tp-workload-chart" className="text-[15px] font-semibold text-text">
+        Pending workload by teammate
+      </h3>
+      <p className="mb-3 mt-0.5 text-13 text-text-muted">
+        Live now, not tied to the dates. Each bar stacks untouched, retry, due by today and later.
+        The table below gives the exact values.
+      </p>
+      <ChartContainer
+        config={{
+          untouched: { label: "Untouched", color: "var(--lb-chart-1)" },
+          retry: { label: "Retry", color: "var(--lb-chart-2)" },
+          due: { label: "Due by today", color: "var(--lb-chart-3)" },
+          later: { label: "Due later", color: "var(--lb-chart-4)" },
+        }}
+        className="w-full"
+        style={{ height }}
+      >
+        <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
+          <CartesianGrid horizontal={false} strokeDasharray="3 3" />
+          <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} />
+          <YAxis type="category" dataKey="name" width={120} tickLine={false} axisLine={false} />
+          <ChartTooltip
+            cursor={{ fill: "var(--lb-subtle)" }}
+            content={<ChartTooltipContent hideLabel />}
+          />
+          <Bar
+            dataKey="untouched"
+            name="untouched"
+            stackId="a"
+            fill="var(--lb-chart-1)"
+            isAnimationActive={false}
+          />
+          <Bar
+            dataKey="retry"
+            name="retry"
+            stackId="a"
+            fill="var(--lb-chart-2)"
+            isAnimationActive={false}
+          />
+          <Bar
+            dataKey="due"
+            name="due"
+            stackId="a"
+            fill="var(--lb-chart-3)"
+            isAnimationActive={false}
+          />
+          <Bar
+            dataKey="later"
+            name="later"
+            stackId="a"
+            fill="var(--lb-chart-4)"
+            radius={[0, 4, 4, 0]}
+            isAnimationActive={false}
+          />
+        </BarChart>
+      </ChartContainer>
     </section>
   );
+}
+
+function MetricChart({ rows, col }: { rows: PerformanceRow[]; col: Col | undefined }) {
+  if (!col) return null;
+  const data = rows.map((r) => {
+    const v = col.value(r);
+    return { name: r.agent.name, value: typeof v === "number" ? v : 0, display: String(v) };
+  });
+  const height = Math.max(180, data.length * 44 + 60);
+  return (
+    <section
+      aria-labelledby="tp-metric-chart"
+      className="mb-6 rounded-card border border-border bg-surface p-5 shadow-xs"
+    >
+      <h3 id="tp-metric-chart" className="text-[15px] font-semibold text-text">
+        {col.label} by teammate
+      </h3>
+      <p className="mb-3 mt-0.5 text-13 text-text-muted">
+        {col.meaning} Only people you may see are shown. The tables below give the exact values.
+      </p>
+      <ChartContainer
+        config={{ value: { label: col.label, color: "var(--lb-chart-1)" } }}
+        className="w-full"
+        style={{ height }}
+      >
+        <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
+          <CartesianGrid horizontal={false} strokeDasharray="3 3" />
+          <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} />
+          <YAxis type="category" dataKey="name" width={120} tickLine={false} axisLine={false} />
+          <ChartTooltip
+            cursor={{ fill: "var(--lb-subtle)" }}
+            content={<ChartTooltipContent hideLabel />}
+          />
+          <Bar
+            dataKey="value"
+            name="value"
+            fill="var(--lb-chart-1)"
+            radius={[0, 4, 4, 0]}
+            maxBarSize={24}
+            isAnimationActive={false}
+          />
+        </BarChart>
+      </ChartContainer>
+    </section>
+  );
+}
+
+const metricLabels: Record<DailyMetric, string> = {
+  worked: "Worked",
+  assigned: "New assigned",
+  qualified: "Interested",
+  converted: "Converted",
+  calls: "Calls",
+};
+
+/** Daily trend for the selected metric over the chosen dates and filters (§7.1). */
+function MetricTrendChart({
+  metric,
+  line,
+  team,
+  from,
+  to,
+}: {
+  metric: DailyMetric;
+  line?: string;
+  team?: string;
+  from: string;
+  to: string;
+}) {
+  const trend = useUnifiedDaily(
+    { from: from || undefined, to: to || undefined, metric, line, team },
+    Boolean(from && to),
+  );
+  const rows = trend.data?.rows ?? [];
+  const data = rows.map((r) => ({ day: r.day.slice(5), full: r.day, value: r.value }));
+  const height = 220;
+  const label = metricLabels[metric];
+  return (
+    <section
+      aria-labelledby="tp-trend-chart"
+      className="mb-6 rounded-card border border-border bg-surface p-5 shadow-xs"
+    >
+      <h3 id="tp-trend-chart" className="text-[15px] font-semibold text-text">
+        {label} each day
+      </h3>
+      <p className="mb-3 mt-0.5 text-13 text-text-muted">
+        {trend.data?.note ??
+          "Distinct prospects per IST day for the selected metric. Daily values do not sum to a weekly unique total."}{" "}
+        The table below gives the exact values.
+      </p>
+      {trend.isPending ? (
+        <ListSkeleton label="Loading daily trend" rows={2} />
+      ) : trend.isError ? (
+        <ListError error={trend.error} onRetry={() => void trend.refetch()} />
+      ) : (
+        <>
+          <ChartContainer
+            config={{ value: { label, color: "var(--lb-chart-2)" } }}
+            className="w-full"
+            style={{ height }}
+          >
+            <BarChart data={data} margin={{ left: 0, right: 8, top: 4, bottom: 4 }}>
+              <CartesianGrid vertical={false} strokeDasharray="3 3" />
+              <XAxis dataKey="day" tickLine={false} axisLine={false} />
+              <YAxis allowDecimals={false} tickLine={false} axisLine={false} width={32} />
+              <ChartTooltip
+                cursor={{ fill: "var(--lb-subtle)" }}
+                content={<ChartTooltipContent hideLabel />}
+              />
+              <Bar
+                dataKey="value"
+                name="value"
+                fill="var(--lb-chart-2)"
+                radius={[4, 4, 0, 0]}
+                maxBarSize={36}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          </ChartContainer>
+          <details className="mt-2 text-13 text-text-muted">
+            <summary className="cursor-pointer text-text">Show daily values</summary>
+            <Table framed={false} className="mt-2">
+              <TableCaption>{label} per IST day</TableCaption>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Day</TableHead>
+                  <TableHead className="text-right">{label}</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((r) => (
+                  <TableRow key={r.day}>
+                    <TableCell>{r.day}</TableCell>
+                    <TableCell className="text-right tabular-nums">{r.value}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </details>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Frozen shift reconciliation: opening active + entries − exits = closing active (§7). */
+function ReconciliationPanel({
+  day,
+  onDayChange,
+}: {
+  day: string;
+  onDayChange: (day: string) => void;
+}) {
+  const rec = useUnifiedReconciliation({ day });
+  return (
+    <div
+      id="tp-panel-reconciliation"
+      role="tabpanel"
+      aria-labelledby="tp-tab-reconciliation"
+      className="flex flex-col gap-4"
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <div>
+          <label htmlFor="tp-rec-day" className="mb-1 block text-13 font-medium text-text">
+            Day (IST)
+          </label>
+          <Input
+            id="tp-rec-day"
+            type="date"
+            value={day}
+            onChange={(e) => onDayChange(e.target.value)}
+            className="w-44"
+          />
+        </div>
+      </div>
+      {!day ? (
+        <p className="text-13 text-text-muted">Choose a day to see its ownership balance.</p>
+      ) : rec.isPending ? (
+        <ListSkeleton label="Loading reconciliation" rows={3} />
+      ) : rec.isError ? (
+        <ListError error={rec.error} onRetry={() => void rec.refetch()} />
+      ) : (
+        <TableCard
+          title="Day reconciliation"
+          description="Opening active ownership plus entries minus exits equals closing active ownership. Built from recorded movements, not recomputed from current owners."
+          labelledBy="tp-rec-heading"
+        >
+          <Table framed={false}>
+            <TableCaption>Ownership balance for {day}</TableCaption>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead pin="lead">Teammate</TableHead>
+                <TableHead className="text-right">Opening active</TableHead>
+                <TableHead className="text-right">Entries</TableHead>
+                <TableHead className="text-right">Exits</TableHead>
+                <TableHead className="text-right">Closing active</TableHead>
+                <TableHead>Status</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {(rec.data?.rows ?? []).map((r) => (
+                <TableRow key={r.userId}>
+                  <TableCell pin="lead" className="font-medium">
+                    {r.name}
+                  </TableCell>
+                  <TableCell className="text-right tabular-nums">{r.openingActive}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.entries}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.exits}</TableCell>
+                  <TableCell className="text-right tabular-nums">{r.closingActive}</TableCell>
+                  <TableCell>
+                    <Badge tone={r.balanced ? "success" : "warning"}>
+                      {r.balanced ? "Balanced" : "Check"}
+                    </Badge>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <p className="border-t border-border px-4 py-2 text-13 text-text-muted">
+            {rec.data?.rows[0]?.note ??
+              "Opening uses prior ownership; unified movements cover transitions logged from 20 Dec 2026."}
+          </p>
+        </TableCard>
+      )}
+    </div>
+  );
+}
+
+function trendFor(sort: string): DailyMetric {
+  if (sort === "assigned") return "assigned";
+  if (sort === "interested") return "qualified";
+  if (sort === "converted") return "converted";
+  if (sort === "callsMade") return "calls";
+  return "worked";
 }
 
 export function PerformanceView() {
@@ -152,6 +506,24 @@ export function PerformanceView() {
   const to = report.data?.to ?? "";
   const line = url.get("line");
   const team = url.get("team");
+  // One view shows at a time: Overview (attention and today), Workload (live), Calls, Outcomes.
+  const rawView = url.get("view");
+  // Old links: overview is now Today; calls and outcomes are part of Activity & results.
+  const viewParam =
+    rawView === "overview"
+      ? "today"
+      : rawView === "calls" || rawView === "outcomes"
+        ? "activity"
+        : rawView;
+  const tab: "today" | "workload" | "activity" | "reconciliation" | "leaderboard" =
+    viewParam === "workload" ||
+    viewParam === "activity" ||
+    viewParam === "reconciliation" ||
+    viewParam === "leaderboard"
+      ? viewParam
+      : "today";
+  const setTab = (next: typeof tab) => url.set({ view: next === "today" ? null : next });
+  const recDay = url.get("day") || to;
   const lineQ = line ? `&line=${line}` : "";
   const range = from && to ? rangeLabel(from, to) : "";
 
@@ -378,9 +750,7 @@ export function PerformanceView() {
     return n(b) - n(a) || a.agent.name.localeCompare(b.agent.name);
   });
   const att = report.data?.attention;
-  const anyAttention =
-    att &&
-    (att.noActivity.length || att.oldUntouched || att.recycledThisWeek || att.overdueFollowUps);
+  const anyAttention = att && (att.noActivity.length || att.oldUntouched || att.overdueFollowUps);
 
   return (
     <>
@@ -394,7 +764,11 @@ export function PerformanceView() {
               : "Everyone's lead sourcing and calling figures."
         }
       />
-      <div className="mb-4 flex flex-wrap items-center gap-2">
+      <div
+        role="group"
+        aria-label="Dashboard filters"
+        className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-3"
+      >
         {/* Shows the dates the report used, so a defaulted end or start is visible. */}
         <DateRange label="Dates" from={from} to={to} onChange={(r) => url.set(r)} />
 
@@ -460,145 +834,233 @@ export function PerformanceView() {
         />
       ) : (
         <div className="flex flex-col gap-8">
-          {/* Shown only when something needs attention (owner decision, 4 Dec 2026). */}
-          {att && anyAttention ? (
-            <section
-              aria-labelledby="attention"
-              className="rounded-card border border-warning/30 bg-warning-tint p-5"
-            >
-              <h2
-                id="attention"
-                className="mb-2 flex items-center gap-2 text-base font-semibold text-text"
+          {/* One view at a time; the chosen view is kept in the URL. */}
+          <div
+            role="tablist"
+            aria-label="Team performance views"
+            className="flex flex-wrap gap-1 border-b border-border"
+          >
+            {(
+              [
+                ["today", "Today"],
+                ["workload", "Workload"],
+                ["activity", "Activity & results"],
+                ["reconciliation", "Reconciliation"],
+                ["leaderboard", "Leaderboard"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                id={`tp-tab-${key}`}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                aria-controls={`tp-panel-${key}`}
+                onClick={() => setTab(key)}
+                className={
+                  tab === key
+                    ? "-mb-px inline-flex min-h-11 items-center border-b-2 border-primary px-3 text-sm font-medium text-primary"
+                    : "-mb-px inline-flex min-h-11 items-center border-b-2 border-transparent px-3 text-sm font-medium text-text-muted hover:text-text"
+                }
               >
-                <TriangleAlert aria-hidden className="size-4 text-warning" />
-                Needs attention
-              </h2>
-              <ul className="flex flex-col gap-1 text-sm">
-                {att.overdueFollowUps ? (
-                  <li>
-                    <Link href={attention("overdue")} className="text-primary hover:underline">
-                      {att.overdueFollowUps} prospects
-                    </Link>{" "}
-                    with a next step overdue since before today.
-                  </li>
-                ) : null}
-                {att.noActivity.length ? (
-                  <li>
-                    No outcome saved today by:{" "}
-                    {att.noActivity.map((a, i) => (
-                      <span key={a.id}>
-                        {i ? ", " : ""}
+                {label}
+              </button>
+            ))}
+          </div>
+          {tab === "today" ? (
+            <div
+              id="tp-panel-today"
+              role="tabpanel"
+              aria-labelledby="tp-tab-today"
+              className="flex flex-col gap-8"
+            >
+              {/* Shown only when something needs attention (owner decision, 4 Dec 2026). */}
+              {att && anyAttention ? (
+                <section
+                  aria-labelledby="attention"
+                  className="rounded-card border border-warning-border bg-warning-tint p-5"
+                >
+                  <h2
+                    id="attention"
+                    className="mb-2 flex items-center gap-2 text-base font-semibold text-text"
+                  >
+                    <TriangleAlert aria-hidden className="size-4 text-warning" />
+                    Needs attention
+                  </h2>
+                  <ul className="flex flex-col gap-1 text-sm">
+                    {att.overdueFollowUps ? (
+                      <li>
+                        <Link href={attention("overdue")} className="text-primary hover:underline">
+                          {att.overdueFollowUps} prospects
+                        </Link>{" "}
+                        with a next step overdue since before today.
+                      </li>
+                    ) : null}
+                    {att.noActivity.length ? (
+                      <li>
+                        No outcome saved today by:{" "}
+                        {att.noActivity.map((a, i) => (
+                          <span key={a.id}>
+                            {i ? ", " : ""}
+                            <Link
+                              href={`/sourcing/prospects/?owner=${a.id}&status=assigned,retry,follow_up`}
+                              className="text-primary hover:underline"
+                            >
+                              {a.name}
+                            </Link>
+                          </span>
+                        ))}{" "}
+                        (checked after {att.attentionTime} IST on working days)
+                      </li>
+                    ) : null}
+                    {att.oldUntouched ? (
+                      <li>
                         <Link
-                          href={`/sourcing/prospects/?owner=${a.id}&status=assigned,retry,follow_up`}
+                          href={attention("old_untouched")}
                           className="text-primary hover:underline"
                         >
-                          {a.name}
-                        </Link>
-                      </span>
-                    ))}{" "}
-                    (checked after {att.attentionTime} IST on working days)
-                  </li>
-                ) : null}
-                {att.oldUntouched ? (
-                  <li>
-                    <Link
-                      href={attention("old_untouched")}
-                      className="text-primary hover:underline"
-                    >
-                      {att.oldUntouched} prospects
-                    </Link>{" "}
-                    assigned more than {att.oldUntouchedDays} working days ago and not called yet.
-                  </li>
-                ) : null}
-                {att.recycledThisWeek ? (
-                  <li>
-                    <Link href={attention("recycled")} className="text-primary hover:underline">
-                      {att.recycledThisWeek} prospects
-                    </Link>{" "}
-                    taken back to the pool in the last 7 days.
-                  </li>
-                ) : null}
-              </ul>
-            </section>
+                          {att.oldUntouched} prospects
+                        </Link>{" "}
+                        assigned more than {att.oldUntouchedDays} working days ago and not called
+                        yet.
+                      </li>
+                    ) : null}
+                  </ul>
+                </section>
+              ) : null}
+
+              {att?.recycledThisWeek ? (
+                <p className="rounded-input border border-border bg-surface px-4 py-3 text-sm text-text-muted">
+                  <span className="font-medium text-text">Recently returned to the pool</span>
+                  <span aria-hidden> · </span>
+                  <Link
+                    href={attention("recycled")}
+                    className="font-medium text-primary hover:underline"
+                  >
+                    {att.recycledThisWeek} prospects
+                  </Link>{" "}
+                  in the last 7 days
+                </p>
+              ) : null}
+
+              <section aria-labelledby="today">
+                <h2 id="today" className="mb-3 text-[15px] font-semibold text-text">
+                  Today
+                </h2>
+                <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {rows.map((r) => {
+                    // Worked today and the hold limit are different numbers, so no progress bar
+                    // (owner decision, 11 Dec 2026).
+                    const worked = `${String(r.today.worked)} worked today`;
+                    const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
+                    // Managers may assign above the limit; distribution then gives this person nothing.
+                    const over = r.pending.untouched > r.today.limit;
+                    return (
+                      <li
+                        key={r.agent.id}
+                        aria-label={`${r.agent.name}: ${worked}, ${held}`}
+                        className="rounded-card border border-border bg-surface p-4 shadow-xs"
+                      >
+                        <div className="mb-3 flex items-center gap-2">
+                          <Avatar name={r.agent.name} size="sm" />
+                          <span className="truncate font-medium text-text">{r.agent.name}</span>
+                          {r.agent.inactive ? (
+                            <Badge>Inactive</Badge>
+                          ) : r.agent.paused ? (
+                            <Badge tone="warning">Paused</Badge>
+                          ) : !r.agent.onDuty ? (
+                            <Badge>Off duty</Badge>
+                          ) : null}
+                          {over ? <Badge tone="warning">Over limit</Badge> : null}
+                        </div>
+                        <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
+                        <Tooltip
+                          content={
+                            over
+                              ? `${String(r.pending.untouched - r.today.limit)} above the limit of ${String(r.today.limit)}, from manual assigning. Distribution gives this person no new prospects until they are below it.`
+                              : `Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`
+                          }
+                        >
+                          <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
+                            {held}
+                          </p>
+                        </Tooltip>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            </div>
           ) : null}
 
-          <section aria-labelledby="today">
-            <h2 id="today" className="mb-2 text-base font-semibold text-text">
-              Today
-            </h2>
-            <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {rows.map((r) => {
-                // Worked today and the hold limit are different numbers, so no progress bar
-                // (owner decision, 11 Dec 2026).
-                const worked = `${String(r.today.worked)} worked today`;
-                const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
-                // Managers may assign above the limit; distribution then gives this person nothing.
-                const over = r.pending.untouched > r.today.limit;
-                return (
-                  <li
-                    key={r.agent.id}
-                    aria-label={`${r.agent.name}: ${worked}, ${held}`}
-                    className="rounded-card border border-border bg-surface p-4"
-                  >
-                    <div className="mb-2 flex items-center gap-2">
-                      <span className="font-medium text-text">{r.agent.name}</span>
-                      {r.agent.paused ? (
-                        <Badge tone="warning">Paused</Badge>
-                      ) : !r.agent.onDuty ? (
-                        <Badge>Off duty</Badge>
-                      ) : null}
-                      {over ? <Badge tone="warning">Over limit</Badge> : null}
-                    </div>
-                    <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
-                    <Tooltip
-                      content={
-                        over
-                          ? `${String(r.pending.untouched - r.today.limit)} above the limit of ${String(r.today.limit)}, from manual assigning. Distribution gives this person no new prospects until they are below it.`
-                          : `Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`
-                      }
-                    >
-                      <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
-                        {held}
-                      </p>
-                    </Tooltip>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-
-          <Group
-            id="pending"
-            title="Pending now"
-            intro="What each person holds right now. Live: the dates do not change it; the business line does."
-            caption="Prospects held now, per agent"
-            cols={pendingCols}
-            rows={rows}
-          />
-          <Group
-            id="results"
-            title="Results"
-            intro={`Prospects, ${range}. Each prospect is counted once per column.`}
-            caption={`Prospect results per agent, ${range}`}
-            cols={resultCols}
-            rows={rows}
-          />
-          <Group
-            id="calls"
-            title="Calls"
-            intro={`Outbound calls to prospects, ${range}. Each call is counted, so these can be higher than the prospect numbers.`}
-            caption={`Calls per agent, ${range}`}
-            cols={callCols}
-            rows={rows}
-          />
-          <Group
-            id="closed-why"
-            title="Why closed"
-            intro={`The Closed number split by reason, ${range}. DND blocked calls are under Calls.`}
-            caption={`Closed prospects by reason, ${range}`}
-            cols={closedCols}
-            rows={rows}
-          />
+          {tab === "workload" ? (
+            <div id="tp-panel-workload" role="tabpanel" aria-labelledby="tp-tab-workload">
+              <WorkloadChart rows={rows} />
+              <Group
+                id="pending"
+                title="Pending now"
+                intro="What each person holds right now. Live: the dates do not change it; the business line does."
+                caption="Prospects held now, per agent"
+                cols={pendingCols}
+                rows={rows}
+              />
+            </div>
+          ) : null}
+          {tab === "activity" ? (
+            <div
+              id="tp-panel-activity"
+              role="tabpanel"
+              aria-labelledby="tp-tab-activity"
+              className="flex flex-col gap-8"
+            >
+              <MetricChart rows={rows} col={rankable.find((c) => c.id === sort)} />
+              <MetricTrendChart
+                metric={trendFor(sort)}
+                line={line ?? undefined}
+                team={report.data?.scope === "all" && team ? team : undefined}
+                from={from}
+                to={to}
+              />
+              <Group
+                id="results"
+                title="Results"
+                intro={`Prospects, ${range}. Each prospect is counted once per column.`}
+                caption={`Prospect results per agent, ${range}`}
+                cols={resultCols}
+                rows={rows}
+              />
+              <Group
+                id="calls"
+                title="Calls"
+                intro={`Outbound calls to prospects, ${range}. Each call is counted, so these can be higher than the prospect numbers.`}
+                caption={`Calls per agent, ${range}`}
+                cols={callCols}
+                rows={rows}
+              />
+              <Group
+                id="closed-why"
+                title="Why closed"
+                intro={`The Closed number split by reason, ${range}. DND blocked calls are under Calls.`}
+                caption={`Closed prospects by reason, ${range}`}
+                cols={closedCols}
+                rows={rows}
+              />
+            </div>
+          ) : null}
+          {tab === "reconciliation" ? (
+            <ReconciliationPanel
+              day={recDay}
+              onDayChange={(day) => url.set({ day: day || null })}
+            />
+          ) : null}
+          {tab === "leaderboard" ? (
+            <LeaderboardPanel
+              line={line}
+              team={team}
+              week={url.get("week") ?? undefined}
+              onWeekChange={(week) => url.set({ week })}
+            />
+          ) : null}
         </div>
       )}
     </>

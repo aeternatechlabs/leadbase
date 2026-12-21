@@ -4,7 +4,7 @@ import { Button } from "@leadbase/ui";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AuthCard, MicrosoftLogo } from "@/components/auth-card";
 import { InlineAlert } from "@/components/inline-alert";
 import { ApiError } from "@/lib/api";
@@ -15,22 +15,40 @@ export function LoginForm() {
   const params = useSearchParams();
   const router = useRouter();
   const me = useMe();
-  const [pending, setPending] = useState(false);
+  const direct = params.get("start") === "microsoft" && !params.has("error");
+  const started = useRef(false);
+  const [pending, setPending] = useState(direct);
   const [error, setError] = useState<string | null>(signInErrorMessage(params.get("error")));
 
+  function showFailure(err: unknown) {
+    setPending(false);
+    setError(err instanceof ApiError ? err.message : "Sign-in didn't start. Please try again.");
+  }
+
   useEffect(() => {
-    if (me.data) router.replace("/home/");
-  }, [me.data, router]);
+    if (me.data) {
+      router.replace("/home/");
+      return;
+    }
+    if (!direct || me.isPending || started.current) return;
+    started.current = true;
+    // Consume the intent before leaving so back, reload and errors never retry automatically.
+    window.history.replaceState(window.history.state, "", "/login/");
+    void startMicrosoftSignIn().catch(showFailure);
+  }, [direct, me.data, me.isPending, router]);
+
+  useEffect(() => {
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) setPending(false);
+    }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
 
   async function signIn() {
     setPending(true);
     setError(null);
-    try {
-      await startMicrosoftSignIn();
-    } catch (err) {
-      setPending(false);
-      setError(err instanceof ApiError ? err.message : "Sign-in didn't start. Please try again.");
-    }
+    await startMicrosoftSignIn().catch(showFailure);
   }
 
   return (

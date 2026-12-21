@@ -1,8 +1,10 @@
 "use client";
 
 import {
+  Avatar,
+  avatarInitials,
   Button,
-  Checkbox,
+  Collapse,
   Dialog,
   DialogTitle,
   DropdownMenu,
@@ -15,6 +17,7 @@ import {
   EmptyState,
   SheetContent,
   Skeleton,
+  Switch,
   Tooltip,
   cn,
   toast,
@@ -34,7 +37,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { toastError } from "@/lib/admin-api";
 import { meQueryKey, useMe, useSignOut, type Me } from "@/lib/auth";
 import { crmApi } from "@/lib/crm-api";
@@ -53,31 +56,57 @@ import { NotificationsMenu } from "./notifications-menu";
 
 const COLLAPSED_KEY = "leadbase.sidebar.collapsed";
 
-function initials(name: string): string {
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p.charAt(0).toUpperCase())
-    .join("");
+/**
+ * Layout class from the viewport width, measured on the client after mount:
+ * - wide (≥1280): inline sidebar, expanded by default, saved collapse kept for this browser.
+ * - medium (1024–1279): 72 px rail, and the expand control opens the sidebar as an overlay.
+ * - phone (<1024): no inline sidebar; navigation opens as an overlay drawer.
+ */
+type Layout = "phone" | "medium" | "wide";
+
+function subscribeLayout(onChange: () => void) {
+  const lg = window.matchMedia("(min-width: 1024px)");
+  const xl = window.matchMedia("(min-width: 1280px)");
+  lg.addEventListener("change", onChange);
+  xl.addEventListener("change", onChange);
+  return () => {
+    lg.removeEventListener("change", onChange);
+    xl.removeEventListener("change", onChange);
+  };
 }
 
-/**
- * Whether the desktop sidebar is collapsed to icons. A choice the user made is kept in this
- * browser; without one, tablets start collapsed and wider screens start expanded.
- */
-function useCollapsed() {
-  const [collapsed, setCollapsed] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    const saved = window.localStorage.getItem(COLLAPSED_KEY);
-    return saved === null ? window.innerWidth < 1024 : saved === "1";
-  });
-  function toggle() {
-    const next = !collapsed;
+function readLayout(): Layout {
+  if (window.matchMedia("(min-width: 1280px)").matches) return "wide";
+  return window.matchMedia("(min-width: 1024px)").matches ? "medium" : "phone";
+}
+
+function useLayout(): Layout {
+  return useSyncExternalStore(subscribeLayout, readLayout, () => "wide" as const);
+}
+
+const SIDEBAR_EVENT = "leadbase:sidebar-change";
+
+function subscribeCollapsed(onChange: () => void) {
+  window.addEventListener(SIDEBAR_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  return () => {
+    window.removeEventListener(SIDEBAR_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+  };
+}
+
+function readCollapsed(): boolean {
+  return window.localStorage.getItem(COLLAPSED_KEY) === "1";
+}
+
+/** The saved wide-screen sidebar choice. It never changes because of a resize. */
+function useWideCollapsed() {
+  const collapsed = useSyncExternalStore(subscribeCollapsed, readCollapsed, () => false);
+  function setCollapsed(next: boolean) {
     window.localStorage.setItem(COLLAPSED_KEY, next ? "1" : "0");
-    setCollapsed(next);
+    window.dispatchEvent(new Event(SIDEBAR_EVENT));
   }
-  return { collapsed, toggle };
+  return { collapsed, setCollapsed };
 }
 
 function NavLink({
@@ -97,14 +126,18 @@ function NavLink({
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "relative flex h-9 items-center gap-3 rounded-input text-sm font-medium transition-colors duration-150",
-        collapsed ? "w-10 justify-center" : "px-2.5",
+        "group relative flex items-center gap-3 rounded-input text-sm transition-colors duration-150",
+        collapsed ? "size-10 justify-center" : "h-9 px-3 max-lg:min-h-11",
         active
-          ? "bg-primary-tint text-primary before:absolute before:inset-y-2 before:-left-3 before:w-0.5 before:rounded-full before:bg-primary"
-          : "text-text-muted hover:bg-surface hover:text-text",
+          ? "bg-primary-tint font-semibold text-primary-ink hover:bg-primary-tint"
+          : "font-medium text-text-muted hover:bg-subtle",
       )}
     >
-      <item.icon aria-hidden className="size-[18px] shrink-0" />
+      <item.icon
+        aria-hidden
+        strokeWidth={1.8}
+        className={cn("size-[19px] shrink-0", active && "text-primary")}
+      />
       <span className={cn("truncate", collapsed && "sr-only")}>{item.label}</span>
     </Link>
   );
@@ -129,98 +162,108 @@ function Sidebar({
   onNavigate?: () => void;
 }) {
   const pathname = usePathname();
-  const settingsHref = settingsHome(me.permissions);
-  const settingsItem: NavItem | null = settingsHref
-    ? { href: settingsHref, label: "Settings", icon: Settings }
-    : null;
+  const navId = useId();
+  const links = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const rail = links.current;
+    const current = rail?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!rail || !current) return;
+    const bounds = rail.getBoundingClientRect();
+    const active = current.getBoundingClientRect();
+    if (active.top < bounds.top || active.bottom > bounds.bottom) {
+      rail.scrollTop += active.top - bounds.top - (bounds.height - active.height) / 2;
+    }
+  }, [pathname, collapsed]);
+  // Groups the user folded away. Kept for this visit only; the default is everything open.
+  const [closed, setClosed] = useState<Record<string, boolean>>({});
+  const sections = visibleNav(me.permissions);
 
   return (
-    <nav aria-label="Main" className="flex h-full min-h-0 flex-col">
+    <nav aria-label="Main" className="flex h-full min-h-0 flex-col bg-surface">
       <div
         className={cn(
-          "flex h-14 shrink-0 items-center border-b border-border",
-          collapsed ? "justify-center" : "px-5",
+          "flex shrink-0 items-center border-b border-border",
+          collapsed ? "flex-col gap-1 px-3 py-2" : "h-16 justify-between gap-3 px-4",
         )}
       >
-        <Link href="/home/" onClick={onNavigate} className="flex items-center rounded-input">
-          {collapsed ? (
-            <>
-              <BrandMark size={28} />
-              <span className="sr-only">Leadbase home</span>
-            </>
-          ) : (
-            <BrandLockup />
-          )}
+        <Link
+          href="/home/"
+          onClick={onNavigate}
+          className="flex items-center rounded-input"
+          aria-label="Leadbase home"
+        >
+          {collapsed ? <BrandMark size={40} /> : <BrandLockup />}
         </Link>
-      </div>
-
-      {/* Only this middle part scrolls, so Settings and Collapse stay in reach on short screens. */}
-      <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin]">
-        {visibleNav(me.permissions).map((section, i) => (
-          <div key={section.label ?? i} className="flex flex-col gap-0.5">
-            {section.label ? (
-              collapsed ? (
-                <div aria-hidden className="mx-auto mb-1 h-px w-6 bg-border" />
-              ) : (
-                <p className="px-2.5 pb-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
-                  {section.label}
-                </p>
-              )
-            ) : null}
-            <ul className={cn("flex flex-col gap-0.5", collapsed && "items-center")}>
-              {section.items.map((item) => (
-                <li key={item.href}>
-                  <NavLink
-                    item={item}
-                    active={isActive(pathname, item.href)}
-                    collapsed={collapsed}
-                    onNavigate={onNavigate}
-                  />
-                </li>
-              ))}
-            </ul>
-          </div>
-        ))}
-      </div>
-
-      <div
-        className={cn(
-          "flex shrink-0 flex-col gap-0.5 border-t border-border px-3 py-2",
-          collapsed && "items-center",
-        )}
-      >
-        {settingsItem ? (
-          <NavLink
-            item={settingsItem}
-            active={isSettingsPath(pathname)}
-            collapsed={collapsed}
-            onNavigate={onNavigate}
-          />
-        ) : null}
         {onToggle ? (
-          <Tooltip content={collapsed ? "Expand (Ctrl+B)" : "Collapse (Ctrl+B)"} side="right">
-            <button
-              type="button"
-              onClick={onToggle}
-              aria-label={collapsed ? "Expand sidebar" : undefined}
-              className={cn(
-                "flex h-9 items-center gap-3 rounded-input text-sm font-medium text-text-muted transition-colors duration-150 hover:bg-surface hover:text-text",
-                collapsed ? "w-10 justify-center" : "w-full px-2.5",
-              )}
-            >
-              {collapsed ? (
-                <PanelLeftOpen aria-hidden className="size-[18px]" />
-              ) : (
-                <>
-                  <PanelLeftClose aria-hidden className="size-[18px]" />
-                  <span>
-                    Collapse<span className="sr-only"> sidebar</span>
-                  </span>
-                </>
-              )}
-            </button>
-          </Tooltip>
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className={cn(
+              "grid shrink-0 place-items-center rounded-input text-text-subtle transition-colors duration-150 hover:bg-subtle hover:text-text",
+              collapsed ? "size-10" : "size-8",
+            )}
+          >
+            {collapsed ? (
+              <PanelLeftOpen aria-hidden className="size-[18px]" />
+            ) : (
+              <PanelLeftClose aria-hidden className="size-[18px]" />
+            )}
+          </button>
         ) : null}
+      </div>
+
+      {/* Keep all work destinations in one scrollable area. */}
+      <div
+        ref={links}
+        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-3 [scrollbar-width:thin]"
+      >
+        {sections.map((section, i) => {
+          const sectionId = `${navId}-section-${i}`;
+          const key = section.label ?? `group-${i}`;
+          const open = collapsed || !closed[key];
+          return (
+            <div key={key} className="flex flex-col gap-0.5">
+              {section.label ? (
+                collapsed ? (
+                  <div aria-hidden className="mx-auto mb-2 h-px w-7 bg-border" />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setClosed((c) => ({ ...c, [key]: !c[key] }))}
+                    aria-expanded={open}
+                    aria-controls={sectionId}
+                    className="flex h-7 items-center justify-between gap-2 rounded-input px-3 text-left text-xs font-semibold text-text-muted transition-colors duration-150 hover:bg-subtle max-lg:min-h-11"
+                  >
+                    <span>{section.label}</span>
+                    <ChevronDown
+                      aria-hidden
+                      className={cn(
+                        "size-3.5 shrink-0 text-text-subtle transition-transform duration-150",
+                        !open && "-rotate-90",
+                      )}
+                    />
+                  </button>
+                )
+              ) : null}
+              <Collapse open={open} id={sectionId}>
+                <ul className={cn("flex flex-col gap-0.5", collapsed && "items-center")}>
+                  {section.items.map((item) => (
+                    <li key={item.href} className={cn(!collapsed && "w-full")}>
+                      <NavLink
+                        item={item}
+                        active={isActive(pathname, item.href)}
+                        collapsed={collapsed}
+                        onNavigate={onNavigate}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              </Collapse>
+            </div>
+          );
+        })}
       </div>
     </nav>
   );
@@ -265,17 +308,11 @@ function DutySwitch({ me }: { me: Me }) {
       title={duty.onDuty ? "You're receiving new leads" : "You're not receiving new leads"}
       aria-busy={duty.pending || undefined}
       className={cn(
-        "hidden h-8 items-center gap-2 rounded-full border px-3 transition-colors duration-150 sm:inline-flex",
-        duty.onDuty ? "border-success/40 bg-success-tint" : "border-border bg-surface",
+        "hidden h-8 items-center gap-2 rounded-full border pl-3 pr-1.5 transition-colors duration-150 sm:inline-flex",
+        duty.onDuty ? "border-success-border bg-success-tint" : "border-border bg-subtle",
         duty.pending && "cursor-progress",
       )}
     >
-      <Checkbox
-        id="on-duty"
-        checked={duty.onDuty}
-        className={duty.pending ? "cursor-progress" : undefined}
-        onCheckedChange={(v) => void duty.toggle(v === true)}
-      />
       <label
         htmlFor="on-duty"
         className={cn(
@@ -284,8 +321,15 @@ function DutySwitch({ me }: { me: Me }) {
           duty.onDuty ? "text-success" : "text-text-muted",
         )}
       >
-        On duty
+        {duty.onDuty ? "On duty" : "Off duty"}
       </label>
+      <Switch
+        id="on-duty"
+        checked={duty.onDuty}
+        aria-label="On duty"
+        className={duty.pending ? "cursor-progress" : undefined}
+        onCheckedChange={(v) => void duty.toggle(v === true)}
+      />
     </div>
   );
 }
@@ -318,20 +362,15 @@ function NewMenu() {
   );
 }
 
-function UserMenu({ me }: { me: Me }) {
+/** Account and workspace access from the same location at every width. */
+function AccountMenu({ me, children }: { me: Me; children: ReactNode }) {
   const signOut = useSignOut();
   const duty = useDuty(me);
+  const settingsHref = settingsHome(me.permissions);
+  const pathname = usePathname();
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          aria-label={`${initials(me.user.name)}, account menu for ${me.user.name}`}
-          className="flex size-8 shrink-0 items-center justify-center rounded-full bg-primary-tint text-13 font-semibold text-primary transition-colors hover:bg-primary hover:text-on-primary"
-        >
-          {initials(me.user.name)}
-        </button>
-      </DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild>{children}</DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-64">
         <DropdownMenuLabel className="flex flex-col gap-0.5 text-sm font-normal">
           <span className="font-medium text-text">{me.user.name}</span>
@@ -340,9 +379,8 @@ function UserMenu({ me }: { me: Me }) {
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {takesLeads(me) ? (
-          // Phones have no room for the duty switch in the top bar, so it is here instead.
           <DropdownMenuCheckboxItem
-            className={cn("sm:hidden", duty.pending && "cursor-progress")}
+            className={cn("min-h-11 sm:hidden", duty.pending && "cursor-progress")}
             aria-busy={duty.pending || undefined}
             checked={duty.onDuty}
             onCheckedChange={(v) => void duty.toggle(v === true)}
@@ -350,7 +388,18 @@ function UserMenu({ me }: { me: Me }) {
             On duty
           </DropdownMenuCheckboxItem>
         ) : null}
-        <DropdownMenuItem onSelect={() => void signOut()}>
+        {settingsHref ? (
+          <DropdownMenuItem asChild className="max-sm:min-h-11">
+            <Link href={settingsHref} aria-current={isSettingsPath(pathname) ? "page" : undefined}>
+              <Settings aria-hidden />
+              Settings
+            </Link>
+          </DropdownMenuItem>
+        ) : null}
+        <DropdownMenuItem
+          className="max-sm:min-h-11"
+          onSelect={() => void signOut().catch(toastError)}
+        >
           <LogOut aria-hidden />
           Sign out
         </DropdownMenuItem>
@@ -359,13 +408,27 @@ function UserMenu({ me }: { me: Me }) {
   );
 }
 
+function UserMenu({ me }: { me: Me }) {
+  return (
+    <AccountMenu me={me}>
+      <button
+        type="button"
+        aria-label={`${avatarInitials(me.user.name)}, account menu for ${me.user.name}`}
+        className="grid size-11 shrink-0 place-items-center rounded-full transition-colors hover:bg-subtle data-[state=open]:bg-primary-tint md:size-10"
+      >
+        <Avatar name={me.user.name} />
+      </button>
+    </AccountMenu>
+  );
+}
+
 function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
   return (
-    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-bg/90 px-3 backdrop-blur sm:gap-3 sm:px-6 lg:px-8">
+    <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center gap-2 border-b border-border bg-surface px-4 sm:gap-3 sm:px-6 md:h-16 lg:px-6 xl:px-8">
       <Button
         variant="ghost"
         size="icon"
-        className="shrink-0 md:hidden"
+        className="shrink-0 lg:hidden"
         aria-label="Open navigation"
         onClick={onMenu}
       >
@@ -373,6 +436,7 @@ function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
       </Button>
       <GlobalSearch />
       <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
+        <span aria-hidden className="mx-1 hidden h-5 w-px bg-border sm:block" />
         {takesLeads(me) ? <DutySwitch me={me} /> : null}
         {can(me.permissions, "leads.write") ? <NewMenu /> : null}
         <NotificationsMenu />
@@ -385,36 +449,39 @@ function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
 /** The Settings area's own menu: a list beside the page on wide screens, a menu above it otherwise. */
 function SettingsNav({ me }: { me: Me }) {
   const pathname = usePathname();
+  const desktopNav = useRef<HTMLElement>(null);
   const sections = visibleNav(me.permissions, settingsSections);
   const current = sections.flatMap((s) => s.items).find((i) => isActive(pathname, i.href));
+  useEffect(() => {
+    const nav = desktopNav.current;
+    const active = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !active || !nav.clientHeight) return;
+    const bounds = nav.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.top < bounds.top) nav.scrollTop += item.top - bounds.top;
+    else if (item.bottom > bounds.bottom) nav.scrollTop += item.bottom - bounds.bottom;
+  }, [pathname]);
   return (
     <>
-      <nav aria-label="Settings" className="hidden w-52 shrink-0 lg:block">
-        <div className="sticky top-22 flex flex-col gap-5">
-          <p className="px-2.5 font-display text-xl text-text">Settings</p>
+      <nav
+        ref={desktopNav}
+        aria-label="Settings"
+        className="sticky top-22 hidden max-h-[calc(100dvh-6rem)] w-56 shrink-0 self-start overflow-y-auto overscroll-contain pb-2 pr-1 min-[1180px]:block"
+      >
+        <div className="flex flex-col gap-3">
+          <p className="flex items-center gap-2.5 px-3 text-lg font-semibold tracking-tight text-text">
+            <Settings aria-hidden className="size-5 text-primary" />
+            Settings
+          </p>
           {sections.map((s) => (
             <div key={s.label}>
-              <p className="px-2.5 pb-1.5 text-xs font-medium uppercase tracking-wider text-text-muted">
-                {s.label}
-              </p>
+              <p className="px-3 pb-1.5 text-xs font-semibold text-text-muted">{s.label}</p>
               <ul className="flex flex-col gap-0.5">
                 {s.items.map((item) => {
                   const active = isActive(pathname, item.href);
                   return (
                     <li key={item.href}>
-                      <Link
-                        href={item.href}
-                        aria-current={active ? "page" : undefined}
-                        className={cn(
-                          "flex h-8 items-center gap-2.5 rounded-input px-2.5 text-sm transition-colors duration-150",
-                          active
-                            ? "bg-surface font-medium text-primary shadow-[0_0_0_1px_var(--lb-border)]"
-                            : "text-text-muted hover:bg-subtle hover:text-text",
-                        )}
-                      >
-                        <item.icon aria-hidden className="size-4 shrink-0" />
-                        <span className="truncate">{item.label}</span>
-                      </Link>
+                      <NavLink item={item} active={active} collapsed={false} />
                     </li>
                   );
                 })}
@@ -423,27 +490,37 @@ function SettingsNav({ me }: { me: Me }) {
           ))}
         </div>
       </nav>
-      <div className="mb-5 lg:hidden">
+      <div className="mb-5 min-[1180px]:hidden">
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="secondary" size="sm">
+            <Button variant="secondary" size="sm" className="group">
               <Settings aria-hidden />
               Settings
               {current ? <span className="text-text-muted">/ {current.label}</span> : null}
-              <ChevronDown aria-hidden />
+              <ChevronDown
+                aria-hidden
+                className="motion-safe:transition-transform group-data-[state=open]:rotate-180"
+              />
             </Button>
           </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-60">
+          <DropdownMenuContent
+            align="start"
+            className="w-64 max-h-[var(--radix-dropdown-menu-content-available-height)] overflow-y-auto"
+          >
             {sections.map((s, i) => (
               <div key={s.label}>
                 {i ? <DropdownMenuSeparator /> : null}
-                <DropdownMenuLabel className="text-xs font-medium uppercase tracking-wider text-text-muted">
+                <DropdownMenuLabel className="text-xs font-semibold text-text-muted">
                   {s.label}
                 </DropdownMenuLabel>
                 {s.items.map((item) => (
                   <DropdownMenuItem key={item.href} asChild>
-                    <Link href={item.href}>
-                      <item.icon aria-hidden />
+                    <Link
+                      href={item.href}
+                      aria-current={item.href === current?.href ? "page" : undefined}
+                      className="min-h-10 gap-3 aria-[current=page]:bg-primary-tint aria-[current=page]:text-primary-ink"
+                    >
+                      <item.icon aria-hidden className="size-[18px] shrink-0" strokeWidth={1.8} />
                       {item.label}
                     </Link>
                   </DropdownMenuItem>
@@ -460,15 +537,15 @@ function SettingsNav({ me }: { me: Me }) {
 function ShellSkeleton() {
   return (
     <div className="flex flex-1" aria-busy="true" aria-label="Loading Leadbase">
-      <div className="hidden w-60 border-r border-border bg-subtle p-4 md:block">
+      <div className="hidden w-[264px] border-r border-border bg-surface p-4 lg:block">
         <Skeleton className="h-8 w-32" />
         <div className="mt-8 space-y-2">
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-8 w-full" />
-          <Skeleton className="h-8 w-3/4" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-9 w-3/4" />
         </div>
       </div>
-      <div className="flex-1 p-8">
+      <div className="flex-1 p-4 md:p-6 xl:p-8">
         <Skeleton className="h-9 w-64" />
         <Skeleton className="mt-6 h-40 w-full" />
       </div>
@@ -481,9 +558,18 @@ export function AppShell({ children }: { children: ReactNode }) {
   const me = useMe();
   const router = useRouter();
   const pathname = usePathname();
-  // The mobile menu closes through Sidebar's onNavigate when a link is followed.
+  // The overlay menu closes through Sidebar's onNavigate when a link is followed.
   const [menuOpen, setMenuOpen] = useState(false);
-  const { collapsed, toggle } = useCollapsed();
+  // The control that opened the overlay gets focus back when the overlay closes.
+  const menuOpener = useRef<HTMLElement | null>(null);
+  function openMenu() {
+    const active = document.activeElement;
+    menuOpener.current = active instanceof HTMLElement ? active : null;
+    setMenuOpen(true);
+  }
+  const layout = useLayout();
+  const { collapsed: wideCollapsed, setCollapsed: setWideCollapsed } = useWideCollapsed();
+  const rail = layout === "medium" || wideCollapsed;
   // One SSE stream per signed-in tab; it refreshes notifications, leads and tasks (§14).
   useLiveUpdates(!!me.data);
 
@@ -497,8 +583,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (e.key.toLowerCase() !== "b" || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey)
         return;
       e.preventDefault();
-      if (window.matchMedia("(min-width: 768px)").matches) toggle();
-      else setMenuOpen((o) => !o);
+      if (layout === "wide") setWideCollapsed(!wideCollapsed);
+      else if (menuOpen) setMenuOpen(false);
+      else openMenu();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -529,38 +616,50 @@ export function AppShell({ children }: { children: ReactNode }) {
       </a>
       <aside
         className={cn(
-          "sticky top-0 hidden h-dvh shrink-0 border-r border-border bg-subtle transition-[width] duration-200 md:block",
-          collapsed ? "w-16" : "w-60",
+          "sticky top-0 hidden h-dvh shrink-0 overflow-x-clip border-r border-border bg-surface lg:block motion-safe:transition-[width] motion-safe:duration-250 motion-safe:ease-out",
+          rail ? "w-[72px]" : "w-[264px]",
         )}
       >
-        <Sidebar me={me.data} collapsed={collapsed} onToggle={toggle} />
+        <Sidebar
+          me={me.data}
+          collapsed={rail}
+          onToggle={layout === "wide" ? () => setWideCollapsed(!wideCollapsed) : openMenu}
+        />
       </aside>
       <Dialog open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetContent
           side="left"
           closeLabel="Close navigation"
           aria-describedby={undefined}
-          className="bg-subtle md:hidden"
+          className="w-[288px] max-w-[calc(100vw-48px)] bg-surface"
+          onCloseAutoFocus={(event) => {
+            const opener = menuOpener.current;
+            menuOpener.current = null;
+            if (opener && opener.isConnected) {
+              event.preventDefault();
+              opener.focus();
+            }
+          }}
         >
           <DialogTitle className="sr-only">Navigation</DialogTitle>
           <Sidebar me={me.data} onNavigate={() => setMenuOpen(false)} />
         </SheetContent>
       </Dialog>
       <div className="flex min-w-0 flex-1 flex-col">
-        <TopBar me={me.data} onMenu={() => setMenuOpen(true)} />
+        <TopBar me={me.data} onMenu={openMenu} />
         <main
           id="main"
           className={cn(
             "flex min-w-0 flex-1 flex-col",
-            // The inbox is a full-height workspace with its own panes, so it gets no page padding.
-            !isActive(pathname, "/inbox/") && "px-4 py-6 sm:px-6 lg:px-8 lg:py-8",
+            // Inset: 16 below 768, 24 at 768–1279, 32 from 1280. The inbox has its own panes.
+            !isActive(pathname, "/inbox/") && "px-4 py-6 md:px-6 xl:px-8 xl:py-7",
           )}
         >
           {isActive(pathname, "/inbox/") ? (
             children
           ) : isSettingsPath(pathname) ? (
-            // Below lg the settings menu is a button above the page, so the two stack.
-            <div className="mx-auto flex w-full max-w-7xl flex-col lg:flex-row lg:gap-10">
+            // Below 1180 the settings menu is a selector above the page, so the two stack.
+            <div className="mx-auto flex w-full max-w-7xl flex-col min-[1180px]:flex-row min-[1180px]:gap-8">
               <SettingsNav me={me.data} />
               <div className="min-w-0 flex-1">{children}</div>
             </div>
@@ -577,20 +676,28 @@ export function PageHeader({
   title,
   description,
   actions,
+  leading,
 }: {
   title: string;
   description?: ReactNode;
   actions?: ReactNode;
+  /** An avatar or icon shown before the title, for detail pages. */
+  leading?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-      <div className="min-w-0">
-        <h1 className="font-display text-2xl text-text sm:text-3xl">{title}</h1>
-        {description ? (
-          <p className="mt-1.5 max-w-3xl text-sm text-text-muted">{description}</p>
-        ) : null}
+    <div className="mb-6 flex flex-wrap items-start justify-between gap-x-5 gap-y-4 sm:mb-7">
+      <div className="flex min-w-0 shrink items-center gap-3">
+        {leading}
+        <div className="min-w-0">
+          <h1 className="break-words text-2xl font-semibold leading-8 tracking-tight text-text sm:text-[30px] sm:leading-10">
+            {title}
+          </h1>
+          {description ? (
+            <p className="mt-1.5 max-w-3xl text-sm leading-6 text-text-muted">{description}</p>
+          ) : null}
+        </div>
       </div>
-      {actions ? <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
 }

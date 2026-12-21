@@ -450,13 +450,16 @@ export function crmRoutes({
     handler(async (req, res) => {
       const input = complianceSchema.parse(req.body);
       // "Prospect calls" can be turned on only once the 140-series caller ID is set (§3.1).
-      if (input.prospectCalls && !(await s.settings.sourcing()).callerId140)
+      const sourcing = await s.settings.sourcing();
+      const provider = await s.dialer.selectedProvider();
+      const callerId140 = provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
+      const before = await s.settings.compliance();
+      if (input.prospectCalls && !before.prospectCalls && !callerId140)
         throw new AppError("validation_failed", "Some fields are invalid.", {
           prospectCalls: [
             "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
           ],
         });
-      const before = await s.settings.compliance();
       // "Manual prospect calls" is admin only (§3.1); compliance.manage can be granted to edited
       // roles, so the role is checked too.
       if (
@@ -657,41 +660,49 @@ export function crmRoutes({
             }
           : { businessLineId: l.id, stage: { in: open } };
       });
-      const [dueToday, overdue, byLine, newToday, unassigned, activeUsers] = await Promise.all([
-        prisma.task.findMany({
-          where: { assigneeId: auth.user.id, status: "open", dueAt: { gte: today, lt: tomorrow } },
-          include: {
-            contact: { select: { id: true, name: true } },
-            prospect: { select: { id: true, name: true } },
-          },
-          orderBy: { dueAt: "asc" },
-          take: 20,
-        }),
-        prisma.task.count({
-          where: { assigneeId: auth.user.id, status: "open", dueAt: { lt: now } },
-        }),
-        canLeads
-          ? prisma.lead.groupBy({
-              by: ["businessLineId", "stage"],
-              where: s.leads.where(auth, {}),
-              _count: true,
-            })
-          : Promise.resolve([]),
-        canLeads
-          ? prisma.lead.count({
-              where: { AND: [s.leads.where(auth, {}), { createdAt: { gte: today } }] },
-            })
-          : 0,
-        can(auth.permissions, "leads.assign")
-          ? prisma.lead.count({ where: { ownerId: null, OR: openWhere } })
-          : null,
-        // The admin's "Set up your team" card goes once there is a team (11 Dec 2026).
-        can(auth.permissions, "users.manage")
-          ? prisma.user.count({ where: { status: "active", isBreakGlass: false } })
-          : null,
-      ]);
+      const todayWhere = {
+        assigneeId: auth.user.id,
+        status: "open" as const,
+        dueAt: { gte: today, lt: tomorrow },
+      };
+      const [dueTodayCount, dueToday, overdue, byLine, newToday, unassigned, activeUsers] =
+        await Promise.all([
+          prisma.task.count({ where: todayWhere }),
+          prisma.task.findMany({
+            where: todayWhere,
+            include: {
+              contact: { select: { id: true, name: true } },
+              prospect: { select: { id: true, name: true } },
+            },
+            orderBy: { dueAt: "asc" },
+            take: 20,
+          }),
+          prisma.task.count({
+            where: { assigneeId: auth.user.id, status: "open", dueAt: { lt: now } },
+          }),
+          canLeads
+            ? prisma.lead.groupBy({
+                by: ["businessLineId", "stage"],
+                where: s.leads.where(auth, {}),
+                _count: true,
+              })
+            : Promise.resolve([]),
+          canLeads
+            ? prisma.lead.count({
+                where: { AND: [s.leads.where(auth, {}), { createdAt: { gte: today } }] },
+              })
+            : 0,
+          can(auth.permissions, "leads.assign")
+            ? prisma.lead.count({ where: { ownerId: null, OR: openWhere } })
+            : null,
+          // The admin's "Set up your team" card goes once there is a team (11 Dec 2026).
+          can(auth.permissions, "users.manage")
+            ? prisma.user.count({ where: { status: "active", isBreakGlass: false } })
+            : null,
+        ]);
       res.json({
         dueToday,
+        dueTodayCount,
         overdue,
         // One pipeline per line, each with only its own stages (owner decision, 11 Dec 2026).
         pipelines: canLeads

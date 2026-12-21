@@ -3,7 +3,9 @@
 import {
   Badge,
   Button,
+  SettingsCard,
   Table,
+  TableCard,
   TableBody,
   TableCaption,
   TableCell,
@@ -93,77 +95,83 @@ export function ImportView() {
         description="Upload a CSV with a Name column and a Phone or Email column. Optional: Company, Services."
       />
       <div className="flex max-w-3xl flex-col gap-5">
-        <section className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="import-file" className="text-13 font-medium text-text">
-              CSV file
-            </label>
-            <FileDrop
-              id="import-file"
-              accept=".csv,text/csv"
-              onChange={(e) => void onFile(e)}
-              fileName={file?.name}
-              hint="CSV, up to 2,000 rows"
-              invalid={Boolean(error.file)}
-              describedBy={error.file ? "import-file-error" : "import-file-hint"}
-            />
-            {error.file ? (
-              <p id="import-file-error" role="alert" className="text-13 text-danger">
-                {error.file}
-              </p>
-            ) : (
-              <p id="import-file-hint" className="text-13 text-text-muted">
-                Up to 2,000 rows. Indian numbers can skip +91. Rows that match an existing phone or
-                email get a new lead on that contact.
-              </p>
-            )}
-          </div>
-          <ConsentSourceFields
-            idPrefix="import-consent"
-            value={consent}
-            onChange={setConsent}
-            error={error.evidence}
-          />
-          <InlineAlert tone="info">
-            Don&apos;t import scraped or purchased lists here. They have no consent and can&apos;t
-            be called or messaged.
-          </InlineAlert>
-          <div className="flex gap-2">
-            <Button variant="secondary" onClick={() => void run(true)} disabled={pending}>
-              {pending && !preview ? (
-                <Loader2 aria-hidden className="animate-spin" />
+        <SettingsCard
+          title="Upload a file"
+          description="Nothing is saved until you check the file and import the rows that passed."
+        >
+          <div className="flex flex-col gap-4 p-5">
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="import-file" className="text-13 font-medium text-text">
+                CSV file
+              </label>
+              <FileDrop
+                id="import-file"
+                accept=".csv,text/csv"
+                onChange={(e) => void onFile(e)}
+                fileName={file?.name}
+                hint="CSV, up to 2,000 rows"
+                invalid={Boolean(error.file)}
+                describedBy={error.file ? "import-file-error" : "import-file-hint"}
+              />
+              {error.file ? (
+                <p id="import-file-error" role="alert" className="text-13 text-danger">
+                  {error.file}
+                </p>
               ) : (
-                <FileUp aria-hidden />
+                <p id="import-file-hint" className="text-13 text-text-muted">
+                  Up to 2,000 rows. Indian numbers can skip +91. Rows that match an existing phone
+                  or email get a new lead on that contact.
+                </p>
               )}
-              Check the file
-            </Button>
-            {preview && preview.summary.new + preview.summary.existing > 0 ? (
-              <Button onClick={() => void run(false)} disabled={pending}>
-                {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-                Import {preview.summary.new + preview.summary.existing} rows
+            </div>
+            <ConsentSourceFields
+              idPrefix="import-consent"
+              value={consent}
+              onChange={setConsent}
+              error={error.evidence}
+            />
+            <InlineAlert tone="info">
+              Don&apos;t import scraped or purchased lists here. They have no consent and can&apos;t
+              be called or messaged.
+            </InlineAlert>
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+              <Button variant="secondary" onClick={() => void run(true)} disabled={pending}>
+                {pending && !preview ? (
+                  <Loader2 aria-hidden className="animate-spin" />
+                ) : (
+                  <FileUp aria-hidden />
+                )}
+                Check the file
               </Button>
-            ) : null}
+              {preview && preview.summary.new + preview.summary.existing > 0 ? (
+                <Button onClick={() => void run(false)} disabled={pending}>
+                  {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+                  Import {preview.summary.new + preview.summary.existing} rows
+                </Button>
+              ) : null}
+            </div>
           </div>
-        </section>
+        </SettingsCard>
 
         {result ? (
-          <section aria-labelledby="import-result" className="flex flex-col gap-3">
-            <h2 id="import-result" className="text-base font-semibold text-text">
-              {done ? "Import finished" : "Check results"}
-            </h2>
-            <p className="text-sm text-text" role="status">
-              {result.summary.rows} rows: {result.summary.new} new, {result.summary.existing} match
-              existing contacts, {result.summary.rejected} rejected.
-              {done ? ` ${done.summary.leadsCreated ?? 0} leads created.` : ""}
-            </p>
-            {done ? (
-              <p>
-                <Link href="/leads/?source=import" className="text-sm text-primary hover:underline">
-                  See imported leads
-                </Link>
-              </p>
-            ) : null}
-            <Table>
+          <TableCard
+            title={done ? "Import finished" : "Check results"}
+            description={
+              <span role="status">
+                {result.summary.rows} rows: {result.summary.new} new, {result.summary.existing}{" "}
+                match existing contacts, {result.summary.rejected} rejected.
+                {done ? ` ${done.summary.leadsCreated ?? 0} leads created.` : ""}
+              </span>
+            }
+            actions={
+              done ? (
+                <Button variant="secondary" size="sm" asChild>
+                  <Link href="/leads/?source=import">See imported leads</Link>
+                </Button>
+              ) : null
+            }
+          >
+            <Table framed={false}>
               <TableCaption>Rows in the file</TableCaption>
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
@@ -190,7 +198,7 @@ export function ImportView() {
                 ))}
               </TableBody>
             </Table>
-          </section>
+          </TableCard>
         ) : null}
       </div>
     </>

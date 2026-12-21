@@ -1,9 +1,24 @@
 "use client";
 
 import { leadStageLabels, leadStages, type LeadStage } from "@leadbase/shared";
-import { Button, Checkbox, Field, Input, Label, toast } from "@leadbase/ui";
+import {
+  Button,
+  ChipToggle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Field,
+  Input,
+  SettingsCard,
+  SettingsRow,
+  Switch as Toggle,
+  toast,
+} from "@leadbase/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, X } from "lucide-react";
+import { Check, Loader2, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
@@ -24,28 +39,28 @@ type Suppression = {
 };
 
 function StageChecks({
-  id,
   selected,
   onChange,
 }: {
-  id: string;
   selected: LeadStage[];
   onChange: (s: LeadStage[]) => void;
 }) {
   return (
-    <div className="flex flex-wrap gap-4">
-      {leadStages.map((s) => (
-        <div key={s} className="flex items-center gap-2">
-          <Checkbox
-            id={`${id}-${s}`}
-            checked={selected.includes(s)}
-            onCheckedChange={(on) =>
-              onChange(on === true ? [...selected, s] : selected.filter((x) => x !== s))
-            }
-          />
-          <Label htmlFor={`${id}-${s}`}>{leadStageLabels[s]}</Label>
-        </div>
-      ))}
+    <div className="flex flex-wrap gap-1.5">
+      {leadStages.map((s) => {
+        const on = selected.includes(s);
+        return (
+          <ChipToggle
+            key={s}
+            on={on}
+            aria-label={leadStageLabels[s]}
+            onClick={() => onChange(on ? selected.filter((x) => x !== s) : [...selected, s])}
+          >
+            {on ? <Check aria-hidden /> : null}
+            {leadStageLabels[s]}
+          </ChipToggle>
+        );
+      })}
     </div>
   );
 }
@@ -66,18 +81,15 @@ function Switch({
   onChange: (v: boolean) => void;
 }) {
   return (
-    <div className="flex items-start gap-3">
-      <Checkbox
+    <SettingsRow label={label} description={hint} htmlFor={id} className="py-3.5">
+      <Toggle
         id={id}
         checked={checked}
         disabled={disabled}
-        onCheckedChange={(v) => onChange(v === true)}
+        aria-label={label}
+        onCheckedChange={onChange}
       />
-      <div>
-        <Label htmlFor={id}>{label}</Label>
-        <p className="text-13 text-text-muted">{hint}</p>
-      </div>
-    </div>
+    </SettingsRow>
   );
 }
 
@@ -122,15 +134,17 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
   return (
     <form onSubmit={(e) => void onSubmit(e)} noValidate className="flex max-w-3xl flex-col gap-5">
       {error ? <InlineAlert>{error}</InlineAlert> : null}
-      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Calls to real customers
-        </legend>
-        <InlineAlert tone="info">
-          Both stay off until the Phase 9 checks are done: the A2P declaration and Vobiz&apos;s
-          written confirmation of which number series may be used, plus the lawyer&apos;s answer on
-          TRAI&apos;s Consent Register. Until then calls only go to the test numbers below.
-        </InlineAlert>
+      <SettingsCard
+        title="Calls to real customers"
+        description="Calls reach real customers only after the compliance checks below are done."
+      >
+        <div className="border-b border-border px-5 py-4">
+          <InlineAlert tone="info">
+            Both stay off until these checks are done: the A2P declaration, Vobiz&apos;s written
+            confirmation of which number series may be used, and a lawyer&apos;s answer on
+            TRAI&apos;s Consent Register. Until then calls only go to the test numbers below.
+          </InlineAlert>
+        </div>
         <Switch
           id="ai-calls"
           label="AI calls to real customers"
@@ -141,7 +155,7 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
         <Switch
           id="team-calls"
           label="Team calls to real customers"
-          hint="Needs Vobiz's written confirmation of the number series for enquiry follow-ups and client calls."
+          hint="Turn on only for customers your selected calling provider is authorized to call. Consent, suppression, hours and attempt limits still apply."
           checked={c.teamCallsToCustomers}
           onChange={(v) => setC({ ...c, teamCallsToCustomers: v })}
         />
@@ -155,14 +169,20 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
         <Switch
           id="manual-prospect-calls"
           label="Manual prospect calls"
-          hint="Management decision, 2 Dec 2026: agents in Manual mode call prospects from their own phones. These calls don't come from the 140-series number; suppression, the calling hours and the attempt limit still apply. Admin only, recorded in the audit log, and flagged for the Phase 9 lawyer review."
+          hint="Agents in Manual mode call prospects from their own phones. These calls do not come from the 140-series number; suppression, calling hours and the attempt limit still apply. Admin only. Every change is recorded in the audit log and needs a recent sign-in."
           checked={c.manualProspectCalls}
           disabled={!isAdmin}
           onChange={(v) => setC({ ...c, manualProspectCalls: v })}
         />
-        <div className="flex flex-col gap-2">
+      </SettingsCard>
+
+      <SettingsCard
+        title="Test numbers"
+        description="Calls only go to these numbers until the switches above are on."
+      >
+        <div className="flex flex-col gap-2 px-5 py-4">
           <div className="flex flex-wrap items-end gap-2">
-            <Field id="test-number" label="Test numbers">
+            <Field id="test-number" label="Number">
               <Input
                 id="test-number"
                 type="tel"
@@ -201,17 +221,13 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
             <p className="text-13 text-text-muted">No test numbers.</p>
           )}
         </div>
-      </fieldset>
+      </SettingsCard>
 
-      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Relationship bases (TCCCPR §2(bb))
-        </legend>
-        <p className="text-13 text-text-muted">
-          How long a customer may be contacted on each basis. Pending the Phase 9 lawyer&apos;s
-          confirmation; changing these changes who the dialer and AI calls allow.
-        </p>
-        <div className="flex flex-wrap gap-4">
+      <SettingsCard
+        title="Relationship bases (TCCCPR §2(bb))"
+        description="How long a customer may be contacted on each basis. These values are subject to legal confirmation. Changing them changes which calls the dialer and AI calls allow."
+      >
+        <div className="flex flex-wrap gap-4 px-5 py-4">
           <Field
             id="enquiry-days"
             label="Enquiry basis (days)"
@@ -245,27 +261,25 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
             />
           </Field>
         </div>
-        <div className="flex flex-col gap-2">
-          <p className="text-13 font-medium text-text">Stages that start an application basis</p>
+        <SettingsRow stacked label="Stages that start an application basis">
           <StageChecks
-            id="stage-app"
             selected={c.stageBasis.application}
             onChange={(application) => setC({ ...c, stageBasis: { ...c.stageBasis, application } })}
           />
-        </div>
-        <div className="flex flex-col gap-2">
-          <p className="text-13 font-medium text-text">
-            Stages that start an existing relationship (no fixed expiry)
-          </p>
+        </SettingsRow>
+        <SettingsRow
+          stacked
+          label="Stages that start an existing relationship"
+          description="No fixed expiry on these stages."
+        >
           <StageChecks
-            id="stage-rel"
             selected={c.stageBasis.relationship}
             onChange={(relationship) =>
               setC({ ...c, stageBasis: { ...c.stageBasis, relationship } })
             }
           />
-        </div>
-      </fieldset>
+        </SettingsRow>
+      </SettingsCard>
       <div>
         <Button type="submit" disabled={pending}>
           {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
@@ -281,6 +295,8 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
 
 function Suppressions() {
   const qc = useQueryClient();
+  // Removing a suppression is consequential, so it asks for confirmation first.
+  const [toLift, setToLift] = useState<Suppression | null>(null);
   const list = useQuery({
     queryKey: crmKeys.suppressions,
     queryFn: () => api<{ suppressions: Suppression[] }>("/api/suppressions"),
@@ -291,47 +307,74 @@ function Suppressions() {
       await api(`/api/suppressions/${s.id}`, { method: "DELETE" });
       await qc.invalidateQueries({ queryKey: crmKeys.suppressions });
       toast.success("Removed from the suppression list");
+      setToLift(null);
     } catch (err) {
       toastError(err);
+      setToLift(null);
     }
   }
 
   return (
-    <section aria-labelledby="supp-title" className="mt-8 max-w-3xl">
-      <h2 id="supp-title" className="mb-1 text-base font-semibold text-text">
-        Suppression list
-      </h2>
-      <p className="mb-3 text-13 text-text-muted">
-        Numbers and emails that asked us to stop. Leadbase checks this before every call and
-        message. Remove one only if the customer asked to be contacted again, in writing.
-      </p>
+    <SettingsCard
+      title="Suppression list"
+      description="Numbers and emails that asked us to stop. Leadbase checks this before every call and message. Remove one only if the customer asked to be contacted again, in writing."
+      className="mt-8 max-w-2xl"
+    >
       {list.isPending ? (
-        <ListSkeleton label="Loading the suppression list" rows={2} />
+        <div className="px-5 py-4">
+          <ListSkeleton label="Loading the suppression list" rows={2} />
+        </div>
       ) : list.isError ? (
-        <ListError error={list.error} onRetry={() => void list.refetch()} />
+        <div className="px-5 py-4">
+          <ListError error={list.error} onRetry={() => void list.refetch()} />
+        </div>
       ) : list.data.suppressions.length === 0 ? (
-        <p className="text-13 text-text-muted">Nobody has asked to stop yet.</p>
+        <p className="px-5 py-6 text-13 text-text-muted">Nobody has asked to stop yet.</p>
       ) : (
-        <ul className="divide-y divide-border rounded-card border border-border bg-surface">
+        <ul className="divide-y divide-border">
           {list.data.suppressions.map((s) => (
-            <li
-              key={s.id}
-              className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
-            >
+            <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
               <span className="text-sm">
                 <span className="font-mono">{s.e164 ? formatPhone(s.e164) : s.emailKey}</span>
                 <span className="block text-13 text-text-muted">
                   {s.reason} · {formatDateTime(s.createdAt)}
                 </span>
               </span>
-              <Button variant="ghost" size="sm" onClick={() => void lift(s)}>
+              <Button variant="ghost" size="sm" onClick={() => setToLift(s)}>
                 Remove
               </Button>
             </li>
           ))}
         </ul>
       )}
-    </section>
+      <Dialog open={toLift !== null} onOpenChange={(o) => !o && setToLift(null)}>
+        <DialogContent className="max-w-[480px]">
+          <DialogHeader>
+            <DialogTitle>
+              Allow contact with{" "}
+              {toLift ? (toLift.e164 ? formatPhone(toLift.e164) : toLift.emailKey) : "this person"}?
+            </DialogTitle>
+            <DialogDescription>
+              Removing them means Leadbase will no longer block calls and messages to this number or
+              email. Only do this if the customer asked to be contacted again, in writing.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="secondary" onClick={() => setToLift(null)}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                if (toLift) void lift(toLift);
+              }}
+            >
+              Remove from suppression list
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </SettingsCard>
   );
 }
 

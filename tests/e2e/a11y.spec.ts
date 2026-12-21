@@ -35,7 +35,7 @@ test.describe("signed-in pages pass axe", () => {
   test("home", async ({ page }) => {
     // "Set up your team" hides once there is more than one active user (11 Dec 2026).
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Today's tasks and callbacks" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Today's tasks" })).toBeVisible();
     await expectAccessible(page);
   });
 

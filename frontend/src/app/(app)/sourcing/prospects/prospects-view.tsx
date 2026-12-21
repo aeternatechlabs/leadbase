@@ -1,4 +1,5 @@
 "use client";
+import { states } from "@leadbase/shared";
 
 import {
   can,
@@ -66,6 +67,7 @@ import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { dueLabel, formatDate, formatPhone } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
+import { useMediaQuery } from "@/lib/use-media";
 import {
   sourcingApi,
   useBusinessLines,
@@ -74,8 +76,9 @@ import {
   useSourcingAgents,
   type ProspectRow,
 } from "@/lib/sourcing-api";
+import { useUnifiedClock } from "@/lib/unified-api";
 import { useUrlState } from "@/lib/url-state";
-import { ProspectFilterBar, quiet, withoutPanel } from "./prospect-filters";
+import { ProspectFilterBar, withoutPanel } from "./prospect-filters";
 
 // The prospect list (MASTER-PLAN §11.5 step 4, §12). Places with no phone are skipped at import
 // (owner decision, 11 Dec 2026), so there is no phone filter.
@@ -84,6 +87,9 @@ const PAGE_SIZE = 25;
 
 const columns = [
   { id: "phone", label: "Phone" },
+  { id: "contactName", label: "Person name" },
+  { id: "jobTitle", label: "Role" },
+  { id: "companySize", label: "Company size" },
   { id: "category", label: "Category" },
   { id: "area", label: "Area" },
   { id: "rating", label: "Rating" },
@@ -93,6 +99,19 @@ const columns = [
   { id: "status", label: "Status" },
   { id: "nextStep", label: "Next step" },
   { id: "imported", label: "Imported" },
+] as const;
+
+// Columns hidden until the user turns them on: company, status, next step, owner, phone and
+// location are the default workflow set. A saved column choice still wins.
+const DEFAULT_HIDDEN = [
+  "contactName",
+  "jobTitle",
+  "companySize",
+  "category",
+  "rating",
+  "website",
+  "line",
+  "imported",
 ] as const;
 
 // "My follow-ups" is gone: it duplicated the Follow-ups tab (11 Dec 2026).
@@ -143,6 +162,112 @@ export function StatusBadge({
   );
 }
 
+/** Phone layout: company, status, next step, owner, phone and location, then the other fields. */
+function ProspectsMobileList({
+  rows,
+  canManage,
+  selection,
+  visible,
+}: {
+  rows: ProspectRow[];
+  canManage: boolean;
+  selection: { has: (id: string) => boolean; toggle: (id: string, on: boolean) => void };
+  visible: (id: string) => boolean;
+}) {
+  return (
+    <ul aria-label="Prospects" className="divide-y divide-border">
+      {rows.map((p) => {
+        const selected = selection.has(p.id);
+        const place = [p.businessCity ?? p.area, states[p.stateCode as keyof typeof states]]
+          .filter(Boolean)
+          .join(", ");
+        return (
+          <li
+            key={p.id}
+            data-state={selected ? "selected" : undefined}
+            className={cn("px-4 py-3", selected && "bg-primary-tint")}
+          >
+            <div className="flex items-start gap-3">
+              {canManage ? (
+                <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                  <Checkbox
+                    aria-label={`Select ${p.name}`}
+                    checked={selected}
+                    onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                  />
+                </label>
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                  <Link
+                    href={`/sourcing/prospects/detail/?id=${p.id}`}
+                    data-row-link
+                    className="break-words text-sm font-semibold text-text hover:text-primary hover:underline"
+                  >
+                    {p.name}
+                  </Link>
+                  <StatusBadge p={p} />
+                </div>
+                <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
+                  <span className="font-mono text-text">{formatPhone(p.e164)}</span>
+                  {place ? <span>{place}</span> : null}
+                  <span>
+                    {p.owner?.name ?? "Pool"}
+                    {p.nextStep ? (
+                      <>
+                        {" · "}
+                        {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}:{" "}
+                        {dueLabel(p.nextStep.dueAt).text}
+                      </>
+                    ) : null}
+                  </span>
+                </p>
+              </div>
+            </div>
+            <details className={cn("mt-1", canManage && "pl-11")}>
+              <summary className="inline-flex min-h-11 cursor-pointer items-center text-13 font-medium text-primary">
+                Details
+              </summary>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 pb-1 text-13">
+                {p.contactName?.trim() ? (
+                  <>
+                    <dt className="text-text-muted">Person</dt>
+                    <dd className="text-text">
+                      {p.contactName} ({p.verified ? "Confirmed" : "Reported"})
+                    </dd>
+                  </>
+                ) : null}
+                {p.jobTitle?.trim() ? (
+                  <>
+                    <dt className="text-text-muted">Role</dt>
+                    <dd className="text-text">{p.jobTitle}</dd>
+                  </>
+                ) : null}
+                {visible("line") && p.businessLine ? (
+                  <>
+                    <dt className="text-text-muted">Line</dt>
+                    <dd className="text-text">{p.businessLine.name}</dd>
+                  </>
+                ) : null}
+                {p.rating !== null ? (
+                  <>
+                    <dt className="text-text-muted">Rating</dt>
+                    <dd className="text-text">
+                      {p.rating.toFixed(1)} ({String(p.reviewCount ?? 0)})
+                    </dd>
+                  </>
+                ) : null}
+                <dt className="text-text-muted">Imported</dt>
+                <dd className="text-text">{formatDate(p.createdAt)}</dd>
+              </dl>
+            </details>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function ProspectsView() {
   const url = useUrlState();
   const me = useMe().data;
@@ -150,12 +275,17 @@ export function ProspectsView() {
   // The popover's open state lives in the URL but is not a filter. Status applies only on the
   // All and Done tabs, where it is shown; a tab click keeps it for when the user comes back.
   const tabNow = url.get("tab");
-  const query = withoutPanel(url.query, tabNow === "" || tabNow === "closed" ? [] : ["status"]);
+  const canManage = me ? can(me.permissions, "sourcing.manage") : false;
+  const baseQuery = withoutPanel(url.query, tabNow === "" || tabNow === "closed" ? [] : ["status"]);
+  // Agents default to My work; their closed and converted records sit in History.
+  const query =
+    !canManage && !tabNow ? (baseQuery ? `${baseQuery}&tab=my_work` : "tab=my_work") : baseQuery;
   const prospects = useProspects(query);
   const linesQ = useBusinessLines();
-  const canManage = me ? can(me.permissions, "sourcing.manage") : false;
   // Only agents receive prospects; admins and managers assign them (owner decision, 2 Dec 2026).
   const canWork = me ? worksProspects(me.permissions, me.user.role.name) : false;
+  const clock = useUnifiedClock(canWork);
+  const shiftClosed = clock.data ? !clock.data.open : false;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const searches = useSearches(canManage);
   const agents = useSourcingAgents(canManage);
@@ -163,7 +293,8 @@ export function ProspectsView() {
   const myLines = canManage
     ? linesQ.data?.lines
     : linesQ.data?.lines.filter((l) => me?.user.businessLineIds?.includes(l.id));
-  const cols = useHiddenColumns("leadbase.prospects.columns");
+  const cols = useHiddenColumns("leadbase.prospects.columns", DEFAULT_HIDDEN);
+  const wideList = useMediaQuery("(min-width: 640px)");
   const selection = useSelection(query);
   const [pulling, setPulling] = useState(false);
   const [changing, setChanging] = useState(false);
@@ -262,10 +393,20 @@ export function ProspectsView() {
               </Button>
             ) : null}
             {canWork ? (
-              <Button variant="secondary" disabled={pulling} onClick={() => void getMore()}>
+              <Button
+                variant="secondary"
+                disabled={pulling || shiftClosed}
+                title={shiftClosed ? "Outside working hours" : undefined}
+                onClick={() => void getMore()}
+              >
                 <Sparkles aria-hidden />
                 Get more
               </Button>
+            ) : null}
+            {shiftClosed ? (
+              <p className="w-full text-13 text-text-muted sm:w-auto" role="status">
+                Get more is off outside working hours.
+              </p>
             ) : null}
             {canExport ? (
               <Button variant="secondary" onClick={() => void onExport()}>
@@ -296,10 +437,7 @@ export function ProspectsView() {
               value={url.get("sort") || "-createdAt"}
               onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
             >
-              <SelectTrigger
-                className={cn("h-8 w-auto whitespace-nowrap", quiet)}
-                aria-label="Sort"
-              >
+              <SelectTrigger className="h-9 w-auto whitespace-nowrap" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -315,14 +453,8 @@ export function ProspectsView() {
               query={query}
               onApply={url.replaceAll}
               builtIn={builtIn}
-              quiet
             />
-            <ColumnPicker
-              columns={columns}
-              isVisible={cols.isVisible}
-              onToggle={cols.toggle}
-              quiet
-            />
+            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
           </>
         }
       />
@@ -349,9 +481,9 @@ export function ProspectsView() {
             <div
               role="region"
               aria-label="Bulk actions"
-              className="mb-3 flex flex-wrap items-center gap-2 rounded-input border border-primary bg-primary-tint px-3 py-2"
+              className="mb-3 flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface px-3 py-2 shadow-xs"
             >
-              <span className="text-13 font-medium text-primary">
+              <span className="border-r border-border pr-3 text-13 font-semibold text-text">
                 {selection.ids.length} selected
               </span>
               <DropdownMenu>
@@ -394,145 +526,203 @@ export function ProspectsView() {
           <div
             aria-busy={prospects.isPlaceholderData}
             className={cn(
-              "transition-opacity duration-150",
+              "overflow-hidden rounded-card border border-border bg-surface shadow-xs transition-opacity duration-150",
               prospects.isPlaceholderData && "pointer-events-none opacity-60",
             )}
           >
-            <Table>
-              <TableCaption>Prospects</TableCaption>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  {canManage ? (
-                    <TableHead pin="select">
-                      <Checkbox
-                        aria-label="Select all prospects on this page"
-                        checked={
-                          allSelected ? true : selection.ids.length ? "indeterminate" : false
-                        }
-                        onCheckedChange={(v) => selection.setAll(allIds, v === true)}
-                      />
-                    </TableHead>
-                  ) : null}
-                  <TableHead pin={canManage ? "afterSelect" : "lead"}>Name</TableHead>
-                  {columns
-                    .filter((c) => cols.isVisible(c.id))
-                    .map((c) => (
-                      <TableHead key={c.id}>{c.label}</TableHead>
-                    ))}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((p) => (
-                  <TableRow key={p.id}>
+            {wideList ? (
+              <Table framed={false}>
+                <TableCaption>Prospects</TableCaption>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
                     {canManage ? (
-                      <TableCell pin="select">
+                      <TableHead pin="select">
                         <Checkbox
-                          aria-label={`Select ${p.name}`}
-                          checked={selection.has(p.id)}
-                          onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                          aria-label="Select all prospects on this page"
+                          checked={
+                            allSelected ? true : selection.ids.length ? "indeterminate" : false
+                          }
+                          onCheckedChange={(v) => selection.setAll(allIds, v === true)}
                         />
-                      </TableCell>
+                      </TableHead>
                     ) : null}
-                    <TableCell pin={canManage ? "afterSelect" : "lead"}>
-                      <Link
-                        href={`/sourcing/prospects/detail/?id=${p.id}`}
-                        data-row-link
-                        title={p.name}
-                        className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
-                      >
-                        {p.name}
-                      </Link>
-                    </TableCell>
-                    {cols.isVisible("phone") ? (
-                      <TableCell className="text-13">
-                        <span className="font-mono">{formatPhone(p.e164)}</span>
-                        {p.phoneType && p.phoneType !== "mobile" ? (
-                          <Badge className="ml-2">
-                            {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
-                          </Badge>
-                        ) : null}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("category") ? <TableCell>{p.category ?? "—"}</TableCell> : null}
-                    {cols.isVisible("area") ? (
-                      <TableCell>
-                        {p.area ?? "—"}
-                        {p.pincode ? (
-                          <span className="ml-1 text-text-muted">{p.pincode}</span>
-                        ) : null}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("rating") ? (
-                      <TableCell className="tabular-nums">
-                        {p.rating === null
-                          ? "—"
-                          : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("website") ? (
-                      <TableCell className="max-w-44 truncate">
-                        {p.website ? (
-                          <a
-                            href={p.website}
-                            target="_blank"
-                            rel="noreferrer noopener"
-                            className="text-primary hover:underline"
-                          >
-                            {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
-                          </a>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
-                    {cols.isVisible("owner") ? (
-                      <TableCell>
-                        {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("status") ? (
-                      <TableCell>
-                        <StatusBadge p={p} />
-                        {p.outsideRule ? (
-                          <Tooltip
-                            content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
-                          >
-                            <span tabIndex={0} className="mt-1 inline-flex">
-                              <Badge tone="neutral">Outside line rule</Badge>
-                            </span>
-                          </Tooltip>
-                        ) : null}
-                        {p.notTheirLine ? (
-                          <Badge tone="warning" className="mt-1">
-                            Not your line any more
-                          </Badge>
-                        ) : null}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("nextStep") ? (
-                      <TableCell className="text-13">
-                        {p.nextStep ? (
-                          <span className="flex flex-col">
-                            <span>
-                              {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
-                            </span>
-                            <span className="text-text-muted">
-                              {dueLabel(p.nextStep.dueAt).text}
-                            </span>
-                          </span>
-                        ) : (
-                          "—"
-                        )}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("imported") ? (
-                      <TableCell>{formatDate(p.createdAt)}</TableCell>
-                    ) : null}
+                    <TableHead pin={canManage ? "afterSelect" : "lead"}>Name</TableHead>
+                    {columns
+                      .filter((c) => cols.isVisible(c.id))
+                      .map((c) => (
+                        <TableHead key={c.id}>{c.label}</TableHead>
+                      ))}
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((p) => (
+                    <TableRow key={p.id}>
+                      {canManage ? (
+                        <TableCell pin="select">
+                          <Checkbox
+                            aria-label={`Select ${p.name}`}
+                            checked={selection.has(p.id)}
+                            onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                          />
+                        </TableCell>
+                      ) : null}
+                      <TableCell pin={canManage ? "afterSelect" : "lead"}>
+                        <Link
+                          href={`/sourcing/prospects/detail/?id=${p.id}`}
+                          data-row-link
+                          title={p.name}
+                          className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                        >
+                          {p.name}
+                        </Link>
+                      </TableCell>
+                      {cols.isVisible("phone") ? (
+                        <TableCell className="max-w-44 whitespace-normal text-13">
+                          <span className="font-mono"> {formatPhone(p.e164)}</span>
+                          {p.additionalPhones?.length ? (
+                            <details className="text-13">
+                              <summary className="cursor-pointer">
+                                +{p.additionalPhones.length} more
+                              </summary>
+                              {p.additionalPhones.map((n) => (
+                                <div key={n} className="font-mono">
+                                  {formatPhone(n)}
+                                </div>
+                              ))}
+                            </details>
+                          ) : null}
+                          {p.phoneType && p.phoneType !== "mobile" ? (
+                            <Badge className="ml-2">
+                              {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("contactName") ? (
+                        <TableCell>
+                          {p.contactName?.trim() || "—"}
+                          {p.contactName?.trim() && (
+                            <span className="block text-13 text-text-muted">
+                              {p.verified ? "Confirmed" : "Reported"}
+                            </span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("jobTitle") ? (
+                        <TableCell>{p.jobTitle?.trim() || "—"}</TableCell>
+                      ) : null}
+                      {cols.isVisible("companySize") ? (
+                        <TableCell className="whitespace-nowrap tabular-nums">
+                          {p.sizeLow == null
+                            ? "—"
+                            : p.sizeHigh == null
+                              ? `${p.sizeLow}+`
+                              : p.sizeLow === p.sizeHigh
+                                ? p.sizeLow
+                                : `${p.sizeLow}–${p.sizeHigh}`}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("category") ? (
+                        <TableCell>{p.category ?? "—"}</TableCell>
+                      ) : null}
+                      {cols.isVisible("area") ? (
+                        <TableCell className="max-w-56 whitespace-normal">
+                          {[p.businessCity ?? p.area, states[p.stateCode as keyof typeof states]]
+                            .filter(Boolean)
+                            .join(", ") || "—"}
+                          {p.pincode ? (
+                            <span className="ml-1 text-text-muted">{p.pincode}</span>
+                          ) : null}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("rating") ? (
+                        <TableCell className="tabular-nums">
+                          {p.rating === null
+                            ? "—"
+                            : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("website") ? (
+                        <TableCell className="max-w-44 truncate">
+                          {p.website ? (
+                            <a
+                              href={p.website}
+                              target="_blank"
+                              rel="noreferrer noopener"
+                              className="block truncate text-primary hover:underline"
+                            >
+                              {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
+                      {cols.isVisible("owner") ? (
+                        <TableCell>
+                          {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("status") ? (
+                        <TableCell className="max-w-44 whitespace-normal">
+                          <StatusBadge p={p} />
+                          {p.outsideRule ? (
+                            <Tooltip
+                              content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
+                            >
+                              <span tabIndex={0} className="mt-1 inline-flex">
+                                <Badge tone="neutral">Outside line rule</Badge>
+                              </span>
+                            </Tooltip>
+                          ) : null}
+                          {p.notTheirLine ? (
+                            <Badge tone="warning" className="mt-1">
+                              Not your line any more
+                            </Badge>
+                          ) : null}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("nextStep") ? (
+                        <TableCell className="max-w-40 whitespace-normal text-13">
+                          {p.nextStep ? (
+                            <span className="flex flex-col">
+                              <span>
+                                {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
+                              </span>
+                              <span className="text-text-muted">
+                                {dueLabel(p.nextStep.dueAt).text}
+                              </span>
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("imported") ? (
+                        <TableCell>{formatDate(p.createdAt)}</TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <ProspectsMobileList
+                rows={rows}
+                canManage={canManage}
+                selection={selection}
+                visible={cols.isVisible}
+              />
+            )}
+            <div className="border-t border-border px-5 py-2">
+              <Pager
+                className="mt-0"
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onPage={(n) => url.set({ page: String(n) }, { keepPage: true })}
+              />
+            </div>
           </div>
           {overAssign ? (
             <Dialog open onOpenChange={(v) => !v && setOverAssign(null)}>
@@ -575,12 +765,6 @@ export function ProspectsView() {
               }}
             />
           ) : null}
-          <Pager
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={total}
-            onPage={(n) => url.set({ page: String(n) }, { keepPage: true })}
-          />
         </>
       )}
     </>

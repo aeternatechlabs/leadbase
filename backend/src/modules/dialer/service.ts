@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { guard, eligible } from "../sourcing/coverage.js";
+import { createHash, randomUUID } from "node:crypto";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   MANUAL_CALL_LABEL,
@@ -19,6 +20,7 @@ import {
 } from "@leadbase/shared";
 import type { ObjectStore } from "../../integrations/r2.js";
 import type { VobizClient } from "../../integrations/vobiz.js";
+import { PlivoApiError, type PlivoClient } from "../../integrations/plivo.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
@@ -34,12 +36,14 @@ import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
 import { istDay } from "../whatsapp/rules.js";
 import type { NoticeService } from "./notice.js";
+import { plivoConfirmNoticeXml, plivoDialXml, plivoHangupXml } from "./plivo-xml.js";
 import {
   applyProspectOutcome,
   closeSamePhone,
   followUpTask,
   type CallOutcomeInput,
 } from "../sourcing/outcomes.js";
+import { closeOwnership } from "../sourcing/unified/transitions.js";
 import {
   effectiveCallMode,
   isWithinProspectHours,
@@ -114,18 +118,145 @@ export function createDialerService(
     notifications: NotificationService;
     notice: NoticeService;
     vobiz: VobizClient | null;
+    plivo?: PlivoClient | null;
+    selectedProvider?: "vobiz" | "plivo";
+    plivoMode?: "test" | "service";
+    plivoMaxLegs?: number;
+    plivoOutboundCps?: number;
     store: ObjectStore;
     logger: Logger;
     /** Public URLs Vobiz calls back, built from WEBHOOK_BASE_URL. Null when it is not set. */
     urls: WebhookPaths | null;
+    plivoUrls?: WebhookPaths | null;
   },
 ) {
   const { settings, consent, notifications, notice, logger } = deps;
+
+  const vobizOwner = {
+    OR: [
+      { telephonyProvider: "vobiz" },
+      { telephonyProvider: null, channel: "human", manual: false },
+    ],
+  } satisfies Prisma.CallWhereInput;
 
   function requireVobiz(): { vobiz: VobizClient; urls: WebhookPaths } {
     if (!deps.vobiz || !deps.urls)
       throw new AppError("service_unavailable", teamCallBlockLabels.vobiz_not_configured);
     return { vobiz: deps.vobiz, urls: deps.urls };
+  }
+
+  function requirePlivo(): { plivo: PlivoClient; urls: WebhookPaths } {
+    if (!deps.plivo || !deps.plivoUrls)
+      throw new AppError(
+        "service_unavailable",
+        "The selected automatic calling provider is not ready.",
+      );
+    return { plivo: deps.plivo, urls: deps.plivoUrls };
+  }
+
+  async function selectedProvider() {
+    return (await settings.dialer()).provider ?? deps.selectedProvider ?? "vobiz";
+  }
+
+  async function callerIdFor(provider: "vobiz" | "plivo") {
+    const dialer = await settings.dialer();
+    return provider === "plivo"
+      ? (dialer.plivoCallerId ?? deps.plivo?.callerId ?? null)
+      : (dialer.vobizCallerId ?? deps.vobiz?.callerId ?? null);
+  }
+
+  async function plivoMode() {
+    return (await settings.dialer()).plivoMode ?? deps.plivoMode ?? "test";
+  }
+
+  async function automaticConfigured() {
+    const provider = await selectedProvider();
+    return Boolean(providerReady(provider) && (await callerIdFor(provider)));
+  }
+
+  function providerReady(provider: "vobiz" | "plivo") {
+    return provider === "plivo"
+      ? Boolean(deps.plivo && deps.plivoUrls)
+      : Boolean(deps.vobiz && deps.urls);
+  }
+
+  async function recordPlivoStart(tx: Tx, now: Date, startId: string) {
+    const cps = Math.max(1, deps.plivoOutboundCps ?? 1);
+    const recent = await tx.webhookEvent.count({
+      where: {
+        provider: "plivo",
+        eventKey: { startsWith: "plivo:leg-start:" },
+        createdAt: { gt: new Date(now.getTime() - 1000) },
+      },
+    });
+    if (recent >= cps)
+      throw new AppError(
+        "conflict",
+        "Plivo outbound call rate limit is reached. Wait briefly and retry.",
+      );
+    await tx.webhookEvent.create({
+      data: {
+        provider: "plivo",
+        eventKey: `plivo:leg-start:${startId}`,
+        payload: { kind: "provider-leg-start" },
+        status: "processed",
+        processedAt: now,
+        createdAt: now,
+      },
+    });
+  }
+
+  async function reservePlivoCapacity(
+    tx: Tx,
+    legs: number,
+    outboundStart: boolean,
+    now: Date,
+    startId: string,
+  ) {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('leadbase:plivo:capacity')) IS NULL AS locked`;
+    const reserved = await tx.call.aggregate({
+      where: { telephonyProvider: "plivo", endedAt: null },
+      _sum: { providerReservedLegs: true },
+    });
+    const maxLegs = deps.plivoMaxLegs ?? 2;
+    if ((reserved._sum.providerReservedLegs ?? 0) + legs > maxLegs)
+      throw new AppError(
+        "conflict",
+        "Plivo local call capacity is busy. Try again after an active call ends.",
+      );
+    if (outboundStart) await recordPlivoStart(tx, now, startId);
+  }
+
+  async function resizePlivoReservation(
+    callId: string,
+    targetLegs: number,
+    startId: string,
+  ): Promise<boolean> {
+    return prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext('leadbase:plivo:capacity')) IS NULL AS locked`;
+      const call = await tx.call.findFirst({
+        where: { id: callId, telephonyProvider: "plivo", endedAt: null },
+        select: { providerReservedLegs: true },
+      });
+      if (!call) return false;
+      const total = await tx.call.aggregate({
+        where: { telephonyProvider: "plivo", endedAt: null },
+        _sum: { providerReservedLegs: true },
+      });
+      if (
+        (total._sum.providerReservedLegs ?? 0) - call.providerReservedLegs + targetLegs >
+        (deps.plivoMaxLegs ?? 2)
+      )
+        return false;
+      try {
+        await recordPlivoStart(tx, new Date(), startId);
+      } catch (error) {
+        if (error instanceof AppError && error.code === "conflict") return false;
+        throw error;
+      }
+      await tx.call.update({ where: { id: callId }, data: { providerReservedLegs: targetLegs } });
+      return true;
+    });
   }
 
   /** Stage keys that end a lead in any line: Won, Lost, Enrolled, Do not contact (§10). */
@@ -158,6 +289,11 @@ export function createDialerService(
     // "The agent has permission for this record" (§11.4 step 2): the contact is in their scope.
     const scope = requireScope(auth, "contacts.read");
     if (!inScope(auth, scope, contact)) throw notFound("Contact");
+    for (const p of await prisma.prospect.findMany({
+      where: { convertedContactId: contact.id, candidateId: { not: null } },
+      select: { id: true },
+    }))
+      await guard(prisma, p.id, auth.user.id, await settings.sourcing(), new Date(), true);
     return contact;
   }
 
@@ -176,6 +312,8 @@ export function createDialerService(
   async function prospectFor(auth: AuthContext, prospectId: string, viaLead = false) {
     const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
     if (!p) throw notFound("Prospect");
+    if (p.candidateId)
+      await guard(prisma, p.id, auth.user.id, await settings.sourcing(), new Date(), true);
     // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026). A
     // converted lead is checked through the lead instead, so its current owner can call it.
     if (!viaLead) {
@@ -279,6 +417,7 @@ export function createDialerService(
     agentMobile: string | null,
     now: Date,
     lineId: string | null = null,
+    providerOverride?: "vobiz" | "plivo",
   ): Promise<TeamCallBlock | null> {
     const [compliance, hours, dialer, sourcing, unanswered, suppressed, today] = await Promise.all([
       settings.compliance(),
@@ -290,16 +429,17 @@ export function createDialerService(
       calledToday(e164, lineId, now),
     ]);
     const isTest = e164 ? compliance.testNumbers.includes(e164) : false;
+    const provider = providerOverride ?? (await selectedProvider());
     const base = prospectCallBlock({
       e164,
       suppressed,
       isTestNumber: isTest,
       prospectCallsOn: compliance.prospectCalls,
-      callerId140: sourcing.callerId140,
+      callerId140: provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140,
       withinHours: isWithinProspectHours(hours, now),
       attemptAllowed: teamAttemptAllowed(unanswered, now, dialer),
       agentHasMobile: Boolean(agentMobile),
-      vobizConfigured: Boolean(deps.vobiz && deps.urls),
+      vobizConfigured: providerReady(provider),
     });
     // Listed test numbers are exempt from the one-call-a-day rule (5 Dec 2026).
     return base ?? (today && !isTest ? "called_today" : null);
@@ -380,7 +520,7 @@ export function createDialerService(
         dialer,
       ),
       agentHasMobile: Boolean(agentMobile),
-      vobizConfigured: Boolean(deps.vobiz && deps.urls),
+      vobizConfigured: await automaticConfigured(),
     });
     return { block, series: numberSeries({ coldLead }).series, coldLead };
   }
@@ -428,18 +568,37 @@ export function createDialerService(
   }
 
   async function startSegment(callId: string, legUuid: string) {
-    const { vobiz, urls } = requireVobiz();
-    const rec = await vobiz.startRecording(legUuid, urls.recording);
+    const call = await prisma.call.findUnique({
+      where: { id: callId },
+      select: { telephonyProvider: true },
+    });
+    if (!call) throw notFound("Call");
+    let recordingId: string;
+    let recordingUrl: string;
+    if (call.telephonyProvider === "plivo") {
+      const { plivo, urls } = requirePlivo();
+      const rawCallUuid = legUuid.replace(/^plivo:/, "");
+      const rec = await plivo.startRecording(rawCallUuid, urls.recording);
+      recordingId = `plivo:${rec.recordingId}`;
+      recordingUrl = rec.url;
+    } else {
+      const { vobiz, urls } = requireVobiz();
+      const rec = await vobiz.startRecording(legUuid, urls.recording);
+      recordingId = rec.recordingId;
+      recordingUrl = rec.url;
+    }
     await prisma.$transaction(async (tx) => {
       const count = await tx.callRecording.count({ where: { callId } });
-      await tx.callRecording.create({
-        data: {
+      await tx.callRecording.upsert({
+        where: { providerRecordingId: recordingId },
+        create: {
           callId,
           segmentNo: count + 1,
           status: "recording",
-          providerRecordingId: rec.recordingId,
-          providerUrl: rec.url || null,
+          providerRecordingId: recordingId,
+          providerUrl: recordingUrl || null,
         },
+        update: { providerUrl: recordingUrl || undefined },
       });
       await tx.call.update({ where: { id: callId }, data: { recordingOn: true } });
     });
@@ -628,6 +787,124 @@ export function createDialerService(
   const response = (inner: string) =>
     `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`;
 
+  async function answerPlivoInbound(params: Record<string, string>, uuid: string): Promise<string> {
+    const { plivo, urls } = requirePlivo();
+    const from = toE164(params.From ?? "");
+    const to = toE164(params.To ?? "");
+    if (!uuid || !from || to !== plivo.callerId) return plivoHangupXml();
+    const compliance = await settings.compliance();
+    if (!compliance.testNumbers.includes(from)) return plivoHangupXml();
+
+    let call = await prisma.call.findFirst({
+      where: { telephonyProvider: "plivo", direction: "inbound", providerCallId: `plivo:${uuid}` },
+      include: { prospect: { select: { ownerId: true } } },
+    });
+    if (!call) {
+      const prospect = await inboundProspect(from);
+      try {
+        call = await prisma.$transaction(async (tx) => {
+          const contact = prospect ? null : await inboundContact(tx, from);
+          const type = await tx.callType.findUnique({ where: { key: "inbound" } });
+          const plan = await planFor(
+            tx,
+            contact,
+            type ?? { recordingRule: "always", defaultOn: true },
+          );
+          // Manual restart/stop notices have no completion signal; fixed recording uses a
+          // provider XML sequence so the inbound caller hears the notice before agents ring.
+          if (plan.control) return null;
+          await reservePlivoCapacity(tx, 2, false, new Date(), uuid);
+          return tx.call.create({
+            data: {
+              channel: "human",
+              direction: "inbound",
+              callType: type?.name ?? "Inbound",
+              callTypeId: type?.id ?? null,
+              contactId: contact?.id ?? null,
+              leadId: contact?.leadId ?? null,
+              numberSeries: "ordinary",
+              telephonyProvider: "plivo",
+              providerCallId: `plivo:${uuid}`,
+              providerRequestId: params.RequestUUID || null,
+              providerReservedLegs: 2,
+              prospectId: prospect?.id ?? null,
+              e164: from,
+              callerId: plivo.callerId,
+              status: "ringing_agents" satisfies TeamCallStatus,
+              language: contact?.language ?? null,
+              recordingDecision: plan.reason,
+              recordingControl: false,
+              startedAt: new Date(),
+            },
+            include: { prospect: { select: { ownerId: true } } },
+          });
+        });
+      } catch (error) {
+        // Concurrent answer retries can race on the provider call UUID; load the winner's row.
+        if (!(error && typeof error === "object" && "code" in error && error.code === "P2002"))
+          throw error;
+        call = await prisma.call.findFirst({
+          where: {
+            telephonyProvider: "plivo",
+            direction: "inbound",
+            providerCallId: `plivo:${uuid}`,
+          },
+          include: { prospect: { select: { ownerId: true } } },
+        });
+      }
+    }
+    if (!call || call.endedAt || call.recordingControl) return plivoHangupXml();
+
+    // A duplicate signed callback cannot execute another Dial instruction.
+    const claimed = await prisma.call.updateMany({
+      where: { id: call.id, status: "ringing_agents", answeredAt: null, endedAt: null },
+      data: { status: "dialing_agent" },
+    });
+    if (!claimed.count) return plivoHangupXml();
+
+    const agents = (await onDutyMobiles(call.prospect?.ownerId ?? null)).filter((agent) =>
+      compliance.testNumbers.includes(agent.mobile),
+    );
+    if (!agents.length) return plivoHangupXml();
+    const firstAgent = agents[0];
+    if (!firstAgent) return plivoHangupXml();
+    const dialer = await settings.dialer();
+    const maxAgentLegs = Math.max(1, Math.min(agents.length, (deps.plivoMaxLegs ?? 2) - 1));
+    const ownerFirst = Boolean(call.prospect?.ownerId && agents[0]?.id === call.prospect.ownerId);
+    const simultaneous = dialer.inboundRing === "simultaneous";
+    const selected = simultaneous && !ownerFirst ? agents.slice(0, maxAgentLegs) : [firstAgent];
+    if (!(await resizePlivoReservation(call.id, selected.length + 1, `${call.id}:inbound:0`)))
+      return plivoHangupXml();
+    const action = new URL(urls.status);
+    action.searchParams.set("step", String(selected.length));
+    const noticeBeforeDial = startsOn(call.recordingDecision)
+      ? await notice.playback(noticeLanguage(call.language))
+      : undefined;
+    const noticeElement = noticeBeforeDial
+      ? noticeBeforeDial.kind === "play"
+        ? { kind: "play" as const, url: noticeBeforeDial.url }
+        : {
+            kind: "speak" as const,
+            text: noticeBeforeDial.text,
+            language:
+              noticeBeforeDial.language === "hi-IN"
+                ? "hi"
+                : noticeBeforeDial.language === "kn-IN"
+                  ? "en-IN"
+                  : "en-IN",
+          }
+      : undefined;
+    return plivoDialXml({
+      callerId: plivo.callerId,
+      numbers: selected.map((agent) => agent.mobile),
+      actionUrl: action.toString(),
+      callbackUrl: urls.status,
+      timeoutSec: dialer.ringSeconds,
+      timeLimitSec: CALL_TIME_LIMIT_SEC,
+      ...(noticeElement ? { noticeBeforeDial: noticeElement } : {}),
+    });
+  }
+
   /**
    * The Phone-call fallback (§11.1 step 7): once a website lead that chose a phone call has 2
    * unanswered team calls, its owner gets one task to email the customer from the team mailbox.
@@ -787,7 +1064,7 @@ export function createDialerService(
       prisma.user.findUnique({ where: { id: userId }, select: { callMode: true } }),
       settings.sourcing(),
     ]);
-    const automaticAvailable = Boolean(deps.vobiz && deps.urls);
+    const automaticAvailable = await automaticConfigured();
     return {
       mode: effectiveCallMode(
         (user?.callMode as CallMode | null) ?? null,
@@ -915,6 +1192,20 @@ export function createDialerService(
   }
 
   const service = {
+    providerReady,
+    selectedProvider,
+    automaticConfigured,
+    async assertOwnsNumber(e164: string, provider: "vobiz" | "plivo", field: string) {
+      const client = provider === "plivo" ? deps.plivo : deps.vobiz;
+      if (!client)
+        throw new AppError("service_unavailable", teamCallBlockLabels.vobiz_not_configured);
+      if (!(await client.ownsNumber(e164)))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          [field]: [
+            `This number is not on the company's ${provider === "plivo" ? "Plivo" : "Vobiz"} account.`,
+          ],
+        });
+    },
     /** What the agent sees before clicking Call: the block reason, if any, and the series. */
     async check(
       auth: AuthContext,
@@ -988,7 +1279,6 @@ export function createDialerService(
           );
       }
       if (f.block) throw new AppError("conflict", await blockText(f.block), { block: f.block });
-      const { vobiz, urls } = requireVobiz();
       const e164 = phone?.e164 ?? "";
       const mobile = agent.mobileE164 ?? "";
       const leadId =
@@ -997,6 +1287,117 @@ export function createDialerService(
           ? input.leadId
           : (contact.leads[0]?.id ?? null);
       const plan = await planFor(prisma, contact, type);
+
+      if ((await selectedProvider()) === "plivo") {
+        const { plivo, urls } = requirePlivo();
+        const compliance = await settings.compliance();
+        const callerId = await callerIdFor("plivo");
+        if (!callerId)
+          throw new AppError("service_unavailable", "Plivo ordinary caller ID is not set.");
+        if (
+          (await plivoMode()) === "test" &&
+          (!compliance.testNumbers.includes(mobile) || !compliance.testNumbers.includes(e164))
+        )
+          throw new AppError("conflict", "Plivo test mode only permits authorized test numbers.");
+        // Plivo uses the call type's fixed recording choice. In-call Record/Stop controls are
+        // disabled because notice playback completion is not observable on this provider.
+        if (!(await plivo.ownsNumber(callerId)))
+          throw new AppError(
+            "conflict",
+            "The configured Plivo caller ID is not owned by this account.",
+          );
+        const correlation = randomUUID();
+        const call = await prisma.$transaction(async (tx) => {
+          await reservePlivoCapacity(tx, 2, true, now, correlation);
+          return tx.call.create({
+            data: {
+              channel: "human",
+              direction: "outbound",
+              callType: type.name,
+              callTypeId: type.id,
+              agentId: auth.user.id,
+              contactId: contact.id,
+              leadId,
+              numberSeries: f.series,
+              telephonyProvider: "plivo",
+              providerCallId: `pending:${correlation}`,
+              providerAttemptId: correlation,
+              providerReservedLegs: 2,
+              e164,
+              callerId,
+              status: "dialing_agent" satisfies TeamCallStatus,
+              language: contact.language,
+              recordingDecision: plan.reason,
+              recordingControl: false,
+              startedAt: now,
+            },
+          });
+        });
+        try {
+          const answerUrl = new URL(urls.answer);
+          answerUrl.searchParams.set("attempt", correlation);
+          const hangupUrl = new URL(urls.hangup);
+          hangupUrl.searchParams.set("attempt", correlation);
+          const accepted = await plivo.makeCall({
+            to: mobile,
+            from: callerId,
+            answerUrl: answerUrl.toString(),
+            hangupUrl: hangupUrl.toString(),
+            ringTimeoutSec: (await settings.dialer()).ringSeconds,
+            timeLimitSec: CALL_TIME_LIMIT_SEC + 120,
+          });
+          await prisma.call.update({
+            where: { id: call.id },
+            data: { providerRequestId: accepted.requestUuid },
+          });
+        } catch (error) {
+          if (error instanceof PlivoApiError && error.status >= 400 && error.status < 500) {
+            await prisma.call.update({
+              where: { id: call.id },
+              data: {
+                status: "failed",
+                endedAt: new Date(),
+                providerReservedLegs: 0,
+                failureReason: "Plivo rejected the call request.",
+              },
+            });
+            throw new AppError(
+              error.status === 429 ? "rate_limited" : "service_unavailable",
+              error.status === 429
+                ? "Plivo rejected the call because its rate or capacity limit was reached."
+                : "Plivo rejected the call request. Check the Plivo account and caller ID configuration.",
+            );
+          }
+          // A create timeout may mean Plivo accepted the request. Preserve the active attempt and
+          // correlation so callbacks can reconcile it; do not redial or fall back to Vobiz.
+          await prisma.call.update({
+            where: { id: call.id },
+            data: { failureReason: "Plivo create outcome unresolved; awaiting signed callback." },
+          });
+          throw new AppError(
+            "service_unavailable",
+            "Plivo call outcome is unresolved. Wait for provider callbacks before trying again.",
+          );
+        }
+        await writeAudit(prisma, {
+          ...meta,
+          action: "call.placed",
+          entity: "call",
+          entityId: call.id,
+          after: {
+            contactId: contact.id,
+            callType: type.name,
+            provider: "plivo",
+            recording: plan.reason,
+          },
+        });
+        return this.get(auth, call.id);
+      }
+
+      const { vobiz, urls } = requireVobiz();
+      const callerId = await callerIdFor("vobiz");
+      if (!callerId)
+        throw new AppError("service_unavailable", "Vobiz ordinary caller ID is not set.");
 
       const call = await prisma.call.create({
         data: {
@@ -1008,6 +1409,8 @@ export function createDialerService(
           contactId: contact.id,
           leadId,
           numberSeries: f.series,
+          telephonyProvider: "vobiz",
+          callerId,
           // Replaced by the Vobiz call UUID below; unique, so it is a fresh placeholder.
           providerCallId: `pending:${createHash("sha256").update(`${auth.user.id}:${now.toISOString()}:${Math.random()}`).digest("hex").slice(0, 32)}`,
           e164,
@@ -1023,6 +1426,7 @@ export function createDialerService(
           to: mobile,
           answerUrl: urls.answer,
           hangupUrl: urls.hangup,
+          from: callerId,
           ringTimeoutSec: (await settings.dialer()).ringSeconds,
           timeLimitSec: CALL_TIME_LIMIT_SEC + 120,
         });
@@ -1177,6 +1581,11 @@ export function createDialerService(
         throw new AppError("forbidden", "Recording on this call follows its call type's rule.");
       if (call.status !== "connected" || call.endedAt)
         throw new AppError("conflict", "Recording can only change while the call is connected.");
+      if (call.telephonyProvider === "plivo")
+        throw new AppError(
+          "conflict",
+          "Plivo manual recording controls are unavailable until notice playback completion can be verified.",
+        );
       const { vobiz } = requireVobiz();
       if (on === call.recordingOn) return this.get(auth, callId);
       if (on) {
@@ -1202,8 +1611,26 @@ export function createDialerService(
       const call = await prisma.call.findUnique({ where: { id: callId } });
       if (!call || call.agentId !== auth.user.id) throw notFound("Call");
       if (call.endedAt) return this.get(auth, callId);
-      const { vobiz } = requireVobiz();
-      if (!call.providerCallId.startsWith("pending:")) await vobiz.hangup(call.providerCallId);
+      if (call.telephonyProvider === "plivo") {
+        const { plivo } = requirePlivo();
+        if (call.providerCallId.startsWith("pending:")) {
+          if (!call.providerRequestId)
+            throw new AppError(
+              "conflict",
+              "The Plivo call outcome is unresolved; wait for its signed callback before retrying.",
+            );
+          await plivo.cancelRequest(call.providerRequestId);
+          await prisma.call.update({
+            where: { id: call.id },
+            data: { failureReason: "Plivo request cancellation sent; awaiting signed status." },
+          });
+        } else {
+          await plivo.hangup(call.providerCallId);
+        }
+      } else {
+        const { vobiz } = requireVobiz();
+        if (!call.providerCallId.startsWith("pending:")) await vobiz.hangup(call.providerCallId);
+      }
       await writeAudit(prisma, {
         ...meta,
         action: "call.hung_up",
@@ -1240,17 +1667,22 @@ export function createDialerService(
 
     // ---------- Prospect calls (§3.1 "Prospect calls", §11.5 step 7) ----------
 
-    /** The 140 caller ID must start with +91140 and be on this Vobiz account (§3.1). */
-    async assertOwns140(e164: string) {
+    /** Verify the 140 caller ID belongs to its configured provider. */
+    async assertOwns140(e164: string, providerOverride?: "vobiz" | "plivo") {
+      const provider = providerOverride ?? (await selectedProvider());
+      const field = provider === "plivo" ? "plivoCallerId140" : "callerId140";
       if (!/^\+91140\d{7}$/.test(e164))
         throw new AppError("validation_failed", "Some fields are invalid.", {
-          callerId140: ["A 140-series number starts with +91140 and has 7 more digits."],
+          [field]: ["A 140-series number starts with +91140 and has 7 more digits."],
         });
-      if (!deps.vobiz)
+      const client = provider === "plivo" ? deps.plivo : deps.vobiz;
+      if (!client)
         throw new AppError("service_unavailable", teamCallBlockLabels.vobiz_not_configured);
-      if (!(await deps.vobiz.ownsNumber(e164)))
+      if (!(await client.ownsNumber(e164)))
         throw new AppError("validation_failed", "Some fields are invalid.", {
-          callerId140: ["This number is not on the company's Vobiz account."],
+          [field]: [
+            `This number is not on the company's ${provider === "plivo" ? "Plivo" : "Vobiz"} account.`,
+          ],
         });
     },
 
@@ -1494,15 +1926,148 @@ export function createDialerService(
           "conflict",
           "Your call mode is Manual. Call from your own phone and save the outcome.",
         );
-      await refuse(await prospectFacts(p.e164, agent.mobileE164, now, p.businessLineId), p, now);
+      const provider = await selectedProvider();
+      await refuse(
+        await prospectFacts(p.e164, agent.mobileE164, now, p.businessLineId, provider),
+        p,
+        now,
+      );
+      const plan = await planFor(prisma, null, type);
+      if (provider === "plivo") {
+        const { plivo, urls } = requirePlivo();
+        const compliance = await settings.compliance();
+        const agentMobile = agent.mobileE164 ?? "";
+        const destination = p.e164;
+        if (!destination || !agentMobile)
+          throw new AppError(
+            "conflict",
+            "A valid prospect and agent phone are required for calling.",
+          );
+        // Test mode is restricted to approved numbers. Service-mode prospect calls still pass
+        // the shared prospect switch, suppression, hours, attempt and 140 caller-ID checks.
+        if (
+          (await plivoMode()) === "test" &&
+          (!compliance.testNumbers.includes(destination) ||
+            !compliance.testNumbers.includes(agentMobile))
+        )
+          throw new AppError(
+            "conflict",
+            "Plivo prospect calls are restricted to authorized test numbers.",
+          );
+        const callerId140 = (await settings.sourcing()).plivoCallerId140;
+        const ordinaryCallerId = await callerIdFor("plivo");
+        if (!ordinaryCallerId)
+          throw new AppError("service_unavailable", "Plivo ordinary caller ID is not set.");
+        if (!callerId140 && !compliance.testNumbers.includes(destination))
+          throw new AppError("conflict", teamCallBlockLabels.no_140_caller_id);
+        const callerId = callerId140 ?? ordinaryCallerId;
+        if (!callerId)
+          throw new AppError(
+            "service_unavailable",
+            "The selected Plivo caller ID is not configured.",
+          );
+        if (!(await plivo.ownsNumber(callerId)))
+          throw new AppError(
+            "conflict",
+            "The configured Plivo caller ID is not owned by this account.",
+          );
+        const correlation = randomUUID();
+        const call = await prisma.$transaction(async (tx) => {
+          await reservePlivoCapacity(tx, 2, true, now, correlation);
+          return tx.call.create({
+            data: {
+              channel: "human",
+              direction: "outbound",
+              callType: type.name,
+              callTypeId: type.id,
+              agentId: auth.user.id,
+              prospectId: p.id,
+              contactId: p.convertedContactId,
+              leadId: p.convertedLeadId,
+              numberSeries: callerId140 ? "140" : "ordinary",
+              telephonyProvider: "plivo",
+              providerCallId: `pending:${correlation}`,
+              providerAttemptId: correlation,
+              providerReservedLegs: 2,
+              callerId,
+              e164: destination,
+              status: "dialing_agent" satisfies TeamCallStatus,
+              language: "en",
+              recordingDecision: plan.reason,
+              recordingControl: false,
+              startedAt: now,
+            },
+          });
+        });
+        try {
+          const answerUrl = new URL(urls.answer);
+          answerUrl.searchParams.set("attempt", correlation);
+          const hangupUrl = new URL(urls.hangup);
+          hangupUrl.searchParams.set("attempt", correlation);
+          const accepted = await plivo.makeCall({
+            to: agentMobile,
+            from: callerId,
+            answerUrl: answerUrl.toString(),
+            hangupUrl: hangupUrl.toString(),
+            ringTimeoutSec: (await settings.dialer()).ringSeconds,
+            timeLimitSec: CALL_TIME_LIMIT_SEC + 120,
+          });
+          await prisma.call.update({
+            where: { id: call.id },
+            data: { providerRequestId: accepted.requestUuid },
+          });
+        } catch (error) {
+          if (error instanceof PlivoApiError && error.status >= 400 && error.status < 500) {
+            await prisma.call.update({
+              where: { id: call.id },
+              data: {
+                status: "failed",
+                endedAt: new Date(),
+                providerReservedLegs: 0,
+                failureReason: "Plivo rejected the call request.",
+              },
+            });
+            throw new AppError(
+              error.status === 429 ? "rate_limited" : "service_unavailable",
+              "Plivo rejected the prospect test call request.",
+            );
+          }
+          await prisma.call.update({
+            where: { id: call.id },
+            data: { failureReason: "Plivo create outcome unresolved; awaiting signed callback." },
+          });
+          throw new AppError(
+            "service_unavailable",
+            "Plivo call outcome is unresolved. Wait for provider callbacks before trying again.",
+          );
+        }
+        await prisma.prospect.update({
+          where: { id: p.id },
+          data: { lastActivityAt: now, ...(p.firstCallAt ? {} : { firstCallAt: now }) },
+        });
+        await writeAudit(prisma, {
+          ...meta,
+          action: "call.placed",
+          entity: "call",
+          entityId: call.id,
+          after: {
+            prospectId: p.id,
+            callType: type.name,
+            callerId,
+            provider: "plivo",
+            recording: plan.reason,
+          },
+        });
+        return this.get(auth, call.id);
+      }
       const { vobiz, urls } = requireVobiz();
       const s = await settings.sourcing();
       const compliance = await settings.compliance();
       const isTest = compliance.testNumbers.includes(p.e164 ?? "");
       // Always the 140 number for prospects; a test number may be called before one exists.
-      const callerId = s.callerId140 ?? (isTest ? vobiz.callerId : null);
+      const ordinaryCallerId = await callerIdFor("vobiz");
+      const callerId = s.callerId140 ?? (isTest ? ordinaryCallerId : null);
       if (!callerId) throw new AppError("conflict", teamCallBlockLabels.no_140_caller_id);
-      const plan = await planFor(prisma, null, type);
       const call = await prisma.call.create({
         data: {
           channel: "human",
@@ -1514,6 +2079,7 @@ export function createDialerService(
           contactId: p.convertedContactId,
           leadId: p.convertedLeadId,
           numberSeries: s.callerId140 ? "140" : "ordinary",
+          telephonyProvider: "vobiz",
           callerId,
           providerCallId: `pending:${createHash("sha256").update(`${auth.user.id}:${now.toISOString()}:${Math.random()}`).digest("hex").slice(0, 32)}`,
           e164: p.e164 ?? "",
@@ -1567,6 +2133,17 @@ export function createDialerService(
     /** The power queue on "My prospects" (§11.5 step 7): it loads details and never dials. */
     async prospectQueue(auth: AuthContext, now = new Date()) {
       const SIZE = 25;
+      const s = await settings.sourcing();
+      const permitted: string[] = [];
+      for (const p of await prisma.prospect.findMany({
+        where: {
+          ownerId: auth.user.id,
+          candidateId: { not: null },
+          status: { in: ["assigned", "retry", "follow_up"] },
+        },
+      }))
+        if ((await eligible(prisma, p, s, now, true)).some((x) => x.id === auth.user.id))
+          permitted.push(p.id);
       const select = {
         tasks: {
           where: { status: "open" },
@@ -1576,6 +2153,9 @@ export function createDialerService(
         },
         id: true,
         name: true,
+        contactName: true,
+        jobTitle: true,
+        recommendation: true,
         e164: true,
         category: true,
         area: true,
@@ -1587,6 +2167,7 @@ export function createDialerService(
         businessLine: { select: { name: true, lostReasons: true } },
       } satisfies Prisma.ProspectSelect;
       const mine = {
+        OR: [{ candidateId: null }, { id: { in: permitted } }],
         ownerId: auth.user.id,
         status: { in: ["assigned", "retry", "follow_up"] },
         e164: { not: null },
@@ -1701,6 +2282,151 @@ export function createDialerService(
 
     // ---------- Vobiz call control (answer XML) ----------
 
+    /** Plivo answers are correlated to the pending attempt, never by phone and time. */
+    async answerPlivo(params: Record<string, string>, attempt: string | null): Promise<string> {
+      if ((params.Direction ?? "").toLowerCase() === "inbound") {
+        const uuid = params.CallUUID ?? "";
+        return answerPlivoInbound(params, uuid);
+      }
+      if (!attempt || !/^[0-9a-f-]{36}$/i.test(attempt)) return plivoHangupXml();
+      const { plivo, urls } = requirePlivo();
+      const pendingId = `pending:${attempt}`;
+      const uuid = params.CallUUID ?? "";
+      const requestUuid = params.RequestUUID ?? "";
+      if (!uuid || (params.Direction ?? "").toLowerCase() !== "outbound") return plivoHangupXml();
+      const call = await prisma.call.findFirst({
+        where: {
+          telephonyProvider: "plivo",
+          channel: "human",
+          manual: false,
+          direction: "outbound",
+          providerAttemptId: attempt,
+          providerCallId: pendingId,
+          endedAt: null,
+        },
+        include: {
+          contact: { select: { language: true } },
+          prospect: {
+            select: {
+              id: true,
+              status: true,
+              ownerId: true,
+              businessLineId: true,
+              convertedLeadId: true,
+            },
+          },
+        },
+      });
+      if (
+        !call ||
+        call.failureReason?.startsWith("Plivo request cancellation sent") ||
+        (requestUuid && call.providerRequestId && requestUuid !== call.providerRequestId)
+      )
+        return plivoHangupXml();
+      const agent = call.agentId
+        ? await prisma.user.findUnique({
+            where: { id: call.agentId },
+            select: { mobileE164: true },
+          })
+        : null;
+      const from = toE164(params.From ?? "");
+      const to = toE164(params.To ?? "");
+      if (
+        !agent?.mobileE164 ||
+        to !== agent.mobileE164 ||
+        from !== call.callerId ||
+        call.recordingControl
+      )
+        return plivoHangupXml();
+
+      const contact = call.contactId
+        ? await prisma.contact.findFirst({
+            where: { id: call.contactId, mergedIntoId: null },
+            include: {
+              owner: { select: { teamId: true } },
+              phones: { orderBy: [{ primary: "desc" }, { createdAt: "asc" }] },
+              leads: {
+                where: { stage: { notIn: await closedStages(prisma) } },
+                orderBy: { createdAt: "desc" },
+                take: 1,
+                select: { id: true, stage: true, source: true },
+              },
+            },
+          })
+        : null;
+      if (!contact && !call.prospect) return plivoHangupXml();
+      const now = new Date();
+      if (call.prospectId && call.prospect) {
+        if (call.prospect.status === "closed") return plivoHangupXml();
+        let ownerId = call.prospect.ownerId;
+        if (call.prospect.status === "converted" && call.prospect.convertedLeadId) {
+          ownerId =
+            (
+              await prisma.lead.findUnique({
+                where: { id: call.prospect.convertedLeadId },
+                select: { ownerId: true },
+              })
+            )?.ownerId ?? null;
+        }
+        if (ownerId !== call.agentId) return plivoHangupXml();
+        const block = await prospectFacts(
+          call.e164,
+          agent.mobileE164,
+          now,
+          call.prospect.businessLineId,
+          "plivo",
+        );
+        if (block) return plivoHangupXml();
+      } else if (contact) {
+        const eligibility = await facts(contact, call.e164, agent.mobileE164, now);
+        if (eligibility.block) return plivoHangupXml();
+      }
+      if (await consent.isSuppressed(prisma, { e164: call.e164 }, "call")) return plivoHangupXml();
+      const compliance = await settings.compliance();
+      if (
+        (await plivoMode()) === "test" &&
+        (!compliance.testNumbers.includes(agent.mobileE164) ||
+          !compliance.testNumbers.includes(call.e164))
+      )
+        return plivoHangupXml();
+
+      const liveId = `plivo:${uuid}`;
+      const claimed = await prisma.call.updateMany({
+        where: {
+          id: call.id,
+          providerCallId: pendingId,
+          status: "dialing_agent",
+          endedAt: null,
+        },
+        data: {
+          providerCallId: liveId,
+          ...(requestUuid ? { providerRequestId: requestUuid } : {}),
+          status: "dialing_customer",
+        },
+      });
+      if (!claimed.count) return plivoHangupXml();
+
+      const action = new URL(urls.status);
+      action.searchParams.set("step", "0");
+      action.searchParams.set("attempt", attempt);
+      const callback = new URL(urls.status);
+      callback.searchParams.set("attempt", attempt);
+      const noticeUrl = startsOn(call.recordingDecision) ? new URL(urls.notice) : null;
+      if (noticeUrl) {
+        noticeUrl.searchParams.set("attempt", attempt);
+        noticeUrl.searchParams.set("notice", noticeLanguage(call.contact?.language));
+      }
+      return plivoDialXml({
+        callerId: call.callerId ?? plivo.callerId,
+        numbers: [call.e164],
+        actionUrl: action.toString(),
+        callbackUrl: callback.toString(),
+        timeoutSec: (await settings.dialer()).ringSeconds,
+        timeLimitSec: CALL_TIME_LIMIT_SEC,
+        ...(noticeUrl ? { confirmSoundUrl: noticeUrl.toString() } : {}),
+      });
+    },
+
     /**
      * The answer_url (§11.4 step 4). Outbound: the agent picked up, so dial the customer with
      * the company caller ID and the notice as confirmSound when recording is on. Inbound: play
@@ -1715,7 +2441,12 @@ export function createDialerService(
         let call = null;
         for (let i = 0; i < 10 && !call; i++) {
           call = await prisma.call.findFirst({
-            where: { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+            where: {
+              AND: [
+                { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+                vobizOwner,
+              ],
+            },
             include: { contact: { select: { language: true } } },
           });
           if (!call) await new Promise((r) => setTimeout(r, 300));
@@ -1738,7 +2469,9 @@ export function createDialerService(
 
       // Inbound (§11.4 step 8).
       const from = toE164(p.From ?? "") ?? p.From ?? "unknown";
-      const existing = await prisma.call.findUnique({ where: { providerCallId: uuid } });
+      const existing = await prisma.call.findFirst({
+        where: { AND: [{ providerCallId: uuid }, vobizOwner] },
+      });
       // A call from a prospect's phone is matched to the prospect and rings its owner first
       // (§11.4 step 8, §11.5): 140-series numbers cannot receive calls.
       const prospect = toE164(from) ? await inboundProspect(from) : null;
@@ -1757,6 +2490,7 @@ export function createDialerService(
               contactId: c?.id ?? null,
               leadId: c?.leadId ?? null,
               numberSeries: "ordinary",
+              telephonyProvider: "vobiz",
               providerCallId: uuid,
               prospectId: prospect?.id ?? null,
               e164: from,
@@ -1794,8 +2528,8 @@ export function createDialerService(
       const { vobiz, urls } = requireVobiz();
       const status = dialStatus(p.DialStatus);
       const uuid = p.DialALegUUID || p.CallUUID || "";
-      const call = await prisma.call.findUnique({
-        where: { providerCallId: uuid },
+      const call = await prisma.call.findFirst({
+        where: { AND: [{ providerCallId: uuid }, vobizOwner] },
         include: { prospect: { select: { ownerId: true } } },
       });
       if (call?.direction === "inbound" && status !== "completed") {
@@ -1869,12 +2603,226 @@ export function createDialerService(
       }
     },
 
+    async statusPlivo(
+      params: Record<string, string>,
+      actionStep: number | null,
+      attempt: string | null = null,
+    ): Promise<string | undefined> {
+      const action = (params.DialAction ?? "").toLowerCase();
+      const rawA = params.DialALegUUID ?? params.CallUUID ?? "";
+      if (attempt && !/^[0-9a-f-]{36}$/i.test(attempt))
+        return actionStep === null ? undefined : plivoHangupXml();
+      if (!rawA && !attempt) return actionStep === null ? undefined : plivoHangupXml();
+      const call = await prisma.call.findFirst({
+        where: {
+          telephonyProvider: "plivo",
+          endedAt: null,
+          OR: [
+            ...(rawA ? [{ providerCallId: `plivo:${rawA}` }] : []),
+            ...(attempt ? [{ providerAttemptId: attempt }] : []),
+          ],
+        },
+        include: { prospect: { select: { ownerId: true } } },
+      });
+      if (
+        !call ||
+        (call.providerRequestId &&
+          params.RequestUUID &&
+          call.providerRequestId !== params.RequestUUID)
+      )
+        return actionStep === null ? undefined : plivoHangupXml();
+      if (
+        (attempt && call.providerAttemptId !== attempt) ||
+        (rawA &&
+          !call.providerCallId.startsWith("pending:") &&
+          call.providerCallId !== `plivo:${rawA}`)
+      )
+        return actionStep === null ? undefined : plivoHangupXml();
+      const a = rawA ? `plivo:${rawA}` : call.providerCallId;
+      if (actionStep !== null) {
+        const dialStatus = (params.DialStatus ?? params.DialBLegStatus ?? "unknown").toLowerCase();
+        const legId = params.DialBLegUUID ?? "none";
+        const eventKey = `plivo:dial-action:${call.id}:${actionStep}:${dialStatus}:${legId}`;
+        const claimed = await prisma.webhookEvent.createMany({
+          data: [
+            {
+              provider: "plivo",
+              eventKey,
+              payload: {
+                kind: "dial-action",
+                callId: call.id,
+                step: actionStep,
+                dialStatus,
+                legId,
+              },
+              status: "processed",
+              processedAt: new Date(),
+            },
+          ],
+          skipDuplicates: true,
+        });
+        if (!claimed.count) return plivoHangupXml();
+      }
+      const rawEvent =
+        action === "answer"
+          ? "dialanswer"
+          : action === "connected"
+            ? "dialconnected"
+            : "dialhangup";
+      const normalized: VobizParams = {
+        ...params,
+        Event: rawEvent,
+        CallUUID: a,
+        DialALegUUID: a,
+        ...(params.DialBLegUUID ? { DialBLegUUID: `plivo:${params.DialBLegUUID}` } : {}),
+        DialStatus: params.DialStatus ?? params.DialBLegStatus ?? "",
+        DialBLegHangupCause:
+          params.DialBLegHangupCauseName ?? params.DialHangupCause ?? params.HangupCause ?? "",
+      };
+      if (actionStep !== null && params.DialStatus?.toLowerCase() === "completed") {
+        if (!call.answeredAt) {
+          const requiredRecording = startsOn(call.recordingDecision);
+          await prisma.call.updateMany({
+            where: { id: call.id, answeredAt: null, endedAt: null },
+            data: {
+              answeredAt: new Date(),
+              status: requiredRecording ? "failed" : "connected",
+              ...(requiredRecording
+                ? {
+                    failureReason:
+                      "Plivo connected callback was missed; required recording could not be confirmed.",
+                  }
+                : {}),
+            },
+          });
+        }
+      } else {
+        await this.onDialEvent(normalized, "plivo");
+      }
+      if (actionStep === null) return undefined;
+      if (params.DialStatus?.toLowerCase() === "completed") return plivoHangupXml();
+      if (call.direction !== "inbound") return plivoHangupXml();
+      requirePlivo();
+
+      const [dialer, compliance] = await Promise.all([settings.dialer(), settings.compliance()]);
+      const agents = (await onDutyMobiles(call.prospect?.ownerId ?? null)).filter((agent) =>
+        compliance.testNumbers.includes(agent.mobile),
+      );
+      const maxAgentLegs = Math.max(1, Math.min(agents.length, (deps.plivoMaxLegs ?? 2) - 1));
+      const simultaneous = dialer.inboundRing === "simultaneous";
+      let next: { id: string; mobile: string }[];
+      let nextStep: number;
+      if (simultaneous) {
+        const start = actionStep;
+        const end = Math.min(agents.length, start + maxAgentLegs);
+        next = agents.slice(start, end);
+        nextStep = end;
+      } else {
+        const nextAgent = agents[actionStep];
+        next = nextAgent ? [nextAgent] : [];
+        nextStep = actionStep + 1;
+      }
+      if (!next.length) return plivoHangupXml();
+      if (
+        !(await resizePlivoReservation(
+          call.id,
+          next.length + 1,
+          `${call.id}:inbound:${actionStep}:${nextStep}`,
+        ))
+      )
+        return plivoHangupXml();
+      const { plivo, urls } = requirePlivo();
+      const actionUrl = new URL(urls.status);
+      actionUrl.searchParams.set("step", String(nextStep));
+      return plivoDialXml({
+        callerId: plivo.callerId,
+        numbers: next.map((agent) => agent.mobile),
+        actionUrl: actionUrl.toString(),
+        callbackUrl: urls.status,
+        timeoutSec: dialer.ringSeconds,
+        timeLimitSec: CALL_TIME_LIMIT_SEC,
+      });
+    },
+
+    async noticePlivo(_params: Record<string, string>, attempt: string | null) {
+      if (!attempt || !/^[0-9a-f-]{36}$/i.test(attempt)) return plivoHangupXml();
+      const call = await prisma.call.findFirst({
+        where: {
+          telephonyProvider: "plivo",
+          providerAttemptId: attempt,
+          direction: "outbound",
+          endedAt: null,
+        },
+      });
+      if (!call || !startsOn(call.recordingDecision) || call.recordingControl)
+        return plivoHangupXml();
+      const playback = await notice.playback(noticeLanguage(call.language));
+      const language =
+        playback.kind === "speak"
+          ? playback.language === "hi-IN"
+            ? "hi"
+            : playback.language === "kn-IN"
+              ? "kn"
+              : "en-IN"
+          : call.language === "hi"
+            ? "hi"
+            : call.language === "kn"
+              ? "kn"
+              : "en-IN";
+      return plivoConfirmNoticeXml({
+        kind: playback.kind,
+        ...(playback.kind === "play" ? { url: playback.url } : {}),
+        text: playback.kind === "speak" ? playback.text : "",
+        language,
+      });
+    },
+
+    async hangupPlivo(params: Record<string, string>, attempt: string | null = null) {
+      const uuid = params.CallUUID ?? "";
+      if (!uuid && !params.RequestUUID && !attempt) return;
+      await this.onHangup(
+        {
+          ...params,
+          ...(uuid ? { CallUUID: `plivo:${uuid}` } : {}),
+          HangupCause: params.HangupCauseName ?? params.HangupCause ?? "",
+        },
+        "plivo",
+        attempt,
+      );
+    },
+
+    async recordingPlivo(params: Record<string, string>) {
+      const callUuid = params.call_uuid ?? params.CallUUID ?? "";
+      const recordingId = params.recording_id ?? "";
+      const durationMs = Number(params.recording_duration_ms ?? "0");
+      const durationSec =
+        Number(params.recording_duration ?? "0") ||
+        (Number.isFinite(durationMs) && durationMs > 0 ? durationMs / 1000 : 0);
+      if (!callUuid || !recordingId || !params.record_url) return;
+      await this.onRecording(
+        {
+          CallUUID: `plivo:${callUuid}`,
+          RecordingID: `plivo:${recordingId}`,
+          RecordUrl: params.record_url,
+          RecordingDuration: String(durationSec),
+        },
+        "plivo",
+      );
+    },
+
     /** Dial lifecycle on the bridged leg (§11.4 steps 4–6). */
-    async onDialEvent(p: VobizParams) {
+    async onDialEvent(p: VobizParams, provider: "vobiz" | "plivo" = "vobiz") {
       const uuid = p.DialALegUUID || p.CallUUID || "";
-      const call = await prisma.call.findUnique({ where: { providerCallId: uuid } });
+      const call = await prisma.call.findFirst({
+        where: {
+          AND: [
+            { providerCallId: uuid },
+            provider === "plivo" ? { telephonyProvider: "plivo" } : vobizOwner,
+          ],
+        },
+      });
       if (!call) {
-        logger.warn({ uuid, event: p.Event }, "vobiz dial event for an unknown call");
+        logger.warn({ uuid, event: p.Event, provider }, "telephony dial event for an unknown call");
         return;
       }
       const event = (p.Event ?? "").toLowerCase();
@@ -1900,7 +2848,24 @@ export function createDialerService(
           try {
             await startSegment(call.id, call.providerCallId);
           } catch (err) {
-            logger.error({ err, callId: call.id }, "vobiz recording did not start");
+            logger.error({ err, callId: call.id, provider }, "telephony recording did not start");
+            if (provider === "plivo") {
+              await prisma.call.update({
+                where: { id: call.id },
+                data: {
+                  status: "failed",
+                  failureReason: "Required Plivo recording did not start; call terminated.",
+                },
+              });
+              try {
+                await deps.plivo?.hangup(call.providerCallId);
+              } catch (hangupError) {
+                logger.error(
+                  { err: hangupError, callId: call.id },
+                  "Plivo call termination after recording failure was not confirmed",
+                );
+              }
+            }
           }
         }
         return;
@@ -1939,22 +2904,61 @@ export function createDialerService(
     },
 
     /** The first leg ended: the authoritative end of the call (§11.4 step 6). */
-    async onHangup(p: VobizParams) {
+    async onHangup(
+      p: VobizParams,
+      provider: "vobiz" | "plivo" = "vobiz",
+      attempt: string | null = null,
+    ) {
       const uuid = p.CallUUID || p.RequestUUID || "";
       const call = await prisma.call.findFirst({
-        where: { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+        where: {
+          AND:
+            provider === "plivo"
+              ? [
+                  { telephonyProvider: "plivo" },
+                  {
+                    OR: [
+                      ...(uuid ? [{ providerCallId: `plivo:${uuid}` }] : []),
+                      ...(p.RequestUUID ? [{ providerRequestId: p.RequestUUID }] : []),
+                      ...(attempt ? [{ providerAttemptId: attempt }] : []),
+                    ],
+                  },
+                ]
+              : [
+                  { providerCallId: { in: [uuid, p.RequestUUID ?? uuid].filter(Boolean) } },
+                  vobizOwner,
+                ],
+        },
         include: {
           lead: { select: { id: true, ownerId: true } },
           contact: { select: { name: true, ownerId: true } },
           prospect: { select: { id: true, name: true, ownerId: true, status: true } },
         },
       });
-      if (!call || call.endedAt) return;
+      if (
+        !call ||
+        (attempt && call.providerAttemptId !== attempt) ||
+        (provider === "plivo" &&
+          p.CallUUID?.startsWith("plivo:") &&
+          !call.providerCallId.startsWith("pending:") &&
+          call.providerCallId !== p.CallUUID)
+      )
+        return;
+      if (call.endedAt) return;
       const now = new Date();
       const status = call.status as TeamCallStatus;
-      const cause = call.hangupCause ?? (p.HangupCause ? p.HangupCause.slice(0, 200) : null);
+      const cause =
+        call.hangupCause ??
+        (p.HangupCause || p.HangupCauseName
+          ? (p.HangupCause ?? p.HangupCauseName ?? "").slice(0, 200)
+          : null);
       let final: TeamCallStatus;
-      if (call.answeredAt) final = "completed";
+      if (
+        call.failureReason?.startsWith("Plivo connected callback was missed; required recording") ||
+        call.failureReason?.startsWith("Required Plivo recording did not start")
+      )
+        final = "failed";
+      else if (call.answeredAt) final = "completed";
       else if (call.direction === "inbound") final = "missed";
       else if (status === "dnd_blocked" || isDndHangup(cause)) final = "dnd_blocked";
       else if (status === "dialing_agent") final = "agent_no_answer";
@@ -1965,20 +2969,15 @@ export function createDialerService(
         call.direction === "outbound" && (final === "no_answer" || final === "busy") ? final : null;
       const sourcing = await settings.sourcing();
       await prisma.$transaction(async (tx) => {
-        if (call.prospectId && autoOutcome && call.prospect)
-          await applyProspectOutcome(tx, {
-            prospectId: call.prospectId,
-            outcome: autoOutcome,
-            actorId: call.agentId,
-            unansweredBeforeClose: sourcing.unansweredBeforeClose,
-            calledAt: call.createdAt,
-          });
-        await tx.call.update({
-          where: { id: call.id },
+        // Claim the terminal transition before tasks, notifications or prospect outcomes. A
+        // provider may retry a hangup at any time; concurrent deliveries must not duplicate them.
+        const claimed = await tx.call.updateMany({
+          where: { id: call.id, endedAt: null },
           data: {
             status: final,
             endedAt: now,
             recordingOn: false,
+            providerReservedLegs: 0,
             durationSec: call.answeredAt
               ? Math.max(0, Math.round((now.getTime() - call.answeredAt.getTime()) / 1000))
               : 0,
@@ -1988,6 +2987,15 @@ export function createDialerService(
             hangupCause: cause,
           },
         });
+        if (claimed.count === 0) return;
+        if (call.prospectId && autoOutcome && call.prospect)
+          await applyProspectOutcome(tx, {
+            prospectId: call.prospectId,
+            outcome: autoOutcome,
+            actorId: call.agentId,
+            unansweredBeforeClose: sourcing.unansweredBeforeClose,
+            calledAt: call.createdAt,
+          });
         // Segments still running end with the call; their files arrive by callback.
         await tx.callRecording.updateMany({
           where: { callId: call.id, status: "recording" },
@@ -2017,6 +3025,14 @@ export function createDialerService(
           await tx.task.updateMany({
             where: { prospectId: pr.id, status: "open" },
             data: { status: "done", completedAt: now },
+          });
+          await closeOwnership(tx, {
+            prospectId: pr.id,
+            action: "closed",
+            reason: "dnd_blocked",
+            actorId: call.agentId,
+            occurredAt: now,
+            data: { automatic: true, provider: "dnd" },
           });
         }
         // DND is about the phone: the same number closes in every line (5 Dec 2026).
@@ -2090,20 +3106,33 @@ export function createDialerService(
     },
 
     /** A segment finished (§11.4 step 6): note its file, then download it to R2. */
-    async onRecording(p: VobizParams) {
-      const recordingId = p.recording_id || p.RecordingID || "";
+    async onRecording(p: VobizParams, provider: "vobiz" | "plivo" = "vobiz") {
+      const prefix = provider === "plivo" ? "plivo:" : "";
+      const recordingId = `${prefix}${(p.recording_id || p.RecordingID || "").replace(/^plivo:/, "")}`;
       const url = p.record_url || p.RecordUrl || p.RecordFile || "";
       const duration = Number(p.recording_duration || p.RecordingDuration || "0");
       let seg = recordingId
-        ? await prisma.callRecording.findUnique({ where: { providerRecordingId: recordingId } })
+        ? await prisma.callRecording.findFirst({
+            where: {
+              providerRecordingId: recordingId,
+              call: provider === "plivo" ? { telephonyProvider: "plivo" } : vobizOwner,
+            },
+          })
         : null;
       if (!seg) {
         // The callback beat our write of the start response; attach it to its call.
-        const call = await prisma.call.findUnique({
-          where: { providerCallId: p.call_uuid || p.CallUUID || "" },
+        const call = await prisma.call.findFirst({
+          where: {
+            AND: [
+              {
+                providerCallId: `${prefix}${(p.call_uuid || p.CallUUID || "").replace(/^plivo:/, "")}`,
+              },
+              provider === "plivo" ? { telephonyProvider: "plivo" } : vobizOwner,
+            ],
+          },
         });
         if (!call) {
-          logger.warn({ recordingId }, "vobiz recording for an unknown call");
+          logger.warn({ provider, recordingId }, "telephony recording for an unknown call");
           return;
         }
         const count = await prisma.callRecording.count({ where: { callId: call.id } });
@@ -2126,12 +3155,13 @@ export function createDialerService(
             Number.isFinite(duration) && duration > 0 ? Math.round(duration) : seg.durationSec,
         },
       });
-      await this.download(seg.id);
+      // Plivo's public callback persists a durable pending row and returns promptly. The worker
+      // sweep retries secure transfer; Vobiz keeps its existing queued callback behavior.
+      if (provider === "vobiz") await this.download(seg.id);
     },
 
     /** Copies one segment from Vobiz to R2 and removes Vobiz's copy (§3.4). Retried by the sweep. */
     async download(segmentId: string) {
-      const vobiz = deps.vobiz;
       const seg = await prisma.callRecording.findUnique({
         where: { id: segmentId },
         include: {
@@ -2139,6 +3169,7 @@ export function createDialerService(
             select: {
               id: true,
               createdAt: true,
+              telephonyProvider: true,
               agentId: true,
               leadId: true,
               contact: { select: { name: true } },
@@ -2146,9 +3177,10 @@ export function createDialerService(
           },
         },
       });
-      if (!seg || seg.status !== "pending" || !seg.providerUrl || !vobiz) return;
+      const provider = seg?.call.telephonyProvider === "plivo" ? deps.plivo : deps.vobiz;
+      if (!seg || seg.status !== "pending" || !seg.providerUrl || !provider) return;
       try {
-        const { bytes, mime, ext } = await vobiz.downloadRecording(seg.providerUrl);
+        const { bytes, mime, ext } = await provider.downloadRecording(seg.providerUrl);
         const key = `recordings/team/${seg.call.createdAt.toISOString().slice(0, 7)}/${seg.call.id}-${String(seg.segmentNo)}.${ext}`;
         await deps.store.put(key, bytes, mime);
         const retention = (await settings.recording()).retentionDays;
@@ -2184,13 +3216,16 @@ export function createDialerService(
         });
         if (seg.providerRecordingId) {
           try {
-            await vobiz.deleteRecording(seg.providerRecordingId);
+            await provider.deleteRecording(seg.providerRecordingId);
             await prisma.callRecording.update({
               where: { id: seg.id },
               data: { providerDeleted: true },
             });
           } catch (err) {
-            logger.warn({ err, segmentId }, "vobiz copy of a recording not deleted; retried later");
+            logger.warn(
+              { err, segmentId, provider: seg.call.telephonyProvider ?? "vobiz" },
+              "provider copy of a recording not deleted; retried later",
+            );
           }
         }
       } catch (err) {
@@ -2202,7 +3237,10 @@ export function createDialerService(
             status: attempts >= DOWNLOAD_MAX_ATTEMPTS ? "failed" : "pending",
           },
         });
-        logger.warn({ err, segmentId }, "vobiz recording download failed");
+        logger.warn(
+          { err, segmentId, provider: seg.call.telephonyProvider ?? "vobiz" },
+          "telephony recording download failed",
+        );
       }
     },
 
@@ -2212,24 +3250,38 @@ export function createDialerService(
      */
     async sweep(now = new Date()) {
       const pending = await prisma.callRecording.findMany({
-        where: { status: "pending", providerUrl: { not: null }, call: { channel: "human" } },
+        where: {
+          status: "pending",
+          providerUrl: { not: null },
+          call: {
+            channel: "human",
+            OR: [{ telephonyProvider: "plivo" }, vobizOwner],
+          },
+        },
         take: 20,
         select: { id: true },
       });
       for (const s of pending) await this.download(s.id);
-      if (deps.vobiz) {
+      if (deps.vobiz || deps.plivo) {
         const leftovers = await prisma.callRecording.findMany({
           where: {
             status: { in: ["stored", "deleted"] },
             providerDeleted: false,
             providerRecordingId: { not: null },
+            call: { OR: [{ telephonyProvider: "plivo" }, vobizOwner] },
           },
           take: 20,
-          select: { id: true, providerRecordingId: true },
+          select: {
+            id: true,
+            providerRecordingId: true,
+            call: { select: { telephonyProvider: true } },
+          },
         });
         for (const l of leftovers) {
           try {
-            await deps.vobiz.deleteRecording(l.providerRecordingId ?? "");
+            const provider = l.call.telephonyProvider === "plivo" ? deps.plivo : deps.vobiz;
+            if (!provider || !l.providerRecordingId) continue;
+            await provider.deleteRecording(l.providerRecordingId);
             await prisma.callRecording.update({
               where: { id: l.id },
               data: { providerDeleted: true },
@@ -2242,6 +3294,12 @@ export function createDialerService(
       await prisma.call.updateMany({
         where: {
           channel: "human",
+          NOT: {
+            AND: [
+              { telephonyProvider: "plivo" },
+              { failureReason: "Plivo create outcome unresolved; awaiting signed callback." },
+            ],
+          },
           endedAt: null,
           status: { in: [...liveTeamCallStatuses] },
           createdAt: { lt: new Date(now.getTime() - STALE_CALL_MS) },
@@ -2250,16 +3308,56 @@ export function createDialerService(
           status: "failed",
           endedAt: now,
           recordingOn: false,
+          providerReservedLegs: 0,
           failureReason: "No hangup reported",
         },
       });
       await prisma.webhookNonce.deleteMany({
         where: { createdAt: { lt: new Date(now.getTime() - 5 * 60 * 1000) } },
       });
+      await prisma.webhookEvent.deleteMany({
+        where: {
+          provider: "plivo",
+          eventKey: { startsWith: "plivo:leg-start:" },
+          createdAt: { lt: new Date(now.getTime() - 5 * 60 * 1000) },
+        },
+      });
     },
 
     /** Points the DID's inbound calls at Leadbase (§11.4 step 8). Admin action in Settings. */
     async configureInbound(meta: AuditMeta) {
+      if ((await selectedProvider()) === "plivo") {
+        const { plivo, urls } = requirePlivo();
+        const settingKey = `telephony.plivo.inbound:${plivo.callerId}`;
+        const prior = await prisma.setting.findUnique({ where: { key: settingKey } });
+        const priorValue = prior?.value as
+          { appId?: string; previousAppId?: string | null } | undefined;
+        const result = await plivo.configureInbound({
+          answerUrl: urls.answer,
+          hangupUrl: urls.hangup,
+          ...(priorValue?.appId ? { applicationId: priorValue.appId } : {}),
+        });
+        const previousAppId = priorValue?.previousAppId ?? result.previousAppId;
+        const binding = {
+          appId: result.appId,
+          previousAppId,
+          callerId: plivo.callerId,
+          configuredAt: new Date().toISOString(),
+        };
+        await prisma.setting.upsert({
+          where: { key: settingKey },
+          create: { key: settingKey, value: binding },
+          update: { value: binding },
+        });
+        await writeAudit(prisma, {
+          ...meta,
+          action: "dialer.inbound_configured",
+          entity: "setting",
+          entityId: settingKey,
+          after: { provider: "plivo", appId: result.appId, previousAppId },
+        });
+        return { provider: "plivo", ...binding };
+      }
       const { vobiz, urls } = requireVobiz();
       const res = await vobiz.configureInbound({ answerUrl: urls.answer, hangupUrl: urls.hangup });
       await writeAudit(prisma, {

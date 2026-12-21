@@ -19,7 +19,7 @@ export function PopoverContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "z-50 rounded-input border border-border bg-surface p-3 shadow-md outline-none data-[state=open]:animate-fade-in",
+          "z-50 rounded-card border border-border bg-surface p-3 shadow-popover outline-none data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}

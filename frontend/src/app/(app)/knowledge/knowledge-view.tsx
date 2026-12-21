@@ -4,7 +4,11 @@ import { can, handoffReasonLabels, languageLabels, type Language } from "@leadba
 import {
   Badge,
   Button,
+  Dialog,
+  DialogTitle,
+  DialogTrigger,
   Field,
+  SheetContent,
   Select,
   SelectContent,
   SelectItem,
@@ -52,6 +56,9 @@ function Editor({
   const [note, setNote] = useState(version.note ?? "");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
+  // The editor starts at a comfortable height; Expand makes room for long edits without a
+  // separate inner scroll. The text and caret stay as they are when it opens or closes.
+  const [expanded, setExpanded] = useState(false);
   const editable = version.status === "draft";
 
   async function save(e: FormEvent) {
@@ -71,12 +78,15 @@ function Editor({
   }
 
   return (
-    <form onSubmit={(e) => void save(e)} className="flex flex-col gap-3">
+    <form
+      onSubmit={(e) => void save(e)}
+      className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5 shadow-xs"
+    >
       {error ? <InlineAlert>{error}</InlineAlert> : null}
       {!editable ? (
         <InlineAlert tone="info">
           {version.status === "live"
-            ? "This is the live version the AI answers from. To change it, create a new draft."
+            ? "Create a draft to edit this version."
             : "Only drafts can be edited."}
         </InlineAlert>
       ) : null}
@@ -91,11 +101,24 @@ function Editor({
           onChange={(e) => setContent(e.target.value)}
           readOnly={!editable}
           rows={22}
+          data-expanded={expanded}
           maxLength={60_000}
           aria-describedby="kb-content-hint"
-          className="w-full rounded-input border border-border-control bg-surface px-3 py-2 font-mono text-13 text-text read-only:bg-subtle"
+          className="w-full rounded-input border border-border-control bg-surface px-3 py-2 font-mono text-13 text-text read-only:bg-subtle min-h-48 h-[28rem] data-[expanded=true]:h-[54rem] motion-safe:transition-[height] motion-safe:duration-250"
         />
       </Field>
+      <div>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          aria-expanded={expanded}
+          aria-controls="kb-content"
+          onClick={() => setExpanded((e) => !e)}
+        >
+          {expanded ? "Collapse editor" : "Expand editor"}
+        </Button>
+      </div>
       {editable ? (
         <>
           <Field id="kb-note" label="What changed">
@@ -107,7 +130,7 @@ function Editor({
               className="h-9 w-full rounded-input border border-border-control bg-surface px-3 text-sm text-text"
             />
           </Field>
-          <div>
+          <div className="flex justify-end border-t border-border pt-4">
             <Button type="submit" disabled={pending}>
               {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
               Save draft
@@ -144,13 +167,7 @@ function TestConsole({
   }
 
   return (
-    <section
-      aria-labelledby="test-title"
-      className="flex flex-col gap-3 rounded-card border border-border bg-surface p-4"
-    >
-      <h2 id="test-title" className="text-base font-semibold text-text">
-        Test console
-      </h2>
+    <section aria-label="Test console" className="flex min-w-0 flex-col gap-4">
       <p className="text-13 text-text-muted">
         Ask what a customer might ask. The AI answers from {versionLabel}; nothing is sent to
         anyone.
@@ -270,64 +287,86 @@ export function KnowledgeView() {
       <PageHeader
         title="Knowledge base"
         description="What the WhatsApp AI may say about the company. Edits are drafts until approved and made live."
-        actions={
-          <Button variant="secondary" onClick={() => void newDraft()} disabled={busy || !v}>
-            <Plus aria-hidden />
-            New draft from this version
-          </Button>
-        }
       />
-      <div className="grid gap-6 lg:grid-cols-[1fr_24rem]">
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-wrap items-end gap-3">
-            <Field id="kb-version" label="Version">
-              <Select value={currentId ?? ""} onValueChange={setSelectedId}>
-                <SelectTrigger id="kb-version" className="w-72">
-                  <SelectValue placeholder="Choose a version" />
-                </SelectTrigger>
-                <SelectContent>
-                  {versions.map((x) => (
-                    <SelectItem key={x.id} value={x.id}>
-                      Version {x.version} · {statusLook[x.status].label} ·{" "}
-                      {formatDateTime(x.createdAt)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-border bg-surface p-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <Select value={currentId ?? ""} onValueChange={setSelectedId}>
+              <SelectTrigger id="kb-version" aria-label="Version" className="w-40">
+                <SelectValue placeholder="Choose a version" />
+              </SelectTrigger>
+              <SelectContent>
+                {versions.map((x) => (
+                  <SelectItem key={x.id} value={x.id} textValue={`Version ${x.version}`}>
+                    Version {x.version}
+                    <span className="sr-only">, {statusLook[x.status].label}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             {v ? (
-              <Badge tone={statusLook[v.status].tone} className="mb-1.5">
-                {v.status === "live" ? <Radio aria-hidden /> : null}
-                {statusLook[v.status].label}
-              </Badge>
+              <>
+                <Badge tone={statusLook[v.status].tone}>
+                  {v.status === "live" ? <Radio aria-hidden /> : null}
+                  {statusLook[v.status].label}
+                </Badge>
+                <span className="text-13 text-text-muted">{formatDateTime(v.createdAt)}</span>
+              </>
             ) : null}
-            {v && canApprove && v.status === "draft" ? (
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="secondary" disabled={!v}>
+                  Test the AI
+                </Button>
+              </DialogTrigger>
+              <SheetContent
+                side="right"
+                aria-describedby={undefined}
+                className="gap-4 overflow-y-auto p-6"
+              >
+                <DialogTitle>Test the AI</DialogTitle>
+                <TestConsole
+                  key={currentId}
+                  versionId={currentId ?? undefined}
+                  versionLabel={v ? `version ${v.version}` : "the live version"}
+                />
+              </SheetContent>
+            </Dialog>
+            {v && (v.status !== "draft" || !canApprove) ? (
+              <Button
+                variant={v.status === "approved" && canApprove ? "secondary" : "primary"}
+                onClick={() => void newDraft()}
+                disabled={busy}
+              >
+                <Plus aria-hidden />
+                New draft
+              </Button>
+            ) : null}
+            {v?.status === "draft" && canApprove ? (
               <Button onClick={() => void step("approve")} disabled={busy}>
                 Approve
               </Button>
             ) : null}
-            {v && canApprove && v.status === "approved" ? (
+            {v?.status === "approved" && canApprove ? (
               <Button onClick={() => void step("publish")} disabled={busy}>
                 Make live
               </Button>
             ) : null}
           </div>
-          {current.isPending ? (
-            <ListSkeleton label="Loading the version" />
-          ) : current.isError ? (
-            <ListError error={current.error} onRetry={() => void current.refetch()} />
-          ) : (
-            <Editor
-              key={current.data.version.id + current.data.version.status}
-              version={current.data.version}
-              onSaved={() => void current.refetch()}
-            />
-          )}
         </div>
-        <TestConsole
-          versionId={currentId ?? undefined}
-          versionLabel={v ? `version ${v.version}` : "the live version"}
-        />
+        {current.isPending ? (
+          <ListSkeleton label="Loading the version" />
+        ) : current.isError ? (
+          <ListError error={current.error} onRetry={() => void current.refetch()} />
+        ) : (
+          <Editor
+            key={current.data.version.id + current.data.version.status}
+            version={current.data.version}
+            onSaved={() => void current.refetch()}
+          />
+        )}
       </div>
     </>
   );

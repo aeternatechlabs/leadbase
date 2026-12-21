@@ -3,7 +3,7 @@
 import { can, replyChoices, services, type ReplyChoice } from "@leadbase/shared";
 import {
   Button,
-  Checkbox,
+  ChipToggle,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -21,7 +21,7 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus } from "lucide-react";
+import { Check, Loader2, Plus } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState, type FormEvent } from "react";
 import { ConsentSourceFields } from "@/components/crm";
@@ -199,21 +199,23 @@ export function NewLeadDialog() {
           </Field>
           <fieldset className="flex flex-col gap-2">
             <legend className="mb-1 text-13 font-medium text-text">Service interest</legend>
-            <div className="grid gap-2 sm:grid-cols-2">
-              {services.map((s) => (
-                <div key={s.slug} className="flex items-center gap-2">
-                  <Checkbox
-                    id={`svc-${s.slug}`}
-                    checked={picked.includes(s.slug)}
-                    onCheckedChange={(on) =>
-                      setPicked(
-                        on === true ? [...picked, s.slug] : picked.filter((p) => p !== s.slug),
-                      )
+            <div className="flex flex-wrap gap-1.5">
+              {services.map((s) => {
+                const on = picked.includes(s.slug);
+                return (
+                  <ChipToggle
+                    key={s.slug}
+                    on={on}
+                    aria-label={`${s.name}${on ? ", selected" : ""}`}
+                    onClick={() =>
+                      setPicked(on ? picked.filter((p) => p !== s.slug) : [...picked, s.slug])
                     }
-                  />
-                  <Label htmlFor={`svc-${s.slug}`}>{s.name}</Label>
-                </div>
-              ))}
+                  >
+                    {on ? <Check aria-hidden className="size-3.5" /> : null}
+                    {s.name}
+                  </ChipToggle>
+                );
+              })}
             </div>
           </fieldset>
           <div className="grid gap-4 sm:grid-cols-2">

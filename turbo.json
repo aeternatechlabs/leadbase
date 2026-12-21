@@ -3,6 +3,15 @@
   "globalEnv": ["NODE_ENV", "NEXT_PUBLIC_API_URL"],
   "globalPassThroughEnv": ["CI", "DATABASE_URL", "DATABASE_URL_TEST"],
   "tasks": {
+    "@leadbase/frontend#build": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/marketing/{assets,scripts,src,styles}/**",
+        "$TURBO_ROOT$/marketing/build.mjs"
+      ],
+      "outputs": ["out/**", ".next/**", "!.next/cache/**"]
+    },
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", "out/**", ".next/**", "!.next/cache/**"]

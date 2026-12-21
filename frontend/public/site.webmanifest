@@ -1,0 +1,14 @@
+{
+  "name": "Leadbase by Aeterna Tech Labs",
+  "short_name": "Leadbase",
+  "description": "Aeterna Tech Labs CRM",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f8f7",
+  "theme_color": "#0f766e",
+  "icons": [
+    { "src": "/android-chrome-192x192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/android-chrome-512x512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

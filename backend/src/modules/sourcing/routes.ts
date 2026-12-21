@@ -14,6 +14,12 @@ import {
   agentInputSchema,
   assignInputSchema,
   changeLineInputSchema,
+  companyReleaseSchema,
+  companyRunQuerySchema,
+  companySearchStartSchema,
+  enrichmentInputSchema,
+  enrichmentStartSchema,
+  evidenceCorrectionSchema,
   lineInputSchema,
   prospectQuerySchema,
   rebalanceInputSchema,
@@ -86,7 +92,8 @@ export function sourcingRoutes({
       res.json({
         sourcing: await s.settings.sourcing(),
         apify: Boolean(s.integrations.apify),
-        automaticCalling: s.sourcing.automaticAvailable,
+        automaticCalling: await s.sourcing.automaticAvailable(),
+        capabilities: await s.sourcing.capabilities(authOf(req)),
       });
     }),
   );
@@ -99,7 +106,11 @@ export function sourcingRoutes({
       // Company-size enrichment is an admin switch, off until the Phase 9 lawyer review.
       if (input.companySizeEnrichment && authOf(req).user.roleName !== "Admin")
         throw new AppError("forbidden", "Only an admin can turn on company-size enrichment.");
-      if (input.callerId140) await s.dialer.assertOwns140(input.callerId140);
+      const previous = await s.settings.sourcing();
+      if (input.callerId140 && input.callerId140 !== previous.callerId140)
+        await s.dialer.assertOwns140(input.callerId140, "vobiz");
+      if (input.plivoCallerId140 && input.plivoCallerId140 !== previous.plivoCallerId140)
+        await s.dialer.assertOwns140(input.plivoCallerId140, "plivo");
       if (!(await s.sourcing.lines()).some((l) => l.id === input.defaultLineId))
         throw new AppError("validation_failed", "Some fields are invalid.", {
           defaultLineId: ["Business line not found."],
@@ -107,7 +118,7 @@ export function sourcingRoutes({
       const before = await s.settings.compliance();
       const sourcing = await s.settings.setSourcing(input, requestMeta(req));
       // Removing the 140 number turns prospect calls off: they cannot run without it (§3.1).
-      if (!input.callerId140 && before.prospectCalls)
+      if (!input.callerId140 && !input.plivoCallerId140 && before.prospectCalls)
         await s.settings.setCompliance({ ...before, prospectCalls: false }, requestMeta(req));
       res.json({ sourcing });
     }),
@@ -136,6 +147,69 @@ export function sourcingRoutes({
 
   // ---------- Saved searches and runs ----------
   const manage = requirePermission("sourcing.manage");
+  r.get(
+    "/sourcing/b2b/providers/:provider/industries",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.providerIndustries(String(req.params.provider)));
+    }),
+  );
+  r.post(
+    "/sourcing/prospects/:id/evidence",
+    handler(async (req, res) => {
+      anyWork(req);
+      await s.sourcing.reportEvidence(authOf(req), id(req), req.body, requestMeta(req));
+      res.json({ ok: true });
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/reconcile",
+    requirePermission("sourcing.settings"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      await s.sourcing.reconcile(id(req), req.body, requestMeta(req));
+      res.json({ ok: true });
+    }),
+  );
+  r.get(
+    "/sourcing/b2b/comparison",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.compare(authOf(req)));
+    }),
+  );
+  r.get(
+    "/sourcing/b2b",
+    handler(async (req, res) => {
+      res.json(await s.sourcing.policy(authOf(req)));
+    }),
+  );
+  r.put(
+    "/sourcing/b2b",
+    requirePermission("sourcing.settings"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      if (authOf(req).user.roleName !== "Admin")
+        throw new AppError("forbidden", "Administrator approval required.");
+      await s.sourcing.configure(req.body, requestMeta(req));
+      res.json({ ok: true });
+    }),
+  );
+  r.post(
+    "/sourcing/candidates/:id",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.decide(authOf(req), id(req), req.body));
+    }),
+  );
+  r.post(
+    "/sourcing/searches/:id/control",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.control(authOf(req), id(req), req.body, requestMeta(req));
+      res.json({ ok: true });
+    }),
+  );
   r.get(
     "/sourcing/searches",
     manage,
@@ -179,6 +253,31 @@ export function sourcingRoutes({
       });
     }),
   );
+  r.get(
+    "/sourcing/searches/:id/archive",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.archiveCompany(authOf(req), id(req), requestMeta(req), false));
+    }),
+  );
+  r.post(
+    "/sourcing/searches/:id/archive",
+    manage,
+    requireFreshSession,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.archiveCompany(authOf(req), id(req), requestMeta(req), true));
+    }),
+  );
+  r.get(
+    "/sourcing/runs/:id/results.csv",
+    manage,
+    handler(async (req, res) => {
+      res
+        .set("content-type", "text/csv; charset=utf-8")
+        .set("content-disposition", "attachment; filename=businesses.csv")
+        .send(await s.sourcing.exportCompanies(authOf(req), id(req), requestMeta(req), req.query));
+    }),
+  );
   r.delete(
     "/sourcing/searches/:id",
     manage,
@@ -205,6 +304,147 @@ export function sourcingRoutes({
       res
         .status(201)
         .json({ run: await s.sourcing.startRun(id(req), "manual", a.user.id, requestMeta(req)) });
+    }),
+  );
+
+  // ---------- Company search v2 (blueprint 17 Dec 2026) ----------
+  r.post(
+    "/sourcing/runs/:id/review-time",
+    manage,
+    handler(async (req, res) => {
+      await s.sourcing.recordReview(authOf(req), id(req), req.body, requestMeta(req));
+      res.json({ ok: true });
+    }),
+  );
+  r.post(
+    "/sourcing/company-directory",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.directoryImport(authOf(req), req.body, requestMeta(req)));
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/network",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.networkCheck(authOf(req), id(req), req.body));
+    }),
+  );
+  r.post(
+    "/sourcing/company-searches/preview",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.companyPreview(authOf(req), req.body));
+    }),
+  );
+  r.post(
+    "/sourcing/company-searches",
+    manage,
+    handler(async (req, res) => {
+      const result = await s.sourcing.createCompanySearch(
+        authOf(req),
+        companySearchStartSchema.parse(req.body),
+        requestMeta(req),
+      );
+      res.status(202).json(result);
+    }),
+  );
+  r.get(
+    "/sourcing/runs/:id/companies",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.companyRun(authOf(req), id(req), companyRunQuerySchema.parse(req.query)),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/release-companies",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.releaseCompanies(
+          authOf(req),
+          id(req),
+          companyReleaseSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/enrichment/preview",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.enrichmentPreview(
+          authOf(req),
+          id(req),
+          enrichmentInputSchema.parse(req.body),
+        ),
+      );
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/enrichment",
+    manage,
+    handler(async (req, res) => {
+      const run = await s.sourcing.startCompanyEnrichment(
+        authOf(req),
+        id(req),
+        enrichmentStartSchema.parse(req.body),
+        requestMeta(req),
+      );
+      res.status(202).json(run);
+    }),
+  );
+  r.post(
+    "/sourcing/runs/:id/companies/:companyId/evidence",
+    manage,
+    handler(async (req, res) => {
+      res.json(
+        await s.sourcing.correctCompanyEvidence(
+          authOf(req),
+          id(req),
+          String(req.params.companyId),
+          evidenceCorrectionSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      );
+    }),
+  );
+  r.put(
+    "/sourcing/v2/rollout",
+    requirePermission("sourcing.settings"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      if (authOf(req).user.roleName !== "Admin")
+        throw new AppError("forbidden", "Administrator approval required.");
+      res.json({ rollout: await s.sourcing.setCompanyRollout(req.body, requestMeta(req)) });
+    }),
+  );
+
+  // Campaign history: one page of runs the caller may manage, newest first.
+  r.get(
+    "/sourcing/runs",
+    manage,
+    handler(async (req, res) => {
+      const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+      const num = (v: unknown) => {
+        const n = Number(str(v));
+        return Number.isFinite(n) && n > 0 ? n : undefined;
+      };
+      res.json(
+        await s.sourcing.runHistory(authOf(req), {
+          search: str(req.query.search),
+          status: str(req.query.status),
+          line: str(req.query.line),
+          from: str(req.query.from),
+          to: str(req.query.to),
+          page: num(req.query.page),
+          pageSize: num(req.query.pageSize),
+        }),
+      );
     }),
   );
 

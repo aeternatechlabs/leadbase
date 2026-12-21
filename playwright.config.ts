@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const isolated = !!process.env.LB_ISOLATED;
 const ci = !!process.env.CI;
 
 /**
@@ -17,14 +18,14 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   reporter: ci ? [["github"], ["html", { open: "never" }]] : [["list"]],
   use: {
-    baseURL: "http://localhost:3000",
-    trace: "retain-on-failure",
+    baseURL: isolated ? "http://localhost:3308" : "http://localhost:3000",
+    trace: isolated ? "off" : "retain-on-failure",
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   webServer: [
     {
       command: "pnpm --filter @leadbase/backend e2e:server",
-      url: "http://localhost:4000/health",
+      url: isolated ? "http://localhost:4308/health" : "http://localhost:4000/health",
       // Never reuse: a dev API on :4000 would use real Microsoft and the dev database.
       reuseExistingServer: false,
       timeout: 120_000,
@@ -32,7 +33,7 @@ export default defineConfig({
     },
     {
       command: "node tests/e2e/static-server.mjs",
-      url: "http://localhost:3000/login/",
+      url: isolated ? "http://localhost:3308/login/" : "http://localhost:3000/login/",
       reuseExistingServer: false,
       timeout: 30_000,
     },

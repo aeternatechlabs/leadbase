@@ -182,7 +182,7 @@ export function OutcomeForm({
                 value={o}
                 checked={outcome === o}
                 onChange={() => pick(o)}
-                className="accent-primary"
+                className="size-6 shrink-0 accent-primary"
               />
               {teamCallOutcomeLabels[o]}
             </label>
@@ -205,7 +205,7 @@ export function OutcomeForm({
                   value={s}
                   checked={nextStep === s}
                   onChange={() => setNextStep(s)}
-                  className="accent-primary"
+                  className="size-6 shrink-0 accent-primary"
                 />
                 {prospectNextStepLabels[s]}
               </label>
@@ -229,7 +229,7 @@ export function OutcomeForm({
                   value={c}
                   checked={channel === c}
                   onChange={() => setChannel(c)}
-                  className="accent-primary"
+                  className="size-6 shrink-0 accent-primary"
                 />
                 {infoChannelLabels[c]}
               </label>
@@ -302,7 +302,7 @@ export function OutcomeForm({
                     setReason(r);
                     setError(undefined);
                   }}
-                  className="accent-primary"
+                  className="size-6 shrink-0 accent-primary"
                 />
                 {r}
               </label>

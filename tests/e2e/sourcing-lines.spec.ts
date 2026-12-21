@@ -10,7 +10,7 @@ const TECH = "bl_tech_services";
 async function csrf(page: Page) {
   const res = await page.request.get(`${API}/api/csrf`);
   return {
-    origin: "http://localhost:3000",
+    origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
     "x-csrf-token": ((await res.json()) as { token: string }).token,
   };
 }
@@ -19,6 +19,16 @@ async function csrf(page: Page) {
 const countOf = (text: string) => Number(/([\d,]+)\s*$/.exec(text.trim())?.[1]?.replace(/,/g, ""));
 
 /** A released run puts the fake places (no website) in the Tech Labs pool. */
+let fixtureIds: string[] = [];
+test.afterEach(async ({ page }) => {
+  if (!fixtureIds.length) return;
+  const res = await page.request.post(API + "/api/sourcing/prospects/change-line", {
+    headers: await csrf(page),
+    data: { mode: "pool", ids: fixtureIds, toLineId: "bl_study_abroad" },
+  });
+  expect(res.ok()).toBe(true);
+  fixtureIds = [];
+});
 async function fillTechPool(page: Page) {
   const h = await csrf(page);
   const name = `Line chips ${Date.now().toString(36)}`;
@@ -67,6 +77,10 @@ async function fillTechPool(page: Page) {
     data: { action: "release" },
   });
   expect(released.ok()).toBe(true);
+  const details = await page.request.get(API + "/api/sourcing/runs/" + runId);
+  fixtureIds = ((await details.json()) as { prospects: { id: string }[] }).prospects.map(
+    (p) => p.id,
+  );
 }
 
 test("a line chip's count equals the rows it shows", async ({ page }) => {
@@ -128,10 +142,14 @@ test("prospect filters survive opening a prospect and coming back", async ({ pag
   await expectFiltersKept();
 
   // A link that carries its own filters wins, and becomes the one remembered.
-  await page.goto("/sourcing/prospects/?tab=to_call");
+  await page.goto("/sourcing/prospects/?tab=to_call&states=KA,unknown");
+  await expect(
+    page.getByRole("list", { name: "Active filters" }).getByText("Karnataka, Unknown state"),
+  ).toBeVisible();
   await expect(chip).toHaveCount(0);
   await page.goto("/sourcing/prospects/");
   await expect(page).toHaveURL(/tab=to_call/);
+  await expect(page).toHaveURL(/states=KA(?:%2C|,)unknown/);
   await expect(page).not.toHaveURL(/website=no/);
 
   // Clearing the filters is remembered too.

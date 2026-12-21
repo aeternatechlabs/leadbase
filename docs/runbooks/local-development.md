@@ -77,6 +77,22 @@ Offline, `pnpm test` and `pnpm test:e2e` use a fake Sarvam client and never plac
 
 Offline, `pnpm test` and `pnpm test:e2e` use a fake Vobiz client and never place a call.
 
+## Plivo offline implementation
+
+Plivo is an alternate human-call provider behind `TEAM_CALL_PROVIDER`; leave the default at
+`vobiz` until local acceptance and the separately authorized pilot. `backend/.env.example`
+contains the optional keys; the ignored local `backend/.env` has empty placeholders. The API
+and worker both read the same settings and must be restarted after changes. Plivo test mode
+allows only configured test endpoints and test call types. Service-mode calling, prospect/
+promotional calling and 140 use remain blocked. Never treat the read-only integration test as
+permission to dial. See [Plivo operator notes](plivo.md) for callback security, outstanding
+release gates and the owner-authorized pilot and rollback steps.
+
+The Plivo webhook routes are `/webhooks/plivo/{answer,notice,status,hangup,recording}` on the
+configured public API origin. Recording callbacks persist metadata first; the worker's dialer
+sweep retries secure archival to private R2 and provider-copy deletion. Offline Plivo tests use
+synthetic credentials, fake provider responses and the disposable `leadbase_test` database.
+
 ## Testing the website form locally
 
 `WEBSITE_FORM_SECRET` is in `backend/.env`. To send a signed test enquiry to a local API, sign `${timestamp}.${body}` with HMAC-SHA256 and send headers `x-leadbase-timestamp` and `x-leadbase-signature`. `tests/e2e/crm.spec.ts` (`sendWebsiteForm`) shows the exact request. The website side is in [docs/website-form](../website-form/README.md).

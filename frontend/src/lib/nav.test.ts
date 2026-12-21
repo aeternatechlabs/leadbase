@@ -18,24 +18,26 @@ describe("visibleNav", () => {
     const sections = visibleNav(defaultRolePermissions.Admin);
     expect(sections.map((s) => s.label)).toEqual([
       undefined,
-      "Sales",
-      "Calling",
+      "Sales CRM",
       "Lead sourcing",
+      "Phone calls",
       "WhatsApp",
     ]);
     expect(labels(defaultRolePermissions.Admin)).toEqual([
       "Home",
-      "Inbox",
       "Leads",
       "Contacts",
       "Companies",
       "Tasks",
-      "Dialer",
-      "Calls and recordings",
-      "AI calls",
+      "Overview",
       "Searches",
+      "Campaigns",
       "Prospects",
       "Team performance",
+      "Dialer",
+      "Call history",
+      "AI call campaigns",
+      "Inbox",
       "Templates",
       "Knowledge base",
     ]);
@@ -50,7 +52,7 @@ describe("visibleNav", () => {
       "Business hours",
       "Calls and dialer",
       "AI settings",
-      "Lead sourcing",
+      "Lead Generation",
       "Compliance",
       "Audit log",
       "Integrations",
@@ -58,45 +60,50 @@ describe("visibleNav", () => {
     expect(settingsHome(defaultRolePermissions.Admin)).toBe("/settings/users/");
   });
 
-  it("shows managers the dialer, calls, AI calls, templates and knowledge but no settings", () => {
+  it("shows managers work modules and Lead Generation settings", () => {
     expect(labels(defaultRolePermissions.Manager)).toEqual([
       "Home",
-      "Inbox",
       "Leads",
       "Contacts",
       "Companies",
       "Tasks",
-      "Dialer",
-      "Calls and recordings",
-      "AI calls",
+      "Overview",
       "Searches",
+      "Campaigns",
       "Prospects",
       "Team performance",
+      "Dialer",
+      "Call history",
+      "AI call campaigns",
+      "Inbox",
       "Templates",
       "Knowledge base",
     ]);
-    // Managers manage their agents in Settings → Lead sourcing (owner decision, 2 Dec 2026).
+    // Managers manage their agents in Settings → Lead Generation (owner decision, 2 Dec 2026).
     expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
   });
 
   it("hides empty sections and Settings from agents", () => {
-    const base = ["Home", "Inbox", "Leads", "Contacts", "Companies", "Tasks"];
+    const base = ["Home", "Leads", "Contacts", "Companies", "Tasks"];
     // Lead gen agents use the dialer and see their own calls (§8.2); support agents do neither.
     expect(labels(defaultRolePermissions["Lead gen agent"])).toEqual([
       ...base,
-      "Dialer",
-      "Calls and recordings",
       "Prospects",
       "Team performance",
+      "Dialer",
+      "Call history",
+      "Inbox",
     ]);
-    expect(labels(defaultRolePermissions["Support agent"])).toEqual(base);
+    expect(labels(defaultRolePermissions["Support agent"])).toEqual([...base, "Inbox"]);
     expect(
-      visibleNav(defaultRolePermissions["Support agent"]).some((s) => s.label === "Calling"),
+      visibleNav(defaultRolePermissions["Support agent"]).some((s) => s.label === "Phone calls"),
     ).toBe(false);
     for (const role of ["Lead gen agent", "Support agent"] as const) {
-      expect(visibleNav(defaultRolePermissions[role]).some((s) => s.label === "WhatsApp")).toBe(
-        false,
-      );
+      expect(
+        visibleNav(defaultRolePermissions[role])
+          .find((s) => s.label === "WhatsApp")
+          ?.items.map((i) => i.label),
+      ).toEqual(["Inbox"]);
       expect(settingsHome(defaultRolePermissions[role])).toBeNull();
     }
   });

@@ -125,6 +125,10 @@ export type RecordingSettings = {
 };
 
 export type DialerSettings = {
+  provider?: "vobiz" | "plivo";
+  vobizCallerId?: string | null;
+  plivoCallerId?: string | null;
+  plivoMode?: "test" | "service";
   maxAttempts: number;
   hoursBetweenAttempts: number;
   wrapUpSeconds: number;
@@ -196,9 +200,22 @@ export const useDialerSettings = () =>
   useQuery({
     queryKey: callsKeys.dialer,
     queryFn: () =>
-      api<{ dialer: DialerSettings; vobiz: boolean; callerId: string | null; has140: boolean }>(
-        "/api/settings/dialer",
-      ),
+      api<{
+        dialer: DialerSettings;
+        vobiz: boolean;
+        inboundConfigured: boolean;
+        callerId: string | null;
+        has140: boolean;
+        provider: "vobiz" | "plivo";
+        plivo: {
+          configured: boolean;
+          mode: "test" | "service";
+          callerId: string | null;
+          has140: boolean;
+          missingKeys: string[];
+          automaticCallingReady: boolean;
+        };
+      }>("/api/settings/dialer"),
   });
 
 export const callsApi = {
@@ -239,7 +256,12 @@ export const callsApi = {
   setDialerSettings: (body: DialerSettings) =>
     api<{ dialer: DialerSettings }>("/api/settings/dialer", { method: "PUT", body }),
   configureInbound: () =>
-    api<{ appId: string }>("/api/settings/dialer/inbound", { method: "POST" }),
+    api<{
+      provider: "vobiz" | "plivo";
+      appId: string;
+      previousAppId?: string | null;
+      callerId?: string;
+    }>("/api/settings/dialer/inbound", { method: "POST" }),
   setMobile: (userId: string, mobileE164: string | null) =>
     api(`/api/users/${userId}`, { method: "PATCH", body: { mobileE164 } }),
 };

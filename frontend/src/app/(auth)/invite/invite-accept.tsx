@@ -63,7 +63,8 @@ export function InviteAccept() {
   return (
     <AuthCard title="Accept your invite">
       {invite.isPending ? (
-        <div className="space-y-2" aria-busy="true" aria-label="Checking invite">
+        <div role="status" className="space-y-2">
+          <span className="sr-only">Checking invite</span>
           <Skeleton className="h-4 w-3/4" />
           <Skeleton className="h-4 w-1/2" />
         </div>

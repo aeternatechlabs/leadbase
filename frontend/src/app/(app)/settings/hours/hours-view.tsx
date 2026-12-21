@@ -1,8 +1,8 @@
 "use client";
 
-import { Button, Checkbox, Field, Input, Label, toast } from "@leadbase/ui";
+import { Button, Field, Input, SettingsCard, SettingsRow, cn, toast } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, X } from "lucide-react";
+import { CalendarOff, Check, Loader2, Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -24,64 +24,87 @@ const days = [
 
 type Window = Hours["support"];
 
-function WindowFields({
+/** A day on or off, drawn as a small pressable chip so a week fits on one line. */
+function DayToggle({ label, on, onClick }: { label: string; on: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      aria-label={label}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-input border px-2.5 text-13 font-medium transition-colors duration-150",
+        on
+          ? "border-primary-soft bg-primary-tint text-primary-ink"
+          : "border-border-control bg-surface text-text-muted hover:bg-subtle hover:text-text",
+      )}
+    >
+      {on ? <Check aria-hidden className="size-4 shrink-0" /> : null}
+      {label}
+    </button>
+  );
+}
+
+function WindowCard({
   id,
-  legend,
+  title,
   hint,
   value,
   onChange,
 }: {
   id: string;
-  legend: string;
+  title: string;
   hint: string;
   value: Window;
   onChange: (w: Window) => void;
 }) {
   return (
-    <fieldset className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5">
-      <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-        {legend}
-      </legend>
-      <p className="text-13 text-text-muted">{hint}</p>
-      <div className="flex flex-wrap gap-4" role="group" aria-label={`${legend} days`}>
-        {days.map((d) => (
-          <div key={d.n} className="flex items-center gap-2">
-            <Checkbox
-              id={`${id}-day-${d.n}`}
-              checked={value.days.includes(d.n)}
-              onCheckedChange={(on) =>
+    <SettingsCard title={title} description={hint}>
+      <SettingsRow label="Days" description="At least one day is needed." stacked>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={`${title} days`}>
+          {days.map((d) => (
+            <DayToggle
+              key={d.n}
+              label={d.label}
+              on={value.days.includes(d.n)}
+              onClick={() =>
                 onChange({
                   ...value,
-                  days:
-                    on === true ? [...value.days, d.n].sort() : value.days.filter((x) => x !== d.n),
+                  days: value.days.includes(d.n)
+                    ? value.days.filter((x) => x !== d.n)
+                    : [...value.days, d.n].sort(),
                 })
               }
             />
-            <Label htmlFor={`${id}-day-${d.n}`}>{d.label}</Label>
-          </div>
-        ))}
-      </div>
-      <div className="flex flex-wrap gap-4">
-        <Field id={`${id}-start`} label="From (IST)">
-          <Input
-            id={`${id}-start`}
-            type="time"
-            value={value.start}
-            onChange={(e) => onChange({ ...value, start: e.target.value })}
-            className="w-32"
-          />
-        </Field>
-        <Field id={`${id}-end`} label="To (IST)">
-          <Input
-            id={`${id}-end`}
-            type="time"
-            value={value.end}
-            onChange={(e) => onChange({ ...value, end: e.target.value })}
-            className="w-32"
-          />
-        </Field>
-      </div>
-    </fieldset>
+          ))}
+        </div>
+      </SettingsRow>
+      <SettingsRow label="Open and close" description="All times are India Standard Time.">
+        <div className="flex items-end gap-2">
+          <Field id={`${id}-start`} label="From">
+            <Input
+              id={`${id}-start`}
+              type="time"
+              value={value.start}
+              onChange={(e) => onChange({ ...value, start: e.target.value })}
+              className="w-32"
+            />
+          </Field>
+          <span aria-hidden className="pb-2.5 text-text-subtle">
+            –
+          </span>
+          <Field id={`${id}-end`} label="To">
+            <Input
+              id={`${id}-end`}
+              type="time"
+              value={value.end}
+              onChange={(e) => onChange({ ...value, end: e.target.value })}
+              className="w-32"
+            />
+          </Field>
+        </div>
+      </SettingsRow>
+    </SettingsCard>
   );
 }
 
@@ -128,65 +151,66 @@ function HoursForm({ initial }: { initial: Hours }) {
           {error}
         </p>
       ) : null}
-      <WindowFields
+      <WindowCard
         id="support"
-        legend="Support hours"
+        title="Support hours"
         hint="When the team answers messages. The AI tells customers outside these hours when to expect a reply."
         value={hours.support}
         onChange={(support) => setHours({ ...hours, support })}
       />
-      <WindowFields
+      <WindowCard
         id="outbound"
-        legend="Outbound calling hours"
+        title="Outbound calling hours"
         hint="The only times team and AI calls may be placed. 140-series numbers are limited to 9 AM–9 PM by TRAI."
         value={hours.outbound}
         onChange={(outbound) => setHours({ ...hours, outbound })}
       />
-      <fieldset className="flex flex-col gap-3 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Holidays
-        </legend>
-        <p className="text-13 text-text-muted">No outbound calls are placed on these days.</p>
-        <div className="flex items-end gap-2">
-          <Field id="holiday-date" label="Add a date">
-            <Input
-              id="holiday-date"
-              type="date"
-              value={holiday}
-              onChange={(e) => setHoliday(e.target.value)}
-              className="w-44"
-            />
-          </Field>
-          <Button variant="secondary" onClick={addHoliday} disabled={!holiday} className="mb-0.5">
-            <Plus aria-hidden />
-            Add
-          </Button>
-        </div>
-        {hours.holidays.length ? (
-          <ul className="flex flex-wrap gap-2">
-            {hours.holidays.map((d) => (
-              <li
-                key={d}
-                className="flex items-center gap-1 rounded-full bg-subtle py-1 pl-3 pr-1 text-13 text-text"
-              >
-                {formatDate(`${d}T12:00:00+05:30`)}
-                <button
-                  type="button"
-                  aria-label={`Remove ${formatDate(`${d}T12:00:00+05:30`)}`}
-                  onClick={() =>
-                    setHours({ ...hours, holidays: hours.holidays.filter((h) => h !== d) })
-                  }
-                  className="rounded-full p-1 text-text-muted hover:bg-border hover:text-text"
+      <SettingsCard title="Holidays" description="No outbound calls are placed on these days.">
+        <div className="flex flex-col gap-3 px-5 py-4">
+          <div className="flex items-end gap-2">
+            <Field id="holiday-date" label="Add a date">
+              <Input
+                id="holiday-date"
+                type="date"
+                value={holiday}
+                onChange={(e) => setHoliday(e.target.value)}
+                className="w-44"
+              />
+            </Field>
+            <Button variant="secondary" onClick={addHoliday} disabled={!holiday} className="mb-0.5">
+              <Plus aria-hidden />
+              Add
+            </Button>
+          </div>
+          {hours.holidays.length ? (
+            <ul className="flex flex-wrap gap-2">
+              {hours.holidays.map((d) => (
+                <li
+                  key={d}
+                  className="flex items-center gap-1 rounded-full border border-border bg-subtle py-1 pl-3 pr-1 text-13 text-text"
                 >
-                  <X aria-hidden className="size-3.5" />
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-13 text-text-muted">No holidays set.</p>
-        )}
-      </fieldset>
+                  {formatDate(`${d}T12:00:00+05:30`)}
+                  <button
+                    type="button"
+                    aria-label={`Remove ${formatDate(`${d}T12:00:00+05:30`)}`}
+                    onClick={() =>
+                      setHours({ ...hours, holidays: hours.holidays.filter((h) => h !== d) })
+                    }
+                    className="rounded-full p-1 text-text-muted transition-colors hover:bg-border hover:text-text"
+                  >
+                    <X aria-hidden className="size-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="flex items-center gap-2 text-13 text-text-muted">
+              <CalendarOff aria-hidden className="size-4" />
+              No holidays set yet. Add a date above to block outbound calls for that day.
+            </p>
+          )}
+        </div>
+      </SettingsCard>
       <div>
         <Button type="submit" disabled={pending}>
           {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}

@@ -18,14 +18,14 @@ export function SelectTrigger({
       data-slot="select-trigger"
       className={cn(
         controlClass,
-        "flex items-center justify-between gap-2 whitespace-nowrap text-left [&>span]:min-w-0 [&>span]:truncate",
+        "flex items-center justify-between gap-2 whitespace-nowrap data-[state=open]:border-primary data-[active=true]:border-primary data-[active=true]:bg-primary-tint data-[active=true]:text-primary-ink text-left [&>span]:min-w-0 [&>span]:truncate",
         className,
       )}
       {...props}
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <ChevronDown aria-hidden className="size-4 text-text-muted" />
+        <ChevronDown aria-hidden className="size-4 shrink-0 text-text-muted" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -44,7 +44,7 @@ export function SelectContent({
         position={position}
         sideOffset={4}
         className={cn(
-          "z-50 max-h-72 min-w-(--radix-select-trigger-width) overflow-hidden rounded-input border border-border bg-surface shadow-md data-[state=open]:animate-fade-in",
+          "z-50 max-h-72 min-w-(--radix-select-trigger-width) overflow-hidden rounded-card border border-border bg-surface shadow-popover data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}

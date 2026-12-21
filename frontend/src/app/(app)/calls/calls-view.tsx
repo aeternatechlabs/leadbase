@@ -26,9 +26,12 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SegmentedControl,
+  SegmentedItem,
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -58,6 +61,7 @@ import { callsApi, useCallLog, useCallTypes, type CallLogRow } from "@/lib/calls
 import { useAgents, useTags } from "@/lib/crm-api";
 import { formatDate, formatDateTime, formatPhone } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
+import { useMediaQuery } from "@/lib/use-media";
 import { useUrlState } from "@/lib/url-state";
 
 /** Filters shown in the bar; the rest sit behind More filters. Sort is not counted as a filter. */
@@ -242,22 +246,20 @@ function Player({ call }: { call: CallLogRow }) {
             className="h-9 min-w-64 flex-1"
             aria-label={`Recording of the call on ${formatDateTime(call.createdAt)}`}
           />
-          <div role="group" aria-label="Playback speed" className="flex gap-1">
+          <SegmentedControl label="Playback speed" className="w-fit">
             {[1, 1.5, 2].map((r) => (
-              <Button
+              <SegmentedItem
                 key={r}
-                size="sm"
-                variant={rate === r ? "primary" : "secondary"}
-                aria-pressed={rate === r}
+                active={rate === r}
                 onClick={() => {
                   setRate(r);
                   if (audio.current) audio.current.playbackRate = r;
                 }}
               >
                 {String(r)}×
-              </Button>
+              </SegmentedItem>
             ))}
-          </div>
+          </SegmentedControl>
         </div>
       ) : null}
       {call.transcript?.length ? (
@@ -319,6 +321,82 @@ function Player({ call }: { call: CallLogRow }) {
   );
 }
 
+/** Phone layout: person, time, outcome and recording state together, with the player inline. */
+function CallsMobileList({
+  rows,
+  open,
+  onToggle,
+  visible,
+}: {
+  rows: CallLogRow[];
+  open: string | null;
+  onToggle: (id: string) => void;
+  visible: (id: string) => boolean;
+}) {
+  return (
+    <ul aria-label="Calls" className="divide-y divide-border">
+      {rows.map((c) => {
+        const name = c.contact?.name ?? formatPhone(c.e164);
+        return (
+          <li key={c.id} className="px-4 py-3">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 shrink-0">
+                {c.channel === "ai" ? (
+                  <Bot aria-label="AI call" className="size-4 text-info" />
+                ) : c.direction === "inbound" ? (
+                  <PhoneIncoming aria-label="Inbound call" className="size-4 text-text-muted" />
+                ) : (
+                  <Phone aria-label="Team call" className="size-4 text-text-muted" />
+                )}
+              </span>
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  aria-expanded={open === c.id}
+                  onClick={() => onToggle(c.id)}
+                  className="block w-full text-left"
+                >
+                  <span className="block break-words text-sm font-semibold text-text">{name}</span>
+                  <span className="mt-0.5 block text-13 text-text-muted">
+                    {formatDateTime(c.startedAt ?? c.createdAt)} ·{" "}
+                    {c.channel === "ai" ? "AI assistant" : (c.agent?.name ?? "—")}
+                  </span>
+                </button>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-13">
+                  <span className="text-text">{outcomeLabel(c) ?? statusLabel(c)}</span>
+                  {visible("duration") ? (
+                    <span className="font-mono tabular-nums text-text-muted">
+                      {formatDuration(c.durationSec)}
+                    </span>
+                  ) : null}
+                  {visible("recording") ? (
+                    c.manual ? (
+                      <Badge>{MANUAL_CALL_LABEL}</Badge>
+                    ) : c.segments.length ? (
+                      <Badge tone="success">
+                        Recorded{c.segments.some((s) => s.keep) ? " · Kept" : ""}
+                      </Badge>
+                    ) : c.pendingRecording ? (
+                      <Badge tone="warning">Saving</Badge>
+                    ) : (
+                      <span className="text-text-muted">No recording</span>
+                    )
+                  ) : null}
+                </div>
+              </div>
+            </div>
+            {open === c.id ? (
+              <div className="mt-3 border-t border-border pt-3">
+                <Player call={c} />
+              </div>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function CallsView() {
   const url = useUrlState();
   const me = useMe().data;
@@ -328,6 +406,7 @@ export function CallsView() {
   const tags = useTags();
   const campaigns = useCampaigns();
   const cols = useHiddenColumns("leadbase.calls.columns");
+  const wideList = useMediaQuery("(min-width: 640px)");
   const [open, setOpen] = useState<string | null>(url.get("call") || null);
   const q = url.get("q");
   const [search, setSearch] = useState(q);
@@ -383,7 +462,7 @@ export function CallsView() {
   return (
     <>
       <PageHeader
-        title="Calls and recordings"
+        title="Call history"
         description="Every team and AI call, with recordings and transcripts. Playback is logged."
         actions={
           canExport ? (
@@ -564,123 +643,142 @@ export function CallsView() {
           }
         />
       ) : (
-        <>
-          <Table>
-            <TableCaption>Calls</TableCaption>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead pin="lead">When</TableHead>
-                <TableHead>Contact</TableHead>
-                {columns
-                  .filter((c) => cols.isVisible(c.id))
-                  .map((c) => (
-                    <TableHead key={c.id}>{c.label}</TableHead>
-                  ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((c) => (
-                <Fragment key={c.id}>
-                  <TableRow>
-                    <TableCell pin="lead">
-                      <button
-                        type="button"
-                        data-row-link
-                        aria-expanded={open === c.id}
-                        onClick={() => setOpen(open === c.id ? null : c.id)}
-                        className="flex items-center gap-2 text-left font-medium text-text hover:text-primary"
-                      >
-                        {c.channel === "ai" ? (
-                          <Bot aria-label="AI call" className="size-4 text-info" />
-                        ) : c.direction === "inbound" ? (
-                          <PhoneIncoming
-                            aria-label="Inbound call"
-                            className="size-4 text-text-muted"
-                          />
-                        ) : (
-                          <Phone aria-label="Team call" className="size-4 text-text-muted" />
-                        )}
-                        {formatDateTime(c.startedAt ?? c.createdAt)}
-                      </button>
-                    </TableCell>
-                    <TableCell>
-                      {c.lead ? (
-                        <Link
-                          href={`/leads/detail/?id=${c.lead.id}`}
-                          className="text-text hover:text-primary hover:underline"
+        <TableCard
+          title="Call log"
+          description={`${total} ${total === 1 ? "call" : "calls"} in this view`}
+          className="mt-1"
+          footer={
+            <Pager
+              page={page}
+              pageSize={log.data?.pageSize ?? 25}
+              total={total}
+              onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
+            />
+          }
+        >
+          {wideList ? (
+            <Table framed={false}>
+              <TableCaption>Calls</TableCaption>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead pin="lead">When</TableHead>
+                  <TableHead>Contact</TableHead>
+                  {columns
+                    .filter((c) => cols.isVisible(c.id))
+                    .map((c) => (
+                      <TableHead key={c.id}>{c.label}</TableHead>
+                    ))}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {rows.map((c) => (
+                  <Fragment key={c.id}>
+                    <TableRow>
+                      <TableCell pin="lead">
+                        <button
+                          type="button"
+                          data-row-link
+                          aria-expanded={open === c.id}
+                          onClick={() => setOpen(open === c.id ? null : c.id)}
+                          className="flex items-center gap-2 text-left font-medium text-text hover:text-primary"
                         >
-                          {c.contact?.name ?? formatPhone(c.e164)}
-                        </Link>
-                      ) : (
-                        (c.contact?.name ?? (
-                          <span className="font-mono">{formatPhone(c.e164)}</span>
-                        ))
-                      )}
-                    </TableCell>
-                    {cols.isVisible("type") ? (
-                      <TableCell>
-                        {c.channel === "ai" ? (c.campaign?.name ?? "AI call") : (c.callType ?? "—")}
+                          {c.channel === "ai" ? (
+                            <Bot aria-label="AI call" className="size-4 text-info" />
+                          ) : c.direction === "inbound" ? (
+                            <PhoneIncoming
+                              aria-label="Inbound call"
+                              className="size-4 text-text-muted"
+                            />
+                          ) : (
+                            <Phone aria-label="Team call" className="size-4 text-text-muted" />
+                          )}
+                          {formatDateTime(c.startedAt ?? c.createdAt)}
+                        </button>
                       </TableCell>
-                    ) : null}
-                    {cols.isVisible("agent") ? (
                       <TableCell>
-                        {c.channel === "ai" ? "AI assistant" : (c.agent?.name ?? "—")}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("outcome") ? (
-                      <TableCell>
-                        {outcomeLabel(c) ?? (
-                          <span className="text-text-muted">{statusLabel(c)}</span>
-                        )}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("duration") ? (
-                      <TableCell className="font-mono tabular-nums">
-                        {formatDuration(c.durationSec)}
-                      </TableCell>
-                    ) : null}
-                    {cols.isVisible("recording") ? (
-                      <TableCell>
-                        {c.manual ? (
-                          <Badge>{MANUAL_CALL_LABEL}</Badge>
-                        ) : c.segments.length ? (
-                          <Badge tone="success">
-                            Recorded{c.segments.some((s) => s.keep) ? " · Kept" : ""}
-                          </Badge>
-                        ) : c.pendingRecording ? (
-                          <Badge tone="warning">Saving</Badge>
+                        {c.lead ? (
+                          <Link
+                            href={`/leads/detail/?id=${c.lead.id}`}
+                            className="text-text hover:text-primary hover:underline"
+                          >
+                            {c.contact?.name ?? formatPhone(c.e164)}
+                          </Link>
                         ) : (
-                          <span className="text-text-muted">None</span>
+                          (c.contact?.name ?? (
+                            <span className="font-mono">{formatPhone(c.e164)}</span>
+                          ))
                         )}
                       </TableCell>
-                    ) : null}
-                    {cols.isVisible("language") ? (
-                      <TableCell>
-                        {c.language ? (languageLabels[c.language as Language] ?? c.language) : "—"}
-                      </TableCell>
-                    ) : null}
-                  </TableRow>
-                  {open === c.id ? (
-                    <TableRow className="hover:bg-transparent">
-                      <TableCell
-                        colSpan={2 + columns.filter((col) => cols.isVisible(col.id)).length}
-                        className="whitespace-normal"
-                      >
-                        <Player call={c} />
-                      </TableCell>
+                      {cols.isVisible("type") ? (
+                        <TableCell>
+                          {c.channel === "ai"
+                            ? (c.campaign?.name ?? "AI call")
+                            : (c.callType ?? "—")}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("agent") ? (
+                        <TableCell>
+                          {c.channel === "ai" ? "AI assistant" : (c.agent?.name ?? "—")}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("outcome") ? (
+                        <TableCell>
+                          {outcomeLabel(c) ?? (
+                            <span className="text-text-muted">{statusLabel(c)}</span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("duration") ? (
+                        <TableCell className="font-mono tabular-nums">
+                          {formatDuration(c.durationSec)}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("recording") ? (
+                        <TableCell>
+                          {c.manual ? (
+                            <Badge>{MANUAL_CALL_LABEL}</Badge>
+                          ) : c.segments.length ? (
+                            <Badge tone="success">
+                              Recorded{c.segments.some((s) => s.keep) ? " · Kept" : ""}
+                            </Badge>
+                          ) : c.pendingRecording ? (
+                            <Badge tone="warning">Saving</Badge>
+                          ) : (
+                            <span className="text-text-muted">None</span>
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("language") ? (
+                        <TableCell>
+                          {c.language
+                            ? (languageLabels[c.language as Language] ?? c.language)
+                            : "—"}
+                        </TableCell>
+                      ) : null}
                     </TableRow>
-                  ) : null}
-                </Fragment>
-              ))}
-            </TableBody>
-          </Table>
-          <Pager
-            page={page}
-            pageSize={log.data?.pageSize ?? 25}
-            total={total}
-            onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
-          />
-        </>
+                    {open === c.id ? (
+                      <TableRow className="hover:bg-transparent">
+                        <TableCell
+                          colSpan={2 + columns.filter((col) => cols.isVisible(col.id)).length}
+                          className="whitespace-normal"
+                        >
+                          <Player call={c} />
+                        </TableCell>
+                      </TableRow>
+                    ) : null}
+                  </Fragment>
+                ))}
+              </TableBody>
+            </Table>
+          ) : (
+            <CallsMobileList
+              rows={rows}
+              open={open}
+              onToggle={(id) => setOpen(open === id ? null : id)}
+              visible={cols.isVisible}
+            />
+          )}
+        </TableCard>
       )}
     </>
   );

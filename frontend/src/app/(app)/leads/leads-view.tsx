@@ -9,6 +9,7 @@ import {
   type LeadStage,
 } from "@leadbase/shared";
 import {
+  Avatar,
   Button,
   Checkbox,
   DropdownMenu,
@@ -16,6 +17,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   EmptyState,
   Input,
@@ -55,13 +57,14 @@ import {
   Download,
   FileUp,
   KanbanSquare,
+  MoreHorizontal,
   PhoneCall,
   Rows3,
   Search,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FilterMenu, SavedViews, StageBadge, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -131,7 +134,7 @@ function SortHeader({
     <button
       type="button"
       onClick={() => onSort(active && !desc ? `-${field}` : field)}
-      className="inline-flex items-center gap-1 uppercase hover:text-text"
+      className="inline-flex items-center gap-1 hover:text-text"
       aria-label={`Sort by ${label}${active ? (desc ? ", sorted newest first" : ", sorted ascending") : ""}`}
     >
       {label}
@@ -193,14 +196,17 @@ function LeadsTable({
           id: "name",
           header: () => <SortHeader label="Name" field="name" sort={sort} onSort={onSort} />,
           cell: ({ row }) => (
-            <Link
-              href={`/leads/detail/?id=${row.original.id}`}
-              data-row-link
-              title={row.original.contact.name}
-              className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
-            >
-              {row.original.contact.name}
-            </Link>
+            <span className="flex items-center gap-2.5">
+              <Avatar name={row.original.contact.name} size="sm" />
+              <Link
+                href={`/leads/detail/?id=${row.original.id}`}
+                data-row-link
+                title={row.original.contact.name}
+                className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+              >
+                {row.original.contact.name}
+              </Link>
+            </span>
           ),
         }),
         helper.display({
@@ -269,7 +275,7 @@ function LeadsTable({
   });
 
   return (
-    <Table>
+    <Table framed={false}>
       <TableCaption>Leads</TableCaption>
       <TableHeader>
         {table.getHeaderGroups().map((group) => (
@@ -294,6 +300,92 @@ function LeadsTable({
         ))}
       </TableBody>
     </Table>
+  );
+}
+
+/** True at 640 px and wider, where the full table fits. Below that, leads show as a divided list. */
+function useWideList(): boolean {
+  return useSyncExternalStore(
+    (onChange) => {
+      const mq = window.matchMedia("(min-width: 640px)");
+      mq.addEventListener("change", onChange);
+      return () => mq.removeEventListener("change", onChange);
+    },
+    () => window.matchMedia("(min-width: 640px)").matches,
+    () => true,
+  );
+}
+
+/** Phone layout of the lead table: identity and status, next step and owner, then all extra fields. */
+function LeadsMobileList({
+  rows,
+  selection,
+  onSelection,
+}: {
+  rows: LeadRow[];
+  selection: RowSelectionState;
+  onSelection: (s: RowSelectionState) => void;
+}) {
+  return (
+    <ul aria-label="Leads" className="divide-y divide-border">
+      {rows.map((lead) => {
+        const selected = !!selection[lead.id];
+        return (
+          <li
+            key={lead.id}
+            data-state={selected ? "selected" : undefined}
+            className={cn("px-4 py-3", selected && "bg-primary-tint")}
+          >
+            <div className="flex items-start gap-3">
+              <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                <Checkbox
+                  aria-label={`Select ${lead.contact.name}`}
+                  checked={selected}
+                  onCheckedChange={(v) => {
+                    const next = { ...selection };
+                    if (v === true) next[lead.id] = true;
+                    else delete next[lead.id];
+                    onSelection(next);
+                  }}
+                />
+              </label>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                  <Link
+                    href={`/leads/detail/?id=${lead.id}`}
+                    data-row-link
+                    className="break-words text-sm font-semibold text-text hover:text-primary hover:underline"
+                  >
+                    {lead.contact.name}
+                  </Link>
+                  <StageBadge stage={lead.stage} />
+                </div>
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-13 text-text-muted">
+                  <span className="font-mono text-text">{formatPhone(lead.contact.phone)}</span>
+                  <span>{lead.owner?.name ?? "Unassigned"}</span>
+                  <span>Next: {formatDate(lead.nextActionAt)}</span>
+                </p>
+              </div>
+            </div>
+            <details className="group mt-1 pl-11">
+              <summary className="inline-flex min-h-11 cursor-pointer items-center text-13 font-medium text-primary">
+                Details
+              </summary>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pt-1 text-13">
+                <dt className="text-text-muted">Company</dt>
+                <dd className="break-words text-text">{lead.contact.company?.name ?? "—"}</dd>
+                <dt className="text-text-muted">Services</dt>
+                <dd className="break-words text-text">{servicesLabel(lead.serviceInterest)}</dd>
+                <dt className="text-text-muted">Source</dt>
+                <dd className="text-text">{sourceLabel(lead.source)}</dd>
+                <dt className="text-text-muted">Created</dt>
+                <dd className="text-text">{formatDate(lead.createdAt)}</dd>
+              </dl>
+            </details>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -382,45 +474,109 @@ function LeadsBoard({ query }: { query: string }) {
     }
   }
 
+  // The board pans sideways natively. These controls also move between stages by keyboard, so a
+  // stage that sits off-screen is reachable without dragging or horizontal scrolling.
+  const colRefs = useRef<Record<string, HTMLElement | null>>({});
+  const [shown, setShown] = useState("");
+  const current = boardStages.includes(shown) ? shown : (boardStages[0] ?? "");
+  const currentIndex = boardStages.indexOf(current);
+  function showStage(stage: string) {
+    if (!stage) return;
+    setShown(stage);
+    const reduce =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    colRefs.current[stage]?.scrollIntoView({
+      behavior: reduce ? "auto" : "smooth",
+      inline: "start",
+      block: "nearest",
+    });
+  }
+
   if (leads.isPending) return <ListSkeleton label="Loading the board" />;
   if (leads.isError) return <ListError error={leads.error} onRetry={() => void leads.refetch()} />;
   const byStage = (s: string) => leads.data.leads.filter((l) => l.stage === s);
 
   return (
-    <div className="flex gap-3 overflow-x-auto pb-2" aria-label="Lead board">
-      {boardStages.map((stage) => {
-        const items = byStage(stage);
-        return (
-          <section
-            key={stage}
-            aria-labelledby={`col-${stage}`}
-            className="flex w-64 shrink-0 flex-col gap-2 rounded-card bg-subtle p-2"
-          >
-            <h2
-              id={`col-${stage}`}
-              className="flex items-center justify-between px-1 text-13 font-semibold text-text"
+    <>
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={currentIndex <= 0}
+          onClick={() => showStage(boardStages[currentIndex - 1] ?? "")}
+        >
+          <ChevronLeft aria-hidden />
+          Previous stage
+        </Button>
+        <Select value={current} onValueChange={showStage}>
+          <SelectTrigger aria-label="Stage to show" className="h-9 w-auto min-w-36 text-13">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {boardStages.map((s) => (
+              <SelectItem key={s} value={s}>
+                {stageLabel(s)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={currentIndex < 0 || currentIndex >= boardStages.length - 1}
+          onClick={() => showStage(boardStages[currentIndex + 1] ?? "")}
+        >
+          Next stage
+          <ChevronRight aria-hidden />
+        </Button>
+        <span className="text-13 text-text-muted">
+          {currentIndex + 1} of {boardStages.length} stages
+        </span>
+      </div>
+      <div
+        role="region"
+        aria-label="Lead board"
+        tabIndex={0}
+        className="flex gap-3 overflow-x-auto overscroll-x-contain rounded-card pb-2"
+      >
+        {boardStages.map((stage) => {
+          const items = byStage(stage);
+          return (
+            <section
+              key={stage}
+              ref={(el) => {
+                colRefs.current[stage] = el;
+              }}
+              aria-labelledby={`col-${stage}`}
+              className="flex w-64 shrink-0 flex-col gap-2 rounded-card bg-subtle p-2"
             >
-              {stageLabel(stage)}
-              <span className="font-normal tabular-nums text-text-muted">{items.length}</span>
-            </h2>
-            {items.length ? (
-              <ul className="flex flex-col gap-2">
-                {items.map((l) => (
-                  <LeadCard
-                    key={l.id}
-                    lead={l}
-                    stages={lineStages}
-                    onMove={(s) => void move(l, s)}
-                  />
-                ))}
-              </ul>
-            ) : (
-              <p className="px-1 py-4 text-center text-13 text-text-muted">No leads</p>
-            )}
-          </section>
-        );
-      })}
-    </div>
+              <h2
+                id={`col-${stage}`}
+                className="flex items-center justify-between px-1 text-13 font-semibold text-text"
+              >
+                {stageLabel(stage)}
+                <span className="font-normal tabular-nums text-text-muted">{items.length}</span>
+              </h2>
+              {items.length ? (
+                <ul className="flex flex-col gap-2">
+                  {items.map((l) => (
+                    <LeadCard
+                      key={l.id}
+                      lead={l}
+                      stages={lineStages}
+                      onMove={(s) => void move(l, s)}
+                    />
+                  ))}
+                </ul>
+              ) : (
+                <p className="px-1 py-4 text-center text-13 text-text-muted">No leads</p>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </>
   );
 }
 
@@ -469,9 +625,11 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
     <div
       role="region"
       aria-label="Bulk actions"
-      className="mb-3 flex flex-wrap items-center gap-2 rounded-input border border-primary bg-primary-tint px-3 py-2"
+      className="mb-3 flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface px-3 py-2 shadow-popover"
     >
-      <span className="text-13 font-medium text-primary">{ids.length} selected</span>
+      <span className="border-r border-border pr-3 text-13 font-semibold text-text">
+        {ids.length} selected
+      </span>
       {canAssign ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -592,6 +750,7 @@ export function LeadsView() {
   const [visibility, setVisibility] = useState<ColumnVisibilityState>(readVisibility);
   const q = url.get("q");
   const [search, setSearch] = useState(q);
+  const wideList = useWideList();
   useListKeys();
 
   // When the URL changes (a saved view, a shared link, the top-bar search), the search box follows
@@ -649,21 +808,36 @@ export function LeadsView() {
         }
         actions={
           <>
-            {canExport ? (
-              <Button variant="secondary" onClick={() => void onExport()}>
-                <Download aria-hidden />
-                Export CSV
-              </Button>
-            ) : null}
-            {canWrite ? (
-              <Button asChild variant="secondary">
-                <Link href="/import/">
-                  <FileUp aria-hidden />
-                  Import CSV
-                </Link>
-              </Button>
-            ) : null}
             {canWrite ? <NewLeadDialog /> : null}
+            {canExport || canWrite ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="secondary">
+                    <MoreHorizontal aria-hidden />
+                    More
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-52">
+                  {canExport ? (
+                    <DropdownMenuItem onSelect={() => void onExport()}>
+                      <Download aria-hidden />
+                      Export CSV
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canWrite ? (
+                    <>
+                      {canExport ? <DropdownMenuSeparator /> : null}
+                      <DropdownMenuItem asChild>
+                        <Link href="/import/">
+                          <FileUp aria-hidden />
+                          Import CSV
+                        </Link>
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : null}
           </>
         }
       />
@@ -675,14 +849,17 @@ export function LeadsView() {
               Search leads
             </label>
             <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Search
+                aria-hidden
+                className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+              />
               <Input
                 id="leads-search"
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name, phone, email…"
-                className="h-8 w-full pl-8 sm:w-56"
+                className="h-9 w-full pl-9 sm:w-56"
               />
             </div>
           </form>
@@ -701,7 +878,7 @@ export function LeadsView() {
               value={url.get("line") || "any"}
               onValueChange={(v) => url.set({ line: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Business line">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Business line">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -719,7 +896,7 @@ export function LeadsView() {
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Owner">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Owner">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -752,7 +929,7 @@ export function LeadsView() {
                 value={url.get("tag") || "any"}
                 onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Tag">
+                <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Tag">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -792,7 +969,7 @@ export function LeadsView() {
             {view === "table" ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="secondary" size="sm">
+                  <Button variant="filter" size="sm">
                     <Columns3 aria-hidden />
                     Columns
                   </Button>
@@ -849,43 +1026,53 @@ export function LeadsView() {
       ) : (
         <>
           {ids.length ? <BulkBar ids={ids} onDone={() => setSelection({})} /> : null}
-          <LeadsTable
-            rows={leads.data.leads ?? emptyRows}
-            sort={sort}
-            onSort={(s) => url.set({ sort: s })}
-            selection={selection}
-            onSelection={setSelection}
-            visibility={visibility}
-            onVisibility={setVisibility}
-          />
-          <nav
-            aria-label="Pages"
-            className="mt-3 flex items-center justify-between text-13 text-text-muted"
-          >
-            <span className="tabular-nums">
-              {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
-            </span>
-            <div className={cn("flex gap-1", pages === 1 && "invisible")}>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page <= 1}
-                onClick={() => url.set({ page: String(page - 1) }, { keepPage: true })}
-              >
-                <ChevronLeft aria-hidden />
-                Previous
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page >= pages}
-                onClick={() => url.set({ page: String(page + 1) }, { keepPage: true })}
-              >
-                Next
-                <ChevronRight aria-hidden />
-              </Button>
-            </div>
-          </nav>
+          <div className="overflow-hidden rounded-card border border-border bg-surface shadow-xs">
+            {wideList ? (
+              <LeadsTable
+                rows={leads.data.leads ?? emptyRows}
+                sort={sort}
+                onSort={(s) => url.set({ sort: s })}
+                selection={selection}
+                onSelection={setSelection}
+                visibility={visibility}
+                onVisibility={setVisibility}
+              />
+            ) : (
+              <LeadsMobileList
+                rows={leads.data.leads ?? emptyRows}
+                selection={selection}
+                onSelection={setSelection}
+              />
+            )}
+            <nav
+              aria-label="Pages"
+              className="flex items-center justify-between border-t border-border px-5 py-2 text-13 text-text-muted"
+            >
+              <span className="tabular-nums">
+                {(page - 1) * pageSize + 1}–{Math.min(page * pageSize, total)} of {total}
+              </span>
+              <div className={cn("flex gap-1", pages === 1 && "invisible")}>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={page <= 1}
+                  onClick={() => url.set({ page: String(page - 1) }, { keepPage: true })}
+                >
+                  <ChevronLeft aria-hidden />
+                  Previous
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={page >= pages}
+                  onClick={() => url.set({ page: String(page + 1) }, { keepPage: true })}
+                >
+                  Next
+                  <ChevronRight aria-hidden />
+                </Button>
+              </div>
+            </nav>
+          </div>
         </>
       )}
     </>

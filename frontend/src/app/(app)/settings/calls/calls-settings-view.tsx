@@ -3,15 +3,15 @@
 import { recordingRuleLabels, recordingRules, type RecordingRule } from "@leadbase/shared";
 import {
   Button,
-  Checkbox,
   Field,
   Input,
-  Label,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
+  SettingsCard,
+  Switch,
   Table,
   TableBody,
   TableCaption,
@@ -45,14 +45,19 @@ import { formatPhone } from "@/lib/format";
 // Settings → Calls and dialer (MASTER-PLAN §13): call types and their recording rules, Record
 // all calls, the recording notice in EN/HI/KN, retention, agent mobiles, and the dialer.
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
+function Card({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
   return (
-    <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-      <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-        {title}
-      </legend>
-      {children}
-    </fieldset>
+    <SettingsCard title={title} description={description}>
+      <div className="flex flex-col gap-4 p-5">{children}</div>
+    </SettingsCard>
   );
 }
 
@@ -96,7 +101,7 @@ function RuleSelect({
 }) {
   return (
     <Select value={value} onValueChange={(v) => onChange(v as RecordingRule)}>
-      <SelectTrigger id={id} className="h-8 w-40" aria-label="Recording rule">
+      <SelectTrigger id={id} className="h-8 w-full max-w-40" aria-label="Recording rule">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -143,8 +148,9 @@ function TypeRow({ type }: { type: CallType }) {
       <TableCell>
         {t.recordingRule === "agent" ? (
           <label className="flex items-center gap-2 text-13">
-            <Checkbox
+            <Switch
               checked={t.defaultOn}
+              aria-label={`Record ${t.name} calls by default`}
               onCheckedChange={(v) => setT({ ...t, defaultOn: v === true })}
             />
             Starts on
@@ -204,6 +210,11 @@ function CallTypes({ types }: { types: CallType[] }) {
         recorded, whatever the rule. “Agent decides” lets the agent start and stop recording during
         the call; each start makes a separate recording.
       </p>
+      <div className="flex flex-wrap gap-2">
+        {types.length ? null : (
+          <p className="text-13 text-text-muted">No call types yet. Add the first one below.</p>
+        )}
+      </div>
       <Table>
         <TableCaption>Call types</TableCaption>
         <TableHeader>
@@ -223,7 +234,7 @@ function CallTypes({ types }: { types: CallType[] }) {
         </TableBody>
       </Table>
       <form
-        className="flex flex-wrap items-end gap-3"
+        className="flex flex-wrap items-end gap-3 border-t border-border pt-4"
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
           void save
@@ -246,13 +257,17 @@ function CallTypes({ types }: { types: CallType[] }) {
             id="ct-new"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="h-8 w-48"
+            className="h-8 w-full max-w-48"
           />
         </Field>
         <RuleSelect id="ct-new-rule" value={rule} onChange={setRule} />
         {rule === "agent" ? (
           <label className="flex h-8 items-center gap-2 text-13">
-            <Checkbox checked={defaultOn} onCheckedChange={(v) => setDefaultOn(v === true)} />
+            <Switch
+              checked={defaultOn}
+              aria-label="Record by default"
+              onCheckedChange={(v) => setDefaultOn(v === true)}
+            />
             Starts on
           </label>
         ) : null}
@@ -290,20 +305,23 @@ function RecordingForm({ initial }: { initial: RecordingSettings }) {
       }}
       noValidate
     >
-      <Card title="Recording">
+      <Card
+        title="Recording"
+        description="The notice customers hear, and how long recordings are kept."
+      >
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="rec-all"
-            checked={r.recordAll}
-            onCheckedChange={(v) => setR({ ...r, recordAll: v === true })}
-          />
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <Label htmlFor="rec-all">Record all calls</Label>
+            <p className="text-sm font-medium text-text">Record all calls</p>
             <p className="text-13 text-text-muted">
               Overrides every call type’s rule, except contacts marked “Do not record”.
             </p>
           </div>
+          <Switch
+            checked={r.recordAll}
+            aria-label="Record all calls"
+            onCheckedChange={(v) => setR({ ...r, recordAll: v === true })}
+          />
         </div>
         <p className="text-13 text-text-muted">
           The customer hears this notice in their language whenever recording starts. Hindi and
@@ -338,7 +356,7 @@ function RecordingForm({ initial }: { initial: RecordingSettings }) {
             aria-describedby="rec-retention-hint"
           />
         </Field>
-        <div>
+        <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save recording settings
@@ -394,22 +412,69 @@ function MobileRow({ user }: { user: User }) {
   );
 }
 
+/** Agent phones: each agent's mobile number and duty state, saved row by row. */
+function AgentPhones() {
+  const users = useUsers();
+  const agents = (users.data?.users ?? []).filter((u) => u.status === "active" && !u.isBreakGlass);
+  return (
+    <Card
+      title="Agent phones"
+      description="The agent’s mobile rings first on every call they place, and on-duty agents ring for inbound calls."
+    >
+      {users.isPending ? (
+        <ListSkeleton label="Loading users" rows={2} />
+      ) : users.isError ? (
+        <ListError error={users.error} onRetry={() => void users.refetch()} />
+      ) : (
+        <Table>
+          <TableCaption>Agent mobiles</TableCaption>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>User</TableHead>
+              <TableHead>Mobile</TableHead>
+              <TableHead>Duty</TableHead>
+              <TableHead className="text-right">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {agents.map((u) => (
+              <MobileRow key={`${u.id}:${u.mobileE164 ?? ""}`} user={u} />
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Card>
+  );
+}
+
 function DialerForm({
   initial,
   vobiz,
   callerId,
   has140,
+  provider,
+  plivo,
+  inboundConfigured,
 }: {
   initial: DialerSettings;
   vobiz: boolean;
   callerId: string | null;
   has140: boolean;
+  provider: "vobiz" | "plivo";
+  inboundConfigured: boolean;
+  plivo: {
+    configured: boolean;
+    mode: "test" | "service";
+    callerId: string | null;
+    missingKeys: string[];
+    automaticCallingReady: boolean;
+  };
 }) {
   const [d, setD] = useState(initial);
   const save = useSave();
   const inbound = useSave();
-  const users = useUsers();
-  const agents = (users.data?.users ?? []).filter((u) => u.status === "active" && !u.isBreakGlass);
   return (
     <form
       onSubmit={(e: FormEvent) => {
@@ -418,51 +483,123 @@ function DialerForm({
       }}
       noValidate
     >
-      <Card title="Dialer">
+      <Card
+        title="Dialer"
+        description="How the team dialer places calls, and which numbers it may use."
+      >
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
-        <dl className="grid gap-1 text-13">
+        <dl className="grid gap-4 rounded-input border border-border bg-subtle/50 px-4 py-3 text-13 sm:grid-cols-4">
           <div>
-            <dt className="inline text-text-muted">Vobiz: </dt>
-            <dd className="inline">{vobiz ? "Connected" : "Not connected"}</dd>
+            <dt className="text-text-muted">Active provider</dt>
+            <dd className="mt-0.5 font-medium text-text">
+              {provider === "vobiz"
+                ? `Vobiz · ${vobiz ? "ready" : "not connected"}`
+                : `Plivo · ${plivo.mode === "test" ? "test mode" : "live mode"}`}
+            </dd>
+          </div>
+          {provider === "plivo" ? (
+            <div>
+              <dt className="text-text-muted">Plivo mode</dt>
+              <dd className="mt-0.5 font-medium text-text">
+                {plivo.mode === "test" ? "Test numbers only" : "Live calls enabled"}
+              </dd>
+              {plivo.missingKeys.length ? (
+                <dd className="mt-1 text-13 text-text-muted">
+                  Missing: {plivo.missingKeys.join(", ")}
+                </dd>
+              ) : null}
+            </div>
+          ) : null}
+          <div>
+            <dt className="text-text-muted">Caller ID</dt>
+            <dd className="mt-0.5 font-medium text-text">
+              {callerId ? <span className="font-mono">{formatPhone(callerId)}</span> : "Not set"}
+            </dd>
           </div>
           <div>
-            <dt className="inline text-text-muted">Caller ID (enquiries and clients): </dt>
-            <dd className="inline font-mono">{callerId ? formatPhone(callerId) : "Not set"}</dd>
-          </div>
-          <div>
-            <dt className="inline text-text-muted">140-series (cold leads): </dt>
-            <dd className="inline">{has140 ? "Set" : "None. Cold leads stay blocked."}</dd>
+            <dt className="text-text-muted">140-series</dt>
+            <dd className="mt-0.5 font-medium text-text">
+              {has140 ? "Set" : "Not set; prospect calls need a 140 number."}
+            </dd>
           </div>
         </dl>
-        <div>
-          <h3 className="mb-2 text-sm font-medium text-text">Agent mobiles</h3>
-          <p className="mb-2 text-13 text-text-muted">
-            The agent’s mobile rings first on every call they place, and on-duty agents ring for
-            inbound calls.
-          </p>
-          {users.isPending ? (
-            <ListSkeleton label="Loading users" rows={2} />
-          ) : (
-            <Table>
-              <TableCaption>Agent mobiles</TableCaption>
-              <TableHeader>
-                <TableRow className="hover:bg-transparent">
-                  <TableHead>User</TableHead>
-                  <TableHead>Mobile</TableHead>
-                  <TableHead>Duty</TableHead>
-                  <TableHead className="text-right">
-                    <span className="sr-only">Actions</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {agents.map((u) => (
-                  <MobileRow key={`${u.id}:${u.mobileE164 ?? ""}`} user={u} />
-                ))}
-              </TableBody>
-            </Table>
-          )}
+        <Field
+          id="d-provider"
+          label="Provider for new calls"
+          hint="Switches the provider for new outbound calls. Existing calls keep their original provider."
+        >
+          <Select
+            value={d.provider ?? provider}
+            onValueChange={(v) => setD({ ...d, provider: v as "vobiz" | "plivo" })}
+          >
+            <SelectTrigger id="d-provider" className="w-full max-w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="vobiz" disabled={!vobiz}>
+                Vobiz
+              </SelectItem>
+              <SelectItem
+                value="plivo"
+                disabled={!plivo.configured || !plivo.automaticCallingReady}
+              >
+                Plivo
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field
+            id="d-vobiz-number"
+            label="Vobiz ordinary caller ID"
+            hint="Used for Vobiz calls until you enter a 140-series number under Sourcing."
+          >
+            <Input
+              id="d-vobiz-number"
+              type="tel"
+              value={d.vobizCallerId ?? ""}
+              placeholder="+91…"
+              onChange={(e) => setD({ ...d, vobizCallerId: e.target.value || null })}
+            />
+          </Field>
+          <Field
+            id="d-plivo-number"
+            label="Plivo ordinary caller ID"
+            hint="Used for Plivo calls until you enter a Plivo 140-series number under Sourcing."
+          >
+            <Input
+              id="d-plivo-number"
+              type="tel"
+              value={d.plivoCallerId ?? ""}
+              placeholder="+91…"
+              onChange={(e) => setD({ ...d, plivoCallerId: e.target.value || null })}
+            />
+          </Field>
         </div>
+        <Field
+          id="d-plivo-mode"
+          label="Plivo calling mode"
+          hint="Test mode only calls authorized Plivo test numbers. Service mode enables ordinary live calling."
+        >
+          <Select
+            value={d.plivoMode ?? plivo.mode}
+            onValueChange={(v) => setD({ ...d, plivoMode: v as "test" | "service" })}
+          >
+            <SelectTrigger id="d-plivo-mode" className="w-full max-w-56">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="test">Test numbers only</SelectItem>
+              <SelectItem value="service">Live calling</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        {provider === "plivo" ? (
+          <p className="text-13 text-text-muted">
+            For Plivo calls, recording follows the call type’s initial setting. Record and Stop
+            controls during the call are unavailable.
+          </p>
+        ) : null}
         <div className="flex flex-wrap gap-4">
           <Field
             id="d-attempts"
@@ -521,7 +658,7 @@ function DialerForm({
               value={d.inboundRing}
               onValueChange={(v) => setD({ ...d, inboundRing: v as DialerSettings["inboundRing"] })}
             >
-              <SelectTrigger id="d-inbound" className="w-56">
+              <SelectTrigger id="d-inbound" className="w-full max-w-56">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -531,24 +668,36 @@ function DialerForm({
             </Select>
           </Field>
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save dialer settings
           </Button>
           <Button
             variant="secondary"
-            disabled={inbound.pending || !vobiz}
+            disabled={
+              inbound.pending ||
+              (provider === "vobiz" ? !vobiz : !plivo.configured || plivo.mode !== "test")
+            }
             onClick={() =>
               void inbound.run(
                 () => callsApi.configureInbound(),
-                "Inbound calls now reach Leadbase",
+                provider === "plivo"
+                  ? "Plivo inbound routing configured"
+                  : "Inbound calls now reach Leadbase",
               )
             }
           >
             Connect inbound calls
           </Button>
         </div>
+        {provider === "plivo" ? (
+          <p className="text-13 text-text-muted">
+            {inboundConfigured
+              ? "The selected Plivo test DID is connected to Leadbase inbound callbacks."
+              : "Connect inbound routing only after selecting an approved Plivo test DID. This changes that DID’s application binding in Plivo."}
+          </p>
+        ) : null}
         {inbound.error ? <InlineAlert>{inbound.error}</InlineAlert> : null}
       </Card>
     </form>
@@ -583,9 +732,17 @@ export function CallSettingsView() {
             <DialerForm
               initial={dialer.data.dialer}
               vobiz={dialer.data.vobiz}
-              callerId={dialer.data.callerId}
-              has140={dialer.data.has140}
+              callerId={
+                dialer.data.provider === "plivo" ? dialer.data.plivo.callerId : dialer.data.callerId
+              }
+              has140={
+                dialer.data.provider === "plivo" ? dialer.data.plivo.has140 : dialer.data.has140
+              }
+              provider={dialer.data.provider}
+              plivo={dialer.data.plivo}
+              inboundConfigured={dialer.data.inboundConfigured}
             />
+            <AgentPhones />
           </FreshSessionFields>
         </div>
       )}

@@ -20,7 +20,7 @@ export function Tooltip({ content, children, side = "top", className }: TooltipP
           side={side}
           sideOffset={6}
           className={cn(
-            "z-50 rounded-md bg-text px-2 py-1 text-xs text-surface shadow-sm data-[state=delayed-open]:animate-fade-in",
+            "z-50 rounded-input bg-text px-2 py-1 text-xs font-medium text-surface shadow-popover data-[state=delayed-open]:animate-fade-in",
             className,
           )}
         >

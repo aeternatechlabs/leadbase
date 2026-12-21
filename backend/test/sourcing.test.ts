@@ -1,9 +1,15 @@
+import { defaults, initialStrict, istDate } from "@leadbase/shared";
 import { defaultRolePermissions, type TeamCallOutcome } from "@leadbase/shared";
 import request from "supertest";
 import type { AuthContext } from "../src/modules/auth/types.js";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
-import type { ApifyClient, ApifyPlace, ApifyRunState } from "../src/integrations/apify.js";
+import {
+  ApifyError,
+  type ApifyClient,
+  type ApifyPlace,
+  type ApifyRunState,
+} from "../src/integrations/apify.js";
 import type { Integrations } from "../src/integrations/index.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
 import {
@@ -20,7 +26,7 @@ import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
 import { apifyWebhookUrl, createServices, jobHandlers } from "../src/services.js";
-import { del, patch, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
+import { csrfToken, del, patch, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
@@ -33,6 +39,7 @@ const SECRET = "test-apify-webhook-secret-0123456789abcdef";
 const AUTH_TOKEN = "test-vobiz-auth-token-0123456789abcdef";
 const BASE = "https://dev-api.test.example";
 const env = testEnv({
+  MS_AUTHORITY: "http://127.0.0.1:4457",
   APIFY_WEBHOOK_SECRET: SECRET,
   VOBIZ_AUTH_TOKEN: AUTH_TOKEN,
   WEBHOOK_BASE_URL: BASE,
@@ -49,14 +56,17 @@ const NUMBER_140 = "+911401234567";
 // ---------- Fake Apify ----------
 const started: { input: Record<string, unknown>; cap: number; webhookUrl: string }[] = [];
 let remote: ApifyRunState = { id: "", status: "RUNNING", datasetId: null, usageTotalUsd: null };
-let dataset: ApifyPlace[] = [];
-let refuse: string | null = null;
+let dataset: unknown[] = [];
+let refuse: string | ApifyError | null = null;
+let validationFailure: Error | null = null;
 let runN = 0;
 /** Apify's real account usage this cycle (GET /users/me/limits); null makes the call fail */
 let apifyUsed: number | null = 0;
 const fakeApify: ApifyClient = {
+  validateInput: () => (validationFailure ? Promise.reject(validationFailure) : Promise.resolve()),
+  inputIndustries: () => Promise.resolve(["manufacturing"]),
   startRun({ input, maxTotalChargeUsd, webhookUrl }) {
-    if (refuse) return Promise.reject(new Error(refuse));
+    if (refuse) return Promise.reject(typeof refuse === "string" ? new Error(refuse) : refuse);
     started.push({ input, cap: maxTotalChargeUsd, webhookUrl });
     runN += 1;
     remote = {
@@ -68,8 +78,8 @@ const fakeApify: ApifyClient = {
     return Promise.resolve({ ...remote });
   },
   getRun: () => Promise.resolve({ ...remote }),
-  datasetItems: () => Promise.resolve(dataset),
-  me: () => Promise.resolve({ username: "test", plan: "FREE" }),
+  datasetItems: (_, limit, offset = 0) => Promise.resolve(dataset.slice(offset, offset + limit)),
+  me: () => Promise.resolve({ username: "test", plan: "STARTER" }),
   limits: () =>
     apifyUsed === null
       ? Promise.reject(new Error("Apify unavailable"))
@@ -104,7 +114,17 @@ const fakeVobiz: VobizClient = {
   configureInbound: () => Promise.resolve({ appId: "app-1" }),
 };
 
+const networkStatus = "active" as const;
+let checks = 0;
 const integrations: Integrations = {
+  network: {
+    provider: "fixture",
+    supports: (n) => n.startsWith("+91"),
+    check: () => {
+      checks++;
+      return Promise.resolve({ status: networkStatus, chargedMicro: 6000 });
+    },
+  },
   meta: null,
   ai: null,
   sarvam: null,
@@ -174,6 +194,11 @@ async function setHours(over: { days?: number[]; holidays?: string[] } = {}) {
     create: { key: "hours", value },
     update: { value },
   });
+}
+
+function openWorkShift() {
+  // Assignment tests exercise a working shift at any time of day. Leave real timers running.
+  vi.setSystemTime(new Date(`${istDate(new Date())}T12:00:00+05:30`));
 }
 
 async function setCompliance(over: Record<string, unknown> = {}) {
@@ -282,7 +307,7 @@ function adminAuth(): AuthContext {
 }
 
 beforeAll(async () => {
-  idp = await startMockIdp({ port: 4455, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
+  idp = await startMockIdp({ port: 4457, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
 });
 afterAll(async () => {
   await idp.close();
@@ -296,6 +321,7 @@ beforeEach(async () => {
   placed.length = 0;
   dataset = [];
   refuse = null;
+  validationFailure = null;
   apifyUsed = 0;
   mailer.sent.length = 0;
   await seedAdmins(prisma, ["arun.s@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
@@ -321,6 +347,221 @@ beforeEach(async () => {
   await setSourcing({ defaultCallMode: "automatic" });
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("strict campaign reserves once, verifies a named employee and routes by language", async () => {
+  const team = await prisma.team.create({ data: { name: "B2B test" } });
+  const a = await member("strict.agent@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    workingLanguages: ["kn"],
+    businessLineIds: [TECH],
+  });
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  const now = new Date("2026-12-16T08:00:00Z");
+  const policy = {
+    ...defaults,
+    enabled: true,
+    approval: "Synthetic pilot only",
+    release: true,
+    outreach: true,
+    rateDate: "2026-12-01",
+    crafter: { ...defaults.crafter, approved: true },
+    territories: [
+      {
+        id: "blr",
+        country: "India",
+        state: "Karnataka",
+        city: "Bengaluru",
+        aliases: ["Bangalore"],
+        source: "test",
+        languages: ["kn"],
+        bilingual: false,
+        priority: 1,
+        active: true,
+        daily: 100,
+        monthlyUsd: 5,
+        teams: [team.id],
+        agentIds: [a.id],
+        lines: [TECH],
+      },
+    ],
+  };
+  await services.sourcing.configure(policy, { actorId: adminId });
+  const created = await post(admin, "/api/sourcing/searches", {
+    name: "Pilot",
+    businessLineId: TECH,
+    strict: {
+      ...initialStrict,
+      distribution: "00:00",
+      team: team.id,
+      territories: ["blr"],
+      ranges: [{ min: 60, max: 80 }],
+    },
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const searchId = (created.body as { search: { id: string } }).search.id;
+  const preview = await admin.get(`/api/sourcing/searches/${searchId}/estimate`);
+  expect(preview.status).toBe(200);
+  expect(preview.body).toMatchObject({ apifyUsedUsd: 0 });
+  const start = () => services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  const run = await start();
+  expect(await prisma.searchSegment.count({ where: { leaseRunId: run.id } })).toBe(1);
+  expect(await prisma.territoryNode.count({ where: { level: "city", name: "Bengaluru" } })).toBe(1);
+  expect(await prisma.agentCoverage.count({ where: { agentId: a.id } })).toBe(1);
+  const maps = await prisma.prospect.create({
+    data: {
+      name: "Synthetic Works",
+      placeId: "original",
+      domain: "synthetic.example",
+      businessLineId: TECH,
+      e164: TESTER,
+    },
+  });
+  await expect(start()).rejects.toThrow();
+  expect(started).toHaveLength(1);
+  expect(started[0]?.input).toMatchObject({ size: ["51-100"], fetch_count: 10 });
+  dataset = [
+    {
+      company_name: "Synthetic Works",
+      company_city: "Bangalore",
+      company_state: "Karnataka",
+      company_country: "India",
+      company_domain: "synthetic.example",
+      full_name: "Asha Sample",
+      job_title: "CEO",
+      industry: "Manufacturing",
+      company_size: "51-100",
+      mobile_number: TESTER,
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.022 };
+  await Promise.all([
+    services.sourcing.syncRun(remote.id, now),
+    services.sourcing.syncRun(remote.id, now),
+  ]);
+  const rows = await prisma.sourcingCandidate.findMany({ where: { runId: run.id } });
+  expect(rows).toHaveLength(1);
+  const id = rows[0]?.id ?? "";
+  expect(rows[0]?.decision).toBe("REVIEW");
+  expect(rows[0]?.reasons).toContain("MAPS_REVIEW");
+  expect(await prisma.searchSegment.count({ where: { leaseRunId: run.id } })).toBe(0);
+  const url = "/api/sourcing/candidates/" + id;
+  expect((await post(a.agent, url, { action: "release" })).status).toBe(403);
+  expect((await post(admin, url, { action: "release" })).status).toBe(409);
+  const proof = {
+    size: 70,
+    reference: "Synthetic attestation",
+    date: "2026-12-15",
+    active: true,
+    absent: false,
+    employment: true,
+    ownership: true,
+    role: true,
+    city: "Bengaluru",
+    state: "Karnataka",
+    country: "India",
+    locality: "",
+    language: "kn",
+    founded: null,
+  };
+  const confirmed = await post(admin, url, { action: "verify", proof });
+  expect(confirmed.body).toMatchObject({ decision: "PASS" });
+  expect((await post(admin, url, { action: "release" })).status).toBe(200);
+  await services.sourcing.distribute(now);
+  const prospect = await prisma.prospect.findUniqueOrThrow({ where: { candidateId: id } });
+  expect(prospect).toMatchObject({
+    name: "Synthetic Works",
+    contactName: "Asha Sample",
+    sizeLow: 70,
+    verified: true,
+    ownerId: a.id,
+  });
+  expect(prospect.id).toBe(maps.id);
+  await setSourcing({ defaultCallMode: "manual" });
+  await setCompliance({ manualProspectCalls: true });
+  const path = "/api/sourcing/prospects/" + prospect.id;
+  await prisma.user.update({ where: { id: a.id }, data: { workingLanguages: ["hi"] } });
+  expect((await post(a.agent, path + "/manual-start")).status).toBe(409);
+  await prisma.user.update({ where: { id: a.id }, data: { workingLanguages: ["kn"] } });
+  const attempt = await post(a.agent, path + "/manual-start");
+  expect(attempt.status, JSON.stringify(attempt.body)).toBe(201);
+  expect((await post(a.agent, path + "/manual-call", { outcome: "interested" })).status).toBe(201);
+  expect(placed).toEqual([]);
+  const convert = await post(a.agent, "/api/sourcing/prospects/" + prospect.id + "/convert");
+  expect(convert.status, JSON.stringify(convert.body)).toBeLessThan(300);
+  expect(
+    await prisma.contact.findFirst({ where: { name: "Asha Sample" }, include: { company: true } }),
+  ).toMatchObject({ jobTitle: "CEO", company: { name: "Synthetic Works" } });
+  // A separate daily search must wait for confirmed pilot quality and settled charges.
+  const daily = await post(admin, "/api/sourcing/searches", {
+    name: "Daily",
+    businessLineId: TECH,
+    strict: {
+      ...initialStrict,
+      mode: "daily",
+      bandQuotas: { "11-50": 2 },
+      team: team.id,
+      territories: ["blr"],
+      confirmed: false,
+      activeRequired: false,
+      automaticRelease: true,
+      distribution: "15:00",
+    },
+  });
+  expect(daily.status).toBe(201);
+  await services.sourcing.configure(
+    { ...policy, pilot: false, automation: true, autoRelease: true },
+    { actorId: adminId },
+  );
+  await services.sourcing.tick(now);
+  expect(started).toHaveLength(1);
+  await prisma.sourcingRun.update({ where: { id: run.id }, data: { chargeCheckedAt: now } });
+  await prisma.sourcingCandidate.createMany({
+    data: Array.from({ length: 29 }, (_, i) => ({
+      runId: run.id,
+      row: i + 1,
+      decision: "PASS",
+      state: "verified",
+      reasons: ["CONFIRMED"],
+      facts: {},
+      expiresAt: new Date(+now + 86400000),
+    })),
+  });
+  await services.sourcing.tick(now);
+  expect(started).toHaveLength(2);
+  expect(started[1]?.input).toMatchObject({ fetch_count: 2 });
+  const sample = {
+    company_name: "Synthetic Daily",
+    company_city: "Bengaluru",
+    company_state: "Karnataka",
+    company_country: "India",
+    company_domain: "daily.example",
+    industry: "manufacturing",
+    company_size: "11-50",
+  };
+  dataset = [
+    { ...sample, full_name: "Asha Sample", job_title: "CEO", mobile_number: "+919876540111" },
+    { ...sample, full_name: "Ravi Sample", job_title: "Founder", mobile_number: "+919876540112" },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.022 };
+  await services.sourcing.syncRun(remote.id, now);
+  const dailyProspect = await prisma.prospect.findFirstOrThrow({
+    where: { domain: "daily.example" },
+  });
+  expect(await prisma.sourcingCandidate.count({ where: { state: "alternative" } })).toBe(1);
+  expect(dailyProspect).toMatchObject({ contactName: "Ravi Sample", status: "pool" });
+  await services.sourcing.tick(now);
+  expect(
+    (await prisma.prospect.findUniqueOrThrow({ where: { id: dailyProspect.id } })).ownerId,
+  ).toBeNull();
+  await services.sourcing.tick(new Date(+now + 7200000));
+  expect(
+    (await prisma.prospect.findUniqueOrThrow({ where: { id: dailyProspect.id } })).ownerId,
+  ).toBe(a.id);
+  expect(started).toHaveLength(2);
+});
 describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
   it("starts every run with the per-run cap and the ad-hoc webhook, using the next area", async () => {
     const id = await search();
@@ -481,6 +722,7 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
   });
 
   it("skips an older no-phone prospect in bulk assign (11 Dec 2026)", async () => {
+    openWorkShift();
     const a = await member("np.agent@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
     });
@@ -689,6 +931,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("lets an agent with no untouched prospects Get more, up to the daily maximum", async () => {
+    openWorkShift();
     await setSourcing({ dailyLimit: 2, getMoreMax: 3 });
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(10);
@@ -713,6 +956,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("lets managers bulk reassign, and agents only see their own prospects", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     const ids = await prospects(3);
@@ -732,6 +976,7 @@ describe("distribution (§11.5 step 5)", () => {
 
 describe("who works prospects (owner decision, 2 Dec 2026)", () => {
   it("gives prospects only to agents: admins and managers supervise", async () => {
+    openWorkShift();
     const mgr = await member("mgr@aeternatechlabs.com", "Manager", { businessLineIds: [TECH] });
     await prisma.user.update({
       where: { id: adminId },
@@ -1115,6 +1360,7 @@ describe("team lead and default line", () => {
   });
 
   it("lets a team lead see and assign only within their team and its lines", async () => {
+    openWorkShift();
     const team = await prisma.team.create({ data: { name: "Overseas" } });
     const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", { teamId: team.id });
     const mine = await member("a@aeternatechlabs.com", "Lead gen agent", { teamId: team.id });
@@ -1599,9 +1845,9 @@ describe("call modes (Phase 8A.1, §11.5 step 11)", () => {
 
 describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   const meta = () => ({ actorId: adminId, ip: null, userAgent: null });
-  // Tuesday 1 Dec 2026, IST: 18:58 is inside the calling hours, 19:02 is after them.
-  const tap = new Date("2026-12-01T13:28:00Z");
-  const late = new Date("2026-12-01T13:32:00Z");
+  // Tuesday 1 Dec 2026, IST: 16:58 is inside the calling shift, 17:02 is after it.
+  const tap = new Date("2026-12-01T11:28:00Z");
+  const late = new Date("2026-12-01T11:32:00Z");
   const REAL = "+919845012345";
 
   async function mine(status = "assigned", e164 = REAL, name = "Mine") {
@@ -2047,6 +2293,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   });
 
   it("rebalances untouched prospects to a new person, leaving the donor half", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(10, TECH, { ownerId: a.id, status: "assigned", assignedAt: new Date() });
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
@@ -2174,8 +2421,8 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
 
 describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)", () => {
   const meta = () => ({ actorId: adminId, ip: null, userAgent: null });
-  // Tuesday 1 Dec 2026, 18:58 IST: inside the calling hours.
-  const tap = new Date("2026-12-01T13:28:00Z");
+  // Tuesday 1 Dec 2026, 16:58 IST: inside the calling shift.
+  const tap = new Date("2026-12-01T11:28:00Z");
   const REAL = "+919845012345";
   let k = 0;
   async function make(
@@ -2225,6 +2472,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     });
 
   it("hands out only prospects matching the line's website rule; a manager can still assign them", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     const own = await make({ domain: "cafe.example.in", website: "https://cafe.example.in" });
     const social = await make({ domain: null, website: "https://facebook.com/cafe" });
@@ -2236,6 +2484,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
   });
 
   it("applies the website rule to Get more, the refill count and Rebalance", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
       onDuty: false,
@@ -2331,6 +2580,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
   });
 
   it("changes the line of prospects: skips with reasons, resets them and splits round-robin", async () => {
+    openWorkShift();
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
     const c = await member("c@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
     const worked = await make({
@@ -2418,6 +2668,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
   });
 
   it("checks the line on Assign and skips a prospect in a call now", async () => {
+    openWorkShift();
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
     const tech = await make();
     const study = await make({ businessLineId: STUDY, ownerId: adminId, status: "assigned" });
@@ -2790,7 +3041,18 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       tabs: Record<string, number>;
       prospects: { id: string; nextStep: { type: string } | null }[];
     };
-    expect(res.tabs).toEqual({ all: 7, to_call: 2, retry: 1, follow_ups: 2, closed: 2 });
+    expect(res.tabs).toEqual({
+      all: 7,
+      to_call: 2,
+      my_work: 5,
+      unassigned: 0,
+      awaiting: 2,
+      retry: 1,
+      follow_ups: 2,
+      converted: 1,
+      closed: 1,
+      history: 2,
+    });
     expect(res.total).toBe(2);
     expect(res.prospects.map((x) => x.id)).toEqual([sooner, later]);
     expect(res.prospects[0]?.nextStep?.type).toBe("callback");
@@ -2952,4 +3214,1497 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     expect(await total("status=dnd_blocked")).toBe(1);
     expect(await total("connected=yes")).toBe(1);
   });
+});
+
+it("strict combined discovery, domain corroboration, suppression and charge settlement", async () => {
+  const team = await prisma.team.create({ data: { name: "Industrial pilot" } });
+  await member("industrial.test@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    workingLanguages: ["kn", "en"],
+    businessLineIds: [TECH],
+  });
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  const now = new Date("2026-12-16T08:00:00Z");
+  const policy = {
+    ...defaults,
+    enabled: true,
+    approval: "Synthetic comparison only",
+    release: true,
+    rateDate: "2026-12-01",
+    b2bsearch: { ...defaults.b2bsearch, approved: true },
+    territories: [
+      {
+        id: "city",
+        country: "India",
+        state: "Karnataka",
+        city: "Bengaluru",
+        aliases: [],
+        source: "test",
+        languages: ["kn", "en"],
+        bilingual: true,
+        priority: 1,
+        active: true,
+        daily: 100,
+        monthlyUsd: 5,
+        teams: [team.id],
+        lines: [TECH],
+      },
+    ],
+  };
+  await services.sourcing.configure({ ...policy, inr: 1 }, { actorId: adminId });
+  const created = await post(admin, "/api/sourcing/searches", {
+    name: "Matched accounts",
+    businessLineId: TECH,
+    strict: {
+      ...initialStrict,
+      combined: true,
+      provider: "b2bsearch",
+      team: team.id,
+      territories: ["city"],
+      confirmed: false,
+      activeRequired: false,
+    },
+  });
+  const searchId = (created.body as { search: { id: string } }).search.id;
+  const start = () => services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  await expect(start()).rejects.toThrow(/budget/);
+  expect(started).toHaveLength(0);
+  await services.sourcing.configure(policy, { actorId: adminId });
+  const both = await Promise.allSettled([start(), start()]);
+  expect(both.filter((x) => x.status === "fulfilled")).toHaveLength(1);
+  dataset = [
+    {
+      title: "Synthetic Metal",
+      city: "Bengaluru",
+      website: "https://www.synthetic.example",
+      placeId: "pl1",
+      phone: TESTER,
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.01 };
+  const maps = remote.id;
+  await services.sourcing.syncRun(maps, now);
+  expect(await prisma.prospect.count()).toBe(0);
+  expect(started[1]?.input).toMatchObject({
+    companyDomains: ["synthetic.example"],
+    phoneRequired: true,
+    maxPerCompany: 1,
+    companySizeMin: 11,
+    companySizeMax: 50,
+  });
+  expect(started[1]?.input).not.toHaveProperty("cities");
+  await prisma.suppression.create({ data: { e164: TESTER, channels: ["call"], reason: "Test" } });
+  dataset = [
+    {
+      companyName: "Synthetic Metal",
+      companyDomain: "synthetic.example",
+      companyIndustry: "manufacturing",
+      companySize: 25,
+      companyCity: "Bengaluru",
+      companyCountry: "IN",
+      companyRegion: "Karnataka",
+      fullName: "Asha Sample",
+      jobTitle: "CEO",
+      phone: TESTER,
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.02 };
+  await services.sourcing.syncRun(remote.id, now);
+  await services.sourcing.syncRun(maps, now);
+  const runs = await prisma.sourcingRun.findMany();
+  expect(runs).toHaveLength(2);
+  expect(runs[0]?.batchId).toBe(runs[1]?.batchId);
+  expect(runs.reduce((a, r) => a + r.ledgerMicroUsd, 0)).toBe(30000);
+  expect(await prisma.sourcingCandidate.count({ where: { state: "suppressed" } })).toBe(1);
+  expect(await prisma.prospect.count()).toBe(0);
+  const report = await admin.get("/api/sourcing/b2b/comparison");
+  expect(report.body).toMatchObject([
+    { combined: true, suppressed: 1, cost: 0.03, returned: 1, perUsable: null },
+  ]);
+});
+
+it("strict pages remain quarantined after failure and ambiguous submissions keep the cap", async () => {
+  const team = await prisma.team.create({ data: { name: "Page test" } });
+  await member("pages.test@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    workingLanguages: ["kn"],
+    businessLineIds: [TECH],
+  });
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  const now = new Date("2026-12-16T08:00:00Z");
+  const policy = {
+    ...defaults,
+    pilot: false,
+    enabled: true,
+    approval: "Offline fixture",
+    release: true,
+    rateDate: "2026-12-01",
+    crafter: { ...defaults.crafter, approved: true },
+    territories: [
+      {
+        id: "city",
+        country: "India",
+        state: "Karnataka",
+        city: "Bengaluru",
+        aliases: [],
+        source: "test",
+        languages: ["kn"],
+        bilingual: false,
+        priority: 1,
+        active: true,
+        daily: 200,
+        monthlyUsd: 5,
+        teams: [team.id],
+        lines: [TECH],
+      },
+    ],
+  };
+  await services.sourcing.configure(policy, { actorId: adminId });
+  const created = await post(admin, "/api/sourcing/searches", {
+    name: "Pages",
+    businessLineId: TECH,
+    strict: {
+      ...initialStrict,
+      limit: 51,
+      bandQuota: 51,
+      team: team.id,
+      territories: ["city"],
+      confirmed: false,
+      activeRequired: false,
+    },
+  });
+  const searchId = (created.body as { search: { id: string } }).search.id;
+  const start = () => services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  const run = await start();
+  dataset = Array.from({ length: 51 }, (_, i) => ({
+    company_name: "Sample " + String(i),
+    company_domain: "company" + String(i) + ".example",
+    industry: "manufacturing",
+    company_size: "11-20",
+    company_city: "Bengaluru",
+    company_state: "Karnataka",
+    company_country: "India",
+    full_name: "Asha Sample",
+    job_title: "CEO",
+    mobile_number: TESTER,
+  }));
+  remote = { ...remote, status: "ABORTED", usageTotalUsd: 0.105 };
+  await services.sourcing.syncRun(remote.id, now);
+  await services.sourcing.syncRun(remote.id, now);
+  expect(await prisma.sourcingCandidate.count({ where: { runId: run.id } })).toBe(51);
+  const row = await prisma.sourcingCandidate.findFirstOrThrow({ where: { runId: run.id, row: 0 } });
+  expect(
+    (await post(admin, "/api/sourcing/candidates/" + row.id, { action: "release" })).status,
+  ).toBe(409);
+  expect(await prisma.prospect.count()).toBe(0);
+  refuse = "ambiguous";
+  await expect(start()).rejects.toThrow(/uncertain/);
+  const uncertain = await prisma.sourcingRun.findFirstOrThrow({ where: { status: "uncertain" } });
+  expect(await prisma.searchSegment.count({ where: { leaseRunId: uncertain.id } })).toBe(1);
+  expect(uncertain.ledgerMicroUsd).toBe(uncertain.capMicroUsd);
+  await expect(start()).rejects.toThrow(/progress/);
+  await services.sourcing.reconcile(
+    uncertain.id,
+    { chargeUsd: 0, reference: "Synthetic billing" },
+    { actorId: adminId },
+  );
+  expect(
+    (await prisma.sourcingRun.findUniqueOrThrow({ where: { id: uncertain.id } })).ledgerMicroUsd,
+  ).toBe(0);
+  expect(await prisma.searchSegment.count({ where: { leaseRunId: uncertain.id } })).toBe(0);
+});
+
+async function submissionFixture() {
+  const team = await prisma.team.create({ data: { name: "B2B test" } });
+  const a = await member("strict.agent@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    workingLanguages: ["kn"],
+    businessLineIds: [TECH],
+  });
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  const now = new Date("2026-12-16T08:00:00Z");
+  const policy = {
+    ...defaults,
+    enabled: true,
+    approval: "Synthetic pilot only",
+    release: true,
+    outreach: true,
+    rateDate: "2026-12-01",
+    crafter: { ...defaults.crafter, approved: true },
+    territories: [
+      {
+        id: "blr",
+        country: "India",
+        state: "Karnataka",
+        city: "Bengaluru",
+        aliases: ["Bangalore"],
+        source: "test",
+        languages: ["kn"],
+        bilingual: false,
+        priority: 1,
+        active: true,
+        daily: 100,
+        monthlyUsd: 5,
+        teams: [team.id],
+        agentIds: [a.id],
+        lines: [TECH],
+      },
+    ],
+  };
+  await services.sourcing.configure(policy, { actorId: adminId });
+  const created = await post(admin, "/api/sourcing/searches", {
+    name: "Pilot",
+    businessLineId: TECH,
+    strict: {
+      ...initialStrict,
+      distribution: "00:00",
+      team: team.id,
+      territories: ["blr"],
+      ranges: [{ min: 60, max: 80 }],
+    },
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const searchId = (created.body as { search: { id: string } }).search.id;
+  const preview = await admin.get(`/api/sourcing/searches/${searchId}/estimate`);
+  expect(preview.status).toBe(200);
+  expect(preview.body).toMatchObject({ apifyUsedUsd: 0 });
+
+  return { searchId, now };
+}
+
+it.each([400, 401, 403, 429, 408, 500])(
+  "strict submission preserves HTTP %i errors and settles only definite rejections",
+  async (status) => {
+    const { searchId, now } = await submissionFixture();
+    refuse = new ApifyError(status, "synthetic-rejection", "Synthetic provider reason");
+    await expect(
+      services.sourcing.startRun(searchId, "manual", adminId, null, now),
+    ).rejects.toThrow(/Synthetic provider reason/);
+    const run = await prisma.sourcingRun.findFirstOrThrow({ where: { searchId } });
+    const definite = status < 500 && status !== 408;
+    expect(run.status).toBe(definite ? "refused" : "uncertain");
+    expect(run.error).toContain("synthetic-rejection");
+    expect(run.ledgerMicroUsd).toBe(definite ? 0 : run.capMicroUsd);
+    expect(await prisma.searchSegment.count({ where: { leaseRunId: run.id } })).toBe(
+      definite ? 0 : 1,
+    );
+    const rows = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
+    expect(rows.reduce((sum, row) => sum + Number(row.amount), 0)).toBe(
+      definite ? 0 : run.capMicroUsd,
+    );
+    const detail = await admin.get("/api/sourcing/runs/" + run.id);
+    expect(detail.body.run.error).toContain("Synthetic provider reason");
+    if (definite) {
+      refuse = null;
+      await prisma.searchSegment.updateMany({
+        where: { versionId: run.versionId ?? "" },
+        data: { paused: false, due: null },
+      });
+      const retried = await services.sourcing.startRun(
+        searchId,
+        "manual",
+        adminId,
+        null,
+        new Date(+now + 61000),
+      );
+      expect(retried.status).toBe("running");
+    }
+  },
+);
+it("strict input validation blocks preview without a reservation and refuses safely before submission", async () => {
+  const { searchId, now } = await submissionFixture();
+  validationFailure = new ApifyError(400, "invalid-input", "Unsupported manufacturing industry");
+  const preview = await admin.get("/api/sourcing/searches/" + searchId + "/estimate");
+  expect(preview.body.reason).toContain("Unsupported manufacturing industry");
+  expect(await prisma.sourcingRun.count({ where: { searchId } })).toBe(0);
+  expect((await admin.get("/api/sourcing/b2b/providers/crafter/industries")).body).toEqual({
+    industries: ["manufacturing"],
+  });
+  await expect(services.sourcing.startRun(searchId, "manual", adminId, null, now)).rejects.toThrow(
+    /Unsupported manufacturing/,
+  );
+  const run = await prisma.sourcingRun.findFirstOrThrow({ where: { searchId } });
+  expect(run.status).toBe("refused");
+  expect(run.ledgerMicroUsd).toBe(0);
+  expect(started).toHaveLength(0);
+  expect(await prisma.searchSegment.count({ where: { leaseRunId: run.id } })).toBe(0);
+});
+
+it("strict accepted submission recovers a failed local status write without another paid request", async () => {
+  const { searchId, now } = await submissionFixture();
+  const update = vi
+    .spyOn(prisma.sourcingRun, "update")
+    .mockRejectedValueOnce(new Error("Synthetic database interruption"));
+  try {
+    const run = await services.sourcing.startRun(searchId, "manual", adminId, null, now);
+    expect(run.status).toBe("running");
+    expect(run.providerRunId).toBe(remote.id);
+    expect(started).toHaveLength(1);
+    const persisted = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: run.id } });
+    expect(persisted.ledgerMicroUsd).toBe(persisted.capMicroUsd);
+    await expect(
+      services.sourcing.startRun(searchId, "manual", adminId, null, now),
+    ).rejects.toThrow(/progress/);
+  } finally {
+    update.mockRestore();
+  }
+});
+
+it("strict provider error output settles the actual charge and pauses the segment without import retries", async () => {
+  const { searchId, now } = await submissionFixture();
+  const created = await services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  dataset = [
+    {
+      error:
+        "Users on the free Apify plan can run the actor through the UI and not via other methods.",
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.02 };
+  await services.sourcing.syncRun(remote.id, now);
+  const run = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: created.id } });
+  expect(run).toMatchObject({
+    status: "failed",
+    chargedMicroUsd: 20000,
+    ledgerMicroUsd: 20000,
+    failures: 0,
+  });
+  expect(run.error).toContain("free Apify plan");
+  expect(await prisma.sourcingCandidate.count({ where: { runId: run.id } })).toBe(0);
+  expect(await prisma.prospect.count({ where: { runId: run.id } })).toBe(0);
+  const segment = await prisma.searchSegment.findUniqueOrThrow({ where: { id: run.segmentId! } });
+  expect(segment.paused).toBe(true);
+  expect(segment.leaseRunId).toBeNull();
+  expect(segment.reason).toContain("free Apify plan");
+  await services.sourcing.syncRun(remote.id, now);
+  const ledger = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
+  expect(ledger.reduce((sum, row) => sum + Number(row.amount), 0)).toBe(20000);
+  const detail = await admin.get("/api/sourcing/runs/" + run.id);
+  expect(detail.body.run.error).toContain("free Apify plan");
+});
+
+it("strict zero-contact envelope finishes as completed with no contacts and releases the lease", async () => {
+  const { searchId, now } = await submissionFixture();
+  const created = await services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  dataset = [
+    {
+      _status: "skipped_no_contact",
+      _input: { secret: "never echoed" },
+      _note: "113 people matched but none had a verified mobile or email",
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.0002 };
+  const before = started.length;
+  const stored = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: created.id } });
+  const expected = {
+    runId: stored.id,
+    fingerprint: stored.fingerprint!,
+    datasetId: remote.datasetId!,
+    chargedMicroUsd: 200,
+    status: "SUCCEEDED",
+  };
+  for (const mismatch of [
+    { fingerprint: "different" },
+    { datasetId: "different" },
+    { chargedMicroUsd: 0 },
+    { status: "FAILED" },
+  ]) {
+    await expect(
+      services.sourcing.syncRun(remote.id, now, { ...expected, ...mismatch }),
+    ).rejects.toThrow();
+  }
+  await Promise.all([
+    services.sourcing.syncRun(remote.id, now, expected),
+    services.sourcing.syncRun(remote.id, now),
+  ]);
+  expect(started).toHaveLength(before);
+  const run = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: created.id } });
+  expect(run).toMatchObject({
+    status: "succeeded",
+    outcome: "no_contacts",
+    outcomeNote: "113 people matched. None met the source’s phone and email requirements.",
+    chargedMicroUsd: 200,
+    ledgerMicroUsd: 200,
+    diagnosticRows: 1,
+    deliveredRows: 0,
+  });
+  expect(run.error).toBeNull();
+  expect(await prisma.sourcingCandidate.count({ where: { runId: run.id } })).toBe(0);
+  const segment = await prisma.searchSegment.findUniqueOrThrow({ where: { id: run.segmentId! } });
+  expect(segment.leaseRunId).toBeNull();
+  expect(segment.paused).toBe(true);
+  const ledger = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
+  expect(ledger.reduce((sum, row) => sum + Number(row.amount), 0)).toBe(200);
+  // Replaying the same run never charges or imports twice.
+  await services.sourcing.syncRun(created.providerRunId ?? remote.id, now);
+  const ledger2 = await prisma.budgetLedger.findMany({ where: { provider: "apify" } });
+  expect(ledger2.reduce((sum, row) => sum + Number(row.amount), 0)).toBe(200);
+});
+
+it("strict rejected-input envelope fails once, settles the charge and never retries the import", async () => {
+  const { searchId, now } = await submissionFixture();
+  const created = await services.sourcing.startRun(searchId, "manual", adminId, null, now);
+  dataset = [
+    {
+      _status: "input_problem",
+      _input: { secret: "never echoed" },
+      _error: "Invalid country code",
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.0002 };
+  await services.sourcing.syncRun(created.providerRunId ?? remote.id, now);
+  const run = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: created.id } });
+  expect(run).toMatchObject({
+    status: "failed",
+    outcome: "input_rejected",
+    outcomeNote: "The source rejected the country format. Review the location.",
+    chargedMicroUsd: 200,
+    ledgerMicroUsd: 200,
+    failures: 0,
+  });
+  expect(await prisma.sourcingCandidate.count({ where: { runId: run.id } })).toBe(0);
+  const segment = await prisma.searchSegment.findUniqueOrThrow({ where: { id: run.segmentId! } });
+  expect(segment.paused).toBe(true);
+  expect(segment.leaseRunId).toBeNull();
+});
+
+// ---------- Company search v2 (blueprint 17 Dec 2026) ----------
+const fixtureRights = {
+  approval: "Synthetic rights",
+  maps: true,
+  directory: "fixture",
+  network: true,
+  structured: true,
+  networkBudgetMicro: 100000,
+  retentionDays: 30,
+  rateDate: new Date().toISOString().slice(0, 10),
+};
+const v2Draft = {
+  businessLineId: TECH,
+  terms: ["cafe"],
+  locations: [{ country: "IN", state: "Karnataka", city: "Bengaluru" }],
+  companyLimit: 6,
+  filters: { website: "without" },
+};
+
+async function setRollout(value: {
+  autoAssign?: boolean;
+  refill?: boolean;
+  manualAssignment?: boolean;
+  discovery: boolean;
+  enrichment: boolean;
+  release: boolean;
+}) {
+  await prisma.setting.upsert({
+    where: { key: "sourcing.v2.rights" },
+    create: { key: "sourcing.v2.rights", value: fixtureRights },
+    update: { value: fixtureRights },
+  });
+  await prisma.setting.upsert({
+    where: { key: "sourcing.v2.rollout" },
+    create: { key: "sourcing.v2.rollout", value },
+    update: { value },
+  });
+}
+
+async function v2Policy() {
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  await services.sourcing.configure(
+    {
+      ...defaults,
+      enabled: true,
+      approval: "Synthetic pilot only",
+      release: true,
+      outreach: true,
+      rateDate: "2026-12-01",
+      territories: [],
+    },
+    { actorId: adminId },
+  );
+}
+
+it("company search v2 previews, starts once, stores company rows and releases a permitted number", async () => {
+  openWorkShift();
+  await v2Policy();
+  const team = await prisma.team.create({ data: { name: "V2 team" } });
+  const agent = await member("v2.agent@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    businessLineIds: [TECH],
+  });
+  // The caller does not name a team: the server resolves it from the signed-in user.
+  await prisma.user.update({ where: { id: adminId }, data: { teamId: team.id } });
+  const draft = { ...v2Draft };
+  await setRollout({ discovery: true, enrichment: false, release: false });
+  // The rollout route is admin-only and audited.
+  const token = await csrfToken(admin);
+  const put = await admin
+    .put("/api/sourcing/v2/rollout")
+    .set("origin", "http://localhost:3000")
+    .set("x-csrf-token", token)
+    .send({ discovery: true, enrichment: false, release: false });
+  expect(put.status, JSON.stringify(put.body)).toBe(200);
+
+  // Preview: no purchase, no reservation, one total limit.
+  const preview = await post(admin, "/api/sourcing/company-searches/preview", draft);
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+  const pv = preview.body as {
+    blockers: string[];
+    effectiveLimit: number;
+    maximumMicroUsd: number;
+    quoteFingerprint: string;
+    filters: string[];
+  };
+  expect(pv.blockers).toEqual([]);
+  expect(pv.effectiveLimit).toBe(6);
+  expect(pv.maximumMicroUsd).toBe(500_000);
+  expect(pv.filters.join(" ")).toContain("No website listed");
+  expect(started).toHaveLength(0);
+  expect(await prisma.sourcingRun.count()).toBe(0);
+
+  // Start: one deliberate action, idempotent on the same key.
+  const body = {
+    ...draft,
+    quoteFingerprint: pv.quoteFingerprint,
+    idempotencyKey: "v2-test-key-0001",
+  };
+  const created = await post(admin, "/api/sourcing/company-searches", body);
+  expect(created.status, JSON.stringify(created.body)).toBe(202);
+  const c = created.body as {
+    searchId: string;
+    batchId: string;
+    rootRunId: string;
+    runs: { id: string; providerRunId: string; capMicroUsd: number }[];
+  };
+  expect(c.runs).toHaveLength(1);
+  expect(started).toHaveLength(1);
+  expect(started[0]?.input).toMatchObject({
+    searchStringsArray: ["cafe"],
+    locationQuery: "Bengaluru, Karnataka, IN",
+    maxCrawledPlacesPerSearch: 6,
+    website: "withoutWebsite",
+  });
+  expect(started[0]?.cap).toBe(0.5);
+  const again = await post(admin, "/api/sourcing/company-searches", body);
+  expect(again.status).toBe(202);
+  expect((again.body as { batchId: string }).batchId).toBe(c.batchId);
+  expect(started).toHaveLength(1);
+
+  // Duplicate, three distinct companies with phones, a closed listing and a website mismatch.
+  dataset = [
+    place(1, { website: null }),
+    place(1, { website: null }),
+    place(2, { website: null }),
+    place(3, { website: null }),
+    place(4, { website: null, permanentlyClosed: true }),
+    place(5),
+  ].map((r) => ({ ...r, countryCode: "IN", state: "Karnataka", city: "Bengaluru" }));
+  remote = {
+    id: c.runs[0]?.providerRunId ?? "",
+    status: "SUCCEEDED",
+    datasetId: remote.datasetId,
+    usageTotalUsd: 0.02,
+  };
+  await services.sourcing.syncRun(remote.id, new Date());
+  const run = await prisma.sourcingRun.findUniqueOrThrow({ where: { id: c.rootRunId } });
+  expect(run).toMatchObject({
+    kind: "company_v2",
+    status: "succeeded",
+    outcome: "completed",
+    chargedMicroUsd: 20000,
+    ledgerMicroUsd: 20000,
+    excluded: 2,
+  });
+  const detail = await admin.get(`/api/sourcing/runs/${c.rootRunId}/companies`);
+  expect(detail.status, JSON.stringify(detail.body)).toBe(200);
+  const d = detail.body as {
+    counts: { companies: number; withPhone: number; withNamedPhone: number; needsReview: number };
+    rows: {
+      id: string;
+      name: string;
+      revision: number;
+      phones: { id: string; attribution: string; personName: string | null }[];
+    }[];
+    batch: { state: string };
+  };
+  expect(d.counts).toMatchObject({
+    companies: 3,
+    physical: 6,
+    duplicates: 1,
+    withPhone: 3,
+    withNamedPhone: 0,
+    needsReview: 0,
+    eligible: 0,
+  });
+  expect(d.rows).toHaveLength(3);
+  const a = d.rows.find((r) => r.name === "Cafe 1");
+  if (!a) throw Error("Missing first fixture");
+  const b = d.rows.find((r) => r.name === "Cafe 2");
+  expect(a.phones).toHaveLength(1);
+  expect(a.phones[0]).toMatchObject({ attribution: "company", personName: null });
+  expect(b?.phones).toHaveLength(1);
+  expect(d.batch.state).toBe("completed");
+  // The same view is served by the run endpoint.
+  const runViewRes = await admin.get(`/api/sourcing/runs/${c.rootRunId}`);
+  expect(runViewRes.body).toMatchObject({ counts: { companies: 3 } });
+
+  // A dated correction moves a company to review, and a second one restores it.
+  const fix = await post(admin, `/api/sourcing/runs/${c.rootRunId}/companies/${b?.id}/evidence`, {
+    target: "website",
+    evidence: "Owner said the website is live",
+    effective: "own_site_listed",
+    revision: b?.revision,
+  });
+  expect(fix.status, JSON.stringify(fix.body)).toBe(200);
+  expect(fix.body).toMatchObject({ company: { state: "review" } });
+  const afterFix = await admin.get(`/api/sourcing/runs/${c.rootRunId}/companies`);
+  expect(afterFix.body).toMatchObject({ counts: { companies: 2, needsReview: 1 } });
+  const restored = await post(
+    admin,
+    `/api/sourcing/runs/${c.rootRunId}/companies/${b?.id}/evidence`,
+    {
+      target: "website",
+      evidence: "Checked again: no website listed",
+      effective: "no_own_site_listed",
+      revision: (b?.revision ?? 1) + 1,
+    },
+  );
+  expect(restored.body).toMatchObject({ company: { state: "match" } });
+  const staleFix = await post(
+    admin,
+    `/api/sourcing/runs/${c.rootRunId}/companies/${b?.id}/evidence`,
+    {
+      target: "website",
+      evidence: "Old revision",
+      effective: "own_site_listed",
+      revision: b?.revision,
+    },
+  );
+  expect(staleFix.status).toBe(409);
+
+  // Release is off by default: results stay saved, nothing enters Prospects.
+  const off = await post(admin, `/api/sourcing/runs/${c.rootRunId}/release-companies`, {
+    items: [{ resultId: a.id, revision: a.revision }],
+  });
+  expect(off.status, JSON.stringify(off.body)).toBe(200);
+  expect(off.body).toMatchObject({
+    released: 0,
+    outcomes: [{ status: "blocked", reason: expect.stringContaining("disabled") }],
+  });
+  expect(await prisma.prospect.count()).toBe(0);
+
+  const input = { phoneId: a.phones[0]?.id, revision: a.revision };
+  const endpoint = "/api/sourcing/runs/" + c.rootRunId + "/network";
+  const q = await post(admin, endpoint, input);
+  expect(q.status, JSON.stringify(q.body)).toBe(200);
+  const check = { ...input, quoteFingerprint: q.body.quoteFingerprint };
+  const before = checks;
+  expect((await post(admin, endpoint, check)).body.status).toBe("active");
+  expect((await post(admin, endpoint, check)).status).toBe(409);
+  expect(checks - before).toBe(1);
+  const confirmed = await post(
+    admin,
+    "/api/sourcing/runs/" + c.rootRunId + "/companies/" + a.id + "/evidence",
+    {
+      target: "phone",
+      targetId: input.phoneId,
+      evidence: "Synthetic association record",
+      effective: "confirmed",
+      revision: a.revision + 1,
+    },
+  );
+  expect(confirmed.status).toBe(200);
+  a.revision += 2;
+  // Turn release on. Only A has independently confirmed business association.
+  await setRollout({ discovery: true, enrichment: false, release: true });
+  const rel = await post(admin, `/api/sourcing/runs/${c.rootRunId}/release-companies`, {
+    items: [
+      { resultId: a.id, revision: a.revision },
+      { resultId: b?.id, revision: (b?.revision ?? 1) + 2 },
+    ],
+  });
+  expect(rel.status, JSON.stringify(rel.body)).toBe(200);
+  expect(rel.body).toMatchObject({
+    released: 1,
+    outcomes: [
+      { status: "added" },
+      { status: "blocked", reason: expect.stringContaining("No permitted phone") },
+    ],
+  });
+  const prospect = await prisma.prospect.findFirstOrThrow();
+  expect(prospect).toMatchObject({
+    name: "Cafe 1",
+    e164: "+919845010001",
+    phoneType: "mobile",
+    contactName: null,
+    jobTitle: null,
+    businessLineId: TECH,
+    status: "pool",
+  });
+  expect(prospect.candidateId).toBeTruthy();
+  const candidate = await prisma.sourcingCandidate.findUniqueOrThrow({
+    where: { id: prospect.candidateId ?? "" },
+  });
+  expect(candidate).toMatchObject({ state: "released", decision: "PASS", resultId: a.id });
+  const repeat = await post(admin, `/api/sourcing/runs/${c.rootRunId}/release-companies`, {
+    items: [{ resultId: a.id, revision: a.revision }],
+  });
+  expect(repeat.body).toMatchObject({ released: 0, outcomes: [{ status: "existing" }] });
+  expect(await prisma.prospect.count()).toBe(1);
+
+  // Downstream: the company-only prospect passes assignment and calling eligibility, and
+  // converts to an organisation contact named "Cafe 1 · Main office".
+  const assigned = await post(admin, "/api/sourcing/prospects/assign", {
+    ids: [prospect.id],
+    ownerId: agent.id,
+  });
+  expect(assigned.status, JSON.stringify(assigned.body)).toBe(200);
+  const owned = await prisma.prospect.findUniqueOrThrow({ where: { id: prospect.id } });
+  expect(owned.ownerId).toBe(agent.id);
+  expect(owned.status).toBe("assigned");
+  expect(owned.strictTeamId).toBe(team.id);
+  expect(await logOutcome(prospect.id, { outcome: "interested" })).toEqual({ status: 200 });
+  const conv = await post(agent.agent, `/api/sourcing/prospects/${prospect.id}/convert`);
+  expect(conv.status, JSON.stringify(conv.body)).toBe(201);
+  const contact = await prisma.contact.findFirstOrThrow({ include: { company: true } });
+  expect(contact).toMatchObject({
+    name: "Cafe 1 · Main office",
+    isOrganization: true,
+    jobTitle: null,
+  });
+  expect(contact.company?.name).toBe("Cafe 1");
+  expect(
+    await prisma.sourcingCandidate.findUniqueOrThrow({ where: { id: prospect.candidateId ?? "" } }),
+  ).toMatchObject({ state: "released" });
+  const converted = await prisma.prospect.findUniqueOrThrow({ where: { id: prospect.id } });
+  expect(converted.status).toBe("converted");
+  expect(converted.convertedContactId).toBe(contact.id);
+  expect(converted.convertedLeadId).toBeTruthy();
+  const report = await admin.get(`/api/sourcing/runs/${c.rootRunId}/companies`);
+  expect(report.body).toMatchObject({
+    counts: { released: 1 },
+    quality: {
+      connections: 1,
+      interested: 1,
+      conversions: 1,
+      perCorrectBusiness: null,
+      attribution: expect.arrayContaining([
+        expect.objectContaining({
+          stage: "verification",
+          chargedMicro: 6000,
+          heldMicro: 0,
+          territory: expect.stringMatching(/\S/),
+        }),
+      ]),
+    },
+  });
+});
+
+it("company search v2 blocks unsupported filters and stays off until enabled", async () => {
+  await v2Policy();
+  const off = await post(admin, "/api/sourcing/company-searches/preview", v2Draft);
+  expect(off.status).toBe(200);
+  expect((off.body as { blockers: string[] }).blockers).toContain(
+    "Company search is not enabled yet.",
+  );
+  await setRollout({ discovery: true, enrichment: false, release: false });
+  const size = await post(admin, "/api/sourcing/company-searches/preview", {
+    ...v2Draft,
+    filters: { website: "any", employeeRanges: [{ min: 51, max: 200 }] },
+  });
+  expect((size.body as { blockers: string[] }).blockers.join(" ")).toContain("Employee size");
+  // A line that requires no website overrides the draft and shows it.
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "without" } });
+  const line = await post(admin, "/api/sourcing/company-searches/preview", {
+    ...v2Draft,
+    filters: { website: "listed" },
+  });
+  expect((line.body as { blockers: string[] }).blockers.join(" ")).toContain(
+    "requires searches without a website",
+  );
+  const ok = await post(admin, "/api/sourcing/company-searches/preview", {
+    ...v2Draft,
+    filters: { website: "any" },
+  });
+  expect((ok.body as { blockers: string[] }).blockers).toEqual([]);
+  expect((ok.body as { filters: string[] }).filters.join(" ")).toContain("required by line");
+  // A stale quote is refused with a fresh preview.
+  const stale = await post(admin, "/api/sourcing/company-searches", {
+    ...v2Draft,
+    filters: { website: "any" },
+    quoteFingerprint: "0".repeat(64),
+    idempotencyKey: "v2-test-key-0002",
+  });
+  expect(stale.status).toBe(409);
+  expect(started).toHaveLength(0);
+});
+
+it("company search v2 optional contact lookup adds a person phone without removing the company", async () => {
+  await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "any" } });
+  await services.sourcing.configure(
+    {
+      ...defaults,
+      enabled: true,
+      approval: "Synthetic pilot only",
+      release: true,
+      outreach: true,
+      rateDate: "2026-12-01",
+      b2bsearch: { ...defaults.b2bsearch, approved: true },
+      territories: [],
+    },
+    { actorId: adminId },
+  );
+  await setRollout({ discovery: true, enrichment: false, release: false });
+  const draft = { ...v2Draft, companyLimit: 2, filters: { website: "any" } };
+  const preview = await post(admin, "/api/sourcing/company-searches/preview", draft);
+  const pv = preview.body as { quoteFingerprint: string; blockers: string[] };
+  expect(pv.blockers).toEqual([]);
+  const created = await post(admin, "/api/sourcing/company-searches", {
+    ...draft,
+    quoteFingerprint: pv.quoteFingerprint,
+    idempotencyKey: "v2-enrich-key-0001",
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(202);
+  const c = created.body as { rootRunId: string; runs: { providerRunId: string }[] };
+  dataset = [place(7), place(8, { phone: null, website: null })].map((r) => ({
+    ...r,
+    countryCode: "IN",
+    state: "Karnataka",
+    city: "Bengaluru",
+  }));
+  remote = {
+    id: c.runs[0]?.providerRunId ?? "",
+    status: "SUCCEEDED",
+    datasetId: remote.datasetId,
+    usageTotalUsd: 0.02,
+  };
+  await services.sourcing.syncRun(remote.id, new Date());
+
+  // Lookup off by default: preview explains the block and starts nothing.
+  const off = await post(admin, `/api/sourcing/runs/${c.rootRunId}/enrichment/preview`, {});
+  expect(off.status, JSON.stringify(off.body)).toBe(200);
+  expect((off.body as { blockers: string[] }).blockers.join(" ")).toContain(
+    "Contact lookup is not enabled yet",
+  );
+  expect((off.body as { domains: string[] }).domains).toEqual(["cafe7.example.in"]);
+  const caps = await admin.get("/api/settings/sourcing");
+  expect(caps.body).toMatchObject({
+    capabilities: {
+      sources: { companyDirectory: "ready" },
+      rollout: { discovery: true, enrichment: false, release: false },
+      spending: { monthlyBudgetUsd: expect.any(Number) },
+    },
+  });
+
+  await setRollout({ discovery: true, enrichment: true, release: false });
+  const ready = await post(admin, `/api/sourcing/runs/${c.rootRunId}/enrichment/preview`, {});
+  const rp = ready.body as {
+    blockers: string[];
+    domains: string[];
+    maxResults: number;
+    maximumMicroUsd: number;
+    quoteFingerprint: string;
+  };
+  expect(rp.blockers).toEqual([]);
+  expect(rp).toMatchObject({ domains: ["cafe7.example.in"], maxResults: 2 });
+  expect(rp.maximumMicroUsd).toBeGreaterThan(0);
+  const startedEnrich = await post(admin, `/api/sourcing/runs/${c.rootRunId}/enrichment`, {
+    quoteFingerprint: rp.quoteFingerprint,
+    idempotencyKey: "enrich-run-0001",
+  });
+  expect(startedEnrich.status, JSON.stringify(startedEnrich.body)).toBe(202);
+  const child = (startedEnrich.body as { run: { id: string; providerRunId: string } }).run;
+  expect(started[1]?.input).toMatchObject({
+    companyDomains: ["cafe7.example.in"],
+    phoneRequired: true,
+    includeSocialLinks: false,
+    maxPerCompany: 2,
+    maxResults: 2,
+  });
+  // A second lookup for the same search is refused, not bought twice.
+  const twice = await post(admin, `/api/sourcing/runs/${c.rootRunId}/enrichment`, {
+    quoteFingerprint: rp.quoteFingerprint,
+    idempotencyKey: "enrich-run-0002",
+  });
+  expect(twice.status).toBe(409);
+
+  dataset = [
+    {
+      companyName: "Cafe 7",
+      companyDomain: "cafe7.example.in",
+      currentEmployment: true,
+      fullName: "Asha Sample",
+      jobTitle: "Director",
+      phone: "+919845070007",
+      phones: [{ number: "+919845070008" }],
+    },
+  ];
+  remote = {
+    id: child.providerRunId,
+    status: "SUCCEEDED",
+    datasetId: remote.datasetId,
+    usageTotalUsd: 0.001,
+  };
+  await services.sourcing.syncRun(remote.id, new Date());
+  const detail = await admin.get(`/api/sourcing/runs/${c.rootRunId}/companies`);
+  const d = detail.body as {
+    counts: { companies: number; withPhone: number; withNamedPhone: number };
+    rows: {
+      name: string;
+      phones: { attribution: string; personName: string | null; personRole: string | null }[];
+    }[];
+  };
+  expect(d.counts).toMatchObject({ companies: 1, withPhone: 1, withNamedPhone: 1 });
+  const row = d.rows.find((r) => r.name === "Cafe 7");
+  expect(row?.phones.map((p) => p.attribution).sort()).toEqual(["company", "person", "person"]);
+  const personPhones = row?.phones.filter((p) => p.attribution === "person") ?? [];
+  expect(personPhones).toHaveLength(2);
+  expect(personPhones[0]).toMatchObject({ personName: "Asha Sample", personRole: "Director" });
+});
+
+it("company search v2 stages scoped directory branches, shared offices and expiry without CRM writes", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, release: true, enrichment: false });
+  const team = await prisma.team.create({ data: { name: "Directory fixture" } });
+  const draft = {
+    ...v2Draft,
+    teamId: team.id,
+    terms: ["machinery manufacturers"],
+    rawLimit: 8,
+    filters: { website: "without", employeeRanges: [{ min: 51, max: 200 }] },
+  };
+  const factory = {
+    title: "Fixture Works",
+    placeId: "factory",
+    categoryName: "Machinery OEM",
+    city: "Bangalore",
+    state: "Karnataka",
+    country: "IN",
+    scope: "local",
+    legalId: "SYNTHETIC001",
+    address: "Industrial park 1",
+    size: { min: 85, max: 85 },
+    website: null,
+    phone: "080 4000 0001",
+    observedAt: new Date().toISOString(),
+  };
+  const body = {
+    source: "fixture",
+    draft,
+    rows: [
+      { ...factory, observedAt: new Date(Date.parse(factory.observedAt) - 86400000).toISOString() },
+      factory,
+      { ...factory, placeId: "branch", address: "Industrial park 2" },
+      { ...factory, placeId: "shop", categoryName: "Machinery dealer" },
+      {
+        ...factory,
+        placeId: "other",
+        title: "Fixture Other",
+        legalId: "SYNTHETIC002",
+        address: "Industrial park 3",
+      },
+      {
+        ...factory,
+        placeId: "missing",
+        title: "Unknown",
+        legalId: "SYNTHETIC003",
+        website: undefined,
+        phone: "080 4000 0002",
+      },
+    ],
+  };
+  const path = "/api/sourcing/company-directory";
+  expect((await post(admin, path, { ...body, source: "unauthorized" })).status).toBe(409);
+  expect(
+    (await post(admin, path, { ...body, rows: [{ ...factory, badColumn: true }] })).status,
+  ).toBe(400);
+  const preview = await post(admin, path, body);
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+  expect(preview.body).toMatchObject({ excluded: 1, retention: 30 });
+  expect(await prisma.sourcingCompanyResult.count()).toBe(0);
+  const apply = {
+    ...body,
+    quoteFingerprint: (preview.body as { quoteFingerprint: string }).quoteFingerprint,
+  };
+  const applied = await post(admin, path, apply);
+  expect(applied.status, JSON.stringify(applied.body)).toBe(200);
+  const run = (applied.body as { rootRunId: string }).rootRunId;
+  expect((await post(admin, path, apply)).body).toMatchObject({ duplicate: true, rootRunId: run });
+  const url = "/api/sourcing/runs/" + run + "/companies";
+  const result = await admin.get(url);
+  expect(result.body).toMatchObject({
+    counts: { physical: 6, duplicates: 2, unique: 3, needsReview: 1, excluded: 1, eligible: 0 },
+  });
+  const rows = (
+    result.body as {
+      rows: { name: string; locations: string[]; phones: { attribution: string }[] }[];
+    }
+  ).rows;
+  expect(rows.find((x) => x.name === factory.title)?.locations).toHaveLength(2);
+  const merged = await prisma.sourcingCompanyResult.findFirstOrThrow({
+    where: { displayName: factory.title },
+  });
+  expect(+merged.expiresAt).toBe(Date.parse(factory.observedAt) + 29 * 86400000);
+  expect(rows.filter((x) => x.phones[0]?.attribution === "shared")).toHaveLength(2);
+  expect(await prisma.lead.count()).toBe(0);
+  expect(await prisma.prospect.count()).toBe(0);
+  expect(started).toHaveLength(0);
+  await prisma.sourcingCompanyResult.updateMany({ data: { expiresAt: new Date(0) } });
+  expect((await admin.get(url)).body).toMatchObject({ rows: [] });
+  await services.sourcing.tick(new Date());
+  expect(await prisma.sourcingPhone.count()).toBe(0);
+  expect(await prisma.sourcingObservation.count()).toBe(0);
+  expect(await prisma.sourcingRun.count()).toBe(1);
+});
+it("company search v2 recovers once, drops misses, keeps an office and refuses an unrelated director", async () => {
+  await v2Policy();
+  await services.sourcing.configure(
+    {
+      ...defaults,
+      enabled: true,
+      approval: "Offline only",
+      rateDate: fixtureRights.rateDate,
+      b2bsearch: { ...defaults.b2bsearch, approved: true },
+    },
+    { actorId: adminId },
+  );
+  await setRollout({ discovery: true, release: false, enrichment: true });
+  const draft = { ...v2Draft, filters: { website: "any" } };
+  const path = "/api/sourcing/company-searches";
+  const pv = await post(admin, path + "/preview", draft);
+  const start = await post(admin, path, {
+    ...draft,
+    quoteFingerprint: (pv.body as { quoteFingerprint: string }).quoteFingerprint,
+    idempotencyKey: "recovery-fixture",
+  });
+  const run = (start.body as { rootRunId: string }).rootRunId;
+  dataset = [place(10, { phone: null }), place(11)].map((row) => ({
+    ...row,
+    city: "Bengaluru",
+    state: "Karnataka",
+    countryCode: "IN",
+  }));
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.01 };
+  await services.sourcing.syncRun(remote.id);
+  const base = "/api/sourcing/runs/" + run;
+  const ids = (await prisma.sourcingCompanyResult.findMany()).map((r) => r.id);
+  expect(ids).toHaveLength(2);
+  const preview = await post(admin, base + "/enrichment/preview", { resultIds: ids });
+  const input = {
+    resultIds: ids,
+    quoteFingerprint: (preview.body as { quoteFingerprint: string }).quoteFingerprint,
+    idempotencyKey: "recovery-lookup",
+  };
+  expect((await post(admin, base + "/enrichment", input)).status).toBe(202);
+  dataset = [
+    {
+      companyName: "Cafe 10",
+      companyDomain: "unrelated.example",
+      fullName: "Synthetic Director",
+      jobTitle: "Director",
+      mobile_number: place(12).phone,
+    },
+    {
+      companyName: "Cafe 11",
+      companyDomain: "cafe11.example.in",
+      company_phone: "080 4000 0003",
+      fullName: "Synthetic Director",
+      jobTitle: "Director",
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.0002 };
+  await Promise.all([services.sourcing.syncRun(remote.id), services.sourcing.syncRun(remote.id)]);
+  expect(await prisma.sourcingCompanyResult.count()).toBe(1);
+  expect(await prisma.sourcingPhone.count({ where: { personId: { not: null } } })).toBe(0);
+  expect(await prisma.sourcingPhone.count({ where: { attribution: "company" } })).toBe(2);
+  expect(await prisma.sourcingPerson.count()).toBe(0);
+  await post(admin, base + "/enrichment", input);
+  expect(started).toHaveLength(2);
+  expect(await prisma.sourcingPurchase.count()).toBe(2);
+});
+
+it("company search v2 serializes competing reservations and rejects a changed rate card", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, enrichment: false, release: false });
+  apifyUsed = 4.5;
+  const path = "/api/sourcing/company-searches";
+  const draft = {
+    ...v2Draft,
+    rawLimit: 10,
+    filters: { website: "without", categories: ["cafe"], minimumRating: 4 },
+  };
+  const summary = await post(admin, path + "/preview", draft);
+  expect(summary.body).toMatchObject({
+    effectiveLimit: 10,
+    requestedLimit: 6,
+    maximumMicroUsd: 500000,
+    estimateMicroUsd: 70200,
+    availableMicroUsd: 500000,
+  });
+  const input = {
+    ...draft,
+    quoteFingerprint: (summary.body as { quoteFingerprint: string }).quoteFingerprint,
+  };
+  await setSourcing({ pricePer1000Usd: 5 });
+  expect((await post(admin, path, { ...input, idempotencyKey: "fixture-price" })).status).toBe(409);
+  await setSourcing({ pricePer1000Usd: 4 });
+  const attempts = await Promise.all(
+    ["fixture-first", "fixture-second"].map((idempotencyKey) =>
+      post(admin, path, { ...input, idempotencyKey }),
+    ),
+  );
+  expect(attempts.map((x) => x.status).sort()).toEqual([202, 409]);
+  expect(started).toHaveLength(1);
+  const first = attempts.findIndex((x) => x.status === 202);
+  expect(
+    (
+      await post(admin, path, {
+        ...input,
+        idempotencyKey: first ? "fixture-second" : "fixture-first",
+      })
+    ).status,
+  ).toBe(202);
+  expect(started).toHaveLength(1);
+});
+it("company search v2 releases one office under a race and holds DNC before assignment", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, release: true, enrichment: false });
+  const team = await prisma.team.create({ data: { name: "Release fixture" } });
+  const draft = { ...v2Draft, teamId: team.id };
+  const path = "/api/sourcing/company-directory";
+  const file = {
+    source: "fixture",
+    draft,
+    rows: [
+      {
+        placeId: "synthetic-cafe",
+        title: "Fixture Cafe",
+        categoryName: "Cafe",
+        city: "Bangalore",
+        state: "Karnataka",
+        country: "IN",
+        scope: "local",
+        website: null,
+        phone: "080 4000 0004",
+        observedAt: new Date().toISOString(),
+      },
+    ],
+  };
+  const preview = await post(admin, path, file);
+  const applied = await post(admin, path, {
+    ...file,
+    quoteFingerprint: (preview.body as { quoteFingerprint: string }).quoteFingerprint,
+  });
+  const run = (applied.body as { rootRunId: string }).rootRunId;
+  const base = "/api/sourcing/runs/" + run;
+  const phone = await prisma.sourcingPhone.findFirstOrThrow();
+  const fix = await post(admin, base + "/companies/" + phone.resultId + "/evidence", {
+    target: "phone",
+    targetId: phone.id,
+    revision: 1,
+    evidence: "Synthetic office association",
+    effective: "confirmed",
+  });
+  expect(fix.status).toBe(200);
+  const body = { items: [{ resultId: phone.resultId, revision: 2, phoneId: phone.id }] };
+  const responses = await Promise.all([
+    post(admin, base + "/release-companies", body),
+    post(admin, base + "/release-companies", body),
+  ]);
+  expect(responses.map((x) => (x.body as { released: number }).released).sort()).toEqual([0, 1]);
+  expect(await prisma.prospect.count()).toBe(1);
+  expect((await services.sourcing.distribute(new Date(), { force: true })).assigned).toBe(0);
+  await prisma.suppression.create({
+    data: { e164: phone.e164, channels: ["call"], reason: "Synthetic DNC" },
+  });
+  await member("fixture.agent@aeternatechlabs.com", "Lead gen agent", {
+    teamId: team.id,
+    businessLineIds: [TECH],
+  });
+  expect((await services.sourcing.distribute(new Date(), { force: true })).assigned).toBe(0);
+  expect((await admin.get(base + "/companies")).body).toMatchObject({ rows: [] });
+});
+
+it.each([
+  [100, 85],
+  [50, 6],
+  [5, 1],
+])(
+  "phone-first import with %i listings keeps %i businesses without recovery records",
+  async (count, keep) => {
+    await v2Policy();
+    await setRollout({ discovery: true, enrichment: true, release: false, manualAssignment: true });
+    await setSourcing({ runCapUsd: 2 });
+    const path = "/api/sourcing/company-searches";
+    const draft = { ...v2Draft, policyVersion: 3, companyLimit: count };
+    const preview = await post(admin, path + "/preview", draft);
+    const plan = preview.body as {
+      blockers: string[];
+      quoteFingerprint: string;
+      effectiveLimit: number;
+    };
+    expect(plan.blockers).toEqual([]);
+    expect(plan.effectiveLimit).toBe(count);
+    const res = await post(admin, path, {
+      ...draft,
+      quoteFingerprint: plan.quoteFingerprint,
+      idempotencyKey: "phone-first-" + String(count),
+    });
+    expect(res.status).toBe(202);
+    const run = (res.body as { runs: { providerRunId: string }[] }).runs[0]!;
+    dataset = Array.from({ length: count }, (_, i) => ({
+      ...place(i),
+      countryCode: "IN",
+      state: "KA",
+      city: "Bangalore",
+      title: i === 0 ? undefined : "Works " + String(i),
+      website: i >= keep ? "https://discard.example" : count === 100 ? null : undefined,
+      phone: i < keep ? place(i).phone : null,
+    }));
+    remote = {
+      id: run.providerRunId,
+      status: "SUCCEEDED",
+      datasetId: remote.datasetId,
+      usageTotalUsd: 0.2,
+    };
+    const start = Date.now();
+    if (count === 50) {
+      await Promise.all([
+        services.sourcing.pollRuns(new Date(start + 6000)),
+        services.sourcing.pollRuns(new Date(start + 6000)),
+      ]);
+    } else await services.sourcing.syncRun(remote.id);
+    const root = (res.body as { rootRunId: string }).rootRunId;
+    const view = await admin.get("/api/sourcing/runs/" + root + "/companies");
+    expect(view.status).toBe(200);
+    const latency = Date.now() - start + (count === 50 ? 6000 : 0);
+    process.stdout.write(
+      "Synthetic sync to results (" + String(count) + "): " + String(latency) + " ms\n",
+    );
+    expect(latency).toBeLessThan(count === 50 ? 20000 : 10000);
+    if (count === 5) {
+      await prisma.setting.update({
+        where: { key: "sourcing.v2.rights" },
+        data: { value: { ...fixtureRights, maps: false } },
+      });
+      const revoked = await admin.get("/api/sourcing/runs/" + root + "/companies");
+      expect(revoked.body).toMatchObject({ rows: [] });
+    }
+    expect(await prisma.sourcingCompanyResult.count()).toBe(keep);
+    expect(
+      await prisma.sourcingCompanyResult.count({
+        where: { matchState: count === 100 ? "match" : "review", stateCode: "KA" },
+      }),
+    ).toBe(keep);
+    expect(await prisma.sourcingObservation.count()).toBe(keep);
+    expect(await prisma.sourcingPhone.count()).toBe(keep);
+    expect(await prisma.sourcingPerson.count()).toBe(0);
+    expect(await prisma.sourcingPurchase.count()).toBe(0);
+    expect(await prisma.prospect.count()).toBe(0);
+    expect(started).toHaveLength(1);
+  },
+  30000,
+);
+
+it("phone-first checks one mobile under the quote then archives only untouched data", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, enrichment: false, release: false, manualAssignment: true });
+  const path = "/api/sourcing/company-searches";
+  const draft = { ...v2Draft, policyVersion: 3, verifyMobiles: true, companyLimit: 2 };
+  const beforeChecks = checks;
+  const preview = await post(admin, path + "/preview", draft);
+  const plan = preview.body as {
+    blockers: string[];
+    quoteFingerprint: string;
+    verification: { maximum: number };
+  };
+  expect(plan.blockers).toEqual([]);
+  expect(plan.verification.maximum).toBe(14000);
+  const res = await post(admin, path, {
+    ...draft,
+    quoteFingerprint: plan.quoteFingerprint,
+    idempotencyKey: "phone-checks-1",
+  });
+  expect(res.status).toBe(202);
+  const order = res.body as {
+    searchId: string;
+    batchId: string;
+    runs: { providerRunId: string }[];
+  };
+  dataset = [
+    place(111, { website: null }),
+    place(112, { website: null, phone: "080 4000 0004" }),
+  ].map((r) => ({ ...r, countryCode: "IN", state: "KA", city: "Bangalore" }));
+  remote = {
+    id: order.runs[0]!.providerRunId,
+    status: "SUCCEEDED",
+    datasetId: remote.datasetId,
+    usageTotalUsd: 0.01,
+  };
+  await services.sourcing.syncRun(remote.id);
+  expect(checks).toBe(beforeChecks);
+  await services.sourcing.checkNextMobile();
+  await services.sourcing.checkNextMobile();
+  expect(checks).toBe(beforeChecks + 1);
+  expect(
+    await prisma.sourcingRun.count({ where: { stage: "verification", chargedMicroUsd: 6000 } }),
+  ).toBe(1);
+  const archive = "/api/sourcing/searches/" + order.searchId + "/archive";
+  expect((await admin.get(archive)).body).toMatchObject({ pending: 0, removable: 2, protected: 0 });
+  expect((await post(admin, archive, {})).status).toBe(200);
+  expect((await post(admin, archive, {})).status).toBe(200);
+  expect(await prisma.sourcingPhone.count()).toBe(0);
+  expect(await prisma.sourcingRun.count()).toBe(2);
+  expect(await prisma.sourcingObservation.count()).toBe(0);
+});
+
+it.each([true, false])(
+  "phone-first automation with auto-assignment %s respects consent, cooldown and competing workers",
+  async (autoAssign) => {
+    await v2Policy();
+    await setHours({ days: [0, 1, 2, 3, 4, 5, 6] });
+    await setSourcing({ searchTime: "00:00" });
+    const team = await prisma.team.create({ data: { name: "Refill testing" } });
+    await member("schedule.agent@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
+      businessLineIds: [TECH],
+    });
+    const draft = {
+      ...v2Draft,
+      policyVersion: 3,
+      teamId: team.id,
+      companyLimit: 3,
+      refillBelow: 2,
+      autoAssign,
+    };
+    const path = "/api/sourcing/company-searches";
+    const flags = { discovery: true, manualAssignment: true, release: false, enrichment: false };
+    await setRollout(flags);
+    expect((await post(admin, path + "/preview", draft)).body).toMatchObject({
+      blockers: expect.arrayContaining(["Automatic refill is off in Lead Generation settings."]),
+    });
+    await setRollout({ ...flags, refill: true, autoAssign });
+    const plan = (await post(admin, path + "/preview", draft)).body as {
+      quoteFingerprint: string;
+      blockers: string[];
+    };
+    expect(plan.blockers).toEqual([]);
+    const res = await post(admin, path, {
+      ...draft,
+      quoteFingerprint: plan.quoteFingerprint,
+      idempotencyKey: "refill-automation-test",
+    });
+    expect(res.status).toBe(202);
+    const order = res.body as {
+      batchId: string;
+      searchId: string;
+      rootRunId: string;
+      runs: { providerRunId: string }[];
+    };
+    dataset = [place(155, { website: null, phone: "080 4000 0004" })].map((p) => ({
+      ...p,
+      countryCode: "IN",
+      state: "KA",
+      city: "Bangalore",
+    }));
+    remote = {
+      id: order.runs[0]!.providerRunId,
+      status: "SUCCEEDED",
+      datasetId: remote.datasetId,
+      usageTotalUsd: 0.01,
+    };
+    await services.sourcing.syncRun(remote.id);
+    const phone = await prisma.sourcingPhone.findFirstOrThrow();
+    const base = "/api/sourcing/runs/" + order.rootRunId;
+    expect(
+      (
+        await post(admin, base + "/companies/" + phone.resultId + "/evidence", {
+          target: "phone",
+          targetId: phone.id,
+          revision: 1,
+          evidence: "Synthetic office association",
+          effective: "confirmed",
+        })
+      ).status,
+    ).toBe(200);
+    await services.sourcing.unifiedSchedules();
+    expect(await prisma.prospect.count({ where: { status: "assigned" } })).toBe(autoAssign ? 1 : 0);
+    expect(started).toHaveLength(1);
+    await prisma.sourcingBatch.update({
+      where: { id: order.batchId },
+      data: { createdAt: new Date(Date.now() - 90000000) },
+    });
+    await Promise.all([services.sourcing.unifiedSchedules(), services.sourcing.unifiedSchedules()]);
+    expect(started).toHaveLength(2);
+    await prisma.savedSearch.update({ where: { id: order.searchId }, data: { autoRefill: false } });
+    await services.sourcing.unifiedSchedules();
+    expect(started).toHaveLength(2);
+  },
+  30000,
+);
+
+describe("campaign history (GET /api/sourcing/runs)", () => {
+  it("lists runs newest first, filters before paging and labels unknown cost as null", async () => {
+    const techSearch = await search(TECH);
+    const studySearch = await search(STUDY);
+    const mkRun = (
+      searchId: string,
+      status: string,
+      createdAt: string,
+      extra: Record<string, unknown> = {},
+    ) =>
+      prisma.sourcingRun.create({
+        data: {
+          searchId,
+          area: "Koramangala, Bengaluru, India",
+          trigger: "manual",
+          status,
+          estimateMicroUsd: 50000,
+          capMicroUsd: 100000,
+          chargedMicroUsd: status === "succeeded" ? 50000 : null,
+          createdAt: new Date(createdAt),
+          ...extra,
+        },
+        select: { id: true },
+      });
+    const older = await mkRun(techSearch, "succeeded", "2026-12-01T10:00:00Z");
+    const failed = await mkRun(techSearch, "failed", "2026-12-02T10:00:00Z");
+    const otherLine = await mkRun(studySearch, "succeeded", "2026-12-03T10:00:00Z");
+    type Page = {
+      total: number;
+      pages: number;
+      runs: { id: string; searchName: string; status: string; chargedUsd: number | null }[];
+    };
+    const ids = (r: { body: unknown }) => (r.body as Page).runs.map((x) => x.id);
+
+    const all = await admin.get("/api/sourcing/runs");
+    expect(all.status).toBe(200);
+    expect((all.body as Page).total).toBe(3);
+    expect(ids(all)).toEqual([otherLine.id, failed.id, older.id]);
+    expect((all.body as Page).runs[2]).toMatchObject({
+      searchName: "Cafes",
+      status: "succeeded",
+      chargedUsd: 0.05,
+    });
+    // A run with no stored charge reports null, never zero.
+    expect((all.body as Page).runs[1]?.chargedUsd).toBeNull();
+
+    // Each filter runs on the server before paging.
+    expect(ids(await admin.get("/api/sourcing/runs?status=failed"))).toEqual([failed.id]);
+    expect(ids(await admin.get(`/api/sourcing/runs?line=${STUDY}`))).toEqual([otherLine.id]);
+    expect(
+      ids(await admin.get("/api/sourcing/runs?from=2026-12-02T00:00:00Z&to=2026-12-02T23:59:59Z")),
+    ).toEqual([failed.id]);
+    expect(ids(await admin.get("/api/sourcing/runs?search=cafe"))).toHaveLength(3);
+    expect(ids(await admin.get("/api/sourcing/runs?search=nomatch"))).toEqual([]);
+
+    // One row per page keeps the newest-first order; the total counts every match.
+    const p1 = await admin.get("/api/sourcing/runs?pageSize=1&page=1");
+    expect(ids(p1)).toEqual([otherLine.id]);
+    expect(p1.body).toMatchObject({ total: 3, pages: 3, page: 1, pageSize: 1 });
+    expect(ids(await admin.get("/api/sourcing/runs?pageSize=1&page=2"))).toEqual([failed.id]);
+    expect(ids(await admin.get("/api/sourcing/runs?pageSize=1&page=3"))).toEqual([older.id]);
+
+    // An agent without the manage permission is refused.
+    const a = await member("history.agent@aeternatechlabs.com", "Lead gen agent");
+    expect((await a.agent.get("/api/sourcing/runs")).status).toBe(403);
+  }, 30000);
 });

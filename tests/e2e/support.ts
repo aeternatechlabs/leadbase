@@ -3,12 +3,12 @@ import path from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page } from "@playwright/test";
 
-export const API = "http://localhost:4000";
+export const API = process.env.LB_ISOLATED ? "http://localhost:4308" : "http://localhost:4000";
 export const TENANT = "11111111-1111-4111-8111-111111111111";
 export const OTHER_TENANT = "9188040d-6c67-4c5b-b112-36a304b66dad";
 export const ADMIN = { email: "ravi.m@aeternatechlabs.com", name: "Ravi M" };
 
-const OUTBOX = path.resolve(".outbox/e2e");
+const OUTBOX = path.resolve(process.env.LB_ISOLATED ? ".outbox/unified" : ".outbox/e2e");
 
 let counter = 0;
 export function uniqueEmail(prefix: string, domain = "aeternatechlabs.com"): string {
@@ -21,7 +21,7 @@ export async function completeMicrosoft(
   page: Page,
   identity: { email?: string; name?: string; tid?: string },
 ) {
-  await page.waitForURL(/127\.0\.0\.1:4455/);
+  await page.waitForURL(/127\.0\.0\.1:4456/);
   if (identity.email) await page.getByLabel("Email").fill(identity.email);
   if (identity.name) await page.getByLabel("Name").fill(identity.name);
   if (identity.tid) await page.getByLabel("Tenant ID").fill(identity.tid);
@@ -36,7 +36,7 @@ export async function signIn(page: Page, identity: { email: string; name: string
 
 export async function signInAsAdmin(page: Page) {
   await signIn(page, ADMIN);
-  await page.waitForURL(/localhost:3000\/home\/$/);
+  await page.waitForURL(/localhost:(?:3000|3308)\/home\/$/);
 }
 
 type Mail = { from: string; to: string[]; subject: string; text: string };
@@ -60,7 +60,8 @@ export async function expectAccessible(page: Page) {
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
   const summary = results.violations.map(
-    (v) => `${v.id}: ${v.help} (${v.nodes.map((n) => n.target.join(" ")).join(", ")})`,
+    (v) =>
+      `${v.id}: ${v.help} (${v.nodes.map((n) => `${n.target.join(" ")} ${n.failureSummary ?? n.html}`).join(", ")})`,
   );
   expect(summary).toEqual([]);
 }

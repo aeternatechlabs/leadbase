@@ -197,6 +197,7 @@ export type ImportResult = {
 };
 
 export type HomeSummary = {
+  dueTodayCount?: number;
   dueToday: Omit<Task, "assignee">[];
   overdue: number;
   /** One per business line, each with only its own stages */

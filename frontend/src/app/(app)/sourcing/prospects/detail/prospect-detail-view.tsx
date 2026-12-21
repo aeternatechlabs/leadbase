@@ -1,4 +1,5 @@
 "use client";
+import { EvidenceAction } from "../../b2b";
 
 import {
   MANUAL_CALL_LABEL,
@@ -10,7 +11,16 @@ import {
   type TeamCallOutcome,
   type TeamCallStatus,
 } from "@leadbase/shared";
-import { Button, EmptyState, toast } from "@leadbase/ui";
+import {
+  Button,
+  Card,
+  CardBody,
+  CardHeader,
+  CardTitle,
+  Detail,
+  EmptyState,
+  toast,
+} from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Loader2, Store, UserPlus } from "lucide-react";
 import Link from "next/link";
@@ -88,6 +98,7 @@ export function ProspectDetailView() {
   // Refer (owner decision, 5 Dec 2026): the owner, or a manager or team lead in scope; never for
   // a business closed as Wrong number, DND blocked or Do not contact.
   const canRefer =
+    !p.contactName &&
     (mine || Boolean(me && can(me.permissions, "sourcing.manage"))) &&
     !["review", "discarded"].includes(p.status) &&
     !(p.closedReason && noReferReasons.includes(p.closedReason as ProspectClosedReason));
@@ -96,7 +107,7 @@ export function ProspectDetailView() {
     <>
       <Link
         href="/sourcing/prospects/"
-        className="mb-3 inline-flex items-center gap-1 text-13 text-primary hover:underline"
+        className="mb-3 inline-flex items-center gap-1 text-13 text-text-muted hover:text-text"
       >
         <ArrowLeft aria-hidden className="size-4" />
         Prospects
@@ -131,43 +142,63 @@ export function ProspectDetailView() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
         <div className="flex min-w-0 flex-col gap-5">
           <LiveCallPanel />
-          <section
-            aria-label="Details"
-            className="rounded-card border border-border bg-surface p-5"
-          >
-            <div className="mb-4 flex flex-wrap items-center gap-2">
+          {p.contactName && (
+            <section className="rounded-lg border border-border p-4 text-sm">
+              <h2 className="font-semibold">
+                {p.contactName} · {p.jobTitle}
+              </h2>
+              <p>
+                {p.sizeLow}
+                {p.sizeHigh === p.sizeLow ? "" : p.sizeHigh ? "–" + String(p.sizeHigh) : "+"}{" "}
+                employees · {p.preferredLanguage ?? "Language unknown"} ·{" "}
+                {p.verified ? "Independently confirmed" : "Provider reported"} · expires{" "}
+                {p.expiresAt?.slice(0, 10)}
+              </p>
+              {p.recommendation && <p>Discovery · {p.recommendation}</p>}
+              {open && <EvidenceAction id={p.id} />}
+            </section>
+          )}
+          <Card aria-label="Details">
+            <CardHeader>
               <StatusBadge p={p} />
               {/* The badge already shows the status; this line only adds the owner. */}
               {p.owner ? (
                 <span className="text-13 text-text-muted">Owner: {p.owner.name}</span>
               ) : null}
-            </div>
-            <dl className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2">
-              <div>
-                <dt className="text-13 text-text-muted">Phone</dt>
-                <dd className="font-mono">{formatPhone(p.e164)}</dd>
-              </div>
-              <div>
-                <dt className="text-13 text-text-muted">Website</dt>
-                <dd className="truncate">
+            </CardHeader>
+            <CardBody>
+              <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
+                <Detail label="Phone">
+                  <span className="font-mono text-13"> {formatPhone(p.e164)}</span>
+                  {p.additionalPhones?.length ? (
+                    <details className="text-13">
+                      <summary className="cursor-pointer">
+                        +{p.additionalPhones.length} more
+                      </summary>
+                      {p.additionalPhones.map((n) => (
+                        <div key={n} className="font-mono">
+                          {formatPhone(n)}
+                        </div>
+                      ))}
+                    </details>
+                  ) : null}
+                </Detail>
+                <Detail label="Website">
                   {p.website ? (
                     <a
                       href={p.website}
                       target="_blank"
                       rel="noreferrer noopener"
                       title={p.website}
-                      className="text-primary hover:underline"
+                      className="block truncate text-primary hover:underline"
                     >
                       {p.website}
                     </a>
                   ) : (
                     "—"
                   )}
-                </dd>
-              </div>
-              <div className="sm:col-span-2">
-                <dt className="text-13 text-text-muted">Address</dt>
-                <dd className="break-words">
+                </Detail>
+                <Detail label="Address" className="sm:col-span-2">
                   {p.address ?? "—"}
                   {p.mapsUrl ? (
                     <a
@@ -180,37 +211,29 @@ export function ProspectDetailView() {
                       <ExternalLink aria-hidden className="size-3.5" />
                     </a>
                   ) : null}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-13 text-text-muted">Rating</dt>
-                <dd className="tabular-nums">
-                  {p.rating === null
-                    ? "—"
-                    : `${p.rating.toFixed(1)} from ${String(p.reviewCount ?? 0)} reviews`}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-13 text-text-muted">Unanswered attempts</dt>
-                <dd className="tabular-nums">{p.unansweredAttempts}</dd>
-              </div>
-              <div>
-                <dt className="text-13 text-text-muted">Imported</dt>
-                <dd className="break-words">
+                </Detail>
+                <Detail label="Rating">
+                  <span className="tabular-nums">
+                    {p.rating === null
+                      ? "—"
+                      : `${p.rating.toFixed(1)} from ${String(p.reviewCount ?? 0)} reviews`}
+                  </span>
+                </Detail>
+                <Detail label="Unanswered attempts">
+                  <span className="tabular-nums">{p.unansweredAttempts}</span>
+                </Detail>
+                <Detail label="Imported">
                   {formatDateTime(p.createdAt)}
                   {p.search ? ` from “${p.search.name}”` : ""}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-13 text-text-muted">Last activity</dt>
-                <dd>{formatDateTime(p.lastActivityAt)}</dd>
-              </div>
-            </dl>
-          </section>
+                </Detail>
+                <Detail label="Last activity">{formatDateTime(p.lastActivityAt)}</Detail>
+              </dl>
+            </CardBody>
+          </Card>
           {p.otherLines.length ? (
             <section
               aria-label="Also a prospect in another line"
-              className="rounded-card border border-info/30 bg-info-tint p-4 text-13"
+              className="rounded-card border border-info-border bg-info-tint p-4 text-13 text-text"
             >
               {p.otherLines.map((o) => (
                 <p key={o.id}>
@@ -225,10 +248,7 @@ export function ProspectDetailView() {
             </section>
           ) : null}
           {open && mine ? (
-            <section
-              aria-label="Call"
-              className="flex flex-col gap-5 rounded-card border border-border bg-surface p-5"
-            >
+            <Card aria-label="Call" className="flex flex-col gap-5 p-5">
               <ProspectCallButton
                 prospectId={p.id}
                 lostReasons={p.businessLine.lostReasons}
@@ -241,100 +261,97 @@ export function ProspectDetailView() {
                 The outcome moves the prospect on: a follow-up with its next step, a retry or
                 closed. Save &amp; next opens your next prospect.
               </p>
-            </section>
+            </Card>
           ) : null}
         </div>
-        <aside className="flex min-w-0 flex-col gap-5">
-          <section
-            aria-labelledby="p-calls"
-            className="rounded-card border border-border bg-surface p-5"
-          >
-            <h2 id="p-calls" className="mb-3 text-base font-semibold text-text">
-              Calls
-            </h2>
-            {p.calls.length ? (
-              <ul className="flex flex-col gap-2 text-13">
-                {p.calls.map((c) => (
-                  <li key={c.id} className="flex flex-col">
-                    <Link
-                      href={`/calls/?call=${c.id}`}
-                      className="font-medium text-text hover:text-primary hover:underline"
-                    >
-                      {teamCallStatusLabels[c.status as TeamCallStatus] ?? c.status}
-                      {c.outcome
-                        ? ` · ${teamCallOutcomeLabels[c.outcome as TeamCallOutcome] ?? c.outcome}`
-                        : ""}
-                    </Link>
-                    <span className="text-text-muted">
-                      {formatDateTime(c.startedAt ?? c.createdAt)} · {c.agent?.name ?? "—"} ·{" "}
-                      {c.manual ? MANUAL_CALL_LABEL : formatDuration(c.durationSec)}
-                      {c.hangupCause ? ` · ${c.hangupCause}` : ""}
-                    </span>
-                    {c.outcomeReason ? (
-                      <span className="text-text-muted">Reason: {c.outcomeReason}</span>
-                    ) : null}
-                    {c.notes ? (
-                      <span className="whitespace-pre-wrap break-words text-text">{c.notes}</span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-13 text-text-muted">No calls yet.</p>
-            )}
-          </section>
-          {p.tasks.length ? (
-            <section
-              aria-labelledby="p-tasks"
-              className="rounded-card border border-border bg-surface p-5"
-            >
-              <h2 id="p-tasks" className="mb-3 text-base font-semibold text-text">
-                Next step
-              </h2>
-              <ul className="flex flex-col gap-1 text-13">
-                {p.tasks.map((t) => {
-                  const due = dueLabel(t.dueAt);
-                  return (
-                    <li key={t.id}>
-                      {t.title} ·{" "}
-                      <span className={due.overdue ? "font-medium text-danger" : undefined}>
-                        {due.text}
+        <aside className="flex min-w-0 flex-col gap-5 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain">
+          <Card aria-labelledby="p-calls">
+            <CardHeader>
+              <CardTitle id="p-calls">Calls</CardTitle>
+            </CardHeader>
+            <CardBody>
+              {p.calls.length ? (
+                <ul className="flex flex-col gap-3 text-13">
+                  {p.calls.map((c) => (
+                    <li key={c.id} className="flex flex-col">
+                      <Link
+                        href={`/calls/?call=${c.id}`}
+                        className="font-medium text-text hover:text-primary hover:underline"
+                      >
+                        {teamCallStatusLabels[c.status as TeamCallStatus] ?? c.status}
+                        {c.outcome
+                          ? ` · ${teamCallOutcomeLabels[c.outcome as TeamCallOutcome] ?? c.outcome}`
+                          : ""}
+                      </Link>
+                      <span className="text-text-muted">
+                        {formatDateTime(c.startedAt ?? c.createdAt)} · {c.agent?.name ?? "—"} ·{" "}
+                        {c.manual ? MANUAL_CALL_LABEL : formatDuration(c.durationSec)}
+                        {c.hangupCause ? ` · ${c.hangupCause}` : ""}
                       </span>
+                      {c.outcomeReason ? (
+                        <span className="text-text-muted">Reason: {c.outcomeReason}</span>
+                      ) : null}
+                      {c.notes ? (
+                        <span className="whitespace-pre-wrap break-words text-text">{c.notes}</span>
+                      ) : null}
                     </li>
-                  );
-                })}
-              </ul>
-            </section>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-13 text-text-muted">No calls yet.</p>
+              )}
+            </CardBody>
+          </Card>
+          {p.tasks.length ? (
+            <Card aria-labelledby="p-tasks">
+              <CardHeader>
+                <CardTitle id="p-tasks">Next step</CardTitle>
+              </CardHeader>
+              <CardBody>
+                <ul className="flex flex-col gap-1.5 text-13">
+                  {p.tasks.map((t) => {
+                    const due = dueLabel(t.dueAt);
+                    return (
+                      <li key={t.id}>
+                        {t.title} ·{" "}
+                        <span className={due.overdue ? "font-medium text-danger" : undefined}>
+                          {due.text}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </CardBody>
+            </Card>
           ) : null}
-          <section
-            aria-labelledby="p-history"
-            className="rounded-card border border-border bg-surface p-5"
-          >
-            <h2 id="p-history" className="mb-3 text-base font-semibold text-text">
-              History
-            </h2>
-            {p.events.length ? (
-              <ol className="flex flex-col gap-2 text-13">
-                {p.events.map((e) => (
-                  <li key={e.id}>
-                    <span className="font-medium text-text">
-                      {eventText[e.kind] ?? e.kind}
-                      {e.kind === "outcome" && e.detail
-                        ? `: ${teamCallOutcomeLabels[e.detail as TeamCallOutcome] ?? e.detail}`
-                        : ""}
-                    </span>
-                    <span className="block text-text-muted">{formatDateTime(e.createdAt)}</span>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <EmptyState
-                icon={Store}
-                title="No history yet"
-                description="Assignments and outcomes appear here."
-              />
-            )}
-          </section>
+          <Card aria-labelledby="p-history">
+            <CardHeader>
+              <CardTitle id="p-history">History</CardTitle>
+            </CardHeader>
+            <CardBody>
+              {p.events.length ? (
+                <ol className="flex flex-col gap-3 text-13">
+                  {p.events.map((e) => (
+                    <li key={e.id}>
+                      <span className="font-medium text-text">
+                        {eventText[e.kind] ?? e.kind}
+                        {e.kind === "outcome" && e.detail
+                          ? `: ${teamCallOutcomeLabels[e.detail as TeamCallOutcome] ?? e.detail}`
+                          : ""}
+                      </span>
+                      <span className="block text-text-muted">{formatDateTime(e.createdAt)}</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <EmptyState
+                  icon={Store}
+                  title="No history yet"
+                  description="Assignments and outcomes appear here."
+                />
+              )}
+            </CardBody>
+          </Card>
         </aside>
       </div>
     </>

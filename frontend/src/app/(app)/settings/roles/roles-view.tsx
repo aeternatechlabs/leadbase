@@ -11,7 +11,6 @@ import {
 import {
   Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -26,6 +25,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Switch,
   cn,
 } from "@leadbase/ui";
 import { Loader2, Lock, Plus, Trash2 } from "lucide-react";
@@ -36,7 +36,12 @@ import { ListError, ListSkeleton } from "@/components/list-states";
 import { ApiError } from "@/lib/api";
 import { adminApi, keys, useApiMutation, useRoles, type Role } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { permissionGroups, permissionLabels, scopeLabels } from "@/lib/permission-labels";
+import {
+  permissionDescriptions,
+  permissionGroups,
+  permissionLabels,
+  scopeLabels,
+} from "@/lib/permission-labels";
 
 function CreateRoleDialog({ roles }: { roles: Role[] }) {
   const [open, setOpen] = useState(false);
@@ -137,26 +142,39 @@ function PermissionRow({
   onChange: (scope: Scope | undefined) => void;
 }) {
   const id = `perm-${permKey}`;
+  const descId = `perm-${permKey}-desc`;
   const scoped = isScoped(permKey);
   return (
-    <div className="flex min-h-11 items-center gap-3 border-b border-border px-4 py-2 last:border-0">
-      <Checkbox
-        id={id}
-        checked={value !== undefined}
-        disabled={disabled}
-        onCheckedChange={(checked) =>
-          onChange(checked === true ? (scoped ? "own" : "all") : undefined)
-        }
-      />
-      <label
-        htmlFor={id}
-        className={cn("min-w-0 flex-1 text-sm", disabled ? "text-text-muted" : "text-text")}
-      >
-        {permissionLabels[permKey]}
-      </label>
+    <div className="flex min-h-11 items-start gap-3 border-b border-border px-4 py-2.5 last:border-0">
+      <span className="flex min-h-6 items-center">
+        <Switch
+          id={id}
+          checked={value !== undefined}
+          disabled={disabled}
+          aria-label={permissionLabels[permKey]}
+          aria-describedby={descId}
+          onCheckedChange={(checked) =>
+            onChange(checked === true ? (scoped ? "own" : "all") : undefined)
+          }
+        />
+      </span>
+      <div className="min-w-0 flex-1">
+        <label
+          htmlFor={id}
+          className={cn("block text-sm", disabled ? "text-text-muted" : "text-text")}
+        >
+          {permissionLabels[permKey]}
+        </label>
+        <span id={descId} className="mt-0.5 block text-13 text-text-muted">
+          {permissionDescriptions[permKey]}
+        </span>
+      </div>
       {scoped && value !== undefined ? (
         <Select value={value} disabled={disabled} onValueChange={(v) => onChange(v as Scope)}>
-          <SelectTrigger className="h-8 w-28" aria-label={`Scope for ${permissionLabels[permKey]}`}>
+          <SelectTrigger
+            className="h-8 w-24 shrink-0 sm:w-28"
+            aria-label={`Scope for ${permissionLabels[permKey]}`}
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -196,11 +214,11 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
 
   return (
     <section aria-labelledby={`role-${role.id}`} className="@container flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-3 rounded-card border border-border bg-surface px-5 py-4 shadow-xs">
         <div>
           <h2
             id={`role-${role.id}`}
-            className="flex items-center gap-2 text-xl font-semibold text-text"
+            className="flex items-center gap-2 text-lg font-semibold text-text"
           >
             {role.name}
             {role.system ? <Badge>Built-in</Badge> : null}
@@ -211,7 +229,8 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
           </p>
         </div>
         {!readOnly ? (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {dirty ? <Badge tone="warning">Unsaved changes</Badge> : null}
             {!role.system ? (
               <Button
                 variant="ghost"
@@ -245,11 +264,14 @@ function RoleEditor({ role, canEdit }: { role: Role; canEdit: boolean }) {
       ) : null}
       <div className="grid gap-4 @3xl:grid-cols-2">
         {permissionGroups.map((group) => (
-          <fieldset key={group.label} className="rounded-card border border-border bg-surface">
+          <fieldset
+            key={group.label}
+            className="rounded-card border border-border bg-surface shadow-xs"
+          >
             <legend className="sr-only">{group.label}</legend>
             <p
               aria-hidden
-              className="border-b border-border px-4 py-2.5 text-xs font-medium uppercase tracking-wide text-text-muted"
+              className="border-b border-border bg-subtle px-4 py-2.5 text-13 font-medium text-text-muted"
             >
               {group.label}
             </p>
@@ -299,7 +321,7 @@ export function RolesView() {
         <div className="grid gap-6 @3xl:grid-cols-[220px_minmax(0,1fr)]">
           <nav
             aria-label="Roles"
-            className="flex flex-row flex-wrap gap-1 @3xl:flex-col @3xl:flex-nowrap @3xl:gap-0.5"
+            className="flex flex-row flex-wrap gap-1 rounded-card border border-border bg-surface p-1.5 shadow-xs @3xl:flex-col @3xl:flex-nowrap @3xl:gap-0.5"
           >
             {list.map((r) => (
               <button
@@ -308,10 +330,10 @@ export function RolesView() {
                 onClick={() => setSelected(r.id)}
                 aria-current={current?.id === r.id ? "true" : undefined}
                 className={cn(
-                  "flex h-10 items-center justify-between gap-3 rounded-input px-3 text-left text-sm transition-colors duration-150",
+                  "flex h-9 items-center justify-between gap-3 rounded-[8px] px-3 text-left text-sm transition-colors duration-150",
                   current?.id === r.id
-                    ? "bg-primary-tint font-medium text-primary"
-                    : "text-text hover:bg-subtle",
+                    ? "bg-primary-tint font-semibold text-primary-ink ring-1 ring-inset ring-primary-soft"
+                    : "text-text-muted hover:bg-subtle hover:text-text",
                 )}
               >
                 <span>{r.name}</span>

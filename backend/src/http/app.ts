@@ -1,10 +1,13 @@
 import type { PrismaClient } from "@leadbase/db";
+import { GOOGLE_MAPS_ACTOR } from "@leadbase/shared";
 import { toNodeHandler } from "better-auth/node";
 import cookieParser from "cookie-parser";
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
+import { stdSerializers } from "pino";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Env } from "../config/env.js";
 import type { Logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
@@ -23,18 +26,21 @@ import { createTeamService } from "../modules/teams/service.js";
 import { userRoutes } from "../modules/users/routes.js";
 import { createUserService } from "../modules/users/service.js";
 import type { EventHub } from "../lib/events.js";
+import { createApifyCampaignProvider } from "../modules/sourcing/unified/campaigns.js";
 import type { JobQueue } from "../lib/queue.js";
 import { crmRoutes } from "../modules/crm/routes.js";
 import { whatsappRoutes } from "../modules/whatsapp/routes.js";
 import { apifyWebhookUrl, createServices, type Services } from "../services.js";
 import { apifyWebhookRoutes } from "../webhooks/apify.js";
 import { sourcingRoutes } from "../modules/sourcing/routes.js";
+import { unifiedRoutes } from "../modules/sourcing/unified/routes.js";
 import { integrationsFromEnv } from "../integrations/index.js";
 import { metaWebhookRoutes } from "../webhooks/meta.js";
 import { sarvamWebhookRoutes } from "../webhooks/sarvam.js";
 import { aiCallRoutes } from "../modules/ai-calls/routes.js";
 import { websiteFormRoutes } from "../webhooks/website-form.js";
 import { vobizWebhookRoutes } from "../webhooks/vobiz.js";
+import { plivoWebhookRoutes } from "../webhooks/plivo.js";
 import { dialerRoutes } from "../modules/dialer/routes.js";
 import { createCsrf, CSRF_HEADER } from "./csrf.js";
 import { createErrorHandler, notFoundHandler } from "./error-handler.js";
@@ -73,24 +79,73 @@ export function createApp(deps: AppDeps): Express {
   const invites = createInviteService({ env, prisma, mailer, logger });
   const services =
     deps.services ??
-    createServices(prisma, {
-      integrations: integrationsFromEnv(env),
-      mailer,
-      logger,
-      queue: () => deps.queue,
-      webhookBaseUrl: env.WEBHOOK_BASE_URL,
-      apifyWebhookUrl: apifyWebhookUrl(
+    (() => {
+      const integrations = integrationsFromEnv(env);
+      const apify = integrations.apify;
+      const apifyWebhook = apifyWebhookUrl(
         env.WEBHOOK_BASE_URL ?? env.API_URL,
         env.APIFY_WEBHOOK_SECRET,
-      ),
-    });
+      );
+      return createServices(prisma, {
+        integrations,
+        mailer,
+        logger,
+        queue: () => deps.queue,
+        webhookBaseUrl: env.WEBHOOK_BASE_URL,
+        apifyWebhookUrl: apifyWebhook,
+        campaignProvider:
+          integrations.apify && apifyWebhook
+            ? createApifyCampaignProvider({
+                client: integrations.apify,
+                actor: GOOGLE_MAPS_ACTOR,
+                webhookUrl: apifyWebhook,
+              })
+            : undefined,
+        campaignFunds: apify
+          ? async () => {
+              try {
+                const limits = await apify.limits();
+                return {
+                  known: true,
+                  remainingMicroUsd: Math.max(
+                    0,
+                    Math.round((limits.maxUsd - limits.usedUsd) * 1_000_000),
+                  ),
+                };
+              } catch {
+                return { known: false, remainingMicroUsd: null };
+              }
+            }
+          : undefined,
+      });
+    })();
 
   const app = express();
   app.disable("x-powered-by");
   // Behind Caddy (and Cloudflare) in production; trust one proxy hop for req.ip.
   app.set("trust proxy", env.NODE_ENV === "production" ? 1 : false);
 
-  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => req.url === "/health" } }));
+  app.use(
+    pinoHttp({
+      logger,
+      wrapSerializers: false,
+      serializers: {
+        req(req: IncomingMessage) {
+          const serialized = stdSerializers.req(req);
+          serialized.url = serialized.url.split("?")[0] ?? "";
+          delete serialized.headers.referer;
+          delete serialized.headers.referrer;
+          return serialized;
+        },
+        res(res: ServerResponse) {
+          const serialized = stdSerializers.res(res);
+          delete serialized.headers.location;
+          return serialized;
+        },
+      },
+      autoLogging: { ignore: (req) => req.url === "/health" },
+    }),
+  );
   app.use(
     helmet({
       contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } },
@@ -160,6 +215,23 @@ export function createApp(deps: AppDeps): Express {
   );
 
   app.use(
+    plivoWebhookRoutes({
+      prisma,
+      actions: {
+        answer: (params, attempt) => services.dialer.answerPlivo(params, attempt),
+        notice: (params, attempt) => services.dialer.noticePlivo(params, attempt),
+        status: (params, step, attempt) => services.dialer.statusPlivo(params, step, attempt),
+        hangup: (params, attempt) => services.dialer.hangupPlivo(params, attempt),
+        recording: (params) => services.dialer.recordingPlivo(params),
+      },
+      authToken: env.PLIVO_AUTH_TOKEN,
+      publicBase: env.WEBHOOK_BASE_URL,
+      limiter: limits.webhook,
+      logger,
+    }),
+  );
+
+  app.use(
     apifyWebhookRoutes({
       prisma,
       secret: env.APIFY_WEBHOOK_SECRET,
@@ -201,6 +273,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", aiCallRoutes({ prisma, services, requireAuth }));
   app.use("/api", dialerRoutes({ prisma, services, requireAuth }));
   app.use("/api", sourcingRoutes({ services, requireAuth }));
+  app.use("/api", unifiedRoutes({ services, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
