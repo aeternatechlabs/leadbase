@@ -2,6 +2,8 @@
 
 This is the content of knowledge version 1, seeded as the live version. Later edits go through the knowledge base screen (draft → approve → live).
 
+**Change of 18 Dec 2026.** The reply time is "within one working day", not "within 24 hours", to match the website and its confirmation email (a Saturday-night enquiry cannot get a call within 24 hours). The seed (`backend/src/modules/knowledge/seed-data.ts`) has the new text, but a seed only fills an empty database. On every database that already has a live version, an admin saves this wording as a new version in the knowledge base screen and approves it.
+
 **Scope.** Aeterna Tech Labs only. Every fact below comes from www.aeternatechlabs.com, read in full on 28 Nov 2026: the home page, all 8 service pages and the privacy page, which are every page in the site's `sitemap.xml`. No subdomain sites were used. Nothing here is guessed. Where the website is silent, the assistant gives no answer and hands the conversation to the team (see "Not answered by the assistant").
 
 This file holds facts only. The assistant's behaviour (AI disclosure, the price rule, handoff, replying in the customer's language, treating customer text as untrusted) is fixed in the system rules in code (§11.2) and does not depend on this text.
@@ -24,7 +26,7 @@ This file holds facts only. The assistant's behaviour (AI disclosure, the price 
 - Phone: +91 98861 09955 and +91 63645 73924
 - Office: Aeterna Tech Labs, Baldwins Road, 2nd Floor, Novel Business Park, 57, 13th Cross Rd, Adugodi, Koramangala, Bengaluru, Karnataka 560030
 - Hours: Monday to Sunday, 9:30 am to 10 pm IST
-- Reply time: the team replies to enquiries within 24 hours.
+- Reply time: the team replies to enquiries within one working day.
 - Quote form: www.aeternatechlabs.com/#quote
 
 ## 3. How a project works
@@ -36,7 +38,7 @@ This file holds facts only. The assistant's behaviour (AI disclosure, the price 
 
 Before any work starts:
 
-- a reply within 24 hours
+- a reply within one working day
 - a free discovery call to understand your goals
 - a written scope and quote
 

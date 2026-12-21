@@ -2,7 +2,7 @@ import type { PrismaClient } from "@leadbase/db";
 import { noIntegrations, type Integrations } from "./integrations/index.js";
 import { createLogger, type Logger } from "./lib/logger.js";
 import type { Mailer } from "./lib/mailer.js";
-import { jobNames, type JobHandlers } from "./lib/queue.js";
+import { jobNames, type JobHandlers, type JobQueue } from "./lib/queue.js";
 import { createActivityService } from "./modules/activity/service.js";
 import { createAiCallService } from "./modules/ai-calls/service.js";
 import { createBudgetService } from "./modules/budget/service.js";
@@ -33,7 +33,16 @@ export type ServiceDeps = {
   webhookBaseUrl?: string;
   /** {API_URL}/webhooks/apify/{APIFY_WEBHOOK_SECRET}; without it no Apify run starts. */
   apifyWebhookUrl?: string | null;
+  /**
+   * The job queue jobs send follow-on jobs to (the reply flow's first reply and follow-up). A
+   * getter, because the queue is built after the services. Without it, such a job fails loudly.
+   */
+  queue?: () => JobQueue;
 };
+
+const noQueue = (): JobQueue => ({
+  send: () => Promise.reject(new Error("No job queue is configured for these services.")),
+});
 
 /** The Apify run webhook URL (§11.5 step 3), or null when the secret is not set. */
 export function apifyWebhookUrl(base: string | undefined, secret: string | undefined) {
@@ -59,6 +68,7 @@ const noMail: Mailer = { send: () => Promise.resolve() };
 export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
   const integrations = deps.integrations ?? noIntegrations();
   const logger = deps.logger ?? createLogger("silent");
+  const queue = deps.queue ?? noQueue;
   const settings = createSettingsService(prisma);
   const notifications = createNotificationService(prisma);
   const consent = createConsentService(prisma, settings);
@@ -77,6 +87,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     knowledge,
     handoffs,
     logger,
+    queue,
     meta: integrations.meta,
     ai: integrations.ai,
     store: integrations.store,
@@ -121,7 +132,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     activity: createActivityService(prisma, notifications),
     views: createViewService(prisma),
     imports: createImportService(prisma, consent),
-    processWebsiteForm: createWebsiteFormProcessor(prisma, { consent, notifications }),
+    processWebsiteForm: createWebsiteFormProcessor(prisma, { consent, notifications, queue }),
     budget,
     knowledge,
     handoffs,
@@ -173,5 +184,8 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.sourcing.backfillPhoneTypes();
       await s.dialer.expireManualAttempts();
     },
+    [jobNames.whatsappFirstReply]: ({ leadId }) => s.whatsapp.sendFirstReply(leadId),
+    [jobNames.whatsappFollowUp]: ({ leadId }) => s.whatsapp.sendFollowUp(leadId),
+    [jobNames.whatsappAutoFailed]: ({ leadId, kind }) => s.whatsapp.markAutoFailed(leadId, kind),
   };
 }

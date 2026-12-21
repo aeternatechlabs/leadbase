@@ -77,6 +77,7 @@ export function createApp(deps: AppDeps): Express {
       integrations: integrationsFromEnv(env),
       mailer,
       logger,
+      queue: () => deps.queue,
       webhookBaseUrl: env.WEBHOOK_BASE_URL,
       apifyWebhookUrl: apifyWebhookUrl(
         env.WEBHOOK_BASE_URL ?? env.API_URL,

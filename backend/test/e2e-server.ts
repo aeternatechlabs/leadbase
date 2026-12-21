@@ -73,6 +73,7 @@ await createTemplateService(prisma, { meta: null }).seed(approvedTemplates);
 const logger = createLogger("warn");
 // Meta and Gemini are offline fakes, so the specs never send real messages or spend money.
 const services = createServices(prisma, {
+  queue: () => queue,
   integrations: fakeIntegrations(),
   logger,
   webhookBaseUrl: env.WEBHOOK_BASE_URL,

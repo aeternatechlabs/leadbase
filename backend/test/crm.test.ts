@@ -27,7 +27,7 @@ const env = testEnv();
 const prisma = testPrisma();
 const mailer = memoryMailer();
 const auth = createAuth({ env, prisma, logger: silentLogger, mailer });
-const services = createServices(prisma);
+const services = createServices(prisma, { queue: () => queue });
 const queue = createInlineQueue(() => jobHandlers(services), silentLogger);
 const rateLimits = { authPerMinute: 10_000, apiPerMinute: 10_000, webhookPerMinute: 10_000 };
 const app = createApp({

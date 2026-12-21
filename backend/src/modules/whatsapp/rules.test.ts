@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import { defaultAi, defaultHours, defaultWhatsapp } from "../settings/schema.js";
 import {
   budgetState,
+  customerFirstName,
+  decideFirstReply,
+  decideFollowUp,
   decideHandoff,
+  FOLLOW_UP_DELAY_MS,
+  serviceValue,
+  type FirstReplyFacts,
+  type FollowUpFacts,
   fillTemplate,
   isOptOut,
   isWindowOpen,
@@ -155,5 +162,134 @@ describe("budget caps (§4.1)", () => {
     expect(budgetState(80, 100)).toBe("warn");
     expect(budgetState(100, 100)).toBe("exhausted");
     expect(budgetState(0, 0)).toBe("exhausted");
+  });
+});
+
+describe("website reply flow variables (§11.1 step 6)", () => {
+  it("uses the first word of the name, without line breaks, tabs or repeated spaces", () => {
+    expect(customerFirstName("Priya Shah")).toBe("Priya");
+    expect(customerFirstName("  \n\tPriya \t\n  Shah  ")).toBe("Priya");
+    expect(customerFirstName("Ravi\r\nKumar")).toBe("Ravi");
+    expect(customerFirstName("Anu")).toBe("Anu");
+    expect(customerFirstName(" \n ")).toBe("");
+  });
+
+  it("names one real service, and says 'your project' for several or Not sure yet", () => {
+    expect(serviceValue(["crm-solutions"])).toBe("CRM Solutions");
+    expect(serviceValue(["it-cloud-services"])).toBe("IT & Cloud Services");
+    expect(serviceValue(["crm-solutions", "e-commerce"])).toBe("your project");
+    expect(serviceValue(["not-sure"])).toBe("your project");
+    expect(serviceValue([])).toBe("your project");
+  });
+});
+
+describe("automatic first reply decision (§11.1 step 6)", () => {
+  const now = new Date("2026-12-18T10:00:00Z");
+  const ok: FirstReplyFacts = {
+    suppressed: false,
+    consentActive: true,
+    templateApproved: true,
+    budgetAvailable: true,
+    lastAutoReplyAt: null,
+    windowExpiresAt: null,
+    now,
+  };
+
+  it("sends the template while the window is closed, and the same text while it is open", () => {
+    expect(decideFirstReply(ok)).toEqual({ send: "template" });
+    expect(decideFirstReply({ ...ok, windowExpiresAt: new Date(now.getTime() - 1) })).toEqual({
+      send: "template",
+    });
+    expect(decideFirstReply({ ...ok, windowExpiresAt: new Date(now.getTime() + 60_000) })).toEqual({
+      send: "text",
+    });
+  });
+
+  it("blocks for each failed check, in order", () => {
+    const recent = new Date(now.getTime() - 23 * 3600_000);
+    expect(decideFirstReply({ ...ok, suppressed: true, consentActive: false })).toEqual({
+      send: "none",
+      reason: "suppressed",
+    });
+    expect(decideFirstReply({ ...ok, consentActive: false, templateApproved: false })).toEqual({
+      send: "none",
+      reason: "no_consent",
+    });
+    expect(decideFirstReply({ ...ok, templateApproved: false, budgetAvailable: false })).toEqual({
+      send: "none",
+      reason: "template_not_approved",
+    });
+    expect(decideFirstReply({ ...ok, budgetAvailable: false, lastAutoReplyAt: recent })).toEqual({
+      send: "none",
+      reason: "budget",
+    });
+    expect(decideFirstReply({ ...ok, lastAutoReplyAt: recent })).toEqual({
+      send: "none",
+      reason: "recent_auto_reply",
+    });
+  });
+
+  it("allows another automatic reply once 24 hours have passed", () => {
+    const old = new Date(now.getTime() - 24 * 3600_000);
+    expect(decideFirstReply({ ...ok, lastAutoReplyAt: old })).toEqual({ send: "template" });
+  });
+});
+
+describe("follow-up decision (§11.1 step 6)", () => {
+  const firstSentAt = new Date("2026-12-18T10:00:00Z");
+  const due = new Date(firstSentAt.getTime() + FOLLOW_UP_DELAY_MS);
+  const ok: FollowUpFacts = {
+    alreadySent: false,
+    firstSentAt,
+    firstFailed: false,
+    repliedSince: false,
+    suppressed: false,
+    consentActive: true,
+    templateApproved: true,
+    budgetAvailable: true,
+    now: due,
+  };
+
+  it("waits 24 hours after the first reply", () => {
+    expect(FOLLOW_UP_DELAY_MS).toBe(24 * 60 * 60 * 1000);
+    expect(decideFollowUp({ ...ok, now: new Date(due.getTime() - 1) })).toEqual({
+      send: "not_due",
+    });
+    expect(decideFollowUp(ok)).toEqual({ send: "template" });
+  });
+
+  it("is skipped once sent, without a first reply, after a failure, a reply, a stop or an ended consent", () => {
+    expect(decideFollowUp({ ...ok, alreadySent: true })).toEqual({ send: "skip", why: "sent" });
+    expect(decideFollowUp({ ...ok, firstSentAt: null })).toEqual({
+      send: "skip",
+      why: "no_first_reply",
+    });
+    expect(decideFollowUp({ ...ok, firstFailed: true })).toEqual({
+      send: "skip",
+      why: "first_failed",
+    });
+    expect(decideFollowUp({ ...ok, repliedSince: true })).toEqual({
+      send: "skip",
+      why: "replied",
+    });
+    expect(decideFollowUp({ ...ok, suppressed: true })).toEqual({
+      send: "skip",
+      why: "suppressed",
+    });
+    expect(decideFollowUp({ ...ok, consentActive: false })).toEqual({
+      send: "skip",
+      why: "no_consent",
+    });
+  });
+
+  it("gives the owner a task when the template is not approved or the budget is used up", () => {
+    expect(decideFollowUp({ ...ok, templateApproved: false })).toEqual({
+      send: "none",
+      reason: "template_not_approved",
+    });
+    expect(decideFollowUp({ ...ok, budgetAvailable: false })).toEqual({
+      send: "none",
+      reason: "budget",
+    });
   });
 });

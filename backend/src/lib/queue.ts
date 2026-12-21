@@ -40,6 +40,12 @@ export const jobNames = {
    * the scheduled searches, recycling and distribution, and the "Needs attention" alerts.
    */
   sourcingTick: "sourcing.tick",
+  /** The automatic first WhatsApp reply to a website lead that chose WhatsApp (§11.1 step 6). */
+  whatsappFirstReply: "whatsapp.first-reply",
+  /** The one follow-up 24 hours after the first reply, sent only without a reply (§11.1 step 6). */
+  whatsappFollowUp: "whatsapp.follow-up",
+  /** A first reply or follow-up that failed after every retry: the owner gets a task. */
+  whatsappAutoFailed: "whatsapp.auto-failed",
 } as const;
 export type JobName = (typeof jobNames)[keyof typeof jobNames];
 export type JobData = {
@@ -54,7 +60,13 @@ export type JobData = {
   [jobNames.recordingRetention]: Record<string, never>;
   [jobNames.apifyWebhook]: { eventId: string };
   [jobNames.sourcingTick]: Record<string, never>;
+  // `kind` is part of the original payload because pg-boss copies that payload unchanged to the
+  // dead-letter queue after the last retry.
+  [jobNames.whatsappFirstReply]: { leadId: string; kind: "first_reply" };
+  [jobNames.whatsappFollowUp]: { leadId: string; kind: "follow_up" };
+  [jobNames.whatsappAutoFailed]: { leadId: string; kind: AutoSendKind };
 };
+export type AutoSendKind = "first_reply" | "follow_up";
 export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
 
 /** pg-boss cron runs at minute resolution; every minute keeps a reminder within 1 minute of due-15. */
@@ -62,14 +74,30 @@ export const DUE_SWEEP_CRON = "* * * * *";
 /** Recording retention runs once a night, outside working hours (§3.4). */
 export const RETENTION_CRON = "30 2 * * *";
 
+export type SendOptions = {
+  /** Run no earlier than this time (a delayed job). */
+  startAfter?: Date;
+  /**
+   * The job that gets this job's data once every retry has failed: pg-boss copies a job to its
+   * dead-letter queue only after the last retry.
+   */
+  deadLetter?: JobName;
+};
+
 export type JobQueue = {
-  send<K extends JobName>(name: K, data: JobData[K]): Promise<void>;
+  send<K extends JobName>(name: K, data: JobData[K], opts?: SendOptions): Promise<void>;
 };
 
 export function createPgBossQueue(boss: PgBoss): JobQueue {
   return {
-    async send(name, data) {
-      await boss.send(name, data, { retryLimit: 5, retryDelay: 30, retryBackoff: true });
+    async send(name, data, opts = {}) {
+      await boss.send(name, data, {
+        retryLimit: 5,
+        retryDelay: 30,
+        retryBackoff: true,
+        ...(opts.startAfter ? { startAfter: opts.startAfter } : {}),
+        ...(opts.deadLetter ? { deadLetter: opts.deadLetter } : {}),
+      });
     },
   };
 }
@@ -131,14 +159,35 @@ export async function startWorkers(
   await boss.schedule(jobNames.sourcingTick, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
 }
 
-/** Runs handlers in the same process after the current request. For tests and the e2e server. */
+export type ScheduledJob = { name: JobName; data: unknown; opts: SendOptions };
+
+/**
+ * Runs handlers in the same process after the current request. For tests and the e2e server.
+ * A delayed job (startAfter) is not run: it waits in `scheduled`, so a test controls time and runs
+ * it with runScheduled().
+ */
 export function createInlineQueue(
   handlers: () => JobHandlers,
   logger: Logger,
-): JobQueue & { drain(): Promise<void> } {
+): JobQueue & {
+  drain(): Promise<void>;
+  scheduled: ScheduledJob[];
+  runScheduled(name: JobName): Promise<void>;
+} {
   let pending: Promise<void>[] = [];
+  const scheduled: ScheduledJob[] = [];
   return {
-    send(name, data) {
+    scheduled,
+    async runScheduled(name) {
+      const due = scheduled.filter((j) => j.name === name);
+      for (const j of due) scheduled.splice(scheduled.indexOf(j), 1);
+      for (const j of due) await handlers()[name](j.data as never);
+    },
+    send(name, data, opts = {}) {
+      if (opts.startAfter) {
+        scheduled.push({ name, data, opts });
+        return Promise.resolve();
+      }
       const run = new Promise<void>((resolve) => setImmediate(resolve))
         .then(() => handlers()[name](data))
         .catch((err: unknown) => {

@@ -17,6 +17,8 @@ import { publish } from "../../lib/events.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
 import { toE164 } from "../../lib/phone.js";
+import { jobNames, type JobQueue } from "../../lib/queue.js";
+import { ensureOwnerTask } from "../activity/service.js";
 import { systemPrompt, threadTurns } from "../ai/prompt.js";
 import { pickAssignee } from "../assignment/service.js";
 import { templateCostMicroInr, type BudgetService } from "../budget/service.js";
@@ -26,7 +28,17 @@ import type { HandoffService } from "../handoffs/service.js";
 import type { KnowledgeService } from "../knowledge/service.js";
 import type { SettingsService } from "../settings/service.js";
 import {
+  AUTO_TEMPLATE_LANGUAGE,
+  autoBlockText,
+  customerFirstName,
+  decideFirstReply,
+  decideFollowUp,
   decideHandoff,
+  FIRST_REPLY_TEMPLATE,
+  FOLLOW_UP_DELAY_MS,
+  FOLLOW_UP_TEMPLATE,
+  serviceValue,
+  type AutoBlockReason,
   fillTemplate,
   isOptOut,
   isWindowOpen,
@@ -48,11 +60,17 @@ export type WhatsappDeps = {
   meta: MetaClient | null;
   /** Null until GEMINI_API_KEY is set; every message is then handed to a person. */
   ai: AiModel | null;
+  /** For the reply flow's follow-on jobs (the follow-up after the first reply). */
+  queue: () => JobQueue;
   /** WhatsApp media is copied here at once, because Meta's links expire (§11.2 step 9). */
   store: ObjectStore;
 };
 
 const PROVIDER = "meta";
+/** Meta error: the message could not be delivered, mostly a number not on WhatsApp. */
+const META_UNREACHABLE = 131026;
+/** An automatic send still "sending" after this long was cut off by a crash. */
+const STALE_SENDING_MS = 10 * 60 * 1000;
 
 /** Webhook event keys (§4.1): one per message or status, so retries are ignored. */
 export function metaEventKeys(body: MetaWebhook): string[] {
@@ -125,6 +143,10 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       params: { name: string; value: string }[];
       category: string;
     };
+    /** Called with the stored row's id before Meta is called (the automatic sends' ledger). */
+    onQueued?: (messageId: string) => Promise<unknown>;
+    /** Automatic sends record spend through their ledger so recovery cannot charge twice. */
+    recordTemplateBudget?: boolean;
   }) {
     // §3.3: outside the 24-hour window only templates may be sent, whoever sends (AI, person,
     // automatic reply). Checked here so no path can skip it.
@@ -152,38 +174,288 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         templateLang: input.template?.language ?? null,
       },
     });
+    await input.onQueued?.(msg.id);
+    let waMessageId: string;
     try {
       const meta = requireMeta();
-      const { waMessageId } = input.template
+      ({ waMessageId } = input.template
         ? await meta.sendTemplate(input.to, input.template)
-        : await meta.sendText(input.to, input.body);
-      const sent = await prisma.$transaction(async (tx) => {
-        const row = await tx.message.update({
-          where: { id: msg.id },
-          data: { status: "sent", waMessageId },
-        });
-        const c = await tx.conversation.update({
-          where: { id: input.conversationId },
-          data: { lastMessageAt: new Date() },
-        });
-        await announce(tx, c.id, c.assigneeId);
-        return row;
-      });
-      if (input.template)
-        await deps.budget.record("meta", templateCostMicroInr(input.template.category));
-      return sent;
+        : await meta.sendText(input.to, input.body));
     } catch (err) {
       const error =
         err instanceof MetaApiError || err instanceof AppError ? err.message : "Send failed";
+      // A lost response is not a rejection. Preserve the queued row for automatic sends so a
+      // retry cannot send again when Meta may already have accepted it.
+      const uncertain =
+        input.onQueued &&
+        !(err instanceof AppError) &&
+        !(err instanceof MetaApiError && err.code !== undefined);
       await prisma.message.update({
         where: { id: msg.id },
-        data: { status: "failed", error: error.slice(0, 300) },
+        data: { status: uncertain ? "queued" : "failed", error: error.slice(0, 300) },
       });
       logger.warn({ err, conversationId: input.conversationId }, "whatsapp send failed");
       throw err instanceof AppError
         ? err
         : new AppError("service_unavailable", `WhatsApp did not accept the message: ${error}`);
     }
+    // Persist Meta's accepted id before the status/notification transaction. If that later
+    // transaction fails, the retry can recover this message instead of sending a duplicate.
+    await prisma.message.update({ where: { id: msg.id }, data: { waMessageId } });
+    // Meta has accepted it. From here the row is never marked failed, so a retry of the job that
+    // sent it can see it went out and never sends a second copy.
+    const sent = await prisma.$transaction(async (tx) => {
+      const row = await tx.message.update({
+        where: { id: msg.id },
+        data: { status: "sent", waMessageId },
+      });
+      const c = await tx.conversation.update({
+        where: { id: input.conversationId },
+        data: { lastMessageAt: new Date() },
+      });
+      await announce(tx, c.id, c.assigneeId);
+      return row;
+    });
+    if (input.template && input.recordTemplateBudget !== false)
+      await deps.budget.record("meta", templateCostMicroInr(input.template.category));
+    return sent;
+  }
+
+  // ---------- Website reply flow (§11.1 steps 6–9) ----------
+
+  type AutoKind = "first_reply" | "follow_up";
+
+  const autoTaskTitle = {
+    blocked: (reason: AutoBlockReason) =>
+      `Reply to this WhatsApp lead by hand: the automatic WhatsApp reply was not sent because ${autoBlockText[reason]}`,
+    followUpBlocked: (reason: AutoBlockReason) =>
+      `Follow up with this WhatsApp lead by hand: the automatic follow-up was not sent because ${autoBlockText[reason]}`,
+    failed: (kind: AutoKind) =>
+      kind === "first_reply"
+        ? "Reply to this WhatsApp lead by hand: the automatic WhatsApp reply failed after every retry"
+        : "Follow up with this WhatsApp lead by hand: the automatic follow-up failed after every retry",
+    unreachable:
+      "Email the customer from the team mailbox: WhatsApp could not reach this number (Meta error 131026)",
+    uncertain: (kind: AutoKind) =>
+      `Check WhatsApp delivery before contacting the customer: the automatic ${kind === "first_reply" ? "reply" : "follow-up"} may have been sent, but confirmation was lost`,
+  };
+
+  async function ownerTask(leadId: string, title: string) {
+    await prisma.$transaction((tx) => ensureOwnerTask(tx, { leadId, title }));
+  }
+
+  /** The approved English template, or null when it is missing or not approved. */
+  async function approvedTemplate(name: string) {
+    const t = await prisma.template.findUnique({
+      where: { name_language: { name, language: AUTO_TEMPLATE_LANGUAGE } },
+    });
+    return t?.status === "APPROVED" ? t : null;
+  }
+
+  async function lastAutoReplyAt(e164: string, exceptLeadId: string) {
+    const row = await prisma.whatsappAutoSend.findFirst({
+      where: { e164, kind: "first_reply", status: "sent", leadId: { not: exceptLeadId } },
+      orderBy: { sentAt: "desc" },
+      select: { sentAt: true },
+    });
+    return row?.sentAt ?? null;
+  }
+
+  async function autoParams(leadId: string) {
+    const lead = await prisma.lead.findUniqueOrThrow({
+      where: { id: leadId },
+      select: { serviceInterest: true, contact: { select: { name: true } } },
+    });
+    const firstName = customerFirstName(lead.contact.name);
+    return { customer_name: firstName || "there", service: serviceValue(lead.serviceInterest) };
+  }
+
+  /**
+   * The conversation for an automatic send: created in ai mode, so the customer's reply gets the
+   * AI's answer (§11.2 step 4); a closed one reopens to ai; a human one stays with its person.
+   * Never the manual sendTemplate path, which creates it in human mode.
+   */
+  async function autoConversation(contactId: string, e164: string) {
+    const c = await prisma.conversation.upsert({
+      where: { e164 },
+      create: { contactId, e164, status: "ai" },
+      update: {},
+    });
+    if (c.status !== "closed") return c;
+    return prisma.conversation.update({ where: { id: c.id }, data: { status: "ai" } });
+  }
+
+  /** Records one accepted automatic template in the daily budget exactly once. */
+  async function recordAutoTemplateBudget(rowId: string, at: Date) {
+    const row = await prisma.whatsappAutoSend.findUnique({
+      where: { id: rowId },
+      select: { budgetAmountMicro: true, budgetRecordedAt: true },
+    });
+    if (!row || row.budgetAmountMicro == null || row.budgetRecordedAt) return;
+    const amount = row.budgetAmountMicro;
+    await prisma.$transaction(async (tx) => {
+      const claimed = await tx.whatsappAutoSend.updateMany({
+        where: { id: rowId, budgetRecordedAt: null },
+        data: { budgetRecordedAt: new Date() },
+      });
+      if (claimed.count) await deps.budget.record("meta", amount, at, tx);
+    });
+  }
+
+  /** Sends a template, or the same filled text, as `system`, recording it on the ledger row. */
+  async function autoSend(input: {
+    rowId: string;
+    conversationId: string;
+    e164: string;
+    template: {
+      name: string;
+      language: string;
+      body: string;
+      category: string;
+      variables: unknown;
+    };
+    params: Record<string, string>;
+    asText: boolean;
+  }) {
+    const names = (input.template.variables as { name: string }[]).map((v) => v.name);
+    const body = fillTemplate(input.template.body, input.params);
+    const budgetAmountMicro = input.asText ? null : templateCostMicroInr(input.template.category);
+    const sent = await sendAndRecord({
+      conversationId: input.conversationId,
+      to: input.e164,
+      body,
+      sentBy: "system",
+      recordTemplateBudget: false,
+      onQueued: (messageId) =>
+        prisma.whatsappAutoSend.update({
+          where: { id: input.rowId },
+          data: { messageId, budgetAmountMicro },
+        }),
+      ...(input.asText
+        ? {}
+        : {
+            template: {
+              name: input.template.name,
+              language: input.template.language,
+              params: names.map((name) => ({ name, value: input.params[name] ?? "" })),
+              category: input.template.category,
+            },
+          }),
+    });
+    await recordAutoTemplateBudget(input.rowId, sent.createdAt);
+    return sent;
+  }
+
+  /** Persist the fallback and terminal state together; failure leaves the job retryable. */
+  async function finishWithTask(
+    rowId: string,
+    leadId: string,
+    status: "blocked" | "failed",
+    reason: string,
+    title: string,
+  ) {
+    await prisma.$transaction(async (tx) => {
+      await ensureOwnerTask(tx, { leadId, title });
+      await tx.whatsappAutoSend.update({ where: { id: rowId }, data: { status, reason } });
+    });
+  }
+
+  /** A linked message without a confirmed rejection or a Meta id may already have gone out. */
+  async function recoverAttempt(
+    row: { id: string; leadId: string; messageId: string | null },
+    kind: AutoKind,
+  ) {
+    if (!row.messageId) return null;
+    const earlier = await prisma.message.findUnique({ where: { id: row.messageId } });
+    if (earlier?.waMessageId) {
+      await recordAutoTemplateBudget(row.id, earlier.createdAt);
+      await markSent(row.id, row.leadId, kind, earlier.createdAt, "recovered");
+      return { sentAt: earlier.createdAt };
+    }
+    if (earlier?.status === "failed") return null;
+    await finishWithTask(
+      row.id,
+      row.leadId,
+      "failed",
+      "delivery_unknown",
+      autoTaskTitle.uncertain(kind),
+    );
+    return { sentAt: null };
+  }
+
+  async function scheduleFollowUp(leadId: string, firstSentAt: Date) {
+    await deps.queue().send(
+      jobNames.whatsappFollowUp,
+      { leadId, kind: "follow_up" },
+      {
+        startAfter: new Date(firstSentAt.getTime() + FOLLOW_UP_DELAY_MS),
+        deadLetter: jobNames.whatsappAutoFailed,
+      },
+    );
+  }
+
+  /**
+   * Takes a ledger row for this run, so two jobs for the same lead never both send. A failed
+   * attempt puts the row back to pending for the retry; a row left "sending" by a crashed worker
+   * is taken again once it is older than any send could take.
+   */
+  async function claim(rowId: string, now: Date) {
+    const r = await prisma.whatsappAutoSend.updateMany({
+      where: {
+        id: rowId,
+        OR: [
+          { status: "pending" },
+          { status: "sending", updatedAt: { lt: new Date(now.getTime() - STALE_SENDING_MS) } },
+        ],
+      },
+      data: { status: "sending", updatedAt: now },
+    });
+    if (r.count) return true;
+    const current = await prisma.whatsappAutoSend.findUnique({ where: { id: rowId } });
+    // A crash can leave a lease in place. Keep retrying until it can be recovered.
+    if (current?.status === "sending") throw new Error("Automatic WhatsApp send is still claimed");
+    return false;
+  }
+
+  /** Runs the send; a failure puts the row back for the queue's retry and rethrows. */
+  async function attempt<T>(rowId: string, send: () => Promise<T>): Promise<T> {
+    try {
+      return await send();
+    } catch (err) {
+      await prisma.whatsappAutoSend.updateMany({
+        where: { id: rowId, status: "sending" },
+        data: {
+          status: "pending",
+          reason: (err instanceof Error ? err.message : "Send failed").slice(0, 300),
+        },
+      });
+      throw err;
+    }
+  }
+
+  /** Suppressed on WhatsApp by phone, or by the contact's email (§4.1). */
+  async function autoSuppressed(contactId: string, e164: string) {
+    const contact = await prisma.contact.findUnique({
+      where: { id: contactId },
+      select: { emailKey: true },
+    });
+    return deps.consent.isSuppressed(prisma, { e164, emailKey: contact?.emailKey }, "whatsapp");
+  }
+
+  async function markSent(rowId: string, leadId: string, kind: AutoKind, at: Date, how: string) {
+    await prisma.$transaction(async (tx) => {
+      await tx.whatsappAutoSend.update({
+        where: { id: rowId },
+        data: { status: "sent", sentAt: at, reason: null },
+      });
+      await writeAudit(tx, {
+        actorId: null,
+        action: kind === "first_reply" ? "whatsapp.auto_reply_sent" : "whatsapp.follow_up_sent",
+        entity: "lead",
+        entityId: leadId,
+        after: { how },
+      });
+    });
   }
 
   /** Copies inbound media to R2 at once (§11.2 step 9). Failure keeps the message without media. */
@@ -538,6 +810,189 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       }
     },
 
+    /**
+     * The automatic first reply to a website lead that chose WhatsApp (§11.1 step 6). Runs in the
+     * worker. Safe to run again: the ledger row records each step, and a message Meta already
+     * accepted is never sent twice.
+     */
+    async sendFirstReply(leadId: string, now = new Date()) {
+      const existing = await prisma.whatsappAutoSend.findUnique({
+        where: { leadId_kind: { leadId, kind: "first_reply" } },
+      });
+      if (!existing) return;
+      // Sent: only the follow-up may still need queueing (a duplicate is harmless, it runs once).
+      if (existing.status === "sent" && existing.sentAt)
+        return scheduleFollowUp(leadId, existing.sentAt);
+      if (!(await claim(existing.id, now))) return;
+      const sentAt = await attempt(existing.id, async () => {
+        const row = await prisma.whatsappAutoSend.findUniqueOrThrow({ where: { id: existing.id } });
+        const recovered = await recoverAttempt(row, "first_reply");
+        if (recovered) return recovered.sentAt;
+
+        const [suppressed, badges, template, budgetAvailable, lastAuto, conversation] =
+          await Promise.all([
+            autoSuppressed(row.contactId, row.e164),
+            deps.consent.badges(prisma, row.contactId),
+            approvedTemplate(FIRST_REPLY_TEMPLATE),
+            deps.budget.canSpend("meta", now),
+            lastAutoReplyAt(row.e164, leadId),
+            prisma.conversation.findUnique({ where: { e164: row.e164 } }),
+          ]);
+        const decision = decideFirstReply({
+          suppressed,
+          consentActive: badges.whatsapp === "active",
+          templateApproved: template !== null,
+          budgetAvailable,
+          lastAutoReplyAt: lastAuto,
+          windowExpiresAt: conversation?.windowExpiresAt ?? null,
+          now,
+        });
+        if (decision.send === "none" || !template) {
+          const reason = decision.send === "none" ? decision.reason : "template_not_approved";
+          await finishWithTask(row.id, leadId, "blocked", reason, autoTaskTitle.blocked(reason));
+          return null;
+        }
+
+        const c = await autoConversation(row.contactId, row.e164);
+        const params = await autoParams(leadId);
+        const accepted = await autoSend({
+          rowId: row.id,
+          conversationId: c.id,
+          e164: row.e164,
+          template,
+          params,
+          asText: decision.send === "text",
+        });
+        await markSent(row.id, leadId, "first_reply", accepted.createdAt, decision.send);
+        return accepted.createdAt;
+      });
+      if (sentAt) await scheduleFollowUp(leadId, sentAt);
+    },
+
+    /**
+     * The one follow-up, 24 hours after the first reply (§11.1 step 6). Everything is checked
+     * again just before sending; a reply from the customer, a stop or an ended consent skips it.
+     */
+    async sendFollowUp(leadId: string, now = new Date()) {
+      const first = await prisma.whatsappAutoSend.findUnique({
+        where: { leadId_kind: { leadId, kind: "first_reply" } },
+      });
+      if (!first) return;
+      const existing = await prisma.whatsappAutoSend.upsert({
+        where: { leadId_kind: { leadId, kind: "follow_up" } },
+        create: { leadId, contactId: first.contactId, kind: "follow_up", e164: first.e164 },
+        update: {},
+      });
+      if (["sent", "skipped", "blocked", "failed"].includes(existing.status)) return;
+      if (!(await claim(existing.id, now))) return;
+      await attempt(existing.id, async () => {
+        const row = await prisma.whatsappAutoSend.findUniqueOrThrow({ where: { id: existing.id } });
+        if (await recoverAttempt(row, "follow_up")) return;
+
+        const firstMessage = first.messageId
+          ? await prisma.message.findUnique({ where: { id: first.messageId } })
+          : null;
+        const conversation = await prisma.conversation.findUnique({ where: { e164: first.e164 } });
+        const repliedSince =
+          conversation && first.sentAt
+            ? (await prisma.message.count({
+                where: {
+                  conversationId: conversation.id,
+                  direction: "in",
+                  createdAt: { gt: first.sentAt },
+                },
+              })) > 0
+            : false;
+        const [suppressed, badges, template, budgetAvailable] = await Promise.all([
+          autoSuppressed(first.contactId, first.e164),
+          deps.consent.badges(prisma, first.contactId),
+          approvedTemplate(FOLLOW_UP_TEMPLATE),
+          deps.budget.canSpend("meta", now),
+        ]);
+        const decision = decideFollowUp({
+          alreadySent: false,
+          firstSentAt: first.status === "sent" ? first.sentAt : null,
+          firstFailed: firstMessage?.status === "failed",
+          repliedSince,
+          suppressed,
+          consentActive: badges.whatsapp === "active",
+          templateApproved: template !== null,
+          budgetAvailable,
+          now,
+        });
+        if (decision.send === "not_due") {
+          // Run early (a clock difference): put it back for its time.
+          await prisma.whatsappAutoSend.update({
+            where: { id: row.id },
+            data: { status: "pending" },
+          });
+          if (first.sentAt) await scheduleFollowUp(leadId, first.sentAt);
+          return;
+        }
+        if (decision.send === "skip") {
+          await prisma.whatsappAutoSend.update({
+            where: { id: row.id },
+            data: { status: "skipped", reason: decision.why },
+          });
+          return;
+        }
+        if (decision.send === "none" || !template) {
+          const reason = decision.send === "none" ? decision.reason : "template_not_approved";
+          await finishWithTask(
+            row.id,
+            leadId,
+            "blocked",
+            reason,
+            autoTaskTitle.followUpBlocked(reason),
+          );
+          return;
+        }
+        const c = await autoConversation(first.contactId, first.e164);
+        const params = await autoParams(leadId);
+        const sent = await autoSend({
+          rowId: row.id,
+          conversationId: c.id,
+          e164: first.e164,
+          template,
+          params,
+          asText: false,
+        });
+        await markSent(row.id, leadId, "follow_up", sent.createdAt, "template");
+      });
+    },
+
+    /** An automatic send that failed after every retry (pg-boss dead letter): a task, once. */
+    async markAutoFailed(leadId: string, kind: AutoKind) {
+      const row = await prisma.whatsappAutoSend.findUnique({
+        where: { leadId_kind: { leadId, kind } },
+      });
+      if (row?.status === "sent") {
+        if (kind === "first_reply" && row.sentAt) await scheduleFollowUp(leadId, row.sentAt);
+        return;
+      }
+      if (row && ["skipped", "blocked", "failed"].includes(row.status)) return;
+      // Meta accepted it before the job failed: it went out, so record it and carry on.
+      if (row) {
+        if (!(await claim(row.id, new Date()))) return;
+        const sentAt = await attempt(row.id, async () => {
+          const claimed = await prisma.whatsappAutoSend.findUniqueOrThrow({
+            where: { id: row.id },
+          });
+          const recovered = await recoverAttempt(claimed, kind);
+          if (recovered) return recovered.sentAt;
+          await finishWithTask(
+            row.id,
+            leadId,
+            "failed",
+            "retries_exhausted",
+            autoTaskTitle.failed(kind),
+          );
+          return null;
+        });
+        if (kind === "first_reply" && sentAt) await scheduleFollowUp(leadId, sentAt);
+      } else await ownerTask(leadId, autoTaskTitle.failed(kind));
+    },
+
     /** Delivery status from Meta. Statuses only move forward: sent → delivered → read. */
     async applyStatus(s: MetaStatus) {
       const order = ["queued", "sent", "delivered", "read"];
@@ -545,9 +1000,17 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       if (!msg) return;
       if (s.status === "failed") {
         const e = s.errors?.[0];
-        await prisma.message.update({
-          where: { id: msg.id },
-          data: { status: "failed", error: e ? `${e.code}: ${e.title}`.slice(0, 300) : "Failed" },
+        await prisma.$transaction(async (tx) => {
+          await tx.message.update({
+            where: { id: msg.id },
+            data: { status: "failed", error: e ? `${e.code}: ${e.title}`.slice(0, 300) : "Failed" },
+          });
+          // For an unreachable automatic enquiry message the owner emails the customer.
+          if (e?.code === META_UNREACHABLE && msg.direction === "out") {
+            const auto = await tx.whatsappAutoSend.findFirst({ where: { messageId: msg.id } });
+            if (auto)
+              await ensureOwnerTask(tx, { leadId: auto.leadId, title: autoTaskTitle.unreachable });
+          }
         });
       } else if (order.indexOf(s.status) > order.indexOf(msg.status)) {
         await prisma.message.update({ where: { id: msg.id }, data: { status: s.status } });

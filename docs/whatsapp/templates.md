@@ -99,7 +99,7 @@ Sent automatically when the form arrives (§11.1 step 6), only to contacts with 
 
 ## 2. `enquiry_follow_up`: the one follow-up after the 24-hour window has closed
 
-Sent once, 2 days after the first reply if the customer hasn't answered, and never again (§11.1 step 6).
+Sent once, 24 hours after the first reply if the customer hasn't answered, and never again (§11.1 step 6).
 
 **en** (`customer_name`, `service`)
 

@@ -24,6 +24,7 @@ import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
 import { toE164 } from "../../lib/phone.js";
 import { inScope, requireScope } from "../access/scope.js";
+import { ensureOwnerTask } from "../activity/service.js";
 import { isWithinOutboundHours } from "../ai-calls/rules.js";
 import { pickAssignee } from "../assignment/service.js";
 import type { AuthContext } from "../auth/types.js";
@@ -71,6 +72,10 @@ type Db = PrismaClient | Tx;
 
 export const VOBIZ_PROVIDER = "vobiz";
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Unanswered calls to a website Phone-call lead before its owner emails instead (§11.1 step 7). */
+const PHONE_FALLBACK_ATTEMPTS = 2;
+export const PHONE_FALLBACK_TASK =
+  "Send the customer one email from the team mailbox: 2 calls to this website enquiry went unanswered";
 const DOWNLOAD_MAX_ATTEMPTS = 6;
 /** A connected team call ends after 1 hour (§11.4); the panel shows the timer. */
 const CALL_TIME_LIMIT_SEC = 60 * 60;
@@ -622,6 +627,29 @@ export function createDialerService(
 
   const response = (inner: string) =>
     `<?xml version="1.0" encoding="UTF-8"?><Response>${inner}</Response>`;
+
+  /**
+   * The Phone-call fallback (§11.1 step 7): once a website lead that chose a phone call has 2
+   * unanswered team calls, its owner gets one task to email the customer from the team mailbox.
+   */
+  async function phoneFallbackTask(tx: Tx, leadId: string) {
+    const lead = await tx.lead.findUnique({
+      where: { id: leadId },
+      select: { source: true, preferredChannel: true },
+    });
+    if (lead?.source !== "website" || lead.preferredChannel !== "phone") return;
+    const unanswered = await tx.call.count({
+      where: {
+        leadId,
+        channel: "human",
+        direction: "outbound",
+        prospectId: null,
+        status: { in: [...unansweredCallStatuses] },
+      },
+    });
+    if (unanswered >= PHONE_FALLBACK_ATTEMPTS)
+      await ensureOwnerTask(tx, { leadId, title: PHONE_FALLBACK_TASK });
+  }
 
   /**
    * Saves one outcome on a call and applies it (§11.4 step 7), inside the caller's transaction:
@@ -2020,6 +2048,15 @@ export function createDialerService(
             link: `/sourcing/prospects/detail/?id=${pr.id}`,
           });
         }
+        // A website lead that chose a phone call and did not answer twice: the owner sends one
+        // email from the team mailbox (§11.1 step 7). Never WhatsApp; prospects are not touched.
+        if (
+          call.direction === "outbound" &&
+          call.leadId &&
+          !call.prospectId &&
+          (unansweredCallStatuses as readonly string[]).includes(final)
+        )
+          await phoneFallbackTask(tx, call.leadId);
         if (final === "missed" && call.contactId) {
           // A missed inbound call creates a callback task (§11.4 step 8).
           const assigneeId = await callbackAssignee(
