@@ -1,9 +1,9 @@
 "use client";
 
 import { aiCallOutcomeLabels, can } from "@leadbase/shared";
-import { Badge } from "@leadbase/ui";
+import { Badge, Collapse } from "@leadbase/ui";
 import { PhoneCall } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { API_URL } from "@/lib/api";
 import { useLeadCalls, type CallRow } from "@/lib/ai-calls-api";
 import { useMe } from "@/lib/auth";
@@ -23,6 +23,7 @@ function duration(sec: number | null) {
 
 function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
   const [open, setOpen] = useState(false);
+  const transcriptId = useId();
   return (
     <li className="flex flex-col gap-2 border-b border-border pb-3 last:border-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -65,11 +66,12 @@ function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
             type="button"
             className="text-13 text-primary hover:underline"
             aria-expanded={open}
+            aria-controls={transcriptId}
             onClick={() => setOpen(!open)}
           >
             {open ? "Hide transcript" : "Show transcript"}
           </button>
-          {open ? (
+          <Collapse open={open} id={transcriptId}>
             <ol className="mt-2 flex flex-col gap-1.5 rounded-input bg-subtle p-3">
               {call.transcript.map((t, i) => (
                 <li key={i} className="text-13">
@@ -80,7 +82,7 @@ function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
                 </li>
               ))}
             </ol>
-          ) : null}
+          </Collapse>
         </div>
       ) : null}
     </li>

@@ -9,8 +9,11 @@ import {
   type LeadStage,
 } from "@leadbase/shared";
 import {
+  Avatar,
   Badge,
   Button,
+  SegmentedControl,
+  SegmentedItem,
   cn,
   Dialog,
   DialogTitle,
@@ -22,10 +25,12 @@ import {
   SelectTrigger,
   SelectValue,
   SheetContent,
+  Tooltip,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowUpRight,
   Bot,
   Check,
   CheckCheck,
@@ -43,7 +48,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ConsentBadges, StageBadge } from "@/components/crm";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -65,13 +70,13 @@ import {
 } from "@/lib/whatsapp-api";
 import { TemplateDialog } from "./template-dialog";
 
-const filters: { value: InboxFilter; label: string }[] = [
-  { value: "open", label: "Open" },
-  { value: "handoff", label: "Waiting for a person" },
-  { value: "mine", label: "Assigned to me" },
-  { value: "ai", label: "AI handling" },
-  { value: "human", label: "Team handling" },
-  { value: "closed", label: "Closed" },
+const filters: { value: InboxFilter; label: string; title: string }[] = [
+  { value: "open", label: "Open", title: "Open" },
+  { value: "handoff", label: "Handoff", title: "Waiting for a person" },
+  { value: "mine", label: "Mine", title: "Assigned to me" },
+  { value: "ai", label: "AI", title: "AI handling" },
+  { value: "human", label: "Team", title: "Team handling" },
+  { value: "closed", label: "Closed", title: "Closed" },
 ];
 
 const time = (iso: string) =>
@@ -116,34 +121,38 @@ function ConversationList({
             onClick={() => onSelect(c.id)}
             aria-current={c.id === selected ? "true" : undefined}
             className={cn(
-              "flex w-full flex-col gap-1 px-3 py-3 text-left hover:bg-subtle",
-              c.id === selected && "bg-primary-tint hover:bg-primary-tint",
+              "flex w-full gap-3 px-4 py-3 text-left transition-colors duration-100 hover:bg-subtle",
+              c.id === selected &&
+                "bg-primary-tint shadow-[inset_2px_0_0_var(--lb-primary)] hover:bg-primary-tint",
             )}
           >
-            <span className="flex items-center justify-between gap-2">
-              <span className="truncate text-sm font-semibold text-text">{c.contact.name}</span>
-              <span className="shrink-0 text-xs tabular-nums text-text-muted">
-                {c.lastMessageAt ? time(c.lastMessageAt) : ""}
+            <Avatar name={c.contact.name} size="md" className="mt-0.5" />
+            <span className="flex min-w-0 flex-1 flex-col gap-1">
+              <span className="flex items-baseline justify-between gap-2">
+                <span className="truncate text-sm font-semibold text-text">{c.contact.name}</span>
+                <span className="shrink-0 text-xs tabular-nums text-text-muted">
+                  {c.lastMessageAt ? time(c.lastMessageAt) : ""}
+                </span>
               </span>
-            </span>
-            <span className="truncate text-13 text-text-muted">
-              {c.lastMessage?.direction === "out" ? "You: " : ""}
-              {c.lastMessage?.body ?? (c.lastMessage ? `[${c.lastMessage.type}]` : "No messages")}
-            </span>
-            <span className="flex flex-wrap items-center gap-1.5">
-              <StatusBadge status={c.status} />
-              {c.handoff?.status === "open" ? (
-                <Badge tone="warning">
-                  <Hand aria-hidden />
-                  {handoffReasonLabels[c.handoff.reason]}
-                </Badge>
-              ) : null}
-              {!c.windowOpen && c.status !== "closed" ? (
-                <Badge tone="neutral">
-                  <Clock aria-hidden />
-                  Template only
-                </Badge>
-              ) : null}
+              <span className="truncate text-13 text-text-muted">
+                {c.lastMessage?.direction === "out" ? "You: " : ""}
+                {c.lastMessage?.body ?? (c.lastMessage ? `[${c.lastMessage.type}]` : "No messages")}
+              </span>
+              <span className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                <StatusBadge status={c.status} />
+                {c.handoff?.status === "open" ? (
+                  <Badge tone="warning">
+                    <Hand aria-hidden />
+                    {handoffReasonLabels[c.handoff.reason]}
+                  </Badge>
+                ) : null}
+                {!c.windowOpen && c.status !== "closed" ? (
+                  <Badge tone="neutral">
+                    <Clock aria-hidden />
+                    Template only
+                  </Badge>
+                ) : null}
+              </span>
             </span>
           </button>
         </li>
@@ -198,11 +207,11 @@ function Bubble({ m }: { m: Message }) {
     <li className={cn("flex", out ? "justify-end" : "justify-start")}>
       <div
         className={cn(
-          "max-w-[80%] rounded-card px-3 py-2 text-sm",
+          "max-w-[80%] rounded-card px-3.5 py-2.5 text-sm shadow-xs",
           out
             ? m.sentBy === "ai"
-              ? "bg-info-tint text-text"
-              : "bg-primary-tint text-text"
+              ? "border border-info-border bg-info-tint text-text"
+              : "border border-primary-soft bg-primary-tint text-text"
             : "border border-border bg-surface text-text",
         )}
       >
@@ -337,6 +346,18 @@ function Composer({
   );
 }
 
+/** One titled block in the contact panel. The first block has no rule above it. */
+function PanelSection({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="border-t border-border pt-4 first:border-t-0 first:pt-0">
+      <h3 className="mb-2.5 text-[11px] font-semibold uppercase tracking-[0.09em] text-text-muted">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 function ContactPanel({ detail, canAssign }: { detail: ConversationDetail; canAssign: boolean }) {
   const qc = useQueryClient();
   const agents = useAgents();
@@ -351,53 +372,68 @@ function ContactPanel({ detail, canAssign }: { detail: ConversationDetail; canAs
     }
   }
   return (
-    <aside aria-label="Contact" className="flex flex-col gap-4 p-4 text-sm">
-      <div>
-        <h2 className="text-base font-semibold text-text">
-          <Link href={`/contacts/detail/?id=${contact.id}`} className="hover:underline">
+    <aside aria-label="Contact" className="flex flex-col gap-4 bg-surface p-5 text-sm">
+      <div className="flex items-start gap-3">
+        <Avatar name={contact.name} size="lg" />
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate text-[15px] font-semibold tracking-tight text-text">
             {contact.name}
-          </Link>
-        </h2>
-        <p className="font-mono text-13 text-text-muted">{formatPhone(c.e164)}</p>
-        {contact.email ? <p className="text-13 text-text-muted">{contact.email}</p> : null}
+          </h2>
+          <p className="mt-0.5 font-mono text-13 tabular-nums text-text-muted">
+            {formatPhone(c.e164)}
+          </p>
+          {contact.email ? (
+            <p className="truncate text-13 text-text-muted">{contact.email}</p>
+          ) : null}
+        </div>
+        <Tooltip content="Open contact record" side="left">
+          <Button asChild variant="ghost" size="icon" className="size-8 shrink-0">
+            <Link href={`/contacts/detail/?id=${contact.id}`} aria-label="Open contact record">
+              <ArrowUpRight aria-hidden className="size-4" />
+            </Link>
+          </Button>
+        </Tooltip>
       </div>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-13">
-        <dt className="text-text-muted">Language</dt>
-        <dd>{languageLabels[c.language as Language] ?? c.language}</dd>
-        <dt className="text-text-muted">Owner</dt>
-        <dd>{contact.owner?.name ?? "Unassigned"}</dd>
-        <dt className="text-text-muted">Client</dt>
-        <dd>{contact.existingClient ? "Existing client" : "No"}</dd>
-      </dl>
-      <div>
-        <p className="mb-1.5 text-13 font-medium text-text">Consent</p>
-        <ConsentBadges consent={detail.consent} />
-      </div>
+
+      <PanelSection title="Conversation">
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-13">
+          <dt className="text-text-muted">Language</dt>
+          <dd className="text-text">{languageLabels[c.language as Language] ?? c.language}</dd>
+          <dt className="text-text-muted">Owner</dt>
+          <dd className="text-text">{contact.owner?.name ?? "Unassigned"}</dd>
+          <dt className="text-text-muted">Client</dt>
+          <dd className="text-text">{contact.existingClient ? "Existing client" : "No"}</dd>
+        </dl>
+      </PanelSection>
+
+      <PanelSection title="Consent">
+        <div className="rounded-card border border-border bg-subtle/50 p-3">
+          <ConsentBadges consent={detail.consent} />
+        </div>
+      </PanelSection>
+
       {contact.leads.length ? (
-        <div>
-          <p className="mb-1.5 text-13 font-medium text-text">Leads</p>
+        <PanelSection title="Leads">
           <ul className="flex flex-col gap-1.5">
             {contact.leads.map((l) => (
               <li key={l.id}>
                 <Link
                   href={`/leads/detail/?id=${l.id}`}
-                  className="inline-flex items-center gap-2 hover:underline"
+                  className="flex items-center justify-between gap-2 rounded-input border border-border px-2.5 py-1.5 hover:border-border-strong hover:bg-subtle"
                 >
                   <StageBadge stage={l.stage as LeadStage} />
-                  <span className="text-13 text-text-muted">{formatDateTime(l.createdAt)}</span>
+                  <span className="text-xs text-text-muted">{formatDateTime(l.createdAt)}</span>
                 </Link>
               </li>
             ))}
           </ul>
-        </div>
+        </PanelSection>
       ) : null}
-      {canAssign ? (
-        <div className="flex flex-col gap-1.5">
-          <label htmlFor="assignee" className="text-13 font-medium text-text">
-            Assigned to
-          </label>
+
+      <PanelSection title="Assigned to">
+        {canAssign ? (
           <Select value={c.assignee?.id ?? "none"} onValueChange={(v) => void assign(v)}>
-            <SelectTrigger id="assignee">
+            <SelectTrigger id="assignee" aria-label="Assigned to">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -410,12 +446,44 @@ function ContactPanel({ detail, canAssign }: { detail: ConversationDetail; canAs
               ))}
             </SelectContent>
           </Select>
-        </div>
-      ) : (
-        <p className="text-13 text-text-muted">Assigned to {c.assignee?.name ?? "nobody"}</p>
-      )}
+        ) : (
+          <p className="text-13 text-text-muted">{c.assignee?.name ?? "Nobody"}</p>
+        )}
+      </PanelSection>
     </aside>
   );
+}
+
+type InboxMode = "single" | "split" | "full";
+
+/**
+ * Pane layout from the measured content width, not the viewport (blueprint /inbox/):
+ * 1160 px or more gives list, thread and contact rail; 800–1159 gives list and thread with
+ * the contact in a drawer; below 800 gives one pane at a time.
+ */
+function useInboxMode() {
+  // A callback ref (state) so the observer attaches whenever the card actually mounts.
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const [width, setWidth] = useState<number>(() => {
+    if (typeof window === "undefined") return 1200;
+    const vw = window.innerWidth;
+    const sidebar = vw >= 1024 ? 264 : 0;
+    return vw - sidebar - (vw >= 1024 ? 32 : 0);
+  });
+  useEffect(() => {
+    if (!el) return;
+    const set = () => setWidth(el.clientWidth);
+    set();
+    window.addEventListener("resize", set);
+    const ro = new ResizeObserver(set);
+    ro.observe(el);
+    return () => {
+      window.removeEventListener("resize", set);
+      ro.disconnect();
+    };
+  }, [el]);
+  const mode: InboxMode = width >= 1160 ? "full" : width >= 800 ? "split" : "single";
+  return { ref: setEl, mode };
 }
 
 function Thread({
@@ -423,11 +491,13 @@ function Thread({
   canReply,
   canAssign,
   templates,
+  mode,
 }: {
   id: string;
   canReply: boolean;
   canAssign: boolean;
   templates: Template[];
+  mode: InboxMode;
 }) {
   const qc = useQueryClient();
   const { data, isPending, isError, error, refetch } = useConversation(id);
@@ -503,26 +573,35 @@ function Thread({
         aria-label={`Conversation with ${data.contact.name}`}
         className="flex min-w-0 flex-1 flex-col"
       >
-        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-text">{data.contact.name}</h2>
-            <StatusBadge status={c.status} />
-            <Badge tone={c.windowOpen ? "success" : "warning"}>
-              <Clock aria-hidden />
-              {windowLabel(c.windowExpiresAt, now)}
-            </Badge>
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border bg-surface px-4 py-3 sm:px-5">
+          <div className="basis-56 flex-1 min-w-0 items-center gap-3 flex">
+            <Avatar name={data.contact.name} size="lg" />
+            <div className="min-w-0">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                <h2 className="max-w-full truncate text-[15px] font-semibold tracking-tight text-text">
+                  {data.contact.name}
+                </h2>
+                <span className="whitespace-nowrap font-mono text-xs tabular-nums text-text-muted">
+                  {formatPhone(c.e164)}
+                </span>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <StatusBadge status={c.status} />
+                <Badge tone={c.windowOpen ? "success" : "warning"}>
+                  <Clock aria-hidden />
+                  {windowLabel(c.windowExpiresAt, now)}
+                </Badge>
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {/* Below xl the contact panel doesn't fit beside the thread, so it opens on demand. */}
-            <Button
-              size="sm"
-              variant="secondary"
-              className="xl:hidden"
-              onClick={() => setContactOpen(true)}
-            >
-              <Contact aria-hidden />
-              Contact
-            </Button>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {/* When the content is too narrow for the contact rail, it opens on demand. */}
+            {mode !== "full" ? (
+              <Button size="sm" variant="secondary" onClick={() => setContactOpen(true)}>
+                <Contact aria-hidden />
+                Contact
+              </Button>
+            ) : null}
             {canReply ? (
               <>
                 {c.status !== "human" ? (
@@ -542,15 +621,18 @@ function Thread({
                   </Button>
                 )}
                 {c.status !== "closed" ? (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => void setStatus("closed")}
-                    aria-keyshortcuts="e"
-                  >
-                    <X aria-hidden />
-                    Close
-                  </Button>
+                  <Tooltip content="Close conversation (E)" side="left">
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-8"
+                      onClick={() => void setStatus("closed")}
+                      aria-keyshortcuts="e"
+                      aria-label="Close conversation"
+                    >
+                      <X aria-hidden className="size-4" />
+                    </Button>
+                  </Tooltip>
                 ) : null}
               </>
             ) : null}
@@ -558,7 +640,7 @@ function Thread({
         </header>
         {h ? (
           <div
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning-tint px-4 py-2 text-13 text-warning"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-warning-border bg-warning-tint px-5 py-2.5 text-13 font-medium text-warning"
             role="status"
           >
             <span className="inline-flex items-center gap-2">
@@ -576,7 +658,7 @@ function Thread({
           </div>
         ) : null}
         <ol
-          className="flex flex-1 flex-col gap-2 overflow-y-auto bg-bg p-4"
+          className="flex flex-1 flex-col gap-3 overflow-y-auto bg-bg p-5"
           aria-label="Messages"
           aria-live="polite"
         >
@@ -587,9 +669,11 @@ function Thread({
         </ol>
         <Composer detail={data} canReply={canReply} onTemplate={() => setTemplateOpen(true)} />
       </section>
-      <div className="hidden w-80 shrink-0 overflow-y-auto border-l border-border xl:block">
-        <ContactPanel detail={data} canAssign={canAssign} />
-      </div>
+      {mode === "full" ? (
+        <div className="w-[300px] shrink-0 overflow-y-auto border-l border-border bg-surface">
+          <ContactPanel detail={data} canAssign={canAssign} />
+        </div>
+      ) : null}
       <Dialog open={contactOpen} onOpenChange={setContactOpen}>
         <SheetContent side="right" aria-describedby={undefined} className="overflow-y-auto">
           <DialogTitle className="sr-only">Contact details</DialogTitle>
@@ -625,6 +709,7 @@ export function InboxView() {
     [templates.data],
   );
   const rows = inbox.data?.conversations ?? [];
+  const { ref: paneRef, mode } = useInboxMode();
 
   const select = (id: string) => router.replace(`/inbox/?c=${id}`, { scroll: false });
 
@@ -643,94 +728,123 @@ export function InboxView() {
   });
 
   return (
-    <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 bg-surface">
+    <div className="flex h-[calc(100dvh-4rem)] min-h-0 bg-bg lg:p-4">
       <div
-        className={cn(
-          "flex w-full shrink-0 flex-col border-r border-border md:w-80 lg:w-96",
-          selected && "hidden md:flex",
-        )}
+        ref={paneRef}
+        className="flex min-h-0 w-full overflow-hidden bg-surface lg:rounded-card lg:border lg:border-border lg:shadow-xs"
       >
-        <div className="flex flex-col gap-2 border-b border-border p-3">
-          <h1 className="font-display text-2xl text-text">Inbox</h1>
-          <label htmlFor="inbox-search" className="sr-only">
-            Search conversations
-          </label>
-          <Input
-            id="inbox-search"
-            type="search"
-            placeholder="Search name or number"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-          <label htmlFor="inbox-filter" className="sr-only">
-            Show
-          </label>
-          <Select value={filter} onValueChange={(v) => setFilter(v as InboxFilter)}>
-            <SelectTrigger id="inbox-filter">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
+        <div
+          className={cn(
+            "flex shrink-0 flex-col border-r border-border",
+            mode === "single"
+              ? cn("w-full", selected && "hidden")
+              : mode === "split"
+                ? "w-[280px]"
+                : "w-[300px]",
+          )}
+        >
+          <div className="flex flex-col gap-3 border-b border-border px-3 py-3.5">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h1 className="text-base font-semibold tracking-tight text-text">Inbox</h1>
+              {inbox.data ? (
+                <span className="text-xs tabular-nums text-text-muted">
+                  {inbox.data.conversations.length} shown
+                </span>
+              ) : null}
+            </div>
+            <label htmlFor="inbox-search" className="sr-only">
+              Search conversations
+            </label>
+            <div className="relative">
+              <MessageSquare
+                aria-hidden
+                className="pointer-events-none absolute left-3 top-2.5 size-4 text-text-subtle"
+              />
+              <Input
+                id="inbox-search"
+                type="search"
+                placeholder="Search name or number…"
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                className="pl-9"
+              />
+            </div>
+            <SegmentedControl label="Show conversations" className="w-fit max-w-full">
               {filters.map((f) => (
-                <SelectItem key={f.value} value={f.value}>
+                <SegmentedItem
+                  key={f.value}
+                  active={filter === f.value}
+                  title={f.title}
+                  onClick={() => setFilter(f.value)}
+                  className="px-2"
+                >
                   {f.label}
-                </SelectItem>
+                </SegmentedItem>
               ))}
-            </SelectContent>
-          </Select>
+            </SegmentedControl>
+          </div>
+          <div className="flex-1 overflow-y-auto">
+            {inbox.isPending ? (
+              <div className="p-3">
+                <ListSkeleton label="Loading conversations" />
+              </div>
+            ) : inbox.isError ? (
+              <div className="p-3">
+                <ListError error={inbox.error} onRetry={() => void inbox.refetch()} />
+              </div>
+            ) : rows.length === 0 ? (
+              <div className="p-3">
+                <EmptyState
+                  className="border-0"
+                  icon={MessageSquare}
+                  title="No conversations"
+                  description={
+                    filter === "open"
+                      ? "When customers message the WhatsApp number, they appear here."
+                      : "Nothing matches this filter."
+                  }
+                />
+              </div>
+            ) : (
+              <ConversationList rows={rows} selected={selected} onSelect={select} />
+            )}
+          </div>
         </div>
-        <div className="flex-1 overflow-y-auto">
-          {inbox.isPending ? (
-            <div className="p-3">
-              <ListSkeleton label="Loading conversations" />
-            </div>
-          ) : inbox.isError ? (
-            <div className="p-3">
-              <ListError error={inbox.error} onRetry={() => void inbox.refetch()} />
-            </div>
-          ) : rows.length === 0 ? (
-            <div className="p-3">
+        <div
+          className={cn(
+            "min-w-0 flex-1 flex-col",
+            mode === "single" && !selected ? "hidden" : "flex",
+          )}
+        >
+          {selected ? (
+            <>
+              {mode === "single" ? (
+                <div className="border-b border-border px-3 py-2">
+                  <Button variant="ghost" size="sm" onClick={() => router.replace("/inbox/")}>
+                    Back to conversations
+                  </Button>
+                </div>
+              ) : null}
+              <Thread
+                key={selected}
+                id={selected}
+                canReply={canReply}
+                canAssign={canAssign}
+                templates={approved}
+                mode={mode}
+              />
+            </>
+          ) : (
+            <div className="flex flex-1 items-center justify-center p-6">
               <EmptyState
                 className="border-0"
                 icon={MessageSquare}
-                title="No conversations"
-                description={
-                  filter === "open"
-                    ? "When customers message the WhatsApp number, they appear here."
-                    : "Nothing matches this filter."
-                }
+                title="Choose a conversation"
+                description="Use j and k to move through the list."
               />
             </div>
-          ) : (
-            <ConversationList rows={rows} selected={selected} onSelect={select} />
           )}
         </div>
-      </div>
-      <div className={cn("min-w-0 flex-1 flex-col", selected ? "flex" : "hidden md:flex")}>
-        {selected ? (
-          <>
-            <div className="border-b border-border px-3 py-2 md:hidden">
-              <Button variant="ghost" size="sm" onClick={() => router.replace("/inbox/")}>
-                Back to conversations
-              </Button>
-            </div>
-            <Thread
-              key={selected}
-              id={selected}
-              canReply={canReply}
-              canAssign={canAssign}
-              templates={approved}
-            />
-          </>
-        ) : (
-          <div className="flex flex-1 items-center justify-center p-6">
-            <EmptyState
-              className="border-0"
-              icon={MessageSquare}
-              title="Choose a conversation"
-              description="Use j and k to move through the list."
-            />
-          </div>
-        )}
       </div>
     </div>
   );

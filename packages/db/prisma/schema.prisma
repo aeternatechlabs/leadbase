@@ -32,29 +32,31 @@ enum Scope {
 // ---------- Access ----------
 
 model User {
-  id               String     @id @default(cuid())
+  coverage         AgentCoverage[]
+  workingLanguages String[]        @default([])
+  id               String          @id @default(cuid())
   name             String
-  email            String     @unique
-  emailVerified    Boolean    @default(false)
+  email            String          @unique
+  emailVerified    Boolean         @default(false)
   image            String?
   roleId           String
   teamId           String?
-  status           UserStatus @default(active)
-  onDuty           Boolean    @default(false)
+  status           UserStatus      @default(active)
+  onDuty           Boolean         @default(false)
   mobileE164       String?
   /// The single local password + TOTP account for Microsoft outages (§8.1).
-  isBreakGlass     Boolean    @default(false)
+  isBreakGlass     Boolean         @default(false)
   lastSignInAt     DateTime?
   deactivatedAt    DateTime?
   // Better Auth admin plugin
   role             String?
-  banned           Boolean?   @default(false)
+  banned           Boolean?        @default(false)
   banReason        String?
   banExpires       DateTime?
   // Better Auth two-factor plugin
-  twoFactorEnabled Boolean?   @default(false)
-  createdAt        DateTime   @default(now())
-  updatedAt        DateTime   @updatedAt
+  twoFactorEnabled Boolean?        @default(false)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
 
   roleRef     Role        @relation(fields: [roleId], references: [id])
   team        Team?       @relation(fields: [teamId], references: [id])
@@ -333,48 +335,54 @@ model Notification {
 // ---------- People ----------
 
 model Company {
-  id        String    @id @default(cuid())
-  name      String
-  website   String?
-  createdAt DateTime  @default(now())
-  updatedAt DateTime  @updatedAt
-  contacts  Contact[]
+  employeeEvidence Json?
+  employerKey      String?   @unique
+  id               String    @id @default(cuid())
+  name             String
+  website          String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  contacts         Contact[]
 
   @@index([name])
   @@map("companies")
 }
 
 model Contact {
-  id             String           @id @default(cuid())
-  name           String
-  email          String?
+  jobTitle            String?
+  /// True for an organisation contact (for example "Example Works · Main office") with no person
+  isOrganization      Boolean          @default(false)
+  languageConfirmedAt DateTime?
+  id                  String           @id @default(cuid())
+  name                String
+  email               String?
   /// Lower-cased email, for duplicate detection (§10).
-  emailKey       String?
+  emailKey            String?
   /// A key from @leadbase/shared languages
-  language       String           @default("en")
+  language            String           @default("en")
   /// Overrides every recording rule (§3.4).
-  doNotRecord    Boolean          @default(false)
+  doNotRecord         Boolean          @default(false)
   /// Existing relationship basis under TCCCPR §2(bb)(i). Set when a lead is Won (§10).
-  existingClient Boolean          @default(false)
-  ownerId        String?
+  existingClient      Boolean          @default(false)
+  ownerId             String?
   /// A key from @leadbase/shared leadSources
-  source         String
-  companyId      String?
+  source              String
+  companyId           String?
   /// Set when this contact was merged into another; merged contacts are hidden from lists.
-  mergedIntoId   String?
-  createdAt      DateTime         @default(now())
-  updatedAt      DateTime         @updatedAt
-  owner          User?            @relation("ContactOwner", fields: [ownerId], references: [id])
-  company        Company?         @relation(fields: [companyId], references: [id])
-  phones         ContactPhone[]
-  tags           ContactTag[]
-  leads          Lead[]
-  notes          Note[]
-  tasks          Task[]
-  consents       Consent[]
-  conversations  Conversation[]
-  campaignRows   CampaignMember[]
-  calls          Call[]
+  mergedIntoId        String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  owner               User?            @relation("ContactOwner", fields: [ownerId], references: [id])
+  company             Company?         @relation(fields: [companyId], references: [id])
+  phones              ContactPhone[]
+  tags                ContactTag[]
+  leads               Lead[]
+  notes               Note[]
+  tasks               Task[]
+  consents            Consent[]
+  conversations       Conversation[]
+  campaignRows        CampaignMember[]
+  calls               Call[]
 
   @@index([emailKey])
   @@index([ownerId])
@@ -954,6 +962,14 @@ model Call {
   memberId          String?
   /// "ordinary" | "140" (Phase 5)
   numberSeries      String?
+  /// Provider owning this automatic human call; null for manual and AI calls.
+  telephonyProvider String?
+  /// Provider create-call request ID, distinct from the live call UUID.
+  providerRequestId String?
+  /// Opaque outbound attempt correlation retained after the live UUID replaces the pending ID.
+  providerAttemptId String?
+  /// Reserved local provider legs while the attempt is unresolved or active.
+  providerReservedLegs Int            @default(0)
   /// Sarvam attempt id, or the Vobiz call UUID of the first leg (the agent's for outbound, the
   /// caller's for inbound). Unique, so a retried webhook never records a call twice.
   providerCallId    String          @unique
@@ -1025,6 +1041,9 @@ model Call {
   @@index([mediaStatus])
   @@index([agentId, createdAt])
   @@index([prospectId])
+  @@index([telephonyProvider, endedAt])
+  @@unique([telephonyProvider, providerRequestId])
+  @@unique([telephonyProvider, providerAttemptId])
   @@map("calls")
 }
 
@@ -1105,6 +1124,12 @@ model BusinessLine {
 
 /// A saved Apify search (§11.5). Each run uses the next area in `areas` and wraps around.
 model SavedSearch {
+  /// "maps_v1" | "strict_v1" | "company_v2" (blueprint 17 Dec 2026). Explicit on every write.
+  kind              String        @default("maps_v1")
+  versionId         String?
+  strictTeamId      String?
+  paused            Boolean       @default(false)
+  strict            Json?
   id                String        @id @default(cuid())
   name              String
   businessLineId    String
@@ -1142,11 +1167,44 @@ model SavedSearch {
   runs              SourcingRun[]
   prospects         Prospect[]
 
+  @@index([strictTeamId, paused])
   @@map("saved_searches")
 }
 
 /// One Apify actor run of a saved search, with its cost and import counts.
 model SourcingRun {
+  rejectionCounts Json @default("{}")
+  selectedIds String[] @default([])
+  datasetExpiresAt DateTime?
+  /// Search kind snapshot at start: maps_v1 | strict_v1 | company_v2
+  kind             String?
+  /// Typed terminal outcome (v1 repair, 17 Dec 2026): completed | empty | no_contacts |
+  /// input_rejected | access_denied | actor_error | contract_error | partial | over_cap
+  outcome          String?
+  /// Redacted plain-language explanation for a zero or partial outcome
+  outcomeNote      String?
+  /// Provider diagnostic rows read (never lead data)
+  diagnosticRows   Int                @default(0)
+  /// Provider data rows delivered and decoded
+  deliveredRows    Int                @default(0)
+  /// v2: listings excluded by a selected company filter
+  excluded         Int                @default(0)
+  /// v2 job fields: stage key, order within the batch, parent job and owning batch root
+  stage            String?
+  ordinal          Int                @default(0)
+  parentRunId      String?
+  jobKey           String?            @unique
+  rootRunId        String?
+  versionId        String?
+  segmentId        String?
+  batchId          String?
+  provider         String?
+  build            String?
+  attemptKey       String?            @unique
+  fingerprint      String?
+  requested        Int                @default(0)
+  cursor           Int                @default(0)
+  failures         Int                @default(0)
   id               String             @id @default(cuid())
   searchId         String
   area             String
@@ -1186,6 +1244,8 @@ model SourcingRun {
   prospects        Prospect[]
   places           SourcingRunPlace[]
 
+  @@index([segmentId, createdAt])
+  @@index([batchId])
   @@index([searchId, createdAt])
   @@index([status])
   @@map("sourcing_runs")
@@ -1217,6 +1277,23 @@ model SourcingRunPlace {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
+  stateCode String?
+  businessCity String?
+  businessCountry String?
+  locationEvidence Json?
+  @@index([stateCode,businessCity])
+  candidateId        String?         @unique
+  strictTeamId       String?
+  contactName        String?
+  jobTitle           String?
+  roleKey            String?
+  sizeLow            Int?
+  sizeHigh           Int?
+  territoryId        String?
+  preferredLanguage  String?
+  verified           Boolean         @default(false)
+  expiresAt          DateTime?
+  recommendation     String?
   id                 String          @id @default(cuid())
   businessLineId     String
   searchId           String?
@@ -1270,8 +1347,12 @@ model Prospect {
   events             ProspectEvent[]
   calls              Call[]
   tasks              Task[]
+  movements          ProspectMovement[]
+  assignments        ProspectAssignment[]
+  obligations        WorkObligation[]
 
   @@unique([businessLineId, placeId])
+  @@index([strictTeamId, status, territoryId, expiresAt])
   @@index([placeId])
   @@index([status, businessLineId])
   @@index([ownerId, status])
@@ -1325,4 +1406,500 @@ model BudgetLedger {
 
   @@unique([provider, day])
   @@map("budget_ledger")
+}
+
+model TerritoryNode {
+  id          String          @id
+  parentId    String?
+  parent      TerritoryNode?  @relation("Hierarchy", fields: [parentId], references: [id])
+  children    TerritoryNode[] @relation("Hierarchy")
+  level       String
+  name        String
+  territories Territory[]
+
+  @@index([parentId])
+}
+
+model AgentCoverage {
+  territoryId String
+  agentId     String
+  territory   Territory @relation(fields: [territoryId], references: [id], onDelete: Cascade)
+  agent       User      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@id([territoryId, agentId])
+  @@index([agentId])
+}
+
+model Territory {
+  nodeId    String?
+  node      TerritoryNode?  @relation(fields: [nodeId], references: [id])
+  coverage  AgentCoverage[]
+  id        String          @id
+  policy    Json
+  active    Boolean
+  updatedAt DateTime        @updatedAt
+}
+
+model SearchVersion {
+  id        String   @id @default(cuid())
+  searchId  String
+  snapshot  Json
+  author    String
+  createdAt DateTime @default(now())
+
+  @@index([searchId, createdAt])
+}
+
+model SearchSegment {
+  leaseRunId  String?   @unique
+  leaseUntil  DateTime?
+  id          String    @id @default(cuid())
+  versionId   String
+  territoryId String
+  band        String
+  industry    String
+  lastAttempt DateTime?
+  lastSuccess DateTime?
+  due         DateTime?
+  paused      Boolean   @default(false)
+  reason      String?
+
+  @@unique([versionId, territoryId, band, industry])
+  @@index([versionId, paused, due])
+}
+
+model SourcingBatch {
+  id            String    @id @default(cuid())
+  versionId     String
+  /// Nullable for company_v2 batches; legacy strict batches always name a segment
+  segmentId     String?
+  /// v2: first planned discovery run and the user action identity
+  rootRunId     String?
+  requestKey    String?   @unique(map: "sourcing_batches_requestKey_key")
+  requestHash   String?
+  quote         Json?
+  state         String    @default("planned")
+  summary       Json?
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @default(now()) @updatedAt
+}
+
+model SourcingCandidate {
+  id        String   @id @default(cuid())
+  runId     String
+  /// v2 release snapshot links: the company result and the selected phone
+  resultId  String?
+  phoneId   String?
+  row       Int
+  employer  String?
+  mobile    String?
+  facts     Json
+  decision  String
+  reasons   String[]
+  state     String   @default("reported")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@unique([runId, row])
+  @@index([employer])
+  @@index([mobile])
+  @@index([state, expiresAt])
+}
+
+model CandidateVerification {
+  id          String   @id @default(cuid())
+  candidateId String
+  reviewer    String
+  evidence    Json
+  createdAt   DateTime @default(now())
+
+  @@index([candidateId, createdAt])
+}
+
+model IdentityClaim {
+  lineId     String
+  identity   String
+  prospectId String
+
+  @@id([lineId, identity])
+}
+
+// ---------- Company search v2 (blueprint 17 Dec 2026) ----------
+
+/// One company matched by a v2 search batch. No CRM Company is created by discovery.
+model SourcingCompanyResult {
+  stateCode String?
+  businessCity String?
+  businessCountry String?
+  locationEvidence Json?
+  @@index([stateCode,businessCity])
+  legalKey String?
+  addressKey String?
+  namedRequired Boolean @default(false)
+  sourceKey String @default("maps")
+  lookupRunId String?
+  retentionUntil DateTime?
+  id                   String    @id @default(cuid())
+  batchId              String
+  /// Stable company key within the batch (canonical domain, place id or name + city)
+  companyKey           String
+  displayName          String
+  domain               String?
+  website              String?
+  /// own_site_listed | no_own_site_listed | confirmed_absent | unknown | conflict
+  websiteEvidence      String    @default("unknown")
+  locations            Json      @default("[]")
+  listingIds           String[]  @default([])
+  sizeLow              Int?
+  sizeHigh             Int?
+  sizeEvidence         String?
+  /// match | review
+  matchState           String    @default("match")
+  reasons              String[]  @default([])
+  sourceRefs           Json      @default("[]")
+  existingCompanyId    String?
+  existingProspectIds  String[]  @default([])
+  revision             Int       @default(1)
+  expiresAt            DateTime
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @default(now()) @updatedAt
+  people               SourcingPerson[]
+  phones               SourcingPhone[]
+
+  @@unique([batchId, companyKey])
+  @@index([batchId, matchState])
+  @@index([expiresAt])
+  @@map("sourcing_company_results")
+}
+
+/// A person reported at a matched company. Name and role may both be empty.
+model SourcingPerson {
+  id               String                @id @default(cuid())
+  resultId         String
+  name             String?
+  role             String?
+  employerEvidence String                  @default("reported")
+  sourceIdentity   String?
+  createdAt        DateTime                @default(now())
+  result           SourcingCompanyResult   @relation(fields: [resultId], references: [id], onDelete: Cascade)
+  phones           SourcingPhone[]
+
+  @@index([resultId])
+  @@map("sourcing_people")
+}
+
+/// One reported number at a matched company, with its own attribution and evidence.
+model SourcingPhone {
+  network String @default("unchecked")
+  networkProvider String?
+  checkedAt DateTime?
+  validUntil DateTime?
+  attempts Int @default(0)
+  associationAt DateTime?
+  id           String                @id @default(cuid())
+  resultId     String
+  personId     String?
+  /// Unique within the result: normalised E.164, else a hash of the raw value
+  phoneKey     String
+  raw          String?
+  e164         String?
+  phoneType    String?
+  /// company | person | unknown | shared
+  attribution  String                @default("unknown")
+  source       String?
+  observedAt   DateTime?
+  /// reported | confirmed | conflict
+  verification String                @default("reported")
+  suppressed   Boolean               @default(false)
+  expiresAt    DateTime
+  createdAt    DateTime              @default(now())
+  updatedAt    DateTime              @default(now()) @updatedAt
+  result       SourcingCompanyResult @relation(fields: [resultId], references: [id], onDelete: Cascade)
+  person       SourcingPerson?       @relation(fields: [personId], references: [id], onDelete: SetNull)
+
+  @@unique([resultId, phoneKey])
+  @@index([e164])
+  @@index([resultId])
+  @@map("sourcing_phones")
+}
+
+/// Per-observation provenance so a dataset replay never duplicates facts.
+model SourcingPurchase {
+  key String @id
+  runId String
+  expiresAt DateTime
+  @@index([expiresAt], map: "sourcing_purchases_expiresat_idx")
+  @@map("sourcing_purchases")
+}
+
+model SourcingObservation {
+  id        String   @id @default(cuid())
+  runId     String
+  rowIndex  Int
+  itemIndex Int      @default(0)
+  resultId  String?
+  kind      String
+  createdAt DateTime @default(now())
+
+  @@unique([runId, rowIndex, itemIndex])
+  @@index([resultId])
+  @@map("sourcing_observations")
+}
+
+/// A manager correction to one fact or phone link, with source and date.
+model SourcingEvidenceCorrection {
+  id         String   @id @default(cuid())
+  resultId   String
+  target     String
+  targetId   String?
+  evidence   String
+  note       String?
+  effective  String?
+  reviewer   String
+  createdAt  DateTime @default(now())
+
+  @@index([resultId, createdAt])
+  @@map("sourcing_evidence_corrections")
+}
+
+model AssignmentReceipt {
+ key String @id
+ hash String
+ outcomes Json
+ createdAt DateTime @default(now())
+}
+
+// ---------- Unified lead generation (20 Dec 2026) ----------
+
+/// Append-only ownership and work movement log (§9 phase 2). One row per affected scope per transition.
+model ProspectMovement {
+  id             String   @id @default(cuid())
+  transitionId   String
+  prospectId     String
+  actorId        String?
+  responsibleId  String?
+  fromOwnerId    String?
+  toOwnerId      String?
+  lineId         String?
+  teamId         String?
+  action         String
+  reason         String?
+  assignmentId   String?
+  runId          String?
+  taskId         String?
+  callId         String?
+  leadId         String?
+  idempotencyKey String?  @unique
+  occurredAt     DateTime
+  recordedAt     DateTime @default(now())
+  policyVersion  String
+  data           Json?
+  prospect       Prospect @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@unique([transitionId, prospectId, action])
+  @@index([prospectId, occurredAt])
+  @@index([responsibleId, occurredAt])
+  @@index([actorId, occurredAt])
+  @@index([lineId, occurredAt])
+  @@index([teamId, occurredAt])
+  @@map("prospect_movements")
+}
+
+/// Ownership periods. At most one open period per prospect (partial unique index in SQL).
+model ProspectAssignment {
+  id               String    @id @default(cuid())
+  prospectId       String
+  ownerId          String
+  lineId           String
+  teamId           String?
+  method           String
+  startedAt        DateTime
+  endedAt          DateTime?
+  endReason        String?
+  transitionInId   String?
+  transitionOutId  String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  prospect         Prospect  @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId, startedAt])
+  @@index([ownerId, endedAt])
+  @@map("prospect_assignments")
+}
+
+/// Frozen daily plan per employee and IST date.
+model DayPlan {
+  id            String        @id @default(cuid())
+  userId        String
+  day           String
+  limit         Int
+  reserved      Int           @default(0)
+  fresh         Int           @default(0)
+  planned       Int           @default(0)
+  overflow      Int           @default(0)
+  policyVersion String
+  frozenAt      DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  items         DayPlanItem[]
+
+  @@unique([userId, day])
+  @@index([day])
+  @@map("day_plans")
+}
+
+/// One item per employee, date and prospect. Reused on a same-day second task; never doubled.
+model DayPlanItem {
+  id            String   @id @default(cuid())
+  planId        String
+  userId        String
+  day           String
+  prospectId    String
+  kind          String
+  state         String   @default("planned")
+  completedAt   DateTime?
+  removedReason String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  plan          DayPlan  @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, day, prospectId])
+  @@index([planId])
+  @@index([prospectId])
+  @@map("day_plan_items")
+}
+
+/// A promise (task) tracked across transfers, separate from completion history.
+model WorkObligation {
+  id                String    @id @default(cuid())
+  prospectId        String
+  taskId            String    @unique
+  originalDueAt     DateTime
+  accountableOwnerId String?
+  state             String    @default("open")
+  completedAt       DateTime?
+  movedToCrmTaskId  String?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  prospect          Prospect  @relation(fields: [prospectId], references: [id], onDelete: Cascade)
+
+  @@index([prospectId, state])
+  @@map("work_obligations")
+}
+
+/// Effective-dated per-line workload targets (one row per line and effective day).
+model LineWorkloadTarget {
+  id             String   @id @default(cuid())
+  lineId         String
+  effectiveFrom  String
+  target         Int?
+  priority       Int      @default(0)
+  eligibleTeamId String?
+  createdById    String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@unique([lineId, effectiveFrom])
+  @@map("line_workload_targets")
+}
+
+/// Versioned recognition corrections with audit.
+model RecognitionAdjustment {
+  id        String   @id @default(cuid())
+  weekStart String
+  category  String
+  userId    String
+  delta     Int
+  reason    String
+  evidence  String?
+  actorId   String
+  createdAt DateTime @default(now())
+
+  @@index([weekStart, category])
+  @@map("recognition_adjustments")
+}
+
+/// Sourcing campaign plan (§6). Separate from the CRM outreach Campaign model; linked to a
+/// SavedSearch/SearchVersion by immutable ids, with its own revision and approval record.
+model SourcingCampaignPlan {
+  id                    String                  @id @default(cuid())
+  name                  String
+  businessLineId        String
+  teamId                String?
+  /// "one_time" | "assisted" | "automatic"
+  mode                  String                  @default("assisted")
+  /// "draft" | "active" | "paused" | "completed" | "archived"
+  status                String                  @default("draft")
+  savedSearchId         String?
+  versionId             String?
+  provider              String                  @default("apify")
+  maxListingsPerBatch   Int                     @default(20)
+  maxPaidBatchesPerDay  Int                     @default(1)
+  dailyBudgetMicroUsd   Int?
+  monthlyBudgetMicroUsd Int?
+  revision              Int                     @default(1)
+  approvedById          String?
+  approvedAt            DateTime?
+  pausedAt              DateTime?
+  stoppedAt             DateTime?
+  /// Snapshot of the approved schedule, scope and spend limits.
+  schedule              Json                    @default("{}")
+  createdById           String?
+  createdAt             DateTime                @default(now())
+  updatedAt             DateTime                @updatedAt
+  segments              SourcingCampaignSegment[]
+  leases                SourcingCampaignLease[]
+
+  @@index([businessLineId, status])
+  @@index([status, mode])
+  @@map("sourcing_campaign_plans")
+}
+
+/// One reusable industry/location pair in a plan and its rotation and hold state.
+model SourcingCampaignSegment {
+  id             String               @id @default(cuid())
+  planId         String
+  pairKey        String
+  industry       String
+  location       String
+  pincode        String?
+  enabled        Boolean              @default(true)
+  held           Boolean              @default(false)
+  holdReason     String?
+  lastSearchedAt DateTime?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  plan           SourcingCampaignPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, pairKey])
+  @@index([planId, enabled])
+  @@map("sourcing_campaign_segments")
+}
+
+/// One bounded provider order per plan revision, slot, pair and working date (§6).
+model SourcingCampaignLease {
+  id               String               @id @default(cuid())
+  planId           String
+  workingDate      String
+  revision         Int
+  slot             Int
+  pairId           String
+  orderKey         String               @unique
+  provider         String
+  /// "reserved" | "dispatched" | "uncertain" | "settled" | "failed" | "released"
+  state            String               @default("reserved")
+  amountMicroUsd   Int?
+  currency         String               @default("USD")
+  providerRunId    String?
+  providerOrderId  String?
+  quoteFingerprint String?
+  expiresAt        DateTime?
+  createdAt        DateTime             @default(now())
+  updatedAt        DateTime             @updatedAt
+  plan             SourcingCampaignPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@index([planId, workingDate])
+  @@index([state, expiresAt])
+  @@map("sourcing_campaign_leases")
 }

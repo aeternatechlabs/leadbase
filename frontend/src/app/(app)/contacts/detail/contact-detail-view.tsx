@@ -2,8 +2,13 @@
 
 import { can, languageLabels, languages, type Language } from "@leadbase/shared";
 import {
+  Avatar,
   Button,
-  Checkbox,
+  Card,
+  CardBody,
+  CardHeader,
+  CardTitle,
+  ChipToggle,
   EmptyState,
   Field,
   Input,
@@ -13,11 +18,11 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Switch,
   toast,
-  cn,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Contact, Plus } from "lucide-react";
+import { ArrowLeft, Check, Contact, Plus } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
@@ -45,18 +50,13 @@ function Section({
 }) {
   const id = `sec-${title.toLowerCase().replace(/\s+/g, "-")}`;
   return (
-    <section
-      aria-labelledby={id}
-      className={cn("min-w-0 rounded-card border border-border bg-surface p-5", className)}
-    >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 id={id} className="text-base font-semibold text-text">
-          {title}
-        </h2>
+    <Card aria-labelledby={id} className={className}>
+      <CardHeader className="flex-wrap justify-between">
+        <CardTitle id={id}>{title}</CardTitle>
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
-      </div>
-      {children}
-    </section>
+      </CardHeader>
+      <CardBody>{children}</CardBody>
+    </Card>
   );
 }
 
@@ -250,9 +250,13 @@ function Flags({ contact }: { contact: ContactDetail }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-start gap-2">
-        <Checkbox
-          id="c-dnr"
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-text">Do not record calls</p>
+          <p className="mt-0.5 text-13 text-text-muted">Overrides every recording rule.</p>
+        </div>
+        <Switch
+          aria-label="Do not record calls"
           checked={contact.doNotRecord}
           disabled={!canWrite}
           onCheckedChange={(v) =>
@@ -264,14 +268,16 @@ function Flags({ contact }: { contact: ContactDetail }) {
             )
           }
         />
-        <div>
-          <Label htmlFor="c-dnr">Do not record calls</Label>
-          <p className="text-13 text-text-muted">Overrides every recording rule.</p>
-        </div>
       </div>
-      <div className="flex items-start gap-2">
-        <Checkbox
-          id="c-client"
+      <div className="flex items-start justify-between gap-4">
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-text">Existing client</p>
+          <p className="mt-0.5 text-13 text-text-muted">
+            Set automatically when a lead is won. Allows service calls about their own project.
+          </p>
+        </div>
+        <Switch
+          aria-label="Existing client"
           checked={contact.existingClient}
           disabled={!canAssign}
           onCheckedChange={(v) =>
@@ -281,33 +287,31 @@ function Flags({ contact }: { contact: ContactDetail }) {
             )
           }
         />
-        <div>
-          <Label htmlFor="c-client">Existing client</Label>
-          <p className="text-13 text-text-muted">
-            Set automatically when a lead is won. Allows service calls about their own project.
-          </p>
-        </div>
       </div>
       <fieldset>
         <legend className="mb-2 text-13 font-medium text-text">Tags</legend>
         {tags.data?.tags.length ? (
-          <div className="flex flex-wrap gap-3">
-            {tags.data.tags.map((t) => (
-              <div key={t.id} className="flex items-center gap-2">
-                <Checkbox
-                  id={`c-tag-${t.id}`}
-                  checked={tagIds.includes(t.id)}
+          <div className="flex flex-wrap gap-1.5">
+            {tags.data.tags.map((t) => {
+              const on = tagIds.includes(t.id);
+              return (
+                <ChipToggle
+                  key={t.id}
+                  on={on}
                   disabled={!canWrite}
-                  onCheckedChange={(v) =>
+                  aria-label={`${t.name}${on ? ", selected" : ""}`}
+                  onClick={() =>
                     run(
-                      { tagIds: v === true ? [...tagIds, t.id] : tagIds.filter((x) => x !== t.id) },
+                      { tagIds: on ? tagIds.filter((x) => x !== t.id) : [...tagIds, t.id] },
                       "Tags saved",
                     )
                   }
-                />
-                <Label htmlFor={`c-tag-${t.id}`}>{t.name}</Label>
-              </div>
-            ))}
+                >
+                  {on ? <Check aria-hidden className="size-3.5" /> : null}
+                  {t.name}
+                </ChipToggle>
+              );
+            })}
           </div>
         ) : (
           <p className="text-13 text-text-muted">No tags yet. Admins add them in Settings.</p>
@@ -351,6 +355,7 @@ export function ContactDetailView() {
         Contacts
       </Link>
       <PageHeader
+        leading={<Avatar name={c.name} size="lg" />}
         title={c.name}
         description={
           <>
@@ -359,20 +364,41 @@ export function ContactDetailView() {
           </>
         }
       />
+      <nav aria-label="On this page" className="mb-5 flex flex-wrap gap-x-4 gap-y-1 text-13">
+        {[
+          ["Phones", "sec-phones"],
+          ["Consent", "sec-consent"],
+          ["Leads", "sec-leads"],
+          ["Tasks", "sec-tasks"],
+          ["Profile", "sec-profile"],
+          ["Notes", "sec-notes"],
+          ["Settings", "sec-settings"],
+          ["Timeline", "sec-timeline"],
+        ].map(([label, id]) => (
+          <a
+            key={id}
+            href={`#${id}`}
+            className="inline-flex min-h-8 items-center text-text-muted hover:text-text hover:underline"
+          >
+            {label}
+          </a>
+        ))}
+      </nav>
       <div className="mb-5">
         <Duplicates contact={c} />
       </div>
-      {/* Below lg the two columns dissolve into one list: how to reach them first, then details. */}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] lg:items-start">
-        <div className="contents lg:flex lg:flex-col lg:gap-5">
+      {/* Below 1280 the two columns dissolve into one list: how to reach them first, then details.
+          The side column scrolls with the page; it is never an independently scrolling rail. */}
+      <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:items-start">
+        <div className="contents xl:flex xl:flex-col xl:gap-5">
           {canWrite ? (
-            <Section title="Profile" className="order-5 lg:order-none">
+            <Section title="Profile" className="order-5 xl:order-none">
               <ProfileForm key={c.id} contact={c} />
             </Section>
           ) : null}
           <Section
             title="Consent"
-            className="order-2 lg:order-none"
+            className="order-2 xl:order-none"
             actions={
               canWrite ? (
                 <>
@@ -392,21 +418,21 @@ export function ContactDetailView() {
               <ConsentRecords contactId={c.id} />
             </div>
           </Section>
-          <Section title="Notes" className="order-6 lg:order-none">
+          <Section title="Notes" className="order-6 xl:order-none">
             {canWrite ? <NoteForm contactId={c.id} /> : null}
           </Section>
-          <Section title="Timeline" className="order-8 lg:order-none">
+          <Section title="Timeline" className="order-8 xl:order-none">
             <Timeline contactId={c.id} />
           </Section>
         </div>
-        <div className="contents lg:flex lg:flex-col lg:gap-5">
-          <Section title="Phones" className="order-1 lg:order-none">
+        <div className="contents xl:flex xl:flex-col xl:gap-5">
+          <Section title="Phones" className="order-1 xl:order-none">
             <Phones contact={c} canWrite={canWrite} />
           </Section>
-          <Section title="Settings" className="order-7 lg:order-none">
+          <Section title="Settings" className="order-7 xl:order-none">
             <Flags contact={c} />
           </Section>
-          <Section title="Leads" className="order-3 lg:order-none">
+          <Section title="Leads" className="order-3 xl:order-none">
             {c.leads.length ? (
               <ul className="flex flex-col gap-2">
                 {c.leads.map((l) => (
@@ -428,7 +454,7 @@ export function ContactDetailView() {
               <p className="text-13 text-text-muted">No leads.</p>
             )}
           </Section>
-          <Section title="Tasks" className="order-4 lg:order-none">
+          <Section title="Tasks" className="order-4 xl:order-none">
             <div className="flex flex-col gap-4">
               <ContactTasks contactId={c.id} />
               {canWrite ? <TaskForm contactId={c.id} /> : null}

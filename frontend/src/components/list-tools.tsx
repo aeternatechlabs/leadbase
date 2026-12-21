@@ -3,6 +3,7 @@
 import { can } from "@leadbase/shared";
 import {
   Button,
+  Collapse,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -33,20 +34,22 @@ import { useId, useState, type FormEvent, type ReactNode } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
 import { crmApi, useAgents, useTags } from "@/lib/crm-api";
+import { useMediaQuery } from "@/lib/use-media";
 
 // Shared list tools (MASTER-PLAN §12): column picker, bulk actions on people, and paging. Leads
 // has its own bulk bar because it also changes stages.
 
 /** Which columns are hidden. A personal preference, kept in this browser. */
-export function useHiddenColumns(storageKey: string) {
+export function useHiddenColumns(storageKey: string, defaultHidden: readonly string[] = []) {
+  // A saved choice always wins. Without one, the list may name the columns it hides first.
   const [hidden, setHidden] = useState<string[]>(() => {
-    if (typeof window === "undefined") return [];
+    if (typeof window === "undefined") return [...defaultHidden];
     try {
       const saved = window.localStorage.getItem(storageKey);
-      return saved ? (JSON.parse(saved) as string[]) : [];
+      return saved ? (JSON.parse(saved) as string[]) : [...defaultHidden];
     } catch {
-      // A broken preference just shows every column.
-      return [];
+      // A broken preference just shows the default columns.
+      return [...defaultHidden];
     }
   });
   function toggle(id: string, visible: boolean) {
@@ -61,18 +64,15 @@ export function ColumnPicker({
   columns,
   isVisible,
   onToggle,
-  quiet,
 }: {
   columns: readonly { id: string; label: string }[];
   isVisible: (id: string) => boolean;
   onToggle: (id: string, visible: boolean) => void;
-  /** Borderless, for a toolbar whose filters carry the borders */
-  quiet?: boolean;
 }) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant={quiet ? "ghost" : "secondary"} size="sm">
+        <Button variant="filter" size="sm">
           <Columns3 aria-hidden />
           Columns
         </Button>
@@ -159,9 +159,9 @@ export function PeopleBulkBar({
     <div
       role="region"
       aria-label="Bulk actions"
-      className="mb-3 flex flex-wrap items-center gap-2 rounded-input border border-primary bg-primary-tint px-3 py-2"
+      className="mb-3 flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface px-3 py-2 shadow-popover"
     >
-      <span className="text-13 font-medium text-primary">
+      <span className="border-r border-border pr-3 text-13 font-semibold text-text">
         {ids.length} {noun} selected
       </span>
       {canAssign ? (
@@ -299,68 +299,60 @@ export function ListToolbar({
   const panelId = useId();
   const [open, setOpen] = useState(moreCount > 0);
   const hasPanel = !!filters || !!more;
+  const desktop = useMediaQuery("(min-width: 1024px)");
   return (
-    <div className="mb-4 flex flex-col gap-2">
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
-        {/* Search and filters wrap inside their own group; views and columns stay top-right. */}
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <div className="min-w-0 flex-1 sm:flex-none">{search}</div>
-          {filters ? (
-            <div
-              id={`${panelId}-main`}
-              // On wide screens the box disappears (contents) so each filter wraps on its own
-              // beside the search; below lg the filters are a block that the Filters button opens.
-              className={cn(
-                open ? "flex w-full flex-wrap items-center gap-2" : "hidden",
-                "lg:contents",
-              )}
-            >
-              {filters}
-            </div>
-          ) : null}
-          {hasPanel ? (
-            <Button
-              variant="secondary"
-              size="sm"
-              aria-expanded={open}
-              aria-controls={filters ? `${panelId}-main ${panelId}` : panelId}
-              onClick={() => setOpen((o) => !o)}
-              className={cn("order-1", !more && "lg:hidden")}
-            >
-              <SlidersHorizontal aria-hidden />
-              <span className="lg:hidden">Filters</span>
-              <span className="hidden lg:inline">More filters</span>
-              {filterCount > 0 ? (
-                <span className="rounded-full bg-primary-tint px-1.5 text-xs text-primary lg:hidden">
-                  {filterCount}
-                </span>
-              ) : null}
-              {moreCount > 0 ? (
-                <span className="hidden rounded-full bg-primary-tint px-1.5 text-xs text-primary lg:inline">
-                  {moreCount}
-                </span>
-              ) : null}
-            </Button>
-          ) : null}
-          {clear ? <div className="order-2">{clear}</div> : null}
-        </div>
+    <div className="mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
+      {/* Tier one: search on the left, the view and column controls on the right. */}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center">
+        <div className="min-w-0 flex-1">{search}</div>
         {end ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{end}</div>
         ) : null}
       </div>
-      {more && open ? (
-        <div
-          id={panelId}
-          role="group"
-          aria-label="More filters"
-          className="flex flex-wrap items-end gap-2 rounded-card border border-border bg-surface p-3"
-        >
-          {more}
+      {/* Tier two: the filters, beside the list they narrow. On phones they open on demand. */}
+
+      {hasPanel ? (
+        <div className="grid min-w-0 gap-3 border-t border-border pt-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            {desktop ? (
+              <div className="flex min-w-0 flex-wrap items-center gap-3">{filters}</div>
+            ) : null}
+            {!desktop || more ? (
+              <Button
+                variant="filter"
+                size="sm"
+                data-active={(desktop ? moreCount : filterCount) > 0}
+                aria-expanded={open}
+                aria-controls={panelId}
+                onClick={() => setOpen((value) => !value)}
+              >
+                <SlidersHorizontal aria-hidden />
+                {desktop ? "More filters" : "Filters"}
+                {(desktop ? moreCount : filterCount) > 0 ? (
+                  <span className="rounded-full bg-primary-tint px-1.5 text-xs text-primary">
+                    {desktop ? moreCount : filterCount}
+                  </span>
+                ) : null}
+              </Button>
+            ) : null}
+            {clear ? <div className="ml-auto">{clear}</div> : null}
+          </div>
+          {more || (!desktop && filters) ? (
+            <Collapse id={panelId} open={open} className={open ? undefined : "-mb-3"}>
+              <div
+                role="group"
+                aria-label={desktop ? "More filters" : "Filters"}
+                className="flex flex-wrap items-end gap-3 rounded-input bg-subtle p-4"
+              >
+                {desktop ? null : filters}
+                {more}
+              </div>
+            </Collapse>
+          ) : null}
         </div>
-      ) : (
-        // Keeps aria-controls pointing at an element while the panel is closed.
-        <div id={panelId} hidden />
-      )}
+      ) : clear ? (
+        <div className="flex justify-end border-t border-border pt-2">{clear}</div>
+      ) : null}
     </div>
   );
 }
@@ -370,17 +362,20 @@ export function Pager({
   pageSize,
   total,
   onPage,
+  className,
 }: {
   page: number;
   pageSize: number;
   total: number;
   onPage: (page: number) => void;
+  /** "mt-0" when it sits in a table card footer. */
+  className?: string;
 }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
     <nav
       aria-label="Pages"
-      className="mt-3 flex items-center justify-between text-13 text-text-muted"
+      className={cn("mt-3 flex items-center justify-between text-13 text-text-muted", className)}
     >
       <span className="tabular-nums">
         {total ? (page - 1) * pageSize + 1 : 0}–{Math.min(page * pageSize, total)} of {total}

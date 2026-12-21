@@ -58,7 +58,7 @@ Users are the company's own staff. The CEO and the owner are the first admins.
 | AI calls provider | Stays on Sarvam on its own rented line (owner decision, 2 Dec 2026); Plivo does not replace it. Development only until Phase 9. |
 | Booking | Microsoft Graph calendar API (Outlook), not the Bookings API |
 | Automation | n8n Community, self-hosted, version 2.13 or later (2.13 is the first version where its MCP server can build workflows). Schedules and alerts only, no business rules. Workflows exported as JSON to `n8n/workflows/`. |
-| Design | Light theme only (tokens allow a dark theme later). Fonts: Plus Jakarta Sans (UI), Fraunces (display headings only), JetBrains Mono (phone numbers and IDs). Teal primary on warm neutrals (§9). |
+| Design | Light theme only (tokens allow a dark theme later). Fonts: Inter (all text, optical sizing on) and JetBrains Mono (phone numbers and IDs). Teal primary on warm neutrals (§9). |
 | Languages | CRM interface in English. AI replies in the customer's language among Sarvam's 12: English, Hindi, Kannada, Tamil, Telugu, Bengali, Marathi, Gujarati, Malayalam, Punjabi, Odia, Assamese. WhatsApp templates in English, Hindi, Kannada, Tamil and Telugu (Tamil and Telugu added by the owner on 29 Nov 2026; Bengaluru Census 2011 mother tongues: Kannada 42%, Tamil 16%, Telugu 14%, Hindi 5%). |
 | Hours | Support/business: Monday–Sunday 09:30–22:00 IST. Outbound calls (AI and team): Monday–Saturday 10:00–19:00 IST. Both are settings. |
 | Naming | Repo `leadbase`, with top-level folders `frontend/` (CRM, the existing Next.js folder kept in place) and `backend/` (API). No `apps/` folder. Deployed names: Cloudflare Worker `leadbase-frontend` (in `frontend/wrangler.jsonc`), Lightsail instance `aeterna-prod-server` (hostname `leadbase-backend`), Docker containers `leadbase-api`, `leadbase-worker`, `leadbase-postgres`, `leadbase-n8n`, `leadbase-caddy`. CI jobs "Deploy frontend (Cloudflare)" and "Deploy backend (Lightsail)". |
@@ -311,9 +311,10 @@ The n8n web interface has its own login, which only admins have.
 
 | Font | Use |
 |---|---|
-| Plus Jakarta Sans (400/500/600/700) | All interface text. Use `font-variant-numeric: tabular-nums` in tables and figures. |
-| Fraunces (one weight, optical size on) | Page titles, login screen, empty states and report headlines only |
-| JetBrains Mono (400) | Phone numbers, IDs, payloads |
+| Inter (variable, 400 to 700, optical size on) | All text, including page titles, the sign-in screen and empty states. Page titles use weight 600 with tight tracking. Use `font-variant-numeric: tabular-nums` in tables and figures. |
+| JetBrains Mono (400/500) | Phone numbers, IDs, payloads |
+
+Fraunces and Plus Jakarta Sans are no longer used.
 
 **Type scale (px):** 12, 13, 14 (body), 16, 18, 20, 24, 30, 36.
 
@@ -323,18 +324,25 @@ The n8n web interface has its own login, which only admins have.
 |---|---|---|
 | `bg` | `#FAFAF7` | App background |
 | `surface` | `#FFFFFF` | Cards, panels, tables |
-| `subtle` | `#F5F5F0` | Sidebar, hovered rows |
+| `subtle` | `#F5F5F0` | Table header, hovered rows, quiet fills |
+| `muted` | `#EEEDE8` | Progress tracks, pressed fills |
 | `border` | `#E7E5E0` | Dividers and card outlines (decorative only) |
+| `border-strong` | `#D6D3CD` | Secondary button outline |
 | `border-control` | `#8C8580` | Input, select and checkbox outlines (3.6:1) |
 | `text` | `#1C1917` | Main text (about 17:1) |
 | `text-muted` | `#57534E` | Labels, timestamps (about 7.3:1) |
+| `text-subtle` | `#78716C` | Placeholders and notes (4.8:1; only on white and `bg`) |
 | `primary` / `primary-hover` / `primary-tint` / `on-primary` | `#0F766E` / `#115E59` / `#F0FDFA` / `#FFFFFF` | Buttons, links, active items, focus ring |
+| `primary-ink` / `primary-soft` | `#134E4A` / `#CCFBF1` | Text on a primary tint; tint rings and focus halo |
+| `brand-gold` | `#FBC107` | Logo mark only |
 | `success` | `#15803D` | Consented, booked, delivered |
 | `warning` | `#B45309` | Pending, window closing, budget at 80% |
 | `danger` | `#B91C1C` | Opted out, failed, errors |
 | `info` | `#1D4ED8` | AI-handled, notices |
 
-Each status colour also has a pale tint for badge backgrounds. Colours are never the only signal, so status badges also carry an icon or text.
+Each status colour also has a pale tint and a `-border` token. Badges are a tint with a hairline ring in the matching border colour. Colours are never the only signal, so status badges also carry an icon or text.
+
+**Page layout:** every page group uses the shared `Card`, `CardHeader`, `CardTitle`, `CardBody`, `FieldsetCard`, `StatCard` and `Detail` from `@leadbase/ui`, so panels, summary figures and label/value pairs look the same on Home, the detail pages, Sourcing and Settings. Cards are white with a 1 px `border` and `shadow-xs`. Tables use a sentence-case header on `subtle` and 52 px rows. Detail labels are sentence case, never uppercase. Only the sidebar group labels use an uppercase overline.
 
 **Accessibility:** WCAG 2.2 AA. Full keyboard use and a visible focus ring. axe-core runs in Playwright on every page. Every list and view has designed loading, empty and error states.
 

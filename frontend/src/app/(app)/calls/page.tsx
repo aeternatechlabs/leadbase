@@ -4,7 +4,7 @@ import { RequirePermission } from "@/components/forbidden";
 import { ListSkeleton } from "@/components/list-states";
 import { CallsView } from "./calls-view";
 
-export const metadata: Metadata = { title: "Calls and recordings" };
+export const metadata: Metadata = { title: "Call history" };
 
 export default function CallsPage() {
   return (

@@ -94,7 +94,7 @@ jobs:
           shared='^(packages/|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|package\.json$)'
           backend=false; frontend=false
           grep -qE "$shared|^backend/|^infra/Dockerfile$|^\.dockerignore$" <<<"$files" && backend=true
-          grep -qE "$shared|^frontend/" <<<"$files" && frontend=true
+          grep -qE "$shared|^frontend/|^marketing/(src/|styles/|scripts/|assets/|build.mjs)" <<<"$files" && frontend=true
           echo "backend=$backend frontend=$frontend"
           echo "backend=$backend" >>"$GITHUB_OUTPUT"
           echo "frontend=$frontend" >>"$GITHUB_OUTPUT"

@@ -1,0 +1,687 @@
+import type { Prisma, PrismaClient } from "@leadbase/db";
+import { POLICY_VERSION, istDate } from "@leadbase/shared";
+import { createHash, randomUUID } from "node:crypto";
+
+// Unified ownership transition service (docs/LEADBASE-UNIFIED-WORKFLOW.md §4.2, §9 phase 3).
+// One transaction writes state, tasks, periods, movements and the receipt. Callers must pass an
+// idempotency key: the same key with the same body returns the original receipt; a different
+// body with the same key conflicts.
+
+export type TransitionErrorCode =
+  | "not_found"
+  | "invalid_state"
+  | "open_commitments"
+  | "owner_not_found"
+  | "owner_inactive"
+  | "same_owner"
+  | "outside_shift"
+  | "idempotency_conflict"
+  | "scope_forbidden";
+
+export class TransitionError extends Error {
+  constructor(
+    readonly code: TransitionErrorCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type TransitionAction = "assign" | "transfer" | "remove" | "recycle" | "line_move";
+
+export type OwnershipRequest = {
+  prospectId: string;
+  action: TransitionAction;
+  actorId: string | null;
+  /** Target owner for assign and transfer. */
+  toOwnerId?: string | null;
+  reason?: string;
+  /** Duplicate request key. Strongly recommended; required for safe retries. */
+  requestKey?: string;
+  occurredAt?: Date;
+  /** How the assignment was made: distribution | get_more | manual | transfer. */
+  method?: string;
+  /** Line at the time of the action (defaults to the prospect's current line). */
+  lineId?: string;
+  /** Target business line for a line_move action. */
+  toLineId?: string;
+  /** Authorized explicit cancellation reason when returning with open tasks. */
+  cancelOpenTasksReason?: string;
+  /**
+   * Set by callers that do not enforce the work clock themselves. Assign outside the
+   * 09:00–17:00 IST shift is rejected; transfer and removal stay allowed.
+   */
+  enforceShift?: { open: boolean };
+  /** Keep retry/follow_up status on assignment instead of resetting to assigned (legacy intent). */
+  preserveStatus?: boolean;
+  /** Set lastActivityAt when the ownership changes (legacy writers record activity). */
+  lastActivityAt?: Date;
+};
+
+export type TransitionOutcome = {
+  action: TransitionAction;
+  status: "changed" | "unchanged";
+  prospectId: string;
+  transitionId: string;
+  fromOwnerId: string | null;
+  toOwnerId: string | null;
+  previousOwnerIds: string[];
+  reason?: string;
+};
+
+type Tx = Prisma.TransactionClient;
+
+const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+
+async function lockKeys(tx: Tx, keys: string[]) {
+  // One consistent lock order: prospect first, then users in sorted order.
+  for (const key of keys) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key})::bigint)`;
+  }
+}
+
+/**
+ * Applies one ownership transition inside the caller's transaction, so legacy writers can
+ * share the same rules, receipts, periods and movements instead of mirroring them.
+ */
+export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<TransitionOutcome> {
+  {
+    const occurredAt = req.occurredAt ?? new Date();
+    const body = {
+      prospectId: req.prospectId,
+      action: req.action,
+      actorId: req.actorId,
+      toOwnerId: req.toOwnerId ?? null,
+      reason: req.reason ?? null,
+      method: req.method ?? null,
+      cancelOpenTasksReason: req.cancelOpenTasksReason ?? null,
+      occurredAt: occurredAt.toISOString(),
+    };
+    const hash = hashOf(body);
+    {
+      if (req.requestKey) {
+        const existing = await tx.assignmentReceipt.findUnique({
+          where: { key: req.requestKey },
+        });
+        if (existing) {
+          if (existing.hash !== hash) {
+            throw new TransitionError(
+              "idempotency_conflict",
+              "This request key was already used for a different change.",
+            );
+          }
+          return existing.outcomes as unknown as TransitionOutcome;
+        }
+      }
+      const prospect = await tx.prospect.findUnique({
+        where: { id: req.prospectId },
+        include: {
+          owner: { select: { id: true, teamId: true, status: true } },
+          tasks: { where: { status: "open" }, select: { id: true, dueAt: true, assigneeId: true } },
+        },
+      });
+      if (!prospect) throw new TransitionError("not_found", "Prospect not found.");
+      const keys = [`prospect:${prospect.id}`];
+      const targetId = req.toOwnerId ?? null;
+      if (targetId) keys.push(`user:${targetId}`);
+      await lockKeys(tx, keys);
+      // Re-read under lock.
+      const locked = await tx.prospect.findUniqueOrThrow({
+        where: { id: prospect.id },
+        include: {
+          owner: { select: { id: true, teamId: true, status: true } },
+          tasks: { where: { status: "open" }, select: { id: true, dueAt: true, assigneeId: true } },
+        },
+      });
+      const lineId = req.lineId ?? locked.businessLineId;
+      const transitionId = randomUUID();
+      const finish = async (outcome: TransitionOutcome) => {
+        if (req.requestKey) {
+          await tx.assignmentReceipt.create({
+            data: { key: req.requestKey, hash, outcomes: outcome },
+          });
+        }
+        return outcome;
+      };
+      const unchanged = () =>
+        finish({
+          action: req.action,
+          status: "unchanged",
+          prospectId: locked.id,
+          transitionId,
+          fromOwnerId: locked.ownerId,
+          toOwnerId: locked.ownerId,
+          previousOwnerIds: locked.previousOwnerIds,
+        });
+
+      if (req.action === "line_move") {
+        // Line move (§4.2): keep activity and ID, end old responsibility and record a line
+        // transfer out and in, even when the same person keeps the prospect. Open tasks close
+        // as part of the legacy line reset and their obligations are cancelled, not completed.
+        const targetLineId = req.toLineId;
+        if (!targetLineId)
+          throw new TransitionError("invalid_state", "Choose a target business line.");
+        if (targetLineId === locked.businessLineId) return unchanged();
+        const targetId = req.toOwnerId ?? null;
+        let targetTeamId: string | null = null;
+        if (targetId) {
+          const target = await tx.user.findUnique({
+            where: { id: targetId },
+            select: { id: true, status: true, teamId: true },
+          });
+          if (!target)
+            throw new TransitionError("owner_not_found", "The chosen person was not found.");
+          if (target.status !== "active") {
+            throw new TransitionError("owner_inactive", "The chosen person is not active.");
+          }
+          targetTeamId = target.teamId;
+        }
+        const openTasks = locked.tasks.length;
+        if (openTasks) {
+          const taskIds = locked.tasks.map((t) => t.id);
+          await tx.task.updateMany({
+            where: { id: { in: taskIds } },
+            data: { status: "done", completedAt: occurredAt },
+          });
+          await tx.workObligation.updateMany({
+            where: { taskId: { in: taskIds }, state: "open" },
+            data: { state: "cancelled", completedAt: occurredAt },
+          });
+        }
+        const fromOwnerId = locked.ownerId;
+        const previousOwnerIds = fromOwnerId
+          ? [...new Set([...locked.previousOwnerIds, fromOwnerId])]
+          : locked.previousOwnerIds;
+        await tx.prospect.update({
+          where: { id: locked.id },
+          data: {
+            businessLineId: targetLineId,
+            status: targetId ? "assigned" : "pool",
+            ownerId: targetId,
+            assignedAt: targetId ? occurredAt : null,
+            assignedBy: targetId ? "manual" : null,
+            lastOutcome: null,
+            closedReason: null,
+            lostReason: null,
+            qualifiedAt: null,
+            firstCallAt: null,
+            lastActivityAt: occurredAt,
+            previousOwnerIds,
+          },
+        });
+        if (fromOwnerId) {
+          await tx.prospectAssignment.updateMany({
+            where: { prospectId: locked.id, endedAt: null },
+            data: { endedAt: occurredAt, endReason: "line_changed", transitionOutId: transitionId },
+          });
+        }
+        await tx.prospectMovement.create({
+          data: {
+            transitionId,
+            prospectId: locked.id,
+            actorId: req.actorId,
+            responsibleId: fromOwnerId,
+            fromOwnerId,
+            toOwnerId: targetId,
+            lineId: locked.businessLineId,
+            teamId: locked.owner?.teamId ?? null,
+            action: "line_transfer_out",
+            reason: "line_changed",
+            occurredAt,
+            policyVersion: POLICY_VERSION,
+            data: { toLineId: targetLineId },
+          },
+        });
+        if (targetId) {
+          const period = await tx.prospectAssignment.create({
+            data: {
+              prospectId: locked.id,
+              ownerId: targetId,
+              lineId: targetLineId,
+              teamId: targetTeamId,
+              method: "transfer",
+              startedAt: occurredAt,
+              transitionInId: transitionId,
+            },
+          });
+          await tx.prospectMovement.create({
+            data: {
+              transitionId,
+              prospectId: locked.id,
+              actorId: req.actorId,
+              responsibleId: targetId,
+              fromOwnerId,
+              toOwnerId: targetId,
+              lineId: targetLineId,
+              teamId: targetTeamId,
+              action: "line_transfer_in",
+              reason: "line_changed",
+              assignmentId: period.id,
+              occurredAt,
+              policyVersion: POLICY_VERSION,
+              data: { fromLineId: locked.businessLineId },
+            },
+          });
+        } else {
+          await tx.prospectMovement.create({
+            data: {
+              transitionId,
+              prospectId: locked.id,
+              actorId: req.actorId,
+              responsibleId: null,
+              fromOwnerId,
+              toOwnerId: null,
+              lineId: targetLineId,
+              teamId: null,
+              action: "line_transfer_in",
+              reason: "line_changed",
+              occurredAt,
+              policyVersion: POLICY_VERSION,
+              data: { fromLineId: locked.businessLineId, unassigned: true },
+            },
+          });
+        }
+        const events: Prisma.ProspectEventCreateManyInput[] = [
+          {
+            prospectId: locked.id,
+            userId: fromOwnerId,
+            actorId: req.actorId,
+            kind: "line_changed",
+            data: {
+              fromLineId: locked.businessLineId,
+              toLineId: targetLineId,
+              tasksClosed: openTasks,
+            },
+          },
+        ];
+        if (fromOwnerId) {
+          events.push({
+            prospectId: locked.id,
+            userId: fromOwnerId,
+            actorId: req.actorId,
+            kind: "unassigned",
+          });
+        }
+        if (targetId) {
+          events.push({
+            prospectId: locked.id,
+            userId: targetId,
+            actorId: req.actorId,
+            kind: "assigned",
+            detail: "manual",
+          });
+        }
+        await tx.prospectEvent.createMany({ data: events });
+        return finish({
+          action: req.action,
+          status: "changed",
+          prospectId: locked.id,
+          transitionId,
+          fromOwnerId,
+          toOwnerId: targetId,
+          previousOwnerIds,
+          reason: "line_changed",
+        });
+      }
+
+      if (req.action === "remove" || req.action === "recycle") {
+        if (req.action === "recycle" && !locked.ownerId) return unchanged();
+        if (locked.status === "closed" || locked.status === "converted") {
+          throw new TransitionError(
+            "invalid_state",
+            "Closed or converted prospects cannot be returned.",
+          );
+        }
+        if (!locked.ownerId) return unchanged();
+        if (locked.tasks.length && !req.cancelOpenTasksReason) {
+          throw new TransitionError(
+            "open_commitments",
+            "This prospect has open commitments. Keep them with a transfer, or cancel them with a reason.",
+          );
+        }
+        const fromOwnerId = locked.ownerId;
+        const previousOwnerIds = [...new Set([...locked.previousOwnerIds, fromOwnerId])];
+        const endReason = req.action === "recycle" ? "recycled" : (req.reason ?? "returned");
+        await tx.prospect.update({
+          where: { id: locked.id },
+          data: {
+            ownerId: null,
+            assignedAt: null,
+            assignedBy: null,
+            status: "pool",
+            previousOwnerIds,
+            ...(req.action === "recycle" ? { recycled: true } : {}),
+            ...(req.lastActivityAt ? { lastActivityAt: req.lastActivityAt } : {}),
+          },
+        });
+        await tx.prospectAssignment.updateMany({
+          where: { prospectId: locked.id, endedAt: null },
+          data: { endedAt: occurredAt, endReason, transitionOutId: transitionId },
+        });
+        if (req.cancelOpenTasksReason && locked.tasks.length) {
+          await tx.task.updateMany({
+            where: { id: { in: locked.tasks.map((t) => t.id) } },
+            data: { status: "done", completedAt: occurredAt },
+          });
+          await tx.workObligation.updateMany({
+            where: { taskId: { in: locked.tasks.map((t) => t.id) }, state: "open" },
+            data: { state: "cancelled", completedAt: occurredAt },
+          });
+        }
+        await tx.prospectMovement.create({
+          data: {
+            transitionId,
+            prospectId: locked.id,
+            actorId: req.actorId,
+            responsibleId: fromOwnerId,
+            fromOwnerId,
+            toOwnerId: null,
+            lineId,
+            teamId: locked.owner?.teamId ?? null,
+            action: req.action === "recycle" ? "automatic_recycle" : "returned",
+            reason: req.cancelOpenTasksReason ?? req.reason ?? null,
+            idempotencyKey: req.requestKey ? `${req.requestKey}:movement` : null,
+            occurredAt,
+            policyVersion: POLICY_VERSION,
+            data: { cancelledTasks: locked.tasks.length, endReason },
+          },
+        });
+        await tx.prospectEvent.create({
+          data: {
+            prospectId: locked.id,
+            userId: fromOwnerId,
+            actorId: req.actorId,
+            kind: req.action === "recycle" ? "recycled" : "unassigned",
+            detail: req.reason ?? null,
+            result: "pool",
+          },
+        });
+        if (req.cancelOpenTasksReason) {
+          await tx.dayPlanItem.updateMany({
+            where: { prospectId: locked.id, state: "planned", completedAt: null },
+            data: { state: "removed", removedReason: endReason },
+          });
+        } else {
+          await tx.dayPlanItem.updateMany({
+            where: { prospectId: locked.id, state: "planned", completedAt: null },
+            data: { state: "removed", removedReason: endReason },
+          });
+        }
+        return finish({
+          action: req.action,
+          status: "changed",
+          prospectId: locked.id,
+          transitionId,
+          fromOwnerId,
+          toOwnerId: null,
+          previousOwnerIds,
+          reason: endReason,
+        });
+      }
+
+      // assign / transfer
+      if (!targetId)
+        throw new TransitionError("owner_not_found", "Choose a person to own this prospect.");
+      const target = await tx.user.findUnique({
+        where: { id: targetId },
+        select: { id: true, status: true, teamId: true, sourcingPaused: true },
+      });
+      if (!target) throw new TransitionError("owner_not_found", "The chosen person was not found.");
+      if (target.status !== "active") {
+        throw new TransitionError("owner_inactive", "The chosen person is not active.");
+      }
+      if (req.action === "transfer" && locked.ownerId === targetId) return unchanged();
+      if (req.action === "assign" && locked.ownerId === targetId) return unchanged();
+      if (req.action === "assign" && locked.ownerId && locked.ownerId !== targetId) {
+        throw new TransitionError(
+          "invalid_state",
+          "This prospect is already owned. Transfer it instead.",
+        );
+      }
+      if (req.action === "transfer" && !locked.ownerId) {
+        throw new TransitionError(
+          "invalid_state",
+          "This prospect has no current owner to transfer from.",
+        );
+      }
+      if (req.action === "assign" && req.enforceShift && !req.enforceShift.open) {
+        throw new TransitionError(
+          "outside_shift",
+          "Outside working hours (09:00–17:00 IST on working days). New assignments wait for the next shift.",
+        );
+      }
+      if (locked.status === "closed" || locked.status === "converted") {
+        throw new TransitionError(
+          "invalid_state",
+          "Closed or converted prospects cannot be reassigned.",
+        );
+      }
+      const fromOwnerId = locked.ownerId;
+      const fromTeamId = locked.owner?.teamId ?? null;
+      const previousOwnerIds = fromOwnerId
+        ? [...new Set([...locked.previousOwnerIds, fromOwnerId])]
+        : locked.previousOwnerIds;
+      const method = req.action === "transfer" ? "transfer" : (req.method ?? "manual");
+      const isReissue = locked.recycled || previousOwnerIds.length > 0;
+      await tx.prospect.update({
+        where: { id: locked.id },
+        data: {
+          ownerId: targetId,
+          assignedAt: occurredAt,
+          assignedBy: method,
+          status: req.preserveStatus
+            ? locked.status === "pool"
+              ? "assigned"
+              : locked.status
+            : locked.tasks.length
+              ? locked.status
+              : "assigned",
+          businessLineId: lineId,
+          previousOwnerIds,
+          ...(req.lastActivityAt ? { lastActivityAt: req.lastActivityAt } : {}),
+        },
+      });
+      if (req.action === "transfer") {
+        await tx.prospectAssignment.updateMany({
+          where: { prospectId: locked.id, endedAt: null },
+          data: { endedAt: occurredAt, endReason: "transferred", transitionOutId: transitionId },
+        });
+      }
+      const assignment = await tx.prospectAssignment.create({
+        data: {
+          prospectId: locked.id,
+          ownerId: targetId,
+          lineId,
+          teamId: target.teamId,
+          method,
+          startedAt: occurredAt,
+          transitionInId: transitionId,
+        },
+      });
+      // Move outstanding tasks and obligation accountability to the new owner. Due dates stay.
+      if (locked.tasks.length) {
+        await tx.task.updateMany({
+          where: { id: { in: locked.tasks.map((t) => t.id) } },
+          data: { assigneeId: targetId },
+        });
+        await tx.workObligation.updateMany({
+          where: { taskId: { in: locked.tasks.map((t) => t.id) }, state: "open" },
+          data: { accountableOwnerId: targetId },
+        });
+      }
+      if (fromOwnerId) {
+        await tx.prospectMovement.create({
+          data: {
+            transitionId,
+            prospectId: locked.id,
+            actorId: req.actorId,
+            responsibleId: fromOwnerId,
+            fromOwnerId,
+            toOwnerId: targetId,
+            lineId,
+            teamId: fromTeamId,
+            action: "transfer_out",
+            reason: req.reason ?? null,
+            assignmentId: assignment.id,
+            idempotencyKey: req.requestKey ? `${req.requestKey}:out` : null,
+            occurredAt,
+            policyVersion: POLICY_VERSION,
+          },
+        });
+        await tx.dayPlanItem.updateMany({
+          where: {
+            userId: fromOwnerId,
+            prospectId: locked.id,
+            state: "planned",
+            completedAt: null,
+          },
+          data: { state: "removed", removedReason: "transfer_out" },
+        });
+      }
+      await tx.prospectMovement.create({
+        data: {
+          transitionId,
+          prospectId: locked.id,
+          actorId: req.actorId,
+          responsibleId: targetId,
+          fromOwnerId,
+          toOwnerId: targetId,
+          lineId,
+          teamId: target.teamId,
+          action: fromOwnerId ? "transfer_in" : isReissue ? "reissue" : "first_issuance",
+          reason: req.reason ?? null,
+          assignmentId: assignment.id,
+          idempotencyKey: req.requestKey ? `${req.requestKey}:in` : null,
+          occurredAt,
+          policyVersion: POLICY_VERSION,
+        },
+      });
+      await tx.prospectEvent.create({
+        data: {
+          prospectId: locked.id,
+          userId: targetId,
+          actorId: req.actorId,
+          kind: "assigned",
+          detail: fromOwnerId ? "transfer" : method,
+          result: locked.tasks.length ? locked.status : "assigned",
+        },
+      });
+      // Keep the target's day plan item unique per prospect (same-day second task reuses it).
+      const planDay = istDate(occurredAt);
+      const plan = await tx.dayPlan.findUnique({
+        where: { userId_day: { userId: targetId, day: planDay } },
+        select: { id: true },
+      });
+      if (plan) {
+        await tx.dayPlanItem.upsert({
+          where: {
+            userId_day_prospectId: {
+              userId: targetId,
+              day: planDay,
+              prospectId: locked.id,
+            },
+          },
+          create: {
+            planId: plan.id,
+            userId: targetId,
+            day: planDay,
+            prospectId: locked.id,
+            kind: fromOwnerId ? "transfer_in" : "fresh",
+          },
+          update: {},
+        });
+      }
+      return finish({
+        action: req.action,
+        status: "changed",
+        prospectId: locked.id,
+        transitionId,
+        fromOwnerId,
+        toOwnerId: targetId,
+        previousOwnerIds,
+        reason: req.reason,
+      });
+    }
+  }
+}
+
+/**
+ * Ends active ownership when a prospect closes or converts (§7 reconciliation exits). The
+ * historical owner stays on the prospect; the open assignment period ends and one exit movement
+ * is recorded so opening + entries − exits = closing holds.
+ */
+export async function closeOwnership(
+  tx: Tx,
+  input: {
+    prospectId: string;
+    action: "closed" | "converted";
+    reason?: string | null;
+    actorId: string | null;
+    occurredAt?: Date;
+    lineId?: string | null;
+    teamId?: string | null;
+    data?: Prisma.InputJsonValue;
+  },
+): Promise<void> {
+  const occurredAt = input.occurredAt ?? new Date();
+  const locked = await tx.prospect.findUnique({
+    where: { id: input.prospectId },
+    select: {
+      id: true,
+      ownerId: true,
+      businessLineId: true,
+      owner: { select: { teamId: true } },
+    },
+  });
+  if (!locked) return;
+  const open = await tx.prospectAssignment.findFirst({
+    where: { prospectId: locked.id, endedAt: null },
+    select: { id: true },
+  });
+  if (!open && !locked.ownerId) return;
+  const transitionId = randomUUID();
+  if (open) {
+    await tx.prospectAssignment.update({
+      where: { id: open.id },
+      data: {
+        endedAt: occurredAt,
+        endReason: input.action === "converted" ? "converted" : (input.reason ?? "closed"),
+        transitionOutId: transitionId,
+      },
+    });
+  }
+  await tx.prospectMovement.create({
+    data: {
+      transitionId,
+      prospectId: locked.id,
+      actorId: input.actorId,
+      responsibleId: locked.ownerId,
+      fromOwnerId: locked.ownerId,
+      toOwnerId: null,
+      lineId: input.lineId ?? locked.businessLineId,
+      teamId: input.teamId ?? locked.owner?.teamId ?? null,
+      action: input.action,
+      reason: input.reason ?? null,
+      occurredAt,
+      policyVersion: POLICY_VERSION,
+      ...(input.data ? { data: input.data } : {}),
+    },
+  });
+  await tx.dayPlanItem.updateMany({
+    where: { prospectId: locked.id, state: "planned", completedAt: null },
+    data: {
+      state: "removed",
+      removedReason: input.action === "converted" ? "converted" : "closed",
+    },
+  });
+}
+
+export function createUnifiedTransitions(prisma: PrismaClient) {
+  return {
+    async transition(req: OwnershipRequest): Promise<TransitionOutcome> {
+      return prisma.$transaction((tx) => applyTransition(tx, req));
+    },
+  };
+}
+
+export type UnifiedTransitions = ReturnType<typeof createUnifiedTransitions>;

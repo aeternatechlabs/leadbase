@@ -147,7 +147,7 @@ function ManualCall({
       {other ? (
         <p
           role="status"
-          className="rounded-input border border-warning/30 bg-warning-tint px-3 py-2 text-13"
+          className="rounded-input border border-warning-border bg-warning-tint px-3 py-2 text-13"
         >
           Save the outcome of your call to{" "}
           <Link

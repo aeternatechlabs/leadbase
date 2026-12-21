@@ -1,4 +1,6 @@
 "use client";
+import { initialStrict, strictSchema } from "@leadbase/shared";
+import { StrictFields } from "../b2b";
 
 import {
   effectiveCapMicroUsd,
@@ -11,6 +13,7 @@ import {
 } from "@leadbase/shared";
 import {
   Button,
+  CheckLabel,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -26,6 +29,7 @@ import {
   SelectValue,
   Switch,
   cn,
+  controlClass,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -241,7 +245,7 @@ function CategoryPicker({
     setQ("");
   };
   return (
-    <Field id={id} label="Google categories" hint={hint} error={error}>
+    <Field id={id} label="Google categories" optional hint={hint} error={error}>
       <div className="flex flex-col gap-2">
         {value.length ? (
           <ul aria-label="Chosen categories" className="flex flex-wrap gap-2">
@@ -331,6 +335,8 @@ export function SearchDialog({
   const settings = useSourcingSettings();
   const formRef = useRef<HTMLFormElement>(null);
   const saving = useRef(false);
+  const [strict, setStrict] = useState(search?.strict ?? initialStrict);
+  const [b2b, toggle] = useState(Boolean(search?.strict));
   const [name, setName] = useState(search?.name ?? "");
   const [lineId, setLineId] = useState(search?.businessLineId ?? "");
   const [terms, setTerms] = useState<string[]>(search?.searchTerms ?? []);
@@ -406,7 +412,11 @@ export function SearchDialog({
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (saving.current) return;
-    if (capFit !== null && places > capFit) {
+    if (b2b && !strictSchema.safeParse(strict).success) {
+      toast.error("Check the strict filters and territories.");
+      return;
+    }
+    if (!b2b && capFit !== null && places > capFit) {
       setErrors({
         totalPlaces: [`Your ${usd(capUsd)} cap pays for up to ${String(capFit)} places per run.`],
       });
@@ -420,9 +430,10 @@ export function SearchDialog({
     const body: SearchInput = {
       name: name.trim(),
       businessLineId: lineId,
-      searchTerms: allTerms,
-      categories,
-      areas: allAreas,
+      ...(b2b ? { strict } : {}),
+      searchTerms: b2b ? [] : allTerms,
+      categories: b2b ? [] : categories,
+      areas: b2b ? strict.territories : allAreas,
       website,
       totalPlaces: places,
       maxPlaces: perTerm,
@@ -460,7 +471,9 @@ export function SearchDialog({
         <DialogHeader className="border-b border-border px-6 pb-4 pt-6">
           <DialogTitle>{search ? "Edit search" : "New search"}</DialogTitle>
           <DialogDescription>
-            Google Maps places for one business line. Each run searches the next area.
+            {b2b
+              ? "Filter companies and decision makers within approved territories."
+              : "Google Maps places for one business line. Each run searches the next area."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -502,165 +515,200 @@ export function SearchDialog({
                 </Field>
               </Section>
 
-              <Section legend="What to search">
-                <TagInput
-                  id="s-terms"
-                  label="Search terms"
-                  hint="As you'd type them in Google Maps. Avoid synonyms."
-                  error={err("searchTerms")}
-                  value={terms}
-                  onChange={setTerms}
-                  draft={termDraft}
-                  onDraft={setTermDraft}
-                  placeholder="For example: manufacturing company"
-                />
-                <CategoryPicker
-                  value={categories}
-                  onChange={setCategories}
-                  terms={allTerms}
-                  error={err("categories")}
-                  hint={`Optional. Narrows results and adds ${usd(prices?.filterPricePer1000Usd ?? 1)} per 1,000 places.`}
-                />
-              </Section>
-
-              <Section legend="Where">
-                <TagInput
-                  id="s-areas"
-                  label="Areas"
-                  hint="Searched in this order, one area per run."
-                  error={err("areas")}
-                  value={areas}
-                  onChange={setAreas}
-                  draft={areaDraft}
-                  onDraft={setAreaDraft}
-                  placeholder="For example: Koramangala, Bengaluru, India"
-                  ordered
-                />
-                {search?.nextArea ? (
-                  <p className="text-13 text-text-muted">Next run: {search.nextArea}</p>
-                ) : null}
-              </Section>
-
-              <Section legend="Filters">
-                {lockedWebsite ? (
-                  <div className="flex flex-col gap-1.5">
-                    <span className="text-sm font-medium text-text">Own website</span>
-                    <p id="s-web" className="text-13 text-text-muted">
-                      Set by the {chosenLine?.name ?? "line"} rule: {websiteRuleLabels[lineRule]}
-                    </p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    <span id="s-web-label" className="text-sm font-medium text-text">
-                      Own website
-                    </span>
-                    <div
-                      role="radiogroup"
-                      aria-labelledby="s-web-label"
-                      className="inline-flex w-fit rounded-input border border-border-control p-0.5"
+              {!search && (
+                <CheckLabel>
+                  <input type="checkbox" checked={b2b} onChange={(e) => toggle(e.target.checked)} />
+                  Strict B2B
+                </CheckLabel>
+              )}
+              {b2b ? (
+                <>
+                  <label className="flex flex-col gap-1 text-13">
+                    Company website
+                    <select
+                      className={controlClass}
+                      disabled={lockedWebsite}
+                      value={website}
+                      onChange={(e) => setPicked(e.target.value as SearchInput["website"])}
                     >
-                      {websiteOptions.map((o) => (
-                        <button
-                          key={o.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={website === o.value}
-                          onClick={() => setPicked(o.value)}
-                          className={cn(
-                            "inline-flex h-7 min-w-14 items-center justify-center rounded-[calc(var(--radius-input)-2px)] px-3 text-13",
-                            website === o.value
-                              ? "bg-primary text-on-primary"
-                              : "text-text hover:bg-subtle",
-                          )}
-                        >
-                          {o.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <Field id="s-rating" label="Minimum rating">
-                  <Select value={minRating} onValueChange={setMinRating}>
-                    <SelectTrigger id="s-rating" className="w-48">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="any">Any rating</SelectItem>
-                      {["2", "2.5", "3", "3.5", "4", "4.5"].map((r) => (
-                        <SelectItem key={r} value={r}>
-                          {Number(r).toFixed(1)} and up
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <Label htmlFor="s-closed">Skip permanently closed places</Label>
-                    <p id="s-closed-hint" className="text-13 text-text-muted">
-                      Costs extra. Closed places are skipped on import anyway.
-                    </p>
-                  </div>
-                  <Switch
-                    id="s-closed"
-                    checked={skipClosed}
-                    onCheckedChange={setSkipClosed}
-                    aria-describedby="s-closed-hint"
-                  />
-                </div>
-              </Section>
+                      <option value="all">Any</option>
+                      <option value="with">Required</option>
+                      <option value="without">Confirmed absent</option>
+                    </select>
+                  </label>
+                  <StrictFields c={strict} set={setStrict} line={lineId} />
+                </>
+              ) : (
+                <>
+                  <Section legend="What to search">
+                    <TagInput
+                      id="s-terms"
+                      label="Search terms"
+                      hint="As you'd type them in Google Maps. Avoid synonyms."
+                      error={err("searchTerms")}
+                      value={terms}
+                      onChange={setTerms}
+                      draft={termDraft}
+                      onDraft={setTermDraft}
+                      placeholder="For example: manufacturing company"
+                    />
+                    <CategoryPicker
+                      value={categories}
+                      onChange={setCategories}
+                      terms={allTerms}
+                      error={err("categories")}
+                      hint={`Optional. Narrows results and adds ${usd(prices?.filterPricePer1000Usd ?? 1)} per 1,000 places.`}
+                    />
+                  </Section>
 
-              <Section legend="Volume and automation">
-                <Field
-                  id="s-max"
-                  label="Places per run"
-                  hint={`${String(perTerm)} per search term. ${capText}`}
-                  error={err("totalPlaces") ?? err("maxPlaces")}
-                >
-                  <Input
-                    id="s-max"
-                    type="number"
-                    min={1}
-                    max={5000}
-                    value={totalPlaces}
-                    onChange={(e) => setTotalPlaces(e.target.value)}
-                    className="w-40"
-                    aria-invalid={err("totalPlaces") || err("maxPlaces") ? true : undefined}
-                    aria-describedby={describedBy("s-max", err("totalPlaces") ?? err("maxPlaces"))}
-                  />
-                </Field>
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <Label htmlFor="s-refill">Automatic refill</Label>
-                    <p id="s-refill-hint" className="text-13 text-text-muted">
-                      Runs the next area at {prices?.searchTime ?? "07:00"} IST on working days when
-                      the line is low on prospects.
-                    </p>
-                    <details className="mt-1 text-13 text-text-muted">
-                      <summary className="cursor-pointer text-primary">How refill works</summary>
-                      <p className="mt-1">
-                        While prospect calls or manual prospect calls are on, Leadbase runs this
-                        search when its line has less than {String(prices?.refillDays ?? 2)} days of
-                        prospects for the team. Each area is searched again only after{" "}
-                        {String(prices?.areaCooldownDays ?? 90)} days.
-                      </p>
-                    </details>
-                  </div>
-                  <Switch
-                    id="s-refill"
-                    checked={autoRefill}
-                    onCheckedChange={setAutoRefill}
-                    aria-describedby="s-refill-hint"
-                  />
-                </div>
-              </Section>
+                  <Section legend="Where">
+                    <TagInput
+                      id="s-areas"
+                      label="Areas"
+                      hint="Searched in this order, one area per run."
+                      error={err("areas")}
+                      value={areas}
+                      onChange={setAreas}
+                      draft={areaDraft}
+                      onDraft={setAreaDraft}
+                      placeholder="For example: Koramangala, Bengaluru, India"
+                      ordered
+                    />
+                    {search?.nextArea ? (
+                      <p className="text-13 text-text-muted">Next run: {search.nextArea}</p>
+                    ) : null}
+                  </Section>
+
+                  <Section legend="Filters">
+                    {lockedWebsite ? (
+                      <div className="flex flex-col gap-1.5">
+                        <span className="text-sm font-medium text-text">Own website</span>
+                        <p id="s-web" className="text-13 text-text-muted">
+                          Set by the {chosenLine?.name ?? "line"} rule:{" "}
+                          {websiteRuleLabels[lineRule]}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-1.5">
+                        <span id="s-web-label" className="text-sm font-medium text-text">
+                          Own website
+                        </span>
+                        <div
+                          role="radiogroup"
+                          aria-labelledby="s-web-label"
+                          className="inline-flex w-fit rounded-input border border-border-control p-0.5"
+                        >
+                          {websiteOptions.map((o) => (
+                            <button
+                              key={o.value}
+                              type="button"
+                              role="radio"
+                              aria-checked={website === o.value}
+                              onClick={() => setPicked(o.value)}
+                              className={cn(
+                                "inline-flex h-7 min-w-14 items-center justify-center rounded-[calc(var(--radius-input)-2px)] px-3 text-13",
+                                website === o.value
+                                  ? "bg-primary text-on-primary"
+                                  : "text-text hover:bg-subtle",
+                              )}
+                            >
+                              {o.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    <Field id="s-rating" label="Minimum rating" optional>
+                      <Select value={minRating} onValueChange={setMinRating}>
+                        <SelectTrigger id="s-rating" className="w-48">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="any">Any rating</SelectItem>
+                          {["2", "2.5", "3", "3.5", "4", "4.5"].map((r) => (
+                            <SelectItem key={r} value={r}>
+                              {Number(r).toFixed(1)} and up
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <Label htmlFor="s-closed">Skip permanently closed places</Label>
+                        <p id="s-closed-hint" className="text-13 text-text-muted">
+                          Costs extra. Closed places are skipped on import anyway.
+                        </p>
+                      </div>
+                      <Switch
+                        id="s-closed"
+                        checked={skipClosed}
+                        onCheckedChange={setSkipClosed}
+                        aria-describedby="s-closed-hint"
+                      />
+                    </div>
+                  </Section>
+
+                  <Section legend="Volume and automation">
+                    <Field
+                      id="s-max"
+                      label="Places per run"
+                      hint={`${String(perTerm)} per search term. ${capText}`}
+                      error={err("totalPlaces") ?? err("maxPlaces")}
+                    >
+                      <Input
+                        id="s-max"
+                        type="number"
+                        min={1}
+                        max={5000}
+                        value={totalPlaces}
+                        onChange={(e) => setTotalPlaces(e.target.value)}
+                        className="w-40"
+                        aria-invalid={err("totalPlaces") || err("maxPlaces") ? true : undefined}
+                        aria-describedby={describedBy(
+                          "s-max",
+                          err("totalPlaces") ?? err("maxPlaces"),
+                        )}
+                      />
+                    </Field>
+                    <div className="flex items-start justify-between gap-4">
+                      <div>
+                        <Label htmlFor="s-refill">Automatic refill</Label>
+                        <p id="s-refill-hint" className="text-13 text-text-muted">
+                          Runs the next area at {prices?.searchTime ?? "07:00"} IST on working days
+                          when the line is low on prospects.
+                        </p>
+                        <details className="mt-1 text-13 text-text-muted">
+                          <summary className="cursor-pointer text-primary">
+                            How refill works
+                          </summary>
+                          <p className="mt-1">
+                            While prospect calls or manual prospect calls are on, Leadbase runs this
+                            search when its line has less than {String(prices?.refillDays ?? 2)}{" "}
+                            days of prospects for the team. Each area is searched again only after{" "}
+                            {String(prices?.areaCooldownDays ?? 90)} days.
+                          </p>
+                        </details>
+                      </div>
+                      <Switch
+                        id="s-refill"
+                        checked={autoRefill}
+                        onCheckedChange={setAutoRefill}
+                        aria-describedby="s-refill-hint"
+                      />
+                    </div>
+                  </Section>
+                </>
+              )}
             </div>
           </div>
           <div className="flex flex-col gap-3 border-t border-border px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-13 tabular-nums text-text-muted" aria-live="polite">
-              {estimate === null
-                ? "Loading the estimate…"
-                : `Estimated ${usd(estimate)} per run · ${places.toLocaleString("en-IN")} places · ${String(paidFilters)} paid ${paidFilters === 1 ? "filter" : "filters"}`}
+              {b2b
+                ? "Preview capacity and spending before starting"
+                : estimate === null
+                  ? "Loading the estimate…"
+                  : `Estimated ${usd(estimate)} per run · ${places.toLocaleString("en-IN")} places · ${String(paidFilters)} paid ${paidFilters === 1 ? "filter" : "filters"}`}
             </p>
             <div className="flex justify-end gap-2">
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>

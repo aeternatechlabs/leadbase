@@ -2,6 +2,10 @@
 
 import type {
   CallMode,
+  CompanyResultRow,
+  CompanySearchCounts,
+  CompanySearchDraft,
+  CompanySearchPreview,
   LineStage,
   MoveSkipReason,
   RunPlaceDecision,
@@ -73,6 +77,18 @@ export type RunPlace = {
 };
 
 export type RunDetail = {
+  provider?: string | null;
+  requested: number;
+  candidates?: {
+    id: string;
+    facts: Record<string, string>;
+    reasons: string[];
+    mobile: string | null;
+    decision: string;
+    state: string;
+    expiresAt: string;
+    createdAt: string;
+  }[];
   run: Run;
   search: { id: string; name: string; businessLineId: string; website: string };
   review: Run["review"];
@@ -90,8 +106,23 @@ export type RunDetail = {
 };
 
 export type SavedSearch = {
+  kind?: "maps_v1" | "strict_v1" | "company_v2";
+  strict?: import("@leadbase/shared").StrictSearch | null;
+  paused?: boolean;
+  segments?: {
+    leaseRunId: string | null;
+    leaseUntil: string | null;
+    area: string;
+    band: string;
+    industry: string;
+    id: string;
+    reason: string | null;
+    due: string | null;
+    paused: boolean;
+  }[];
   id: string;
   name: string;
+  createdAt: string;
   businessLineId: string;
   businessLine: Ref;
   searchTerms: string[];
@@ -122,6 +153,7 @@ export type SavedSearch = {
 export type SearchInput = Omit<
   SavedSearch,
   | "id"
+  | "createdAt"
   | "businessLine"
   | "estimateUsd"
   | "nextArea"
@@ -134,6 +166,13 @@ export type SearchInput = Omit<
 >;
 
 export type Estimate = {
+  strict?: {
+    agents: number;
+    capacity: number;
+    shortage: number;
+    segment: string;
+    remainingInr: number;
+  };
   estimateUsd: number;
   capUsd: number;
   capLimitsRun: boolean;
@@ -159,6 +198,17 @@ export type Estimate = {
 };
 
 export type ProspectRow = {
+  additionalPhones?: string[];
+  stateCode?: string | null;
+  businessCity?: string | null;
+  contactName?: string;
+  jobTitle?: string;
+  sizeLow?: number;
+  sizeHigh?: number;
+  verified?: boolean;
+  preferredLanguage?: string;
+  expiresAt?: string;
+  recommendation?: string;
   id: string;
   name: string;
   category: string | null;
@@ -197,9 +247,14 @@ export type ProspectRow = {
 export type ProspectTabs = {
   all: number;
   to_call: number;
+  my_work: number;
+  unassigned: number;
+  awaiting: number;
   retry: number;
   follow_ups: number;
+  converted: number;
   closed: number;
+  history: number;
 };
 
 export type ProspectDetail = ProspectRow & {
@@ -279,6 +334,7 @@ export type SourcingSettings = {
   runCapUsd: number;
   monthlyBudgetUsd: number;
   callerId140: string | null;
+  plivoCallerId140: string | null;
   companySizeEnrichment: boolean;
   defaultLineId: string;
   teamLeadDailyLimit: number;
@@ -290,6 +346,7 @@ export type SourcingSettings = {
 };
 
 export type SourcingAgent = {
+  workingLanguages: import("@leadbase/shared").Language[];
   id: string;
   name: string;
   email: string;
@@ -313,7 +370,7 @@ export type SourcingAgent = {
 };
 
 export type PerformanceRow = {
-  agent: { id: string; name: string; onDuty: boolean; paused: boolean };
+  agent: { id: string; name: string; onDuty: boolean; paused: boolean; inactive?: boolean };
   assigned: number;
   worked: number;
   carriedOver: number;
@@ -368,6 +425,9 @@ export type ProspectCheck = {
 };
 
 export type QueueProspect = {
+  contactName?: string;
+  jobTitle?: string;
+  recommendation?: string;
   id: string;
   name: string;
   e164: string | null;
@@ -443,6 +503,63 @@ export const sourcingKeys = {
   run: (id: string) => ["sourcing", "run", id] as const,
 };
 
+/** One run row in Campaign History. Cost is null when no reliable charge is stored. */
+export type HistoryRun = {
+  id: string;
+  searchId: string;
+  searchName: string;
+  lineId: string;
+  lineName: string;
+  status: string;
+  outcome: string | null;
+  kind: string | null;
+  area: string;
+  trigger: string;
+  review: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  placesFound: number;
+  created: number;
+  /** Prospects added from this run (waiting review and discarded excluded). */
+  added: number;
+  /** Prospects from this run ever assigned, including after a removal. */
+  everAssigned: number;
+  /** Prospects from this run owned now. */
+  currentlyOwned: number;
+  duplicates: number;
+  estimateUsd: number;
+  chargedUsd: number | null;
+  chargeFinal: boolean;
+};
+
+export type HistorySpend = {
+  currency: string;
+  runs: number;
+  settledUsd: number;
+  pendingUsd: number;
+  addedProspects: number;
+  deliveredRows: number;
+  costPerAddedUsd: number | null;
+  source: string;
+};
+
+export type HistoryPage = {
+  total: number;
+  page: number;
+  pageSize: number;
+  pages: number;
+  spend: HistorySpend;
+  runs: HistoryRun[];
+};
+
+/** One page of campaign runs the caller may manage. Filters go to the server before paging. */
+export const useRunHistory = (q: string, enabled = true) =>
+  useQuery({
+    queryKey: ["sourcing", "history", q] as const,
+    enabled,
+    queryFn: () => api<HistoryPage>(withQuery("/api/sourcing/runs", q)),
+  });
+
 export const useBusinessLines = () =>
   useQuery({
     queryKey: sourcingKeys.lines,
@@ -508,13 +625,47 @@ export const useProspectCheck = (id: string | null) =>
     enabled: Boolean(id),
   });
 
+export type SourceStatus =
+  | "ready"
+  | "plan_unavailable"
+  | "needs_approval"
+  | "rates_out_of_date"
+  | "not_connected"
+  | "unavailable";
+export type SourcingCapabilities = {
+  sources: {
+    maps: SourceStatus;
+    crafter: SourceStatus;
+    b2bsearch: SourceStatus;
+    companyDirectory: SourceStatus;
+  };
+  rollout: {
+    discovery: boolean;
+    enrichment: boolean;
+    release: boolean;
+    manualAssignment?: boolean;
+    refill?: boolean;
+    autoAssign?: boolean;
+  };
+  spending: {
+    monthlyBudgetUsd: number;
+    runCapUsd: number;
+    spentThisMonthMicroUsd: number;
+    availableMicroUsd: number | null;
+  };
+  canManage: boolean;
+};
+
 export const useSourcingSettings = () =>
   useQuery({
     queryKey: sourcingKeys.settings,
     queryFn: () =>
-      api<{ sourcing: SourcingSettings; apify: boolean; automaticCalling: boolean }>(
-        "/api/settings/sourcing",
-      ),
+      api<{
+        sourcing: SourcingSettings;
+        apify: boolean;
+        automaticCalling: boolean;
+        capabilities?: SourcingCapabilities;
+      }>("/api/settings/sourcing"),
   });
 
 export const useSourcingAgents = (enabled = true) =>
@@ -531,6 +682,122 @@ export const useSourcingTeams = (enabled = true) =>
     queryFn: () => api<{ teams: { id: string; name: string }[] }>("/api/sourcing/teams"),
     enabled,
   });
+
+export type CampaignMode = "one_time" | "assisted" | "automatic";
+export type CampaignSegment = {
+  id: string;
+  planId: string;
+  pairKey: string;
+  industry: string;
+  location: string;
+  pincode: string | null;
+  enabled: boolean;
+  held: boolean;
+  holdReason: string | null;
+  lastSearchedAt: string | null;
+};
+export type CampaignPlan = {
+  id: string;
+  name: string;
+  businessLineId: string;
+  teamId: string | null;
+  mode: CampaignMode;
+  status: string;
+  savedSearchId: string | null;
+  provider: string;
+  maxListingsPerBatch: number;
+  maxPaidBatchesPerDay: number;
+  dailyBudgetMicroUsd: number | null;
+  monthlyBudgetMicroUsd: number | null;
+  revision: number;
+  approvedById: string | null;
+  approvedAt: string | null;
+  pausedAt: string | null;
+  stoppedAt: string | null;
+  segments: CampaignSegment[];
+};
+export type CampaignPreview = {
+  allowed: boolean;
+  researchOnly: boolean;
+  automationSwitchOn: boolean;
+  blockers: { code: string; message: string }[];
+  maxListingsPerBatch: number;
+  maxPaidBatchesPerDay: number;
+  estimate: {
+    usableYield: number | null;
+    rawEstimate: number | null;
+    sampleSize: number;
+    hold: boolean;
+    reason: string;
+  };
+  maxAuthorizedChargeMicroUsd: number;
+  budgetLeftMicroUsd: { daily: number | null; monthly: number | null };
+  forecast: {
+    demand: number;
+    compatibleAvailable: number;
+    shortage: number;
+    pendingReview: number;
+    usableInStock: number;
+    unfilledSlotsByDay: number[];
+    workingDays: string[];
+    capacityPerDay: number;
+    rotation: { segmentId: string; pairKey: string }[];
+    held: { segmentId: string; pairKey: string; reason: string }[];
+  };
+  scope: {
+    pairs: string[];
+    websiteRule: string;
+    phoneRule: string;
+    personRequirement: string | null;
+  };
+  destination: { businessLineId: string; teamId: string | null };
+  asOf: string;
+};
+export type CampaignPlanInput = {
+  id?: string;
+  name: string;
+  businessLineId: string;
+  teamId?: string | null;
+  mode: CampaignMode;
+  maxListingsPerBatch: number;
+  maxPaidBatchesPerDay: number;
+  dailyBudgetMicroUsd?: number | null;
+  monthlyBudgetMicroUsd?: number | null;
+  segments: { industry: string; location: string; pincode?: string }[];
+  schedule: {
+    reserveDays?: number;
+    dailySlots?: number;
+    rateMicroUsd?: number;
+    lineMonthlyBudgetMicroUsd?: number;
+  };
+};
+export const useCampaignPlans = () =>
+  useQuery({
+    queryKey: ["sourcing", "campaign-plans"] as const,
+    queryFn: () => api<CampaignPlan[]>("/api/unified/campaigns"),
+  });
+export const campaignPlanApi = {
+  preview: (body: CampaignPlanInput) =>
+    api<CampaignPreview>("/api/unified/campaigns/preview", { method: "POST", body }),
+  save: (body: CampaignPlanInput) =>
+    api<CampaignPlan>("/api/unified/campaigns", { method: "POST", body }),
+  activate: (id: string, revision: number) =>
+    api<CampaignPlan>(`/api/unified/campaigns/${id}/activate`, {
+      method: "POST",
+      body: { revision },
+    }),
+  pause: (id: string) => api(`/api/unified/campaigns/${id}/pause`, { method: "POST" }),
+  resume: (id: string) => api(`/api/unified/campaigns/${id}/resume`, { method: "POST" }),
+  stop: (id: string) => api(`/api/unified/campaigns/${id}/stop`, { method: "POST" }),
+  archive: (id: string) => api(`/api/unified/campaigns/${id}/archive`, { method: "POST" }),
+  cutover: (lineId: string, acknowledge: boolean) =>
+    api<{
+      lineId: string;
+      legacyPaused: string[];
+      plans: { id: string; name: string; status: string; mode: string }[];
+      autoEnabled: boolean;
+    }>("/api/unified/campaigns/cutover", { method: "POST", body: { lineId, acknowledge } }),
+};
 
 export const usePerformance = (q: string) =>
   useQuery({
@@ -554,7 +821,7 @@ export const useRun = (id: string) =>
     enabled: Boolean(id),
     // A run still going refreshes until Apify finishes.
     refetchInterval: (q) =>
-      q.state.data && ["starting", "running", "importing"].includes(q.state.data.run.status)
+      q.state.data?.run && ["starting", "running", "importing"].includes(q.state.data.run.status)
         ? 10_000
         : false,
   });
@@ -587,11 +854,176 @@ export const useProspectQueue = (enabled = true) =>
     enabled,
   });
 
+export type CompanyRunDetail = {
+  quality: {
+    reviewMinutes: number;
+    confirmed: number;
+    qualifiedYield: number | null;
+    totalInr: number;
+    provisional: boolean;
+    perConfirmed: number | null;
+    perCorrectBusiness: number | null;
+    connections: number;
+    assigned: number;
+    correctBusiness: number;
+    decisionMaker: number;
+    wrongNumber: number;
+    interested: number;
+    appointments: number;
+    conversions: number;
+    association: number;
+    phoneTypes: Record<string, number>;
+    network: Record<string, number>;
+    attribution: {
+      stage: string;
+      source: string;
+      territory: string;
+      physical: number;
+      diagnostics: number;
+      reasons: Record<string, number>;
+      chargedMicro: number | null;
+      heldMicro: number;
+    }[];
+  };
+  batch: {
+    unified?: boolean;
+    manualEnabled?: boolean;
+    id: string;
+    state: string;
+    searchId: string;
+    rootRunId: string | null;
+    line: { id: string; name: string; websiteRule: string } | null;
+    teamId: string | null;
+    effectiveLimit: number;
+    requestedLimit: number;
+    createdAt: string;
+  };
+  search: { id: string; name: string; businessLineId: string; website: string };
+  request: CompanySearchDraft;
+  runs: Run[];
+  counts: CompanySearchCounts;
+  rows: CompanyResultRow[];
+  total: number;
+  cursor: number;
+  nextCursor: number | null;
+};
+
+export type CompanySearchStart = CompanySearchDraft & {
+  quoteFingerprint: string;
+  idempotencyKey: string;
+};
+
+export const companySearchApi = {
+  preview: (body: CompanySearchDraft) =>
+    api<CompanySearchPreview>("/api/sourcing/company-searches/preview", { method: "POST", body }),
+  start: (body: CompanySearchStart) =>
+    api<{ searchId: string; batchId: string; rootRunId: string; runs: Run[] }>(
+      "/api/sourcing/company-searches",
+      { method: "POST", body },
+    ),
+  run: (id: string, cursor = 0) =>
+    api<CompanyRunDetail>(`/api/sourcing/runs/${id}/companies?cursor=${String(cursor)}&limit=100`),
+  release: (
+    id: string,
+    items: { resultId: string; phoneId?: string | null; revision: number }[],
+    assignment?: { key: string; teamId: string; agentId?: string },
+  ) =>
+    api<{
+      released: number;
+      outcomes: {
+        resultId: string;
+        status: string;
+        reason: string | null;
+        prospectId: string | null;
+      }[];
+    }>(`/api/sourcing/runs/${id}/release-companies`, {
+      method: "POST",
+      body: { items, assignment },
+    }),
+  reviewTime: (id: string, minutes: number) =>
+    api<{ ok: boolean }>(`/api/sourcing/runs/${id}/review-time`, {
+      method: "POST",
+      body: { minutes },
+    }),
+  directory: (body: unknown) =>
+    api<{
+      columns: string[];
+      sourceIds: string[];
+      excluded: number;
+      duplicates: number;
+      permission: string;
+      retention: number;
+      quoteFingerprint: string;
+      rootRunId?: string;
+      subscriptionInr: number;
+    }>("/api/sourcing/company-directory", { method: "POST", body }),
+  network: (id: string, body: { phoneId: string; revision: number; quoteFingerprint?: string }) =>
+    api<{
+      quoteFingerprint: string;
+      provider: string;
+      maximumMicroUsd: number;
+      maximumInr: number;
+      status?: string;
+    }>(`/api/sourcing/runs/${id}/network`, { method: "POST", body }),
+  enrichmentPreview: (id: string, resultIds: string[]) =>
+    api<{
+      companies: number;
+      domains: string[];
+      skipped: number;
+      maxResults: number;
+      estimateMicroUsd: number;
+      maximumMicroUsd: number;
+      availableMicroUsd: number;
+      blockers: string[];
+      quoteFingerprint: string;
+      quoteExpiresAt: string;
+    }>(`/api/sourcing/runs/${id}/enrichment/preview`, { method: "POST", body: { resultIds } }),
+  startEnrichment: (
+    id: string,
+    body: { quoteFingerprint: string; idempotencyKey: string; resultIds: string[] },
+  ) =>
+    api<{ run: Run; batchId: string }>(`/api/sourcing/runs/${id}/enrichment`, {
+      method: "POST",
+      body,
+    }),
+  correctEvidence: (
+    id: string,
+    companyId: string,
+    body: {
+      target: "website" | "phone";
+      targetId?: string;
+      evidence: string;
+      effective: string;
+      revision: number;
+    },
+  ) =>
+    api<{ company: { id: string; revision: number; state: string } }>(
+      `/api/sourcing/runs/${id}/companies/${companyId}/evidence`,
+      { method: "POST", body },
+    ),
+};
+
+export const useCompanyRun = (id: string) =>
+  useQuery({
+    queryKey: ["sourcing", "company-run", id],
+    queryFn: () => companySearchApi.run(id),
+    enabled: Boolean(id),
+    refetchInterval: (q) =>
+      q.state.data && ["running", "checking"].includes(q.state.data.batch.state) ? 4000 : false,
+  });
+
 export const sourcingApi = {
   createSearch: (body: SearchInput) =>
     api<{ search: SavedSearch }>("/api/sourcing/searches", { method: "POST", body }),
   updateSearch: (id: string, body: SearchInput) =>
     api<{ search: SavedSearch }>(`/api/sourcing/searches/${id}`, { method: "PUT", body }),
+  archive: (id: string, commit = false) =>
+    api<{ pending: number; protected: number; removable: number }>(
+      `/api/sourcing/searches/${id}/archive`,
+      { method: commit ? "POST" : "GET" },
+    ),
+  stopRefill: (id: string) =>
+    api("/api/sourcing/searches/" + id + "/control", { method: "POST", body: { action: "pause" } }),
   deleteSearch: (id: string) => api(`/api/sourcing/searches/${id}`, { method: "DELETE" }),
   run: (id: string) => api<{ run: Run }>(`/api/sourcing/searches/${id}/run`, { method: "POST" }),
   assign: (ids: string[], ownerId: string | null) =>
@@ -660,7 +1092,12 @@ export const sourcingApi = {
     body: Partial<
       Pick<
         SourcingAgent,
-        "businessLineIds" | "onDuty" | "sourcingPaused" | "dailyLimitOverride" | "callMode"
+        | "workingLanguages"
+        | "businessLineIds"
+        | "onDuty"
+        | "sourcingPaused"
+        | "dailyLimitOverride"
+        | "callMode"
       >
     >,
   ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),

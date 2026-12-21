@@ -39,3 +39,13 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Generated public Leadbase pages
+/public/index.html
+/public/assets/
+/public/product/
+/public/solutions/
+/public/controls/
+/public/demo/
+/public/faq/
+/public/tour/

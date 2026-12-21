@@ -1,0 +1,11 @@
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { chromium } from "@playwright/test";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const b = await chromium.launch();
+const p = await b.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+await p.goto(pathToFileURL(path.join(here, "social-card.html")).href, { waitUntil: "networkidle" });
+await p.evaluate(() => document.fonts.ready);
+await p.screenshot({ path: path.join(here, "..", "assets", "social-card.png") });
+await b.close();
+console.log("social card written");

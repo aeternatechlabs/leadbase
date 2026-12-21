@@ -10,12 +10,15 @@ import { createKnowledgeService } from "./modules/knowledge/service.js";
 import { knowledgeV1 } from "./modules/knowledge/seed-data.js";
 import { createTemplateService } from "./modules/templates/service.js";
 import { approvedTemplates } from "./modules/templates/seed-data.js";
+import { createUnifiedBackfill } from "./modules/sourcing/unified/backfill.js";
 import { seedAdmins, setupBreakGlass } from "./modules/users/bootstrap.js";
 
 const usage = `Usage:
   pnpm --filter @leadbase/backend cli seed-whatsapp
   pnpm --filter @leadbase/backend cli seed-admins <email> [email...]
-  pnpm --filter @leadbase/backend cli break-glass <email>`;
+  pnpm --filter @leadbase/backend cli break-glass <email>
+  pnpm --filter @leadbase/backend cli backfill-unified --dry-run [--limit N]
+  pnpm --filter @leadbase/backend cli backfill-unified --apply [--limit N]`;
 
 /** Reads a line without echoing it, so the password never appears on screen or in history. */
 function askHidden(question: string): Promise<string> {
@@ -35,7 +38,10 @@ function askHidden(question: string): Promise<string> {
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || (args.length === 0 && command !== "seed-whatsapp")) {
+  if (
+    !command ||
+    (args.length === 0 && command !== "seed-whatsapp" && command !== "backfill-unified")
+  ) {
     console.log(usage);
     process.exitCode = 1;
     return;
@@ -50,6 +56,17 @@ async function main() {
       console.log(
         `Templates: ${t.created} new drafts, ${t.refreshed} unsent drafts updated to the current text.`,
       );
+      return;
+    }
+    if (command === "backfill-unified") {
+      const dryRun = !args.includes("--apply");
+      const i = args.indexOf("--limit");
+      const limit = i >= 0 ? Number(args[i + 1]) : undefined;
+      const backfill = createUnifiedBackfill(prisma);
+      const report = dryRun
+        ? await backfill.dryRun({ limit: Number.isFinite(limit) ? limit : undefined })
+        : await backfill.apply({ limit: Number.isFinite(limit) ? limit : undefined });
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
     if (command === "seed-admins") {

@@ -12,6 +12,7 @@ import {
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -177,102 +178,109 @@ export function AuditView() {
         />
       ) : (
         <>
-          <Table>
-            <TableCaption>Audit log entries</TableCaption>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-10">
-                  <span className="sr-only">Details</span>
-                </TableHead>
-                <TableHead>When</TableHead>
-                <TableHead>Event</TableHead>
-                <TableHead>By</TableHead>
-                <TableHead>Details</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {entries.map((e) => {
-                const expanded = open === e.id;
-                return (
-                  <Fragment key={e.id}>
-                    <TableRow>
-                      <TableCell>
-                        <Button
-                          variant="ghost"
-                          size="icon"
-                          className="size-7"
-                          aria-expanded={expanded}
-                          aria-controls={`audit-${e.id}`}
-                          aria-label={expanded ? "Hide details" : "Show details"}
-                          onClick={() => setOpen(expanded ? null : e.id)}
-                        >
-                          {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
-                        </Button>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap text-13 text-text-muted">
-                        {formatDateTime(e.createdAt)}
-                      </TableCell>
-                      <TableCell>
-                        <Badge tone={tone(e.action)}>{actionLabels[e.action] ?? e.action}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        {e.actor ? e.actor.name : <span className="text-text-muted">System</span>}
-                      </TableCell>
-                      <TableCell className="max-w-md truncate text-13 text-text-muted">
-                        {summary(e)}
-                      </TableCell>
-                    </TableRow>
-                    {expanded ? (
-                      <TableRow id={`audit-${e.id}`} className="hover:bg-transparent">
-                        <TableCell />
-                        <TableCell colSpan={4} className="whitespace-normal">
-                          <dl className="grid gap-3 py-2 text-13 sm:grid-cols-2">
-                            <div>
-                              <dt className="font-medium text-text">Before</dt>
-                              <dd>
-                                <pre className="mt-1 overflow-x-auto rounded-input bg-subtle p-3 font-mono text-xs text-text">
-                                  {JSON.stringify(e.before, null, 2) ?? "—"}
-                                </pre>
-                              </dd>
-                            </div>
-                            <div>
-                              <dt className="font-medium text-text">After</dt>
-                              <dd>
-                                <pre className="mt-1 overflow-x-auto rounded-input bg-subtle p-3 font-mono text-xs text-text">
-                                  {JSON.stringify(e.after, null, 2) ?? "—"}
-                                </pre>
-                              </dd>
-                            </div>
-                            <div className="sm:col-span-2 text-text-muted">
-                              {e.entity}
-                              {e.entityId ? <span className="font-mono"> {e.entityId}</span> : null}
-                              {e.ip ? (
-                                <>
-                                  {" "}
-                                  · IP <span className="font-mono">{e.ip}</span>
-                                </>
-                              ) : null}
-                            </div>
-                          </dl>
+          <TableCard
+            title="Events"
+            description={`${entries.length} loaded, newest first`}
+            footer={
+              log.hasNextPage ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => void log.fetchNextPage()}
+                  disabled={log.isFetchingNextPage}
+                >
+                  {log.isFetchingNextPage ? "Loading…" : "Load older events"}
+                </Button>
+              ) : null
+            }
+          >
+            <Table framed={false}>
+              <TableCaption>Audit log entries</TableCaption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-10">
+                    <span className="sr-only">Details</span>
+                  </TableHead>
+                  <TableHead>When</TableHead>
+                  <TableHead>Event</TableHead>
+                  <TableHead>By</TableHead>
+                  <TableHead>Details</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {entries.map((e) => {
+                  const expanded = open === e.id;
+                  return (
+                    <Fragment key={e.id}>
+                      <TableRow>
+                        <TableCell>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="size-7"
+                            aria-expanded={expanded}
+                            aria-controls={`audit-${e.id}`}
+                            aria-label={expanded ? "Hide details" : "Show details"}
+                            onClick={() => setOpen(expanded ? null : e.id)}
+                          >
+                            {expanded ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+                          </Button>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-13 text-text-muted">
+                          {formatDateTime(e.createdAt)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge tone={tone(e.action)}>{actionLabels[e.action] ?? e.action}</Badge>
+                        </TableCell>
+                        <TableCell>
+                          {e.actor ? e.actor.name : <span className="text-text-muted">System</span>}
+                        </TableCell>
+                        <TableCell className="max-w-md truncate text-13 text-text-muted">
+                          {summary(e)}
                         </TableCell>
                       </TableRow>
-                    ) : null}
-                  </Fragment>
-                );
-              })}
-            </TableBody>
-          </Table>
-          {log.hasNextPage ? (
-            <div className="mt-4 flex justify-center">
-              <Button
-                variant="secondary"
-                onClick={() => void log.fetchNextPage()}
-                disabled={log.isFetchingNextPage}
-              >
-                {log.isFetchingNextPage ? "Loading…" : "Load older events"}
-              </Button>
-            </div>
-          ) : null}
+                      {expanded ? (
+                        <TableRow id={`audit-${e.id}`} className="hover:bg-transparent">
+                          <TableCell />
+                          <TableCell colSpan={4} className="whitespace-normal">
+                            <dl className="grid gap-3 py-2 text-13 sm:grid-cols-2">
+                              <div>
+                                <dt className="font-medium text-text">Before</dt>
+                                <dd>
+                                  <pre className="mt-1 overflow-x-auto rounded-input bg-subtle p-3 font-mono text-xs text-text">
+                                    {JSON.stringify(e.before, null, 2) ?? "—"}
+                                  </pre>
+                                </dd>
+                              </div>
+                              <div>
+                                <dt className="font-medium text-text">After</dt>
+                                <dd>
+                                  <pre className="mt-1 overflow-x-auto rounded-input bg-subtle p-3 font-mono text-xs text-text">
+                                    {JSON.stringify(e.after, null, 2) ?? "—"}
+                                  </pre>
+                                </dd>
+                              </div>
+                              <div className="sm:col-span-2 text-text-muted">
+                                {e.entity}
+                                {e.entityId ? (
+                                  <span className="font-mono"> {e.entityId}</span>
+                                ) : null}
+                                {e.ip ? (
+                                  <>
+                                    {" "}
+                                    · IP <span className="font-mono">{e.ip}</span>
+                                  </>
+                                ) : null}
+                              </div>
+                            </dl>
+                          </TableCell>
+                        </TableRow>
+                      ) : null}
+                    </Fragment>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </TableCard>
         </>
       )}
     </>

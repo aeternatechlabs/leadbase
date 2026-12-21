@@ -4,18 +4,24 @@ import { Button, EmptyState, Skeleton } from "@leadbase/ui";
 import { CircleAlert } from "lucide-react";
 import { ApiError } from "@/lib/api";
 
-/** Loading rows for a table or list. */
+/**
+ * Loading rows for a table or list. The region is marked busy, its skeleton bars are hidden
+ * from assistive tech, and one status message outside the busy region says what is loading.
+ */
 export function ListSkeleton({ rows = 4, label }: { rows?: number; label: string }) {
   return (
-    <div
-      className="space-y-2 rounded-card border border-border bg-surface p-4"
-      aria-busy="true"
-      aria-label={label}
-    >
-      {Array.from({ length: rows }, (_, i) => (
-        <Skeleton key={i} className="h-10 w-full" />
-      ))}
-    </div>
+    <>
+      <span role="status" className="sr-only">
+        {label}
+      </span>
+      <div aria-busy="true" className="space-y-2 rounded-card border border-border bg-surface p-4">
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} aria-hidden="true">
+            <Skeleton className="h-10 w-full" />
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 

@@ -564,7 +564,7 @@ export function whatsappRoutes({
     requirePermission("integrations.manage"),
     handler(async (req, res) => {
       const name = z
-        .object({ name: z.enum(["meta", "gemini", "sarvam", "r2", "vobiz"]) })
+        .object({ name: z.enum(["meta", "gemini", "sarvam", "r2", "vobiz", "plivo"]) })
         .parse(req.params).name;
       const started = Date.now();
       try {
@@ -589,6 +589,10 @@ export function whatsappRoutes({
           if (!s.integrations.vobiz) throw new Error("Not configured");
           const b = await s.integrations.vobiz.balance();
           detail = `${s.integrations.vobiz.callerId}, balance ${b.currency} ${b.available.toFixed(2)}`;
+        } else if (name === "plivo") {
+          if (!s.integrations.plivo) throw new Error("Not configured");
+          const b = await s.integrations.plivo.balance();
+          detail = `Account read succeeded; balance ${b.available.toFixed(2)} ${b.currency}`;
         } else {
           const key = `_leadbase-check/${Date.now()}.txt`;
           await s.integrations.store.put(key, Buffer.from("ok"), "text/plain");

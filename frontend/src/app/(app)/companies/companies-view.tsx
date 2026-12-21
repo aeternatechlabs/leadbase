@@ -4,6 +4,10 @@ import { can } from "@leadbase/shared";
 import {
   Button,
   Checkbox,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   EmptyState,
   Input,
   Select,
@@ -18,9 +22,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  cn,
   toast,
 } from "@leadbase/ui";
-import { Building2, Download, Search } from "lucide-react";
+import { Building2, Download, MoreHorizontal, Search } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -38,9 +43,10 @@ import {
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { useAgents, useCompanies, useTags } from "@/lib/crm-api";
+import { useAgents, useCompanies, useTags, type CompanyRow } from "@/lib/crm-api";
 import { formatDate } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
+import { useMediaQuery } from "@/lib/use-media";
 import { useUrlState } from "@/lib/url-state";
 
 const PAGE_SIZE = 25;
@@ -53,6 +59,87 @@ const columns = [
   { id: "leads", label: "Leads" },
   { id: "created", label: "Created" },
 ] as const;
+
+/** Phone layout: name, website, related counts and owner-free facts, then a details disclosure. */
+function CompaniesMobileList({
+  rows,
+  canBulk,
+  selection,
+  visible,
+}: {
+  rows: CompanyRow[];
+  canBulk: boolean;
+  selection: { has: (id: string) => boolean; toggle: (id: string, on: boolean) => void };
+  visible: (id: string) => boolean;
+}) {
+  return (
+    <ul aria-label="Companies" className="divide-y divide-border">
+      {rows.map((c) => {
+        const selected = selection.has(c.id);
+        return (
+          <li
+            key={c.id}
+            data-state={selected ? "selected" : undefined}
+            className={cn("px-4 py-3", selected && "bg-primary-tint")}
+          >
+            <div className="flex items-start gap-3">
+              {canBulk ? (
+                <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                  <Checkbox
+                    aria-label={`Select ${c.name}`}
+                    checked={selected}
+                    onCheckedChange={(v) => selection.toggle(c.id, v === true)}
+                  />
+                </label>
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <Link
+                  href={`/companies/detail/?id=${c.id}`}
+                  data-row-link
+                  className="block break-words text-sm font-semibold text-text hover:text-primary hover:underline"
+                >
+                  {c.name}
+                </Link>
+                {visible("website") && c.website ? (
+                  <a
+                    href={c.website}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-0.5 block break-all text-13 text-primary hover:underline"
+                  >
+                    {c.website.replace(/^https?:\/\//, "")}
+                    <span className="sr-only"> (opens in a new tab)</span>
+                  </a>
+                ) : null}
+                <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-13 text-text-muted">
+                  {visible("contacts") ? (
+                    <span>
+                      {c.contacts} {c.contacts === 1 ? "contact" : "contacts"}
+                    </span>
+                  ) : null}
+                  {visible("leads") ? (
+                    <span>
+                      {c.leads} {c.leads === 1 ? "lead" : "leads"}
+                    </span>
+                  ) : null}
+                  {visible("clients") && c.clients ? <span>{c.clients} client</span> : null}
+                </p>
+              </div>
+            </div>
+            {visible("created") ? (
+              <details className={cn("mt-1", canBulk && "pl-11")}>
+                <summary className="inline-flex min-h-11 cursor-pointer items-center text-13 font-medium text-primary">
+                  Details
+                </summary>
+                <p className="pb-1 text-13 text-text">Added {formatDate(c.createdAt)}</p>
+              </details>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * Companies (MASTER-PLAN §10). What you see follows your contact scope: a company appears when
@@ -80,6 +167,7 @@ export function CompaniesView() {
   const canExport = me ? can(me.permissions, "data.export") : false;
   const canBulk = me ? can(me.permissions, "contacts.write") : false;
   const rows = companies.data?.companies ?? [];
+  const wideList = useMediaQuery("(min-width: 640px)");
   const allIds = rows.map((c) => c.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
@@ -107,10 +195,20 @@ export function CompaniesView() {
         description="Organisations your contacts work for, with their people and leads."
         actions={
           canExport ? (
-            <Button variant="secondary" onClick={() => void onExport()}>
-              <Download aria-hidden />
-              Export CSV
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary">
+                  <MoreHorizontal aria-hidden />
+                  More
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                <DropdownMenuItem onSelect={() => void onExport()}>
+                  <Download aria-hidden />
+                  Export CSV
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : undefined
         }
       />
@@ -121,14 +219,17 @@ export function CompaniesView() {
               Search companies
             </label>
             <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Search
+                aria-hidden
+                className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+              />
               <Input
                 id="companies-search"
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name or website…"
-                className="h-8 w-full pl-8 sm:w-56"
+                className="h-9 w-full pl-9 sm:w-56"
               />
             </div>
           </form>
@@ -139,7 +240,7 @@ export function CompaniesView() {
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Contact owner">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Contact owner">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -156,7 +257,7 @@ export function CompaniesView() {
               value={url.get("client") || "any"}
               onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Existing client">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Existing client">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -170,7 +271,7 @@ export function CompaniesView() {
                 value={url.get("tag") || "any"}
                 onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Contact tag">
+                <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Contact tag">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -199,7 +300,7 @@ export function CompaniesView() {
               value={url.get("sort") || "name"}
               onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Sort">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -239,88 +340,104 @@ export function CompaniesView() {
               onDone={selection.clear}
             />
           ) : null}
-          <Table>
-            <TableCaption>Companies</TableCaption>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {canBulk ? (
-                  <TableHead pin="select">
-                    <Checkbox
-                      aria-label="Select all companies on this page"
-                      checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
-                      onCheckedChange={(v) => selection.setAll(allIds, v === true)}
-                    />
-                  </TableHead>
-                ) : null}
-                <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
-                {columns
-                  .filter((c) => cols.isVisible(c.id))
-                  .map((c) => (
-                    <TableHead key={c.id}>{c.label}</TableHead>
-                  ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((c) => (
-                <TableRow key={c.id}>
-                  {canBulk ? (
-                    <TableCell pin="select">
-                      <Checkbox
-                        aria-label={`Select ${c.name}`}
-                        checked={selection.has(c.id)}
-                        onCheckedChange={(v) => selection.toggle(c.id, v === true)}
-                      />
-                    </TableCell>
-                  ) : null}
-                  <TableCell pin={canBulk ? "afterSelect" : "lead"}>
-                    <Link
-                      href={`/companies/detail/?id=${c.id}`}
-                      data-row-link
-                      title={c.name}
-                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
-                    >
-                      {c.name}
-                    </Link>
-                  </TableCell>
-                  {cols.isVisible("website") ? (
-                    <TableCell className="max-w-56 truncate">
-                      {c.website ? (
-                        <a
-                          href={c.website}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary hover:underline"
+          <div className="overflow-hidden rounded-card border border-border bg-surface shadow-xs">
+            {wideList ? (
+              <Table framed={false}>
+                <TableCaption>Companies</TableCaption>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    {canBulk ? (
+                      <TableHead pin="select">
+                        <Checkbox
+                          aria-label="Select all companies on this page"
+                          checked={
+                            allSelected ? true : selection.ids.length ? "indeterminate" : false
+                          }
+                          onCheckedChange={(v) => selection.setAll(allIds, v === true)}
+                        />
+                      </TableHead>
+                    ) : null}
+                    <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
+                    {columns
+                      .filter((c) => cols.isVisible(c.id))
+                      .map((c) => (
+                        <TableHead key={c.id}>{c.label}</TableHead>
+                      ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((c) => (
+                    <TableRow key={c.id}>
+                      {canBulk ? (
+                        <TableCell pin="select">
+                          <Checkbox
+                            aria-label={`Select ${c.name}`}
+                            checked={selection.has(c.id)}
+                            onCheckedChange={(v) => selection.toggle(c.id, v === true)}
+                          />
+                        </TableCell>
+                      ) : null}
+                      <TableCell pin={canBulk ? "afterSelect" : "lead"}>
+                        <Link
+                          href={`/companies/detail/?id=${c.id}`}
+                          data-row-link
+                          title={c.name}
+                          className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
                         >
-                          {c.website.replace(/^https?:\/\//, "")}
-                          <span className="sr-only"> (opens in a new tab)</span>
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("contacts") ? (
-                    <TableCell className="tabular-nums">{c.contacts}</TableCell>
-                  ) : null}
-                  {cols.isVisible("clients") ? (
-                    <TableCell className="tabular-nums">{c.clients}</TableCell>
-                  ) : null}
-                  {cols.isVisible("leads") ? (
-                    <TableCell className="tabular-nums">{c.leads}</TableCell>
-                  ) : null}
-                  {cols.isVisible("created") ? (
-                    <TableCell>{formatDate(c.createdAt)}</TableCell>
-                  ) : null}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          <Pager
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={total}
-            onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
-          />
+                          {c.name}
+                        </Link>
+                      </TableCell>
+                      {cols.isVisible("website") ? (
+                        <TableCell className="max-w-56 truncate">
+                          {c.website ? (
+                            <a
+                              href={c.website}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-primary hover:underline"
+                            >
+                              {c.website.replace(/^https?:\/\//, "")}
+                              <span className="sr-only"> (opens in a new tab)</span>
+                            </a>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("contacts") ? (
+                        <TableCell className="tabular-nums">{c.contacts}</TableCell>
+                      ) : null}
+                      {cols.isVisible("clients") ? (
+                        <TableCell className="tabular-nums">{c.clients}</TableCell>
+                      ) : null}
+                      {cols.isVisible("leads") ? (
+                        <TableCell className="tabular-nums">{c.leads}</TableCell>
+                      ) : null}
+                      {cols.isVisible("created") ? (
+                        <TableCell>{formatDate(c.createdAt)}</TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <CompaniesMobileList
+                rows={rows}
+                canBulk={canBulk}
+                selection={selection}
+                visible={cols.isVisible}
+              />
+            )}
+            <div className="border-t border-border px-5 py-2">
+              <Pager
+                className="mt-0"
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
+              />
+            </div>
+          </div>
         </>
       )}
     </>

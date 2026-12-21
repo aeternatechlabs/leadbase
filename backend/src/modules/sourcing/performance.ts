@@ -52,9 +52,6 @@ export function reportDates(
   return { fromDay, toDay };
 }
 
-const count = (rows: { userId: string | null; _count: number }[], id: string) =>
-  rows.find((r) => r.userId === id)?._count ?? 0;
-
 export function createPerformanceService(
   prisma: PrismaClient,
   deps: { settings: SettingsService },
@@ -67,83 +64,220 @@ export function createPerformanceService(
       const from = istDayStart(fromDay);
       const to = istDayEnd(toDay);
       const s = await deps.settings.sourcing();
-      const agentWhere: Prisma.UserWhereInput = {
-        status: "active",
-        isBreakGlass: false,
-        roleRef: agentRole,
-        ...(scope === "own"
+      const range = { gte: from, lte: to };
+      const scopeWhere: Prisma.UserWhereInput =
+        scope === "own"
           ? { id: auth.user.id }
           : scope === "team"
             ? { teamId: auth.user.teamId }
             : q.team
               ? { teamId: q.team }
-              : {}),
+              : {};
+      const agentWhere: Prisma.UserWhereInput = {
+        status: "active",
+        isBreakGlass: false,
+        roleRef: agentRole,
+        ...scopeWhere,
       };
-      const agents = await prisma.user.findMany({
+      const agentSelect = {
+        id: true,
+        name: true,
+        onDuty: true,
+        sourcingPaused: true,
+        status: true,
+        dailyLimitOverride: true,
+        roleRef: { select: { name: true } },
+      } as const;
+      const activeAgents = await prisma.user.findMany({
         where: agentWhere,
         orderBy: { name: "asc" },
+        select: agentSelect,
+      });
+      // Inactive and transferred employees still appear in permitted historical views (§7):
+      // add anyone in scope with a recorded event or outbound call in the selected dates.
+      const activeIds = new Set(activeAgents.map((a) => a.id));
+      const [eventUsers, callUsers] = await Promise.all([
+        prisma.prospectEvent.findMany({
+          where: { createdAt: range, userId: { not: null } },
+          distinct: ["userId"],
+          select: { userId: true },
+        }),
+        prisma.call.findMany({
+          where: {
+            createdAt: range,
+            channel: "human",
+            direction: "outbound",
+            agentId: { not: null },
+          },
+          distinct: ["agentId"],
+          select: { agentId: true },
+        }),
+      ]);
+      const historicalIds = [
+        ...new Set(
+          [...eventUsers.map((e) => e.userId), ...callUsers.map((c) => c.agentId)].filter(
+            (id): id is string => Boolean(id) && !activeIds.has(id ?? ""),
+          ),
+        ),
+      ];
+      const historicalAgents = historicalIds.length
+        ? await prisma.user.findMany({
+            where: {
+              id: { in: historicalIds },
+              isBreakGlass: false,
+              roleRef: agentRole,
+              ...scopeWhere,
+            },
+            orderBy: { name: "asc" },
+            select: agentSelect,
+          })
+        : [];
+      const agentById = new Map<string, (typeof activeAgents)[number]>();
+      for (const u of [...activeAgents, ...historicalAgents]) {
+        if (!agentById.has(u.id)) agentById.set(u.id, u);
+      }
+      const agents = [...agentById.values()].sort((a, b) => a.name.localeCompare(b.name));
+      const ids = agents.map((a) => a.id);
+      const rawEvents = await prisma.prospectEvent.findMany({
+        where: { userId: { in: ids }, createdAt: range },
         select: {
-          id: true,
-          name: true,
-          onDuty: true,
-          sourcingPaused: true,
-          dailyLimitOverride: true,
-          roleRef: { select: { name: true } },
+          userId: true,
+          prospectId: true,
+          kind: true,
+          detail: true,
+          result: true,
+          data: true,
+          createdAt: true,
         },
       });
-      const ids = agents.map((a) => a.id);
-      const line = q.line ? { prospect: { businessLineId: q.line } } : {};
-      const range = { gte: from, lte: to };
-      const ev = (kind: string, extra: Prisma.ProspectEventWhereInput = {}) =>
-        prisma.prospectEvent.groupBy({
-          by: ["userId"],
-          where: { userId: { in: ids }, kind, createdAt: range, ...line, ...extra },
-          _count: true,
-        });
-      // Counts each prospect once, however many outcomes it had (retries, follow-ups), so
-      // Worked, Interested and Callbacks match the prospect lists they link to (4 Dec 2026).
-      const distinct = async (
-        since: Date,
-        until: Date,
-        extra: Prisma.ProspectEventWhereInput = {},
-      ) => {
-        const rows = await prisma.prospectEvent.findMany({
+      const rawCalls = await prisma.call.findMany({
+        where: {
+          channel: "human",
+          direction: "outbound",
+          agentId: { in: ids },
+          prospectId: { not: null },
+          // A Manual call not saved yet is not a call until its outcome is saved.
+          status: { not: "manual_pending" },
+          createdAt: range,
+        },
+        select: {
+          agentId: true,
+          status: true,
+          outcome: true,
+          answeredAt: true,
+          durationSec: true,
+          createdAt: true,
+          manual: true,
+          prospectId: true,
+          prospect: { select: { assignedAt: true, firstCallAt: true } },
+          _count: { select: { recordings: true } },
+        },
+      });
+      const prospectIds = [
+        ...new Set([
+          ...rawEvents.map((e) => e.prospectId),
+          ...rawCalls.flatMap((c) => (c.prospectId ? [c.prospectId] : [])),
+        ]),
+      ];
+      const [prospectLines, lineChanges, periods, callbackTasks, todayEvents] = await Promise.all([
+        prisma.prospect.findMany({
+          where: { id: { in: prospectIds } },
+          select: { id: true, businessLineId: true },
+        }),
+        prisma.prospectEvent.findMany({
+          where: { prospectId: { in: prospectIds }, kind: "line_changed" },
+          select: { prospectId: true, createdAt: true, data: true },
+          orderBy: { createdAt: "desc" },
+        }),
+        prisma.prospectAssignment.findMany({
+          where: { prospectId: { in: prospectIds } },
+          select: { prospectId: true, ownerId: true, startedAt: true, endedAt: true },
+          orderBy: { startedAt: "asc" },
+        }),
+        prisma.task.findMany({
+          where: {
+            type: "callback",
+            createdAt: range,
+            assigneeId: { in: ids },
+            prospectId: { not: null },
+          },
+          select: { assigneeId: true, prospectId: true, createdAt: true },
+        }),
+        // Today's progress: worked today out of the daily limit ("12 of 20 worked").
+        prisma.prospectEvent.findMany({
           where: {
             userId: { in: ids },
             kind: "outcome",
-            createdAt: { gte: since, lte: until },
-            ...line,
-            ...extra,
+            createdAt: { gte: istDayStart(today), lte: istDayEnd(today) },
           },
-          distinct: ["userId", "prospectId"],
-          select: { userId: true },
-        });
-        const by = new Map<string, number>();
-        for (const r of rows) if (r.userId) by.set(r.userId, (by.get(r.userId) ?? 0) + 1);
-        return [...by].map(([userId, _count]) => ({ userId, _count }));
+          select: { userId: true, prospectId: true },
+        }),
+      ]);
+      // Attribute every event and call to the line it happened in. A later line change must not
+      // move historical credit, so walk the recorded line changes backwards from the current line.
+      const currentLine = new Map(prospectLines.map((p) => [p.id, p.businessLineId]));
+      const changesByProspect = new Map<string, { at: number; fromLineId: string }[]>();
+      for (const c of lineChanges) {
+        const data = (c.data ?? {}) as { fromLineId?: string };
+        if (!data.fromLineId) continue;
+        const arr = changesByProspect.get(c.prospectId) ?? [];
+        arr.push({ at: c.createdAt.getTime(), fromLineId: data.fromLineId });
+        changesByProspect.set(c.prospectId, arr);
+      }
+      const lineAt = (prospectId: string, at: Date): string | null => {
+        let line = currentLine.get(prospectId) ?? null;
+        for (const c of changesByProspect.get(prospectId) ?? []) {
+          if (at.getTime() < c.at) line = c.fromLineId;
+          else break;
+        }
+        return line;
       };
-      const [assigned, worked, recycled, converted, interested, callbacks, unreachable, closed] =
-        await Promise.all([
-          distinct(from, to, { kind: "assigned" }),
-          distinct(from, to),
-          // Each prospect once, like the other prospect columns (11 Dec 2026).
-          distinct(from, to, { kind: "recycled" }),
-          ev("converted"),
-          distinct(from, to, { detail: { in: ["interested", "booked"] } }),
-          distinct(from, to, { detail: "callback" }),
-          ev("outcome", { result: "unreachable" }),
-          prisma.prospectEvent.groupBy({
-            by: ["userId", "result"],
-            where: {
-              userId: { in: ids },
-              kind: "outcome",
-              createdAt: range,
-              result: { in: ["not_interested", "wrong_number", "do_not_contact", "unreachable"] },
-              ...line,
-            },
-            _count: true,
-          }),
-        ]);
+      const inLine = (prospectId: string, at: Date) => !q.line || lineAt(prospectId, at) === q.line;
+      const events = rawEvents.filter((e) => inLine(e.prospectId, e.createdAt));
+      const calls = rawCalls.filter((c) => c.prospectId && inLine(c.prospectId, c.createdAt));
+      // Counts each prospect once, however many outcomes it had (retries, follow-ups).
+      const setBy = (pred: (e: (typeof events)[number]) => boolean) => {
+        const m = new Map<string, Set<string>>();
+        for (const e of events) {
+          if (!e.userId || !pred(e)) continue;
+          const s = m.get(e.userId) ?? new Set<string>();
+          s.add(e.prospectId);
+          m.set(e.userId, s);
+        }
+        return m;
+      };
+      const num = (m: Map<string, Set<string>>, id: string) => m.get(id)?.size ?? 0;
+      const assigned = setBy((e) => e.kind === "assigned");
+      const worked = setBy((e) => e.kind === "outcome");
+      const recycled = setBy((e) => e.kind === "recycled");
+      const converted = setBy((e) => e.kind === "converted");
+      const interested = setBy(
+        (e) => e.kind === "outcome" && ["interested", "booked"].includes(e.detail ?? ""),
+      );
+      // Callback scheduled includes Interested -> Callback, recorded as a callback task or event.
+      const callbacksMap = new Map<string, Set<string>>();
+      const addCallback = (userId: string, prospectId: string, at: Date) => {
+        if (!inLine(prospectId, at)) return;
+        const s = callbacksMap.get(userId) ?? new Set<string>();
+        s.add(prospectId);
+        callbacksMap.set(userId, s);
+      };
+      for (const t of callbackTasks) {
+        if (t.prospectId) addCallback(t.assigneeId, t.prospectId, t.createdAt);
+      }
+      for (const e of events) {
+        if (!e.userId || e.kind !== "outcome") continue;
+        const data = (e.data ?? {}) as { nextStep?: string };
+        if (e.detail === "callback" || (e.result !== "closed" && data.nextStep === "callback"))
+          addCallback(e.userId, e.prospectId, e.createdAt);
+      }
+      const todayWorked = new Map<string, Set<string>>();
+      for (const e of todayEvents) {
+        if (!e.userId) continue;
+        const s = todayWorked.get(e.userId) ?? new Set<string>();
+        s.add(e.prospectId);
+        todayWorked.set(e.userId, s);
+      }
       // Carried over: prospects the agent holds now that were assigned before the range.
       const carried = await prisma.prospect.groupBy({
         by: ["ownerId"],
@@ -155,31 +289,20 @@ export function createPerformanceService(
         },
         _count: true,
       });
-      const calls = await prisma.call.findMany({
-        where: {
-          channel: "human",
-          direction: "outbound",
-          agentId: { in: ids },
-          prospectId: { not: null },
-          // A Manual call not saved yet is not a call until its outcome is saved.
-          status: { not: "manual_pending" },
-          createdAt: range,
-          ...(q.line ? { prospect: { businessLineId: q.line } } : {}),
-        },
-        select: {
-          agentId: true,
-          status: true,
-          outcome: true,
-          answeredAt: true,
-          durationSec: true,
-          createdAt: true,
-          manual: true,
-          prospect: { select: { assignedAt: true, firstCallAt: true } },
-          _count: { select: { recordings: true } },
-        },
-      });
-      // Today's progress: worked today out of the daily limit ("12 of 20 worked").
-      const todayWorked = await distinct(istDayStart(today), istDayEnd(today));
+      const periodsByProspect = new Map<string, (typeof periods)[number][]>();
+      for (const p of periods) {
+        const arr = periodsByProspect.get(p.prospectId) ?? [];
+        arr.push(p);
+        periodsByProspect.set(p.prospectId, arr);
+      }
+      const firstCallByProspect = new Map<string, { at: Date; agentId: string }>();
+      for (const c of rawCalls) {
+        if (!c.prospectId || !c.agentId) continue;
+        const prev = firstCallByProspect.get(c.prospectId);
+        if (!prev || c.createdAt < prev.at) {
+          firstCallByProspect.set(c.prospectId, { at: c.createdAt, agentId: c.agentId });
+        }
+      }
       // "Pending now" (owner decision, 5 Dec 2026): live, not tied to the dates, following the
       // line and team filters. The same groups as pendingWhere(), so each number opens exactly
       // the prospects it counts.
@@ -224,29 +347,57 @@ export function createPerformanceService(
         const talk = timed.reduce((n, c) => n + (c.durationSec ?? 0), 0);
         const outcomes: Record<string, number> = {};
         for (const c of mine) if (c.outcome) outcomes[c.outcome] = (outcomes[c.outcome] ?? 0) + 1;
-        const firsts = mine.flatMap((c) =>
-          c.prospect?.assignedAt &&
-          c.prospect.firstCallAt &&
-          c.prospect.firstCallAt.getTime() === c.createdAt.getTime() &&
-          // A reassign moves the assigned time but keeps the first call, which would go negative.
-          c.prospect.firstCallAt >= c.prospect.assignedAt
-            ? [c.prospect.firstCallAt.getTime() - c.prospect.assignedAt.getTime()]
-            : [],
-        );
+        // First-call delay uses the matching ownership period start, never the mutable assignedAt.
+        // Records that predate ownership periods fall back to assignedAt when it is not later.
+        const firsts: number[] = [];
+        for (const [prospectId, first] of firstCallByProspect) {
+          if (first.agentId !== a.id) continue;
+          const period = (periodsByProspect.get(prospectId) ?? []).find(
+            (p) =>
+              p.ownerId === a.id &&
+              p.startedAt.getTime() <= first.at.getTime() &&
+              (!p.endedAt || p.endedAt.getTime() >= first.at.getTime()),
+          );
+          const call = rawCalls.find(
+            (c) =>
+              c.agentId === a.id &&
+              c.prospectId === prospectId &&
+              c.createdAt.getTime() === first.at.getTime(),
+          );
+          const fallback = call?.prospect?.assignedAt;
+          const start = period?.startedAt ?? (fallback && fallback <= first.at ? fallback : null);
+          if (start) firsts.push(first.at.getTime() - start.getTime());
+        }
+        const mineEvents = events.filter((e) => e.userId === a.id);
         const closedBy: Record<string, number> = {};
-        for (const r of closed) if (r.userId === a.id && r.result) closedBy[r.result] = r._count;
+        for (const e of mineEvents) {
+          if (
+            e.kind === "outcome" &&
+            e.result &&
+            ["not_interested", "wrong_number", "do_not_contact", "unreachable"].includes(e.result)
+          ) {
+            closedBy[e.result] = (closedBy[e.result] ?? 0) + 1;
+          }
+        }
         return {
-          agent: { id: a.id, name: a.name, onDuty: a.onDuty, paused: a.sourcingPaused },
-          assigned: count(assigned, a.id),
-          worked: count(worked, a.id),
+          agent: {
+            id: a.id,
+            name: a.name,
+            onDuty: a.onDuty,
+            paused: a.sourcingPaused,
+            inactive: a.status !== "active",
+          },
+          assigned: num(assigned, a.id),
+          worked: num(worked, a.id),
           carriedOver: carried.find((c) => c.ownerId === a.id)?._count ?? 0,
-          lostToRecycling: count(recycled, a.id),
+          lostToRecycling: num(recycled, a.id),
           closed: Object.values(closedBy).reduce((n, v) => n + v, 0),
           closedBy,
-          interested: count(interested, a.id),
-          callbacks: count(callbacks, a.id),
-          unreachable: count(unreachable, a.id),
-          converted: count(converted, a.id),
+          interested: num(interested, a.id),
+          callbacks: callbacksMap.get(a.id)?.size ?? 0,
+          unreachable: mineEvents.filter((e) => e.kind === "outcome" && e.result === "unreachable")
+            .length,
+          converted: num(converted, a.id),
           callsMade: mine.length,
           connected: connected.length,
           noAnswer: mine.filter((c) => c.status === "no_answer").length,
@@ -261,7 +412,7 @@ export function createPerformanceService(
           avgFirstCallMin: firsts.length
             ? Math.round(firsts.reduce((n, v) => n + v, 0) / firsts.length / 60_000)
             : null,
-          today: { worked: count(todayWorked, a.id), limit: limitFor(a, s) },
+          today: { worked: todayWorked.get(a.id)?.size ?? 0, limit: limitFor(a, s) },
           pending: pendingOf(a.id),
         };
       });

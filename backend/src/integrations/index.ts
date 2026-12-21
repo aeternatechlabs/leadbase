@@ -1,3 +1,4 @@
+import type { NetworkAdapter } from "../modules/sourcing/research.js";
 import type { Env } from "../config/env.js";
 import { createApifyClient, type ApifyClient } from "./apify.js";
 import { createGeminiModel, type AiModel } from "./gemini.js";
@@ -6,6 +7,7 @@ import { createMemoryStore, createR2Store, type ObjectStore } from "./r2.js";
 import { createSarvamClient, type SarvamClient } from "./sarvam.js";
 import { createSarvamTts, type SpeechModel } from "./sarvam-tts.js";
 import { createVobizClient, type VobizClient } from "./vobiz.js";
+import { createPlivoClient, type PlivoClient } from "./plivo.js";
 
 /** The external providers this process talks to. Tests pass fakes instead. */
 export type Integrations = {
@@ -13,10 +15,17 @@ export type Integrations = {
   ai: AiModel | null;
   sarvam: SarvamClient | null;
   vobiz: VobizClient | null;
+  plivo?: PlivoClient | null;
+  humanCallProvider?: "vobiz" | "plivo";
+  plivoMode?: "test" | "service";
+  plivoMaxLegs?: number;
+  plivoOutboundCps?: number;
+  plivoMissingKeys?: string[];
   /** Sarvam text-to-speech for the recording notice clips (§3.4); null falls back to Vobiz voices. */
   tts: SpeechModel | null;
   store: ObjectStore;
   /** Apify for lead sourcing (§11.5); null until APIFY_TOKEN is set. */
+  network?: NetworkAdapter;
   apify: ApifyClient | null;
   /** Which providers have their keys set, for Settings → Integrations (§13). */
   configured: {
@@ -25,6 +34,7 @@ export type Integrations = {
     sarvam: boolean;
     r2: boolean;
     vobiz: boolean;
+    plivo?: boolean;
     apify?: boolean;
   };
 };
@@ -66,6 +76,15 @@ export function integrationsFromEnv(env: Env): Integrations {
           callerId140: env.VOBIZ_CALLER_ID_140 ?? null,
         })
       : null;
+  const plivo =
+    env.PLIVO_AUTH_ID && env.PLIVO_AUTH_TOKEN && env.PLIVO_CALLER_ID
+      ? createPlivoClient({
+          authId: env.PLIVO_AUTH_ID,
+          authToken: env.PLIVO_AUTH_TOKEN,
+          callerId: env.PLIVO_CALLER_ID,
+          callerId140: env.PLIVO_CALLER_ID_140 ?? null,
+        })
+      : null;
   return {
     meta:
       metaReady && env.META_ACCESS_TOKEN && env.META_PHONE_NUMBER_ID && env.META_WABA_ID
@@ -79,7 +98,24 @@ export function integrationsFromEnv(env: Env): Integrations {
     ai: env.GEMINI_API_KEY ? createGeminiModel(env.GEMINI_API_KEY, env.GEMINI_MODEL) : null,
     sarvam,
     vobiz,
+    plivo,
+    humanCallProvider: env.TEAM_CALL_PROVIDER,
+    plivoMode: env.PLIVO_LIVE_MODE,
+    plivoMaxLegs: env.PLIVO_LOCAL_MAX_LEGS,
+    plivoOutboundCps: env.PLIVO_OUTBOUND_CPS,
+    plivoMissingKeys: [
+      !env.PLIVO_AUTH_ID && "PLIVO_AUTH_ID",
+      !env.PLIVO_AUTH_TOKEN && "PLIVO_AUTH_TOKEN",
+      !env.PLIVO_CALLER_ID && "PLIVO_CALLER_ID",
+    ].filter((key): key is string => Boolean(key)),
     tts: env.SARVAM_TTS_API_KEY ? createSarvamTts(env.SARVAM_TTS_API_KEY) : null,
+    network:
+      env.TWILIO_LINE_STATUS === "on" &&
+      env.TWILIO_ACCOUNT_SID &&
+      env.TWILIO_AUTH_TOKEN &&
+      env.TWILIO_CHECK_MICRO_USD
+        ? twilio(env.TWILIO_ACCOUNT_SID, env.TWILIO_AUTH_TOKEN, env.TWILIO_CHECK_MICRO_USD)
+        : undefined,
     apify: env.APIFY_TOKEN ? createApifyClient(env.APIFY_TOKEN) : null,
     // Without R2 keys, media stays in memory for this process only; production always has keys.
     store:
@@ -97,6 +133,7 @@ export function integrationsFromEnv(env: Env): Integrations {
       sarvam: sarvam !== null,
       r2: r2Ready,
       vobiz: vobiz !== null,
+      plivo: plivo !== null,
       apify: Boolean(env.APIFY_TOKEN),
     },
   };
@@ -108,8 +145,16 @@ export const noIntegrations = (): Integrations => ({
   ai: null,
   sarvam: null,
   vobiz: null,
+  plivo: null,
+  humanCallProvider: "vobiz",
+  plivoMode: "test",
+  plivoMaxLegs: 2,
+  plivoOutboundCps: 1,
+  plivoMissingKeys: ["PLIVO_AUTH_ID", "PLIVO_AUTH_TOKEN", "PLIVO_CALLER_ID"],
   tts: null,
   apify: null,
   store: createMemoryStore(),
-  configured: { meta: false, gemini: false, sarvam: false, r2: false, vobiz: false },
+  configured: { meta: false, gemini: false, sarvam: false, r2: false, vobiz: false, plivo: false },
 });
+
+import { twilio } from "./twilio.js";

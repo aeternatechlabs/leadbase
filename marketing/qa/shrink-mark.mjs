@@ -1,0 +1,24 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+const here = path.dirname(fileURLToPath(import.meta.url));
+const src = path.join(here, "..", "assets", "aeterna-mark.png");
+const data = "data:image/png;base64," + fs.readFileSync(src).toString("base64");
+const b = await chromium.launch();
+const p = await b.newPage();
+const out = await p.evaluate(async (url) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement("canvas");
+  c.width = 144;
+  c.height = 144;
+  const ctx = c.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, 144, 144);
+  return c.toDataURL("image/png");
+}, data);
+await b.close();
+fs.writeFileSync(src, Buffer.from(out.split(",")[1], "base64"));
+console.log("mark resized", fs.statSync(src).size, "bytes");

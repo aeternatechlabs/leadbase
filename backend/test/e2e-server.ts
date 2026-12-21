@@ -11,6 +11,7 @@ import { apifyWebhookUrl, createServices, jobHandlers } from "../src/services.js
 import { createOutboxMailer } from "../src/lib/mailer.js";
 import { createKnowledgeService } from "../src/modules/knowledge/service.js";
 import { knowledgeV1 } from "../src/modules/knowledge/seed-data.js";
+import { defaultHours, settingKeys } from "../src/modules/settings/schema.js";
 import { createTemplateService } from "../src/modules/templates/service.js";
 import { approvedTemplates } from "../src/modules/templates/seed-data.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -21,13 +22,19 @@ import { startMockIdp } from "./mock-idp.js";
 
 /**
  * API for Playwright: the test database (DATABASE_URL_TEST, wiped on start), the mock
- * Microsoft identity provider on :4455 and email written to .outbox/e2e. Never uses real
+ * Microsoft identity provider on :4456 and email written to .outbox/e2e. Never uses real
  * Microsoft credentials or the development database.
  */
-const outbox = fileURLToPath(new URL("../../.outbox/e2e", import.meta.url));
+const outbox = fileURLToPath(
+  new URL(process.env.LB_ISOLATED ? "../../.outbox/unified" : "../../.outbox/e2e", import.meta.url),
+);
 // Test-only Meta secrets: the Playwright specs sign webhooks with them. Real keys are never used.
 const E2E_META_APP_SECRET = "e2e-meta-app-secret-0123456789";
 const env = testEnv({
+  ...(process.env.LB_ISOLATED
+    ? { PORT: "4308", APP_URL: "http://localhost:3308", API_URL: "http://localhost:4308" }
+    : {}),
+  MS_AUTHORITY: "http://127.0.0.1:4456",
   MAIL_OUTBOX_DIR: outbox,
   META_APP_SECRET: E2E_META_APP_SECRET,
   META_VERIFY_TOKEN: "e2e-meta-verify-token-0123456789abcdef",
@@ -45,11 +52,35 @@ migrateTestDatabase();
 const prisma = testPrisma();
 await rm(outbox, { recursive: true, force: true });
 await resetDatabase(prisma);
+await prisma.setting.create({
+  data: {
+    key: "sourcing.v2.rights",
+    value: {
+      approval: "Synthetic browser fixtures only",
+      maps: true,
+      rateDate: new Date().toISOString().slice(0, 10),
+      retentionDays: 30,
+      network: true,
+      networkBudgetMicro: 100000,
+    },
+  },
+});
 await seedAdmins(
   prisma,
   ["ravi.m@aeternatechlabs.com", "arun.s@aeternatechlabs.com"],
   env.ALLOWED_EMAIL_DOMAIN,
 );
+
+// Automatic prospect distribution only runs on outbound working days. Every day counts here, so
+// the sourcing specs give the same result on a Sunday as on a Monday.
+await prisma.setting.upsert({
+  where: { key: settingKeys.hours },
+  create: {
+    key: settingKeys.hours,
+    value: { ...defaultHours, outbound: { ...defaultHours.outbound, days: [0, 1, 2, 3, 4, 5, 6] } },
+  },
+  update: {},
+});
 
 await seedDefaultTags(prisma);
 await seedCallTypes(prisma);
@@ -83,7 +114,7 @@ const services = createServices(prisma, {
 const queue = createInlineQueue(() => jobHandlers(services), logger);
 const events = createEventHub(env.DATABASE_URL, logger);
 
-await startMockIdp({ port: 4455, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
+await startMockIdp({ port: 4456, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
 const app = createApp({
   env,
   prisma,
@@ -95,5 +126,5 @@ const app = createApp({
   rateLimits: { authPerMinute: 10_000, apiPerMinute: 10_000, webhookPerMinute: 10_000 },
 });
 app.listen(env.PORT, () => {
-  console.log(`e2e api on :${env.PORT}, mock identity provider on :4455`);
+  console.log(`e2e api on :${env.PORT}, mock identity provider on :4456`);
 });

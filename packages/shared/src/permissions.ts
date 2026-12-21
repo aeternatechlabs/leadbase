@@ -37,6 +37,8 @@ export const flagPermissions = [
   "recording_policy.manage",
   "audit.read",
   "compliance.manage",
+  /** Peer recognition view on Team Performance → Leaderboard. Off for every role except Admin by default. */
+  "recognition.view",
 ] as const;
 
 export const permissionKeys = [...scopedPermissions, ...flagPermissions] as const;

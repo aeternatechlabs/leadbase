@@ -34,6 +34,43 @@ export const permissionLabels: Record<PermissionKey, string> = {
   "recording_policy.manage": "Manage recording policy",
   "audit.read": "View audit log",
   "compliance.manage": "Manage compliance",
+  "recognition.view": "See team recognition leaderboard",
+};
+
+/** One plain sentence per permission, shown under its label in the Roles editor. */
+export const permissionDescriptions: Record<PermissionKey, string> = {
+  "leads.read": "See the Leads list and lead details.",
+  "leads.write": "Create and edit leads, and add notes, tasks and outcomes.",
+  "leads.assign": "Give leads to another user.",
+  "contacts.read": "See the Contacts list and contact details.",
+  "contacts.write": "Create and edit contacts and their details.",
+  "contacts.assign": "Give contacts to another user.",
+  "inbox.read": "See WhatsApp conversations and who they are with.",
+  "inbox.reply": "Reply, take over from the AI and change who handles a conversation.",
+  "calls.read": "See the call log and call details.",
+  "recordings.listen": "Play call recordings. Each playback is logged.",
+  "reports.read": "See reports and team performance.",
+  "dialer.use": "Work the call queue and place calls from the dialer.",
+  "recordings.download": "Download call recording files.",
+  "recordings.control": "Start and stop recording during a call.",
+  "recordings.delete": "Delete call recordings.",
+  "campaigns.manage": "Create and manage phone campaigns.",
+  "ai_calls.manage": "Upload call lists and launch AI call campaigns.",
+  "sourcing.manage": "Run lead searches, assign prospects and manage sourcing agents.",
+  "sourcing.work": "Receive and work assigned prospects, and save their outcomes.",
+  "sourcing.settings": "Change Lead sourcing settings: budget, distribution, lines and calling.",
+  "knowledge.edit": "Create and edit knowledge base drafts.",
+  "knowledge.approve": "Approve and publish knowledge base versions.",
+  "templates.manage": "Submit and manage WhatsApp message templates.",
+  "data.export": "Export lists and reports as CSV.",
+  "users.manage": "Invite, edit and deactivate users.",
+  "roles.manage": "Create roles and change what each role can do.",
+  "integrations.manage": "Connect and configure providers and integrations.",
+  "budgets.manage": "Set spending caps and daily budgets.",
+  "recording_policy.manage": "Set which calls are recorded.",
+  "audit.read": "See the audit log.",
+  "compliance.manage": "Change compliance settings, test numbers and suppression.",
+  "recognition.view": "See teammate rankings on the weekly leaderboard. Off by default.",
 };
 
 export const permissionGroups: PermissionGroup[] = [
@@ -64,7 +101,10 @@ export const permissionGroups: PermissionGroup[] = [
     label: "Campaigns and AI",
     keys: ["campaigns.manage", "ai_calls.manage", "knowledge.edit", "knowledge.approve"],
   },
-  { label: "Lead sourcing", keys: ["sourcing.manage", "sourcing.work", "sourcing.settings"] },
+  {
+    label: "Lead sourcing",
+    keys: ["sourcing.manage", "sourcing.work", "sourcing.settings", "recognition.view"],
+  },
   { label: "Reports and data", keys: ["reports.read", "data.export"] },
   {
     label: "Administration (Admin only)",

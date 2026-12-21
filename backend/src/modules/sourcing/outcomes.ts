@@ -15,6 +15,7 @@ import {
 } from "@leadbase/shared";
 import { z } from "zod";
 import { applyOutcome } from "./rules.js";
+import { closeOwnership } from "./unified/transitions.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -130,6 +131,16 @@ export async function closeSamePhone(
     where: { prospectId: { in: ids }, status: "open" },
     data: { status: "done", completedAt: now },
   });
+  for (const o of others) {
+    await closeOwnership(tx, {
+      prospectId: o.id,
+      action: "closed",
+      reason: input.reason,
+      actorId: input.actorId,
+      occurredAt: now,
+      data: { fromProspectId: input.exceptId, automatic: true },
+    });
+  }
   return others.length;
 }
 
@@ -159,6 +170,15 @@ export async function applyProspectOutcome(
   const now = input.now ?? new Date();
   const p = await tx.prospect.findUnique({ where: { id: input.prospectId } });
   if (!p || ["closed", "converted", "discarded"].includes(p.status)) return false;
+  if (p.candidateId && ["wrong_number", "do_not_contact"].includes(input.outcome))
+    await tx.sourcingCandidate.update({
+      where: { id: p.candidateId },
+      data: {
+        decision: "FAIL",
+        state: input.outcome === "do_not_contact" ? "suppressed" : "rejected",
+        reasons: [input.outcome],
+      },
+    });
   const r = applyOutcome(
     input.outcome,
     p.unansweredAttempts,
@@ -178,6 +198,16 @@ export async function applyProspectOutcome(
       ...(input.calledAt && !p.firstCallAt ? { firstCallAt: input.calledAt } : {}),
     },
   });
+  // Compute the agreed next action before logging the outcome so the event carries what was
+  // scheduled (for example Interested -> Callback). Callback counts use this and the real task.
+  const task = r.task && p.ownerId ? followUpTask(p.name, input, now) : null;
+  const nextStep =
+    task?.type ??
+    (input.outcome === "callback"
+      ? "callback"
+      : input.outcome === "interested"
+        ? (input.nextStep ?? "callback")
+        : null);
   await tx.prospectEvent.create({
     data: {
       prospectId: p.id,
@@ -186,16 +216,28 @@ export async function applyProspectOutcome(
       kind: "outcome",
       detail: input.outcome,
       result: r.closedReason ?? r.status,
+      data: { nextStep, channel: input.channel ?? null },
     },
   });
-  if (!keepsTask(input.outcome) || r.status === "closed")
-    await tx.task.updateMany({
+  // Closing the current commitment through this outcome resolves the existing obligation.
+  if (!keepsTask(input.outcome) || r.status === "closed") {
+    const openTasks = await tx.task.findMany({
       where: { prospectId: p.id, status: "open" },
-      data: { status: "done", completedAt: now },
+      select: { id: true },
     });
-  const task = r.task && p.ownerId ? followUpTask(p.name, input, now) : null;
-  if (task && p.ownerId)
-    await tx.task.create({
+    if (openTasks.length) {
+      await tx.task.updateMany({
+        where: { id: { in: openTasks.map((t) => t.id) } },
+        data: { status: "done", completedAt: now },
+      });
+      await tx.workObligation.updateMany({
+        where: { taskId: { in: openTasks.map((t) => t.id) }, state: "open" },
+        data: { state: "completed", completedAt: now },
+      });
+    }
+  }
+  if (task && p.ownerId) {
+    const created = await tx.task.create({
       data: {
         type: task.type,
         title: task.title.slice(0, 200),
@@ -205,6 +247,18 @@ export async function applyProspectOutcome(
         createdById: input.actorId,
       },
     });
+    await tx.workObligation.upsert({
+      where: { taskId: created.id },
+      create: {
+        prospectId: p.id,
+        taskId: created.id,
+        originalDueAt: task.dueAt,
+        accountableOwnerId: p.ownerId,
+        state: "open",
+      },
+      update: {},
+    });
+  }
   if (input.outcome === "wrong_number")
     await closeSamePhone(tx, {
       e164: p.e164,
@@ -213,6 +267,20 @@ export async function applyProspectOutcome(
       actorId: input.actorId,
       now,
     });
+  // A closing outcome ends active ownership and records one exit movement.
+  if (r.status === "closed") {
+    await closeOwnership(tx, {
+      prospectId: p.id,
+      action: "closed",
+      reason: r.closedReason ?? input.outcome,
+      actorId: input.actorId,
+      occurredAt: now,
+      data: {
+        outcome: input.outcome,
+        automatic: r.closedReason === "unreachable",
+      },
+    });
+  }
   if (r.suppress && p.e164 && !(await tx.suppression.findFirst({ where: { e164: p.e164 } })))
     await tx.suppression.create({
       data: {

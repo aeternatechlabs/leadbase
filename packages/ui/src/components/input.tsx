@@ -2,8 +2,10 @@ import { Label as LabelPrimitive } from "radix-ui";
 import type { ComponentProps } from "react";
 import { cn } from "../lib/cn";
 
-const control =
-  "h-9 w-full rounded-input border border-border-control bg-surface px-3 text-sm text-text placeholder:text-text-muted transition-colors duration-150 disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-70 aria-invalid:border-danger";
+export const controlOutline =
+  "rounded-input border border-border-control bg-surface text-text shadow-xs transition-[background-color,border-color,box-shadow] duration-150 hover:border-text-muted focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary-soft";
+
+const control = `${controlOutline} h-10 min-w-0 w-full px-3 text-sm placeholder:text-text-subtle disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-70 aria-invalid:border-danger aria-invalid:focus-visible:ring-danger-border max-lg:min-h-11`;
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input data-slot="input" className={cn(control, className)} {...props} />;
@@ -13,7 +15,7 @@ export function Label({ className, ...props }: ComponentProps<typeof LabelPrimit
   return (
     <LabelPrimitive.Root
       data-slot="label"
-      className={cn("text-13 font-medium text-text", className)}
+      className={cn("text-sm font-medium text-text", className)}
       {...props}
     />
   );
@@ -22,16 +24,20 @@ export function Label({ className, ...props }: ComponentProps<typeof LabelPrimit
 export type FieldProps = {
   id: string;
   label: string;
+  optional?: boolean;
   hint?: string;
   error?: string | undefined;
   children: React.ReactNode;
 };
 
 /** Label + control + hint/error, wired up with aria-describedby. */
-export function Field({ id, label, hint, error, children }: FieldProps) {
+export function Field({ id, label, optional = false, hint, error, children }: FieldProps) {
   return (
-    <div className="flex flex-col gap-1.5">
-      <Label htmlFor={id}>{label}</Label>
+    <div className="flex min-w-0 flex-col gap-2">
+      <Label htmlFor={id}>
+        {label}
+        {optional ? <span className="ml-1 font-normal text-text-muted">(optional)</span> : null}
+      </Label>
       {children}
       {error ? (
         <p id={`${id}-error`} role="alert" className="text-13 text-danger">

@@ -14,11 +14,14 @@ export function DialogContent({
 }: ComponentProps<typeof DialogPrimitive.Content>) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-text/30 data-[state=open]:animate-fade-in" />
+      <DialogPrimitive.Overlay
+        data-slot="dialog-overlay"
+        className="fixed inset-0 z-50 bg-overlay backdrop-blur-[2px] data-[state=open]:animate-fade-in"
+      />
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-lg data-[state=open]:animate-fade-in",
+          "fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-dialog border border-border bg-surface p-6 shadow-dialog data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}
@@ -51,14 +54,18 @@ export function SheetContent({
 }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-text/30 data-[state=open]:animate-fade-in" />
+      <DialogPrimitive.Overlay
+        data-slot="dialog-overlay"
+        className="fixed inset-0 z-50 bg-overlay backdrop-blur-[2px] data-[state=open]:animate-fade-in"
+      />
       <DialogPrimitive.Content
         data-slot="sheet-content"
+        data-side={side}
         className={cn(
-          "fixed z-50 flex flex-col border-border bg-surface shadow-lg outline-none data-[state=open]:animate-fade-in",
+          "fixed z-50 flex flex-col border-border bg-surface shadow-dialog outline-none",
           side === "left" && "inset-y-0 left-0 h-dvh w-[min(18rem,calc(100%-3rem))] border-r",
           side === "right" && "inset-y-0 right-0 h-dvh w-[min(24rem,calc(100%-3rem))] border-l",
-          side === "bottom" && "inset-x-0 bottom-0 max-h-[85dvh] rounded-t-card border-t",
+          side === "bottom" && "inset-x-0 bottom-0 max-h-[85dvh] rounded-t-dialog border-t",
           className,
         )}
         {...props}

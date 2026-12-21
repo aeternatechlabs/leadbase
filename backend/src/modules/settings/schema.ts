@@ -88,6 +88,11 @@ export const sourcingSchema = z.object({
     .string()
     .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
     .nullable(),
+  plivoCallerId140: z
+    .string()
+    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
+    .nullable()
+    .default(null),
   /** Off and hidden until the Phase 9 lawyer review; enrichment input stays 0 while off */
   companySizeEnrichment: z.boolean(),
   // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
@@ -122,6 +127,7 @@ export const defaultSourcing: SourcingSettings = {
   runCapUsd: 1,
   monthlyBudgetUsd: 5,
   callerId140: null,
+  plivoCallerId140: null,
   companySizeEnrichment: false,
   defaultLineId: "bl_study_abroad",
   teamLeadDailyLimit: 10,
@@ -247,6 +253,19 @@ export const defaultRecording: RecordingSettings = {
 
 /** The team dialer (§3.1, §11.4, §13). Agent mobiles live on each user. */
 export const dialerSchema = z.object({
+  /** Active human calling provider. Defaults to the server setting until an admin selects one. */
+  provider: z.enum(["vobiz", "plivo"]).optional(),
+  vobizCallerId: z
+    .string()
+    .regex(/^\+[1-9]\d{7,14}$/)
+    .nullable()
+    .optional(),
+  plivoCallerId: z
+    .string()
+    .regex(/^\+[1-9]\d{7,14}$/)
+    .nullable()
+    .optional(),
+  plivoMode: z.enum(["test", "service"]).optional(),
   /** Unanswered attempts to one number before it must wait (§3.1: no more than 2). */
   maxAttempts: z.number().int().min(1).max(2),
   /** At least 24 hours between unanswered attempts (§3.1). */

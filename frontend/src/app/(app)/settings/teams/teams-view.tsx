@@ -1,13 +1,14 @@
 "use client";
 
 import {
+  Badge,
   Button,
   EmptyState,
-  Field,
   Input,
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -49,21 +50,28 @@ function AddTeam() {
     <form
       onSubmit={(e) => void onSubmit(e)}
       noValidate
-      className="mb-6 flex max-w-lg items-start gap-2"
+      className="flex flex-wrap items-start gap-2"
     >
-      <div className="flex-1">
-        <Field id="team-name" label="New team" error={error}>
-          <Input
-            id="team-name"
-            name="name"
-            placeholder="For example, Inside sales"
-            autoComplete="off"
-            aria-invalid={error ? true : undefined}
-            aria-describedby={error ? "team-name-error" : undefined}
-          />
-        </Field>
+      <div className="min-w-0 flex-1">
+        <label htmlFor="team-name" className="sr-only">
+          New team name
+        </label>
+        <Input
+          id="team-name"
+          name="name"
+          placeholder="New team name"
+          autoComplete="off"
+          className="h-8 w-full max-w-44"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "team-name-error" : undefined}
+        />
+        {error ? (
+          <p id="team-name-error" role="alert" className="mt-1 text-xs text-danger">
+            {error}
+          </p>
+        ) : null}
       </div>
-      <Button type="submit" className="mt-[26px]" disabled={create.isPending}>
+      <Button type="submit" size="sm" disabled={create.isPending}>
         {create.isPending ? <Loader2 aria-hidden className="animate-spin" /> : <Plus aria-hidden />}
         Add team
       </Button>
@@ -92,7 +100,7 @@ function TeamRow({ team }: { team: Team }) {
 
   return (
     <TableRow>
-      <TableCell className="font-medium">
+      <TableCell>
         {editing ? (
           <form onSubmit={(e) => void onRename(e)} className="flex items-center gap-2">
             <Input
@@ -115,10 +123,22 @@ function TeamRow({ team }: { team: Team }) {
             </Button>
           </form>
         ) : (
-          team.name
+          <span className="flex items-center gap-2.5">
+            <span
+              aria-hidden
+              className="flex size-7 items-center justify-center rounded-full bg-subtle text-text-muted ring-1 ring-inset ring-border"
+            >
+              <UsersRound className="size-3.5" />
+            </span>
+            <span className="font-medium text-text">{team.name}</span>
+          </span>
         )}
       </TableCell>
-      <TableCell className="tabular-nums text-text-muted">{team.memberCount}</TableCell>
+      <TableCell>
+        <Badge tone={team.memberCount ? "neutral" : "warning"}>
+          {team.memberCount} {team.memberCount === 1 ? "member" : "members"}
+        </Badge>
+      </TableCell>
       <TableCell>
         <div className="flex justify-end gap-1">
           <Button
@@ -135,7 +155,7 @@ function TeamRow({ team }: { team: Team }) {
             aria-label={`Delete ${team.name}`}
             disabled={remove.isPending}
             onClick={() => remove.mutate(team.id)}
-            className="text-danger hover:bg-danger-tint"
+            className="text-text-muted hover:bg-danger-tint hover:text-danger"
           >
             <Trash2 aria-hidden />
           </Button>
@@ -147,41 +167,50 @@ function TeamRow({ team }: { team: Team }) {
 
 export function TeamsView() {
   const teams = useTeams();
+  const count = teams.data?.teams.length ?? 0;
   return (
     <>
       <PageHeader
         title="Teams"
         description="Group people so managers can see their team's records."
       />
-      <AddTeam />
       {teams.isPending ? (
         <ListSkeleton label="Loading teams" />
       ) : teams.isError ? (
         <ListError error={teams.error} onRetry={() => void teams.refetch()} />
-      ) : teams.data.teams.length === 0 ? (
-        <EmptyState
-          icon={UsersRound}
-          title="No teams yet"
-          description="Teams are optional. Add one when you need team-scoped access."
-        />
+      ) : count === 0 ? (
+        <div className="flex max-w-2xl flex-col gap-4">
+          <AddTeam />
+          <EmptyState
+            icon={UsersRound}
+            title="No teams yet"
+            description="Teams are optional. Add one when you need team-scoped access."
+          />
+        </div>
       ) : (
-        <Table>
-          <TableCaption>Teams</TableCaption>
-          <TableHeader>
-            <TableRow>
-              <TableHead>Name</TableHead>
-              <TableHead>Members</TableHead>
-              <TableHead className="w-28">
-                <span className="sr-only">Actions</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {teams.data.teams.map((t) => (
-              <TeamRow key={t.id} team={t} />
-            ))}
-          </TableBody>
-        </Table>
+        <TableCard
+          title="Teams"
+          description={`${String(count)} ${count === 1 ? "team" : "teams"}`}
+          actions={<AddTeam />}
+        >
+          <Table framed={false}>
+            <TableCaption>Teams</TableCaption>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Members</TableHead>
+                <TableHead className="w-28">
+                  <span className="sr-only">Actions</span>
+                </TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {teams.data.teams.map((t) => (
+                <TeamRow key={t.id} team={t} />
+              ))}
+            </TableBody>
+          </Table>
+        </TableCard>
       )}
     </>
   );

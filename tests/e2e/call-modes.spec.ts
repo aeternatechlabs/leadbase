@@ -18,7 +18,7 @@ const TECH = "bl_tech_services";
 async function csrf(page: Page) {
   const res = await page.request.get(`${API}/api/csrf`);
   return {
-    origin: "http://localhost:3000",
+    origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
     "x-csrf-token": ((await res.json()) as { token: string }).token,
   };
 }
@@ -54,7 +54,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   await page.getByRole("option", { name: "Lead gen agent" }).click();
   await invite.getByRole("button", { name: "Send invite" }).click();
   await expect(page.getByText("Invite sent")).toBeVisible();
-  const link = /http:\/\/localhost:3000\/invite\/\?token=[\w%-]+/.exec(
+  const link = /http:\/\/localhost:(?:3000|3308)\/invite\/\?token=[\w%-]+/.exec(
     (await latestEmailTo(email)).text,
   )?.[0];
   const phone = await browser.newContext({ ...devices["Pixel 7"] });
@@ -62,7 +62,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   await agent.goto(link ?? "");
   await agent.getByRole("button", { name: "Sign in with Microsoft" }).click();
   await completeMicrosoft(agent, { name: agentName });
-  await agent.waitForURL(/localhost:3000\/home\/$/);
+  await agent.waitForURL(/localhost:(?:3000|3308)\/home\/$/);
 
   // The new agent takes the next prospects; earlier agents on this server are paused.
   const h = await csrf(page);
@@ -90,6 +90,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
       name: `Manual calls ${Date.now().toString(36)}`,
       businessLineId: TECH,
       searchTerms: ["cafe"],
+      autoRefill: false,
       areas: ["Koramangala, Bengaluru, India"],
       totalPlaces: 20,
     },
@@ -166,6 +167,8 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await form.getByRole("radio", { name: "Call back", exact: true }).check();
     await form.getByRole("button", { name: "Tomorrow" }).click();
     await form.getByLabel("Notes").fill("Owner wants a demo next week");
+    // Let the primary-button colour transition settle before the contrast check.
+    await agent.waitForTimeout(200);
     await expectAccessible(agent);
     await form.getByRole("button", { name: "Save & next" }).click();
     await expect(agent.getByText("Saved: Interested")).toBeVisible();

@@ -52,7 +52,10 @@ async function listTestNumber(page: Page, e164: string) {
     compliance: Record<string, unknown> & { testNumbers: string[] };
   };
   const res = await page.request.put(`${API}/api/settings/compliance`, {
-    headers: { origin: "http://localhost:3000", "x-csrf-token": csrf.token },
+    headers: {
+      origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
+      "x-csrf-token": csrf.token,
+    },
     data: { ...current.compliance, testNumbers: [e164] },
   });
   expect(res.ok()).toBe(true);
@@ -123,8 +126,10 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
 
   // 1. Upload a list: the tester is accepted; a bad number and a stranger are rejected with reasons.
   await page.goto("/ai-calls/");
-  await expect(page.getByRole("heading", { name: "AI calls", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "AI call campaigns", level: 1 })).toBeVisible();
   await expectAccessible(page);
+  // Campaign creation is on demand: open it from the header button.
+  await page.getByRole("button", { name: "New campaign" }).click();
   await page.getByLabel("Name").fill(`Demo ${suffix}`);
   await page.getByLabel("Call list").setInputFiles({
     name: "list.csv",

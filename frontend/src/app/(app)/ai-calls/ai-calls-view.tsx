@@ -9,13 +9,19 @@ import {
 } from "@leadbase/shared";
 import {
   Badge,
+  BudgetMeter,
   Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Collapse,
   EmptyState,
   Field,
   Input,
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -23,7 +29,16 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileUp, Loader2, PhoneCall, Rocket, XCircle } from "lucide-react";
+import {
+  ChartNoAxesCombined,
+  FileUp,
+  Loader2,
+  PhoneCall,
+  Plus,
+  Rocket,
+  Wallet,
+  XCircle,
+} from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState, type ChangeEvent, type FormEvent } from "react";
@@ -38,8 +53,10 @@ import {
   useCampaign,
   useCampaigns,
   type CampaignDetail,
+  type SarvamBudget,
 } from "@/lib/ai-calls-api";
 import { formatDateTime, formatPhone } from "@/lib/format";
+import { useMediaQuery } from "@/lib/use-media";
 
 /** XLSX is sent as base64, so the limit leaves room under the API's 3 MB body cap. */
 const MAX_BYTES = 1_400_000;
@@ -105,7 +122,7 @@ function NewCampaign({ onPrepared }: { onPrepared: (c: CampaignDetail) => void }
   return (
     <form
       onSubmit={(e) => void submit(e)}
-      className="flex max-w-3xl flex-col gap-4 rounded-card border border-border bg-surface p-5"
+      className="flex max-w-3xl flex-col gap-4 rounded-card border border-border bg-surface p-5 shadow-xs"
       aria-labelledby="new-campaign"
       noValidate
     >
@@ -155,6 +172,226 @@ function NewCampaign({ onPrepared }: { onPrepared: (c: CampaignDetail) => void }
   );
 }
 
+/** Every row of a campaign's call list, with the phone layout below 640 px. */
+function CallListTable({ campaign }: { campaign: CampaignDetail }) {
+  const wideList = useMediaQuery("(min-width: 640px)");
+  const c = campaign;
+  const callsByMember = new Map(c.calls.map((call) => [call.memberId, call]));
+  return (
+    <TableCard title="Call list" description={c.name}>
+      {wideList ? (
+        <Table framed={false}>
+          <TableCaption>Every row in the list, with its result</TableCaption>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="w-16">Row</TableHead>
+              <TableHead>Name</TableHead>
+              <TableHead>Number</TableHead>
+              <TableHead>Status</TableHead>
+              <TableHead>Result</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {c.members.map((m) => {
+              const call = callsByMember.get(m.id);
+              return (
+                <TableRow key={m.id}>
+                  <TableCell className="tabular-nums">{m.rowNumber}</TableCell>
+                  <TableCell>
+                    {m.leadId ? (
+                      <Link
+                        href={`/leads/detail/?id=${m.leadId}`}
+                        className="text-primary hover:underline"
+                      >
+                        {m.name || "Lead"}
+                      </Link>
+                    ) : (
+                      m.name || "—"
+                    )}
+                  </TableCell>
+                  <TableCell className="font-mono text-13">
+                    {m.e164 ? formatPhone(m.e164) : m.rawPhone || "—"}
+                  </TableCell>
+                  <TableCell>
+                    {m.status === "rejected" ? (
+                      <Badge tone="danger">Rejected</Badge>
+                    ) : (
+                      <Badge tone={m.status === "done" ? "success" : "neutral"}>
+                        {memberStatusLabels[m.status]}
+                      </Badge>
+                    )}
+                    {m.attempts > 0 ? (
+                      <span className="ml-2 text-xs text-text-muted">
+                        {m.attempts} {m.attempts === 1 ? "attempt" : "attempts"}
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="min-w-64 max-w-md whitespace-normal text-13">
+                    <MemberResult member={m} call={call} />
+                  </TableCell>
+                </TableRow>
+              );
+            })}
+          </TableBody>
+        </Table>
+      ) : (
+        <ul aria-label="Call list" className="divide-y divide-border">
+          {c.members.map((m) => {
+            const call = callsByMember.get(m.id);
+            return (
+              <li key={m.id} className="px-4 py-3 text-13">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                  <span className="min-w-0 break-words font-medium text-text">
+                    <span className="mr-1.5 tabular-nums text-text-muted">{m.rowNumber}.</span>
+                    {m.leadId ? (
+                      <Link
+                        href={`/leads/detail/?id=${m.leadId}`}
+                        className="text-primary hover:underline"
+                      >
+                        {m.name || "Lead"}
+                      </Link>
+                    ) : (
+                      m.name || "—"
+                    )}
+                  </span>
+                  {m.status === "rejected" ? (
+                    <Badge tone="danger">Rejected</Badge>
+                  ) : (
+                    <Badge tone={m.status === "done" ? "success" : "neutral"}>
+                      {memberStatusLabels[m.status]}
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1 font-mono text-text-muted">
+                  {m.e164 ? formatPhone(m.e164) : m.rawPhone || "—"}
+                </p>
+                {m.attempts > 0 ? (
+                  <p className="mt-1 text-text-muted">
+                    {m.attempts} {m.attempts === 1 ? "attempt" : "attempts"}
+                  </p>
+                ) : null}
+                <div className="mt-1">
+                  <MemberResult member={m} call={call} />
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </TableCard>
+  );
+}
+
+function MemberResult({
+  member: m,
+  call,
+}: {
+  member: CampaignDetail["members"][number];
+  call: CampaignDetail["calls"][number] | undefined;
+}) {
+  return (
+    <>
+      {m.rejectionReason ? (
+        <span className="text-danger">{callRejectionLabels[m.rejectionReason]}</span>
+      ) : call?.outcome ? (
+        <>
+          <span className="font-medium text-text">{aiCallOutcomeLabels[call.outcome]}</span>
+          {call.summary ? <span className="block text-text-muted">{call.summary}</span> : null}
+        </>
+      ) : m.nextAttemptAt ? (
+        <span className="text-text-muted">
+          No answer. Next try {formatDateTime(m.nextAttemptAt)}
+        </span>
+      ) : m.outcome ? (
+        <span className="text-text-muted">{m.outcome.replace(/_/g, " ")}</span>
+      ) : (
+        <span className="text-text-muted">—</span>
+      )}
+    </>
+  );
+}
+
+const campaignProgress = [
+  { label: "Done", statuses: ["done"], color: "var(--lb-primary)" },
+  { label: "Waiting for retry", statuses: ["retry_wait"], color: "var(--lb-chart-3)" },
+  { label: "Queued or ready", statuses: ["queued", "accepted"], color: "var(--lb-chart-2)" },
+  { label: "Failed", statuses: ["failed"], color: "var(--lb-danger)" },
+  { label: "Rejected", statuses: ["rejected"], color: "var(--lb-border-control)" },
+];
+
+function CampaignProgress({ members }: { members: CampaignDetail["members"] }) {
+  const counts = campaignProgress.map((step) => ({
+    ...step,
+    count: members.filter((member) => step.statuses.includes(member.status)).length,
+  }));
+  return (
+    <Card aria-labelledby="campaign-progress-title">
+      <CardHeader className="justify-between">
+        <CardTitle id="campaign-progress-title" className="flex items-center gap-2">
+          <ChartNoAxesCombined aria-hidden className="size-5 text-primary" />
+          Call list progress
+        </CardTitle>
+        <span className="text-sm text-text-muted">
+          {members.length.toLocaleString("en-IN")} rows
+        </span>
+      </CardHeader>
+      <div className="px-5 pb-5">
+        <div aria-hidden className="flex h-3 gap-px overflow-hidden rounded-full bg-muted">
+          {counts
+            .filter((step) => step.count > 0)
+            .map((step) => (
+              <div
+                key={step.label}
+                className="motion-safe:transition-[flex-grow] motion-safe:duration-200"
+                style={{ flexGrow: step.count, flexBasis: 0, backgroundColor: step.color }}
+              />
+            ))}
+        </div>
+        <dl className="mt-4 grid gap-x-5 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+          {counts.map((step) => (
+            <div key={step.label} className="flex items-center justify-between gap-3 text-sm">
+              <dt className="flex items-center gap-2 text-text-muted">
+                <span
+                  aria-hidden
+                  className="size-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: step.color }}
+                />
+                {step.label}
+              </dt>
+              <dd className="font-semibold tabular-nums">{step.count.toLocaleString("en-IN")}</dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </Card>
+  );
+}
+
+function SpendMeter({ budget }: { budget: SarvamBudget }) {
+  const currency = new Intl.NumberFormat("en-IN", {
+    style: "currency",
+    currency: budget.currency || "INR",
+  });
+  return (
+    <Card className="mb-5">
+      <CardHeader className="justify-between">
+        <CardTitle className="flex items-center gap-2">
+          <Wallet aria-hidden className="size-5 text-primary" /> Today&apos;s Sarvam spend
+        </CardTitle>
+        <p className="text-sm tabular-nums text-text-muted">
+          <strong className="text-text">{currency.format(budget.spent)}</strong> of{" "}
+          {currency.format(budget.cap)}
+        </p>
+      </CardHeader>
+      {budget.cap > 0 ? (
+        <div className="px-5 pb-5">
+          <BudgetMeter label="Daily Sarvam budget used" spent={budget.spent} cap={budget.cap} />
+        </div>
+      ) : null}
+    </Card>
+  );
+}
+
 /** One campaign: the validation report, launch, and results as they arrive. */
 function CampaignView({ id }: { id: string }) {
   const qc = useQueryClient();
@@ -163,7 +400,6 @@ function CampaignView({ id }: { id: string }) {
   if (isPending) return <ListSkeleton label="Loading the campaign" rows={6} />;
   if (isError) return <ListError error={error} onRetry={() => void refetch()} />;
   const c = data.campaign;
-  const callsByMember = new Map(c.calls.map((call) => [call.memberId, call]));
   const accepted = c.members.filter((m) => m.status !== "rejected").length;
 
   async function act(kind: "launch" | "cancel") {
@@ -220,173 +456,217 @@ function CampaignView({ id }: { id: string }) {
         {c.callList?.rowCount ?? c.members.length} rows: {accepted} can be called,{" "}
         {c.members.length - accepted} rejected.
       </p>
-      <div className="overflow-x-auto rounded-card border border-border bg-surface">
-        <Table>
-          <TableCaption>Every row in the list, with its result</TableCaption>
-          <TableHeader>
-            <TableRow className="hover:bg-transparent">
-              <TableHead className="w-16">Row</TableHead>
-              <TableHead>Name</TableHead>
-              <TableHead>Number</TableHead>
-              <TableHead>Status</TableHead>
-              <TableHead>Result</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {c.members.map((m) => {
-              const call = callsByMember.get(m.id);
-              return (
-                <TableRow key={m.id}>
-                  <TableCell className="tabular-nums">{m.rowNumber}</TableCell>
-                  <TableCell>
-                    {m.leadId ? (
-                      <Link
-                        href={`/leads/detail/?id=${m.leadId}`}
-                        className="text-primary hover:underline"
-                      >
-                        {m.name || "Lead"}
-                      </Link>
-                    ) : (
-                      m.name || "—"
-                    )}
-                  </TableCell>
-                  <TableCell className="font-mono text-13">
-                    {m.e164 ? formatPhone(m.e164) : m.rawPhone || "—"}
-                  </TableCell>
-                  <TableCell>
-                    {m.status === "rejected" ? (
-                      <Badge tone="danger">Rejected</Badge>
-                    ) : (
-                      <Badge tone={m.status === "done" ? "success" : "neutral"}>
-                        {memberStatusLabels[m.status]}
-                      </Badge>
-                    )}
-                    {m.attempts > 0 ? (
-                      <span className="ml-2 text-xs text-text-muted">
-                        {m.attempts} {m.attempts === 1 ? "attempt" : "attempts"}
-                      </span>
-                    ) : null}
-                  </TableCell>
-                  <TableCell className="min-w-64 max-w-md whitespace-normal text-13">
-                    {m.rejectionReason ? (
-                      <span className="text-danger">{callRejectionLabels[m.rejectionReason]}</span>
-                    ) : call?.outcome ? (
-                      <>
-                        <span className="font-medium text-text">
-                          {aiCallOutcomeLabels[call.outcome]}
-                        </span>
-                        {call.summary ? (
-                          <span className="block text-text-muted">{call.summary}</span>
-                        ) : null}
-                      </>
-                    ) : m.nextAttemptAt ? (
-                      <span className="text-text-muted">
-                        No answer. Next try {formatDateTime(m.nextAttemptAt)}
-                      </span>
-                    ) : m.outcome ? (
-                      <span className="text-text-muted">{m.outcome.replace(/_/g, " ")}</span>
-                    ) : (
-                      <span className="text-text-muted">—</span>
-                    )}
-                  </TableCell>
-                </TableRow>
-              );
-            })}
-          </TableBody>
-        </Table>
-      </div>
+      {c.members.length > 0 && c.status !== "draft" ? (
+        <CampaignProgress members={c.members} />
+      ) : null}
+      <CallListTable campaign={c} />
     </section>
   );
+}
+
+function CampaignCallLog({ id }: { id: string }) {
+  const { data, isPending, isError, error, refetch } = useCampaign(id);
+  if (isPending) return <ListSkeleton label="Loading the call log" rows={6} />;
+  if (isError) return <ListError error={error} onRetry={() => void refetch()} />;
+  return <CallListTable campaign={data.campaign} />;
 }
 
 export function AiCallsView() {
   const qc = useQueryClient();
   const params = useSearchParams();
   const [openId, setOpenId] = useState<string | null>(params.get("id"));
+  const [tab, setTab] = useState<"campaigns" | "log">(
+    params.get("tab") === "log" ? "log" : "campaigns",
+  );
+  // Campaign creation stays on demand: the upload form opens from a button.
+  const [creating, setCreating] = useState(false);
+  const wideList = useMediaQuery("(min-width: 640px)");
   const { data, isPending, isError, error, refetch } = useCampaigns();
 
   return (
     <>
       <PageHeader
-        title="AI calls"
+        title="AI call campaigns"
         description="Sarvam calls people who asked for a callback, and records the outcome on the lead."
+        actions={
+          <Button
+            variant={creating ? "secondary" : "primary"}
+            aria-expanded={creating}
+            aria-controls="new-campaign-panel"
+            onClick={() => {
+              setTab("campaigns");
+              setCreating((v) => !v);
+            }}
+          >
+            {creating ? <XCircle aria-hidden /> : <Plus aria-hidden />}
+            {creating ? "Close" : "New campaign"}
+          </Button>
+        }
       />
       {data && !data.sarvam ? (
         <InlineAlert className="mb-4">
           Sarvam is not connected on this server. Add its keys in backend/.env.
         </InlineAlert>
       ) : null}
-      {data ? (
-        <p className="mb-4 text-13 text-text-muted">
-          Today&apos;s Sarvam spend: ₹{data.budget.spent.toFixed(2)} of ₹{data.budget.cap} (daily
-          cap). Campaigns stop at 100%.
-        </p>
-      ) : null}
-      <div className="flex flex-col gap-6">
-        <NewCampaign
-          onPrepared={(c) => {
-            void qc.invalidateQueries({ queryKey: callKeys.campaigns });
-            setOpenId(c.id);
-          }}
-        />
-        {openId ? <CampaignView id={openId} /> : null}
-        <section aria-labelledby="campaigns-title" className="flex flex-col gap-3">
-          <h2 id="campaigns-title" className="text-base font-semibold text-text">
-            Campaigns
-          </h2>
-          {isPending ? (
-            <ListSkeleton label="Loading campaigns" />
-          ) : isError ? (
-            <ListError error={error} onRetry={() => void refetch()} />
-          ) : data.campaigns.length === 0 ? (
-            <EmptyState
-              icon={PhoneCall}
-              title="No AI call campaigns yet"
-              description="Upload a call list above to check it and start one."
-            />
-          ) : (
-            <div className="overflow-x-auto rounded-card border border-border bg-surface">
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent">
-                    <TableHead>Campaign</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead>Rows</TableHead>
-                    <TableHead>Calls</TableHead>
-                    <TableHead>Created</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.campaigns.map((c) => (
-                    <TableRow key={c.id}>
-                      <TableCell>
+      {data?.sarvam ? <SpendMeter budget={data.budget} /> : null}
+      <div role="tablist" aria-label="AI calls" className="mb-4 flex gap-1 border-b border-border">
+        {(
+          [
+            ["campaigns", "Campaigns"],
+            ["log", "Call log"],
+          ] as const
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            id={`ai-tab-${key}`}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            aria-controls={`ai-panel-${key}`}
+            onClick={() => setTab(key)}
+            className={
+              tab === key
+                ? "-mb-px min-h-11 border-b-2 border-primary px-3 text-sm font-medium text-primary"
+                : "-mb-px min-h-11 border-b-2 border-transparent px-3 text-sm font-medium text-text-muted hover:text-text"
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {tab === "campaigns" ? (
+        <div
+          id="ai-panel-campaigns"
+          role="tabpanel"
+          aria-labelledby="ai-tab-campaigns"
+          className="flex flex-col gap-6"
+        >
+          <Collapse open={creating} id="new-campaign-panel" className={creating ? "" : "-mb-6"}>
+            <div>
+              <NewCampaign
+                key={openId ?? "new"}
+                onPrepared={(c) => {
+                  void qc.invalidateQueries({ queryKey: callKeys.campaigns });
+                  setOpenId(c.id);
+                  setCreating(false);
+                }}
+              />
+            </div>
+          </Collapse>
+          {openId ? <CampaignView id={openId} /> : null}
+          <section aria-labelledby="campaigns-title" className="flex flex-col gap-3">
+            <h2 id="campaigns-title" className="sr-only">
+              Campaigns
+            </h2>
+            {isPending ? (
+              <ListSkeleton label="Loading campaigns" />
+            ) : isError ? (
+              <ListError error={error} onRetry={() => void refetch()} />
+            ) : data.campaigns.length === 0 ? (
+              <EmptyState
+                icon={PhoneCall}
+                title="No AI call campaigns yet"
+                description="Use New campaign to upload a call list and check it."
+              />
+            ) : (
+              <TableCard
+                title="Campaigns"
+                description="Every AI call list, newest first"
+                labelledBy="campaigns-title"
+              >
+                {wideList ? (
+                  <Table framed={false}>
+                    <TableHeader>
+                      <TableRow className="hover:bg-transparent">
+                        <TableHead>Campaign</TableHead>
+                        <TableHead>Status</TableHead>
+                        <TableHead>Rows</TableHead>
+                        <TableHead>Calls</TableHead>
+                        <TableHead>Created</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {data.campaigns.map((c) => (
+                        <TableRow key={c.id}>
+                          <TableCell>
+                            <button
+                              type="button"
+                              onClick={() => setOpenId(c.id)}
+                              className="text-left text-primary hover:underline"
+                            >
+                              {c.name}
+                            </button>
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge status={c.status} />
+                          </TableCell>
+                          <TableCell className="tabular-nums">
+                            {c.accepted} of {c.rows} accepted
+                          </TableCell>
+                          <TableCell className="tabular-nums">{c.calls}</TableCell>
+                          <TableCell className="text-13 text-text-muted">
+                            {formatDateTime(c.createdAt)}
+                            {c.createdBy ? ` · ${c.createdBy.name}` : ""}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                ) : (
+                  <ul aria-label="Campaigns" className="divide-y divide-border">
+                    {data.campaigns.map((c) => (
+                      <li key={c.id} className="px-4 py-3">
                         <button
                           type="button"
                           onClick={() => setOpenId(c.id)}
-                          className="text-left text-primary hover:underline"
+                          className="block w-full break-words text-left text-sm font-semibold text-primary hover:underline"
                         >
                           {c.name}
                         </button>
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge status={c.status} />
-                      </TableCell>
-                      <TableCell className="tabular-nums">
-                        {c.accepted} of {c.rows} accepted
-                      </TableCell>
-                      <TableCell className="tabular-nums">{c.calls}</TableCell>
-                      <TableCell className="text-13 text-text-muted">
-                        {formatDateTime(c.createdAt)}
-                        {c.createdBy ? ` · ${c.createdBy.name}` : ""}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-13 text-text-muted">
+                          <StatusBadge status={c.status} />
+                          <span className="tabular-nums">
+                            {c.accepted} of {c.rows} accepted
+                          </span>
+                          <span className="tabular-nums">
+                            {c.calls} {c.calls === 1 ? "call" : "calls"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-13 text-text-muted">
+                          {formatDateTime(c.createdAt)}
+                          {c.createdBy ? ` · ${c.createdBy.name}` : ""}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </TableCard>
+            )}
+          </section>
+        </div>
+      ) : (
+        <div
+          id="ai-panel-log"
+          role="tabpanel"
+          aria-labelledby="ai-tab-log"
+          className="flex flex-col gap-4"
+        >
+          {openId ? (
+            <CampaignCallLog id={openId} />
+          ) : (
+            <EmptyState
+              icon={PhoneCall}
+              title="No campaign selected"
+              description="Choose a campaign on the Campaigns tab to see its call log. For every team and AI call with recordings, open Call history."
+            />
           )}
-        </section>
-      </div>
+          <p className="text-13 text-text-muted">
+            <Link href="/calls/?channel=ai" className="font-medium text-primary hover:underline">
+              Open Call history for all AI calls, with recordings
+            </Link>
+          </p>
+        </div>
+      )}
     </>
   );
 }

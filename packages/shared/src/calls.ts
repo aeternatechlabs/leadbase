@@ -107,10 +107,10 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
   outside_hours: "Outside the outbound calling hours (Monday–Saturday 10:00–19:00 IST).",
   attempt_limit: "The attempt limit for this number is reached. Try again later.",
   real_customers_disabled:
-    "Team calls to real customers are off until Vobiz confirms the number series in writing. Only listed test numbers can be called.",
+    "Team calls to real customers are off in Settings → Compliance. Only listed test numbers can be called.",
   no_agent_mobile:
     "Your mobile number is not set. An admin adds it in Settings → Calls and dialer.",
-  vobiz_not_configured: "Vobiz is not connected on this server.",
+  vobiz_not_configured: "The selected automatic calling provider is not ready on this server.",
   prospect_calls_off:
     "Prospect calls are off. An admin turns them on in Settings → Compliance once the 140-series number is live.",
   no_140_caller_id:

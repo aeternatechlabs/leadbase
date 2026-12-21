@@ -1,4 +1,4 @@
-import type { ApifyClient } from "../src/integrations/apify.js";
+import { ApifyError, type ApifyClient } from "../src/integrations/apify.js";
 import type { AiModel, AiReply } from "../src/integrations/gemini.js";
 import type { Integrations } from "../src/integrations/index.js";
 import type { MetaClient } from "../src/integrations/meta.js";
@@ -97,9 +97,21 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
   // posts the run webhook itself; the server then fetches this run, as it does from Apify.
   const runs = new Map<string, string>();
   const apify: ApifyClient = {
-    startRun() {
+    inputIndustries: () => Promise.resolve(["machinery", "electrical/electronic manufacturing"]),
+    validateInput: (actor, input) =>
+      actor === "code_crafter/leads-finder" &&
+      (input.company_industry as string[] | undefined)?.includes("manufacturing")
+        ? Promise.reject(
+            new ApifyError(
+              400,
+              "invalid-input",
+              "Unsupported industry manufacturing. Choose a supported industry.",
+            ),
+          )
+        : Promise.resolve(),
+    startRun({ actor }) {
       const id = `E2ERUN${String(++n).padStart(4, "0")}`;
-      runs.set(id, `E2EDS${String(n)}`);
+      runs.set(id, (actor === "code_crafter/leads-finder" ? "STRICT" : "E2EDS") + String(n));
       return Promise.resolve({
         id,
         status: "RUNNING",
@@ -116,11 +128,29 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
       }),
     // Place IDs and phones differ per run, so a spec run twice on one server still imports three.
     datasetItems: (datasetId) => {
+      if (datasetId.startsWith("STRICT"))
+        return Promise.resolve([
+          {
+            company_name: "Synthetic Works",
+            company_city: "Bangalore",
+            company_state: "Karnataka",
+            company_country: "India",
+            company_domain: "synthetic.example",
+            full_name: "Asha Sample",
+            job_title: "CEO",
+            industry: "machinery",
+            company_size: "51-100",
+            mobile_number: "+919876540123",
+          },
+        ]);
       const k = String(Number(datasetId.replace(/\D/g, "")) % 10_000).padStart(4, "0");
       return Promise.resolve([
         {
           placeId: `e2e-place-1-${k}`,
           title: "Third Wave Coffee",
+          countryCode: "IN",
+          state: "Karnataka",
+          city: "Bengaluru",
           categoryName: "Cafe",
           phone: `080 4112 ${k}`,
           // A social page is not its own website (5 Dec 2026), so a "without website" search keeps it.
@@ -132,7 +162,12 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
         {
           placeId: `e2e-place-2-${k}`,
           title: "Koramangala Bakes",
+          countryCode: "IN",
+          state: "Karnataka",
+          city: "Bengaluru",
+          website: null,
           categoryName: "Bakery",
+          categories: ["Cafe", "Bakery"],
           phone: `098450 2${k}`,
           address: "5th Block, Koramangala, Bengaluru 560095",
           totalScore: 4.1,
@@ -141,6 +176,10 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
         {
           placeId: `e2e-place-3-${k}`,
           title: "No Phone Kitchen",
+          countryCode: "IN",
+          state: "Karnataka",
+          city: "Bengaluru",
+          website: null,
           categoryName: "Cafe",
           address: "1st Block, Koramangala, Bengaluru 560034",
           totalScore: 3.9,
@@ -148,11 +187,11 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
         },
       ]);
     },
-    me: () => Promise.resolve({ username: "e2e", plan: "FREE" }),
+    me: () => Promise.resolve({ username: "e2e", plan: "STARTER" }),
     limits: () =>
       Promise.resolve({
-        cycleStart: "2026-12-01T00:00:00.000Z",
-        cycleEnd: "2026-12-31T23:59:59.999Z",
+        cycleStart: new Date(Date.now() - 86400000).toISOString(),
+        cycleEnd: new Date(Date.now() + 86400000).toISOString(),
         usedUsd: 0,
         maxUsd: 5,
       }),
@@ -164,6 +203,11 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     vobiz,
     tts: null,
     apify,
+    network: {
+      provider: "Fixture",
+      supports: (n) => n.startsWith("+91"),
+      check: () => Promise.resolve({ status: "reachable", chargedMicro: 7000 }),
+    },
     store: createMemoryStore("leadbase-files"),
     configured: { meta: true, gemini: true, sarvam: true, r2: true, vobiz: true, apify: true },
     sent,

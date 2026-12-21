@@ -2,6 +2,7 @@
 
 import { worksProspects } from "@leadbase/shared";
 import {
+  Avatar,
   Badge,
   Button,
   Dialog,
@@ -16,6 +17,8 @@ import {
   DropdownMenuTrigger,
   EmptyState,
   Field,
+  Input,
+  controlClass,
   Select,
   SelectContent,
   SelectItem,
@@ -24,6 +27,7 @@ import {
   Table,
   TableBody,
   TableCaption,
+  TableCard,
   TableCell,
   TableHead,
   TableHeader,
@@ -35,6 +39,8 @@ import {
 } from "@leadbase/ui";
 import {
   CircleCheck,
+  ContactRound,
+  MailPlus,
   CircleOff,
   Clock,
   MailX,
@@ -61,6 +67,7 @@ import {
 } from "@/lib/admin-api";
 import { FreshSessionNotice } from "@/components/fresh-session";
 import { useFreshSession, useMe } from "@/lib/auth";
+import { useMediaQuery } from "@/lib/use-media";
 import { useHandOverPreview } from "@/lib/sourcing-api";
 import { InviteDialog } from "./invite-dialog";
 
@@ -132,7 +139,7 @@ function RoleCell({
         }}
       >
         <SelectTrigger
-          className="h-8 w-44"
+          className="h-8 w-36"
           aria-label={`Role for ${user.name}${isSelf ? " (you)" : ""}`}
         >
           <SelectValue />
@@ -221,7 +228,7 @@ function TeamCell({ user, teams }: { user: User; teams: Team[] }) {
       disabled={update.isPending || user.status !== "active"}
       onValueChange={(v) => update.mutate({ id: user.id, teamId: v === NO_TEAM ? null : v })}
     >
-      <SelectTrigger className="h-8 w-44" aria-label={`Team for ${user.name}`}>
+      <SelectTrigger className="h-8 w-36" aria-label={`Team for ${user.name}`}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -399,50 +406,207 @@ function UserActions({
 
 function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; teams: Team[] }) {
   const me = useMe().data;
+  const wideList = useMediaQuery("(min-width: 640px)");
+  const [q, setQ] = useState("");
+  const [roleId, setRoleId] = useState("all");
+  const [teamId, setTeamId] = useState("all");
+  const [status, setStatus] = useState("all");
+  const term = q.trim().toLowerCase();
+  const filtered = users.filter((u) => {
+    if (term && !u.name.toLowerCase().includes(term) && !u.email.toLowerCase().includes(term))
+      return false;
+    if (roleId !== "all" && u.role.id !== roleId) return false;
+    if (teamId === "none" ? u.team !== null : teamId !== "all" && u.team?.id !== teamId)
+      return false;
+    if (status !== "all" && u.status !== status) return false;
+    return true;
+  });
+  const isFiltered = term !== "" || roleId !== "all" || teamId !== "all" || status !== "all";
   return (
-    <Table>
-      <TableCaption>Leadbase users</TableCaption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Name</TableHead>
-          <TableHead>Role</TableHead>
-          <TableHead>Team</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Last sign-in</TableHead>
-          <TableHead className="w-16">
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {users.map((u) => {
-          const isSelf = u.id === me?.user.id;
-          return (
-            <TableRow key={u.id}>
-              <TableCell>
-                <div className="font-medium">{u.name}</div>
-                <div className="text-13 text-text-muted">{u.email}</div>
-              </TableCell>
-              <TableCell>
-                <RoleCell user={u} users={users} roles={roles} isSelf={isSelf} />
-              </TableCell>
-              <TableCell>
-                <TeamCell user={u} teams={teams} />
-              </TableCell>
-              <TableCell>
-                <StatusBadge user={u} />
-              </TableCell>
-              <TableCell className="text-13 text-text-muted">
-                {formatDateTime(u.lastSignInAt)}
-              </TableCell>
-              <TableCell>
-                <UserActions user={u} users={users} roles={roles} isSelf={isSelf} />
-              </TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
+    <>
+      <div
+        role="search"
+        aria-label="Filter people"
+        className="mb-4 grid grid-cols-1 gap-3 rounded-card border border-border bg-surface p-4 shadow-xs sm:grid-cols-2 xl:grid-cols-4"
+      >
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <label htmlFor="usr-q" className="text-13 font-medium text-text">
+            Search
+          </label>
+          <Input
+            id="usr-q"
+            type="search"
+            placeholder="Name or email…"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <label htmlFor="usr-role" className="text-13 font-medium text-text">
+            Role
+          </label>
+          <select
+            id="usr-role"
+            value={roleId}
+            onChange={(e) => setRoleId(e.target.value)}
+            className={controlClass}
+          >
+            <option value="all">All roles</option>
+            {roles.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.name}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <label htmlFor="usr-team" className="text-13 font-medium text-text">
+            Team
+          </label>
+          <select
+            id="usr-team"
+            value={teamId}
+            onChange={(e) => setTeamId(e.target.value)}
+            className={controlClass}
+          >
+            <option value="all">All teams</option>
+            {teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+            <option value="none">No team</option>
+          </select>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <label htmlFor="usr-status" className="text-13 font-medium text-text">
+            Status
+          </label>
+          <select
+            id="usr-status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+            className={controlClass}
+          >
+            <option value="all">All statuses</option>
+            <option value="active">Active</option>
+            <option value="deactivated">Deactivated</option>
+          </select>
+        </div>
+        <div className="flex items-center justify-between gap-3 sm:col-span-2 xl:col-span-4">
+          <p role="status" className="text-13 text-text-muted">
+            Showing {filtered.length} of {users.length} {users.length === 1 ? "person" : "people"}
+          </p>
+          {isFiltered ? (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => {
+                setQ("");
+                setRoleId("all");
+                setTeamId("all");
+                setStatus("all");
+              }}
+            >
+              Clear filters
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={UserPlus}
+          title="No people match these filters"
+          description="Try another search or clear the filters."
+        />
+      ) : (
+        <TableCard
+          title="People"
+          description={`Showing ${String(filtered.length)} of ${String(users.length)} ${users.length === 1 ? "person" : "people"} in Leadbase`}
+        >
+          {wideList ? (
+            <Table framed={false}>
+              <TableCaption>Leadbase users</TableCaption>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Role</TableHead>
+                  <TableHead>Team</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead className="hidden 2xl:table-cell">Last sign-in</TableHead>
+                  <TableHead className="w-16">
+                    <span className="sr-only">Actions</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {filtered.map((u) => {
+                  const isSelf = u.id === me?.user.id;
+                  return (
+                    <TableRow key={u.id}>
+                      <TableCell>
+                        <div className="flex items-center gap-3">
+                          <Avatar name={u.name} />
+                          <div className="min-w-0">
+                            <div className="font-medium">{u.name}</div>
+                            <div className="text-13 text-text-muted">{u.email}</div>
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <RoleCell user={u} users={users} roles={roles} isSelf={isSelf} />
+                      </TableCell>
+                      <TableCell>
+                        <TeamCell user={u} teams={teams} />
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge user={u} />
+                      </TableCell>
+                      <TableCell className="hidden text-13 text-text-muted 2xl:table-cell">
+                        {formatDateTime(u.lastSignInAt)}
+                      </TableCell>
+                      <TableCell>
+                        <UserActions user={u} users={users} roles={roles} isSelf={isSelf} />
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          ) : (
+            <ul aria-label="People" className="divide-y divide-border">
+              {filtered.map((u) => {
+                const isSelf = u.id === me?.user.id;
+                return (
+                  <li key={u.id} className="px-4 py-3">
+                    <div className="flex items-start gap-3">
+                      <Avatar name={u.name} />
+                      <div className="min-w-0 flex-1">
+                        <div className="break-words font-medium text-text">{u.name}</div>
+                        <div className="break-all text-13 text-text-muted">{u.email}</div>
+                        <div className="mt-1">
+                          <StatusBadge user={u} />
+                        </div>
+                      </div>
+                      <UserActions user={u} users={users} roles={roles} isSelf={isSelf} />
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <RoleCell user={u} users={users} roles={roles} isSelf={isSelf} />
+                      <TeamCell user={u} teams={teams} />
+                    </div>
+                    {u.lastSignInAt ? (
+                      <p className="mt-2 text-13 text-text-muted">
+                        Last sign-in {formatDateTime(u.lastSignInAt)}
+                      </p>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </TableCard>
+      )}
+    </>
   );
 }
 
@@ -474,51 +638,55 @@ function InvitesTable({ invites }: { invites: Invite[] }) {
     );
   }
   return (
-    <Table>
-      <TableCaption>Invites</TableCaption>
-      <TableHeader>
-        <TableRow>
-          <TableHead>Email</TableHead>
-          <TableHead>Role</TableHead>
-          <TableHead>Status</TableHead>
-          <TableHead>Invited by</TableHead>
-          <TableHead>Expires</TableHead>
-          <TableHead className="w-28">
-            <span className="sr-only">Actions</span>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {invites.map((i) => (
-          <TableRow key={i.id}>
-            <TableCell className="font-medium">{i.email}</TableCell>
-            <TableCell>{i.role.name}</TableCell>
-            <TableCell>
-              <Badge tone={inviteTone[i.status]}>
-                {i.status === "pending" ? <Clock aria-hidden /> : null}
-                {inviteLabel[i.status]}
-              </Badge>
-            </TableCell>
-            <TableCell className="text-text-muted">{i.invitedBy.name}</TableCell>
-            <TableCell className="text-13 text-text-muted">{formatDateTime(i.expiresAt)}</TableCell>
-            <TableCell>
-              {i.status === "pending" ? (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={revoke.isPending}
-                  onClick={() => revoke.mutate(i.id)}
-                  aria-label={`Revoke invite for ${i.email}`}
-                >
-                  <MailX aria-hidden />
-                  Revoke
-                </Button>
-              ) : null}
-            </TableCell>
+    <TableCard title="Invites" description="People who were invited but have not signed in yet.">
+      <Table framed={false}>
+        <TableCaption>Invites</TableCaption>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Email</TableHead>
+            <TableHead>Role</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead>Invited by</TableHead>
+            <TableHead>Expires</TableHead>
+            <TableHead className="w-28">
+              <span className="sr-only">Actions</span>
+            </TableHead>
           </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+        </TableHeader>
+        <TableBody>
+          {invites.map((i) => (
+            <TableRow key={i.id}>
+              <TableCell className="font-medium">{i.email}</TableCell>
+              <TableCell>{i.role.name}</TableCell>
+              <TableCell>
+                <Badge tone={inviteTone[i.status]}>
+                  {i.status === "pending" ? <Clock aria-hidden /> : null}
+                  {inviteLabel[i.status]}
+                </Badge>
+              </TableCell>
+              <TableCell className="text-text-muted">{i.invitedBy.name}</TableCell>
+              <TableCell className="text-13 text-text-muted">
+                {formatDateTime(i.expiresAt)}
+              </TableCell>
+              <TableCell>
+                {i.status === "pending" ? (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={revoke.isPending}
+                    onClick={() => revoke.mutate(i.id)}
+                    aria-label={`Revoke invite for ${i.email}`}
+                  >
+                    <MailX aria-hidden />
+                    Revoke
+                  </Button>
+                ) : null}
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+      </Table>
+    </TableCard>
   );
 }
 
@@ -543,8 +711,14 @@ export function UsersView() {
       <FreshSessionNotice />
       <Tabs defaultValue="users">
         <TabsList>
-          <TabsTrigger value="users">People</TabsTrigger>
-          <TabsTrigger value="invites">Invites{pending ? ` (${pending} pending)` : ""}</TabsTrigger>
+          <TabsTrigger value="users">
+            <ContactRound aria-hidden className="size-4" />
+            People
+          </TabsTrigger>
+          <TabsTrigger value="invites">
+            <MailPlus aria-hidden className="size-4" />
+            Invites{pending ? ` (${pending} pending)` : ""}
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="users">
           {users.isPending || roles.isPending || teams.isPending ? (

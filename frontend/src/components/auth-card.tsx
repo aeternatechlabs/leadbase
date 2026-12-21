@@ -12,16 +12,19 @@ export function AuthCard({
   footer?: ReactNode;
 }) {
   return (
-    <main className="flex flex-1 items-center justify-center px-4 py-12">
+    <main className="flex flex-1 items-start justify-center px-4 py-8 sm:items-center sm:py-12">
       <div className="w-full max-w-[400px]">
-        <div className="mb-8 flex justify-center">
-          <BrandLockup size="lg" showMaker />
+        <div className="mb-6 flex justify-center sm:mb-8">
+          <BrandLockup size="lg" />
         </div>
         <section
           aria-labelledby="auth-title"
-          className="rounded-card border border-border bg-surface p-8 shadow-[0_1px_2px_rgba(28,25,23,0.04)]"
+          className="rounded-card border border-border bg-surface p-4 shadow-sm min-[420px]:p-6"
         >
-          <h1 id="auth-title" className="font-display text-2xl text-text">
+          <h1
+            id="auth-title"
+            className="text-center text-2xl font-semibold leading-8 tracking-tight text-text break-words"
+          >
             {title}
           </h1>
           <div className="mt-6">{children}</div>

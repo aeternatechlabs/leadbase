@@ -1,8 +1,16 @@
 "use client";
 
 import { worksProspects } from "@leadbase/shared";
-import { Badge, Button, EmptyState } from "@leadbase/ui";
-import { PhoneCall, Store } from "lucide-react";
+import {
+  Avatar,
+  Badge,
+  Button,
+  EmptyState,
+  SegmentedControl,
+  SegmentedItem,
+  SettingsCard,
+} from "@leadbase/ui";
+import { CircleAlert, PhoneCall, Store } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -26,6 +34,7 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
       className={`flex flex-col gap-3 rounded-card border bg-surface p-5 ${active ? "border-primary" : "border-border"}`}
     >
       <div className="flex flex-wrap items-center gap-2">
+        <Avatar name={lead.contact.name} size="md" />
         <Link
           href={`/leads/detail/?id=${lead.id}`}
           className="text-base font-semibold text-text hover:text-primary hover:underline"
@@ -83,22 +92,34 @@ function ProspectQueue({ busy }: { busy: boolean }) {
   if (queue.isPending) return <ListSkeleton label="Loading your prospects" rows={3} />;
   if (queue.isError) return <ListError error={queue.error} onRetry={() => void queue.refetch()} />;
   const blockedList = blocked.length ? (
-    <section aria-label="Blocked prospects" className="flex flex-col gap-2">
-      <h2 className="text-base font-semibold text-text">Can&apos;t be called now</h2>
-      <ul className="flex flex-col divide-y divide-border rounded-card border border-border bg-surface">
-        {blocked.map((p) => (
-          <li key={p.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3">
-            <Link
-              href={`/sourcing/prospects/detail/?id=${p.id}`}
-              className="font-medium text-text hover:text-primary hover:underline"
-            >
-              {p.name}
-            </Link>
-            <span className="font-mono text-13 text-text-muted">{formatPhone(p.e164)}</span>
-            <span className="basis-full text-13 text-danger">{p.reason}</span>
-          </li>
-        ))}
-      </ul>
+    <section aria-label="Blocked prospects">
+      <SettingsCard
+        title="Can't be called now"
+        description="These prospects stay out of the queue until the reason clears."
+        actions={<Badge tone="warning">{blocked.length}</Badge>}
+      >
+        <ul className="divide-y divide-border">
+          {blocked.map((p) => (
+            <li key={p.id} className="flex items-start gap-3 px-5 py-3">
+              <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-warning-tint text-warning">
+                <CircleAlert aria-hidden className="size-3.5" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link
+                    href={`/sourcing/prospects/detail/?id=${p.id}`}
+                    className="text-sm font-medium text-text hover:text-primary hover:underline"
+                  >
+                    {p.name}
+                  </Link>
+                  <span className="font-mono text-xs text-text-muted">{formatPhone(p.e164)}</span>
+                </div>
+                <p className="mt-0.5 text-13 text-text-muted">{p.reason}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      </SettingsCard>
     </section>
   ) : null;
   if (!active)
@@ -107,7 +128,13 @@ function ProspectQueue({ busy }: { busy: boolean }) {
         <EmptyState
           icon={Store}
           title="No prospects to call"
-          description="Prospects assigned to you appear here. When you have worked them all, use Get more on the Prospects page."
+          description="Your assigned prospects with a callable phone number appear here. Review the prospect pool or use Get more when you are ready for another assignment."
+          action={
+            <Button asChild variant="secondary">
+              <Link href="/sourcing/prospects">Open prospects</Link>
+            </Button>
+          }
+          className="py-10"
         />
         {blockedList}
       </div>
@@ -148,6 +175,11 @@ function ProspectQueue({ busy }: { busy: boolean }) {
               className="text-base font-semibold text-text hover:text-primary hover:underline"
             >
               {active.name}
+              {active.contactName && (
+                <span className="block text-sm">
+                  {active.contactName} · {active.jobTitle} · {active.recommendation}
+                </span>
+              )}
             </Link>
             <Badge>{active.businessLine.name}</Badge>
             {active.status === "retry" ? <Badge tone="warning">Retry</Badge> : null}
@@ -234,7 +266,7 @@ export function DialerView() {
             : "Your phone rings first; when you answer, the customer is called from the company number."
         }
       />
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-5 pb-[env(safe-area-inset-bottom)]">
         <LiveCallPanel />
         {wrapLeft > 0 && !current.data?.call ? (
           <p role="status" className="flex items-center gap-3 text-sm text-text-muted">
@@ -249,91 +281,142 @@ export function DialerView() {
           </p>
         ) : null}
         {canProspects ? (
-          <div role="group" aria-label="Queue" className="flex gap-2">
-            <Button
-              size="sm"
-              variant={tab === "leads" ? "primary" : "secondary"}
-              aria-pressed={tab === "leads"}
-              onClick={() => setTab("leads")}
-            >
+          <SegmentedControl label="Queue" className="w-fit self-start">
+            <SegmentedItem active={tab === "leads"} onClick={() => setTab("leads")}>
               My leads
-            </Button>
-            <Button
-              size="sm"
-              variant={tab === "prospects" ? "primary" : "secondary"}
-              aria-pressed={tab === "prospects"}
-              onClick={() => setTab("prospects")}
-            >
+            </SegmentedItem>
+            <SegmentedItem active={tab === "prospects"} onClick={() => setTab("prospects")}>
               My prospects
-            </Button>
-          </div>
+            </SegmentedItem>
+          </SegmentedControl>
         ) : null}
-        {tab === "prospects" && canProspects ? (
-          <ProspectQueue busy={busy} />
-        ) : queue.isPending ? (
-          <ListSkeleton label="Loading the queue" rows={3} />
-        ) : queue.isError ? (
-          <ListError error={queue.error} onRetry={() => void queue.refetch()} />
-        ) : leads.length === 0 ? (
-          <EmptyState
-            icon={PhoneCall}
-            title="No leads to call"
-            description="Leads you own that have a phone number appear here, soonest next action first."
-          />
-        ) : (
-          <>
-            {!busy && active ? (
-              <section aria-label="Next lead" className="flex flex-col gap-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-semibold text-text">
-                    Next lead ({String(Math.min(index, callable.length - 1) + 1)} of{" "}
-                    {String(callable.length)})
-                  </h2>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
-                      disabled={index === 0}
-                      onClick={() => setIndex(Math.max(0, index - 1))}
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.7fr)_minmax(280px,1fr)]">
+          <div className="flex flex-col gap-5">
+            {tab === "prospects" && canProspects ? (
+              <ProspectQueue busy={busy} />
+            ) : queue.isPending ? (
+              <ListSkeleton label="Loading the queue" rows={3} />
+            ) : queue.isError ? (
+              <ListError error={queue.error} onRetry={() => void queue.refetch()} />
+            ) : leads.length === 0 ? (
+              <EmptyState
+                icon={PhoneCall}
+                title="No callable leads"
+                description="Leads assigned to you with a phone number appear here, ordered by next action. Review your leads to check assignments and contact details."
+                action={
+                  <Button asChild variant="secondary">
+                    <Link href="/leads">View leads</Link>
+                  </Button>
+                }
+                className="py-10"
+              />
+            ) : (
+              <>
+                {!busy && active ? (
+                  <section aria-label="Next lead" className="flex flex-col gap-3">
+                    <div className="flex items-center justify-between">
+                      <h2 className="text-base font-semibold text-text">
+                        Next lead ({String(Math.min(index, callable.length - 1) + 1)} of{" "}
+                        {String(callable.length)})
+                      </h2>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+                          disabled={index === 0}
+                          onClick={() => setIndex(Math.max(0, index - 1))}
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
+                          disabled={index >= callable.length - 1}
+                          onClick={() => setIndex(index + 1)}
+                        >
+                          Skip
+                        </button>
+                      </div>
+                    </div>
+                    <QueueCard lead={active} active />
+                  </section>
+                ) : null}
+                {blocked.length ? (
+                  <section aria-label="Blocked leads">
+                    <SettingsCard
+                      title="Can't be called now"
+                      description="These leads stay out of the queue until the reason clears."
+                      actions={<Badge tone="warning">{blocked.length}</Badge>}
                     >
-                      Previous
-                    </button>
-                    <button
-                      type="button"
-                      className="text-13 text-primary hover:underline disabled:text-text-muted disabled:no-underline"
-                      disabled={index >= callable.length - 1}
-                      onClick={() => setIndex(index + 1)}
-                    >
-                      Skip
-                    </button>
-                  </div>
+                      <ul className="divide-y divide-border">
+                        {blocked.map((l) => (
+                          <li key={l.id} className="flex items-start gap-3 px-5 py-3">
+                            <span className="mt-0.5 grid size-6 shrink-0 place-items-center rounded-full bg-warning-tint text-warning">
+                              <CircleAlert aria-hidden className="size-3.5" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Link
+                                  href={`/leads/detail/?id=${l.id}`}
+                                  className="text-sm font-medium text-text hover:text-primary hover:underline"
+                                >
+                                  {l.contact.name}
+                                </Link>
+                                <span className="font-mono text-xs text-text-muted">
+                                  {formatPhone(l.e164)}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-13 text-text-muted">{l.reason}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </SettingsCard>
+                  </section>
+                ) : null}
+              </>
+            )}
+            {/* Phone and tablet: the summary sits after the call controls and queue. */}
+            <section
+              aria-label="Queue summary"
+              className="flex flex-col gap-2 rounded-card border border-border bg-surface p-4 shadow-xs lg:hidden"
+            >
+              <h2 className="text-sm font-semibold text-text">Queue summary</h2>
+              <div className="flex flex-wrap gap-x-5 gap-y-1 text-13">
+                <span className="text-text-muted">
+                  Ready to call{" "}
+                  <span className="font-semibold tabular-nums text-text">{callable.length}</span>
+                </span>
+                <span className="text-text-muted">
+                  Blocked{" "}
+                  <span className="font-semibold tabular-nums text-danger">{blocked.length}</span>
+                </span>
+              </div>
+              <p className="text-13 text-text-muted">
+                Leadbase never dials for you: press Call on each record.
+              </p>
+            </section>
+          </div>
+          <aside className="hidden flex-col gap-3 lg:flex" aria-label="Queue summary">
+            <div className="rounded-card border border-border bg-surface p-5 shadow-xs">
+              <h2 className="text-[15px] font-semibold text-text">Your queue</h2>
+              <dl className="mt-3 flex flex-col gap-3 text-sm">
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-text-muted">Ready to call</dt>
+                  <dd className="font-semibold tabular-nums text-text">{callable.length}</dd>
                 </div>
-                <QueueCard lead={active} active />
-              </section>
-            ) : null}
-            {blocked.length ? (
-              <section aria-label="Blocked leads" className="flex flex-col gap-2">
-                <h2 className="text-base font-semibold text-text">Can&apos;t be called now</h2>
-                <ul className="flex flex-col divide-y divide-border rounded-card border border-border bg-surface">
-                  {blocked.map((l) => (
-                    <li key={l.id} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3">
-                      <Link
-                        href={`/leads/detail/?id=${l.id}`}
-                        className="font-medium text-text hover:text-primary hover:underline"
-                      >
-                        {l.contact.name}
-                      </Link>
-                      <span className="font-mono text-13 text-text-muted">
-                        {formatPhone(l.e164)}
-                      </span>
-                      <span className="basis-full text-13 text-danger">{l.reason}</span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-          </>
-        )}
+                <div className="flex items-center justify-between gap-3">
+                  <dt className="text-text-muted">Blocked</dt>
+                  <dd className="font-semibold tabular-nums text-danger">{blocked.length}</dd>
+                </div>
+              </dl>
+              <p className="mt-4 text-13 text-text-muted">
+                The queue only shows who is next. Leadbase never dials for you: press Call on each
+                record.
+              </p>
+            </div>
+          </aside>
+        </div>
       </div>
     </>
   );

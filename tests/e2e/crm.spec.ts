@@ -50,7 +50,7 @@ async function sendWebsiteForm(page: Page, name: string) {
 
 async function goOnDuty(page: Page) {
   await page.goto("/home/");
-  const duty = page.getByRole("checkbox", { name: "On duty" });
+  const duty = page.getByRole("switch", { name: "On duty" });
   await expect(duty).toBeVisible();
   if ((await duty.getAttribute("aria-checked")) !== "true") {
     await duty.click();
@@ -67,9 +67,14 @@ test("a signed website enquiry creates a lead with consents and notifies the ass
   const name = `Meera Rao ${Date.now()}`;
   await sendWebsiteForm(page, name);
 
-  // The assignee is told live, without a reload.
+  // The assignee is told live, without a reload. Wait for this enquiry's own notification,
+  // because older unread notifications can show the badge before the worker processes the form.
+  await expect(page.getByText(`New website enquiry: ${name}`).first()).toBeVisible();
   await expect(page.getByRole("button", { name: /Notifications, \d+ unread/ })).toBeVisible();
   await page.getByRole("button", { name: /Notifications/ }).click();
+  await expect(
+    page.getByRole("menuitem", { name: new RegExp(`New website enquiry: ${name}`) }),
+  ).toBeVisible();
   await page.getByRole("menuitem", { name: new RegExp(`New website enquiry: ${name}`) }).click();
 
   await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
@@ -140,7 +145,8 @@ test("bulk assign and export are recorded in the audit log", async ({ page }) =>
   await expect(page.getByText(/Unassigned 1 leads/)).toBeVisible();
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export CSV" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Export CSV" }).click();
   expect((await download).suggestedFilename()).toMatch(/^leadbase-leads-.*\.csv$/);
 
   await page.goto("/audit/?type=lead");
@@ -223,7 +229,10 @@ test.describe("phase 2 pages pass axe", () => {
 async function apiPost(page: Page, path: string, data: object) {
   const csrf = (await (await page.request.get(`${API}/api/csrf`)).json()) as { token: string };
   const res = await page.request.post(`${API}${path}`, {
-    headers: { origin: "http://localhost:3000", "x-csrf-token": csrf.token },
+    headers: {
+      origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
+      "x-csrf-token": csrf.token,
+    },
     data,
   });
   expect(res.ok()).toBe(true);
@@ -257,7 +266,8 @@ test("contacts: column picker survives a reload; bulk tag and export are audited
   await expect(page.getByText(/Tagged priority: 1 contacts/)).toBeVisible();
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export CSV" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Export CSV" }).click();
   expect((await download).suggestedFilename()).toMatch(/^leadbase-contacts-.*\.csv$/);
 
   await page.goto("/audit/?type=contact");
@@ -369,7 +379,8 @@ test("tasks: built-in views, filters and a saved view; bulk complete and export 
   await expect(page.getByText(overdue)).toHaveCount(0);
 
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export CSV" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Export CSV" }).click();
   expect((await download).suggestedFilename()).toMatch(/^leadbase-tasks-.*\.csv$/);
 
   await page.goto("/audit/?type=task");

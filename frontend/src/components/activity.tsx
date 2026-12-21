@@ -203,7 +203,7 @@ export function TaskItem({ task, showContact = false }: { task: Task; showContac
         className={cn(
           "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border transition-colors",
           done
-            ? "border-success bg-success text-white"
+            ? "border-success bg-success text-on-primary"
             : "border-border-control hover:border-primary",
         )}
       >
@@ -272,19 +272,23 @@ export function Timeline({ contactId }: { contactId: string }) {
       </p>
     );
   return (
-    <ol className="relative flex flex-col gap-4 border-l border-border pl-5">
+    <ol className="relative flex min-w-0 flex-col gap-4 border-l border-border pl-5">
       {timeline.data.items.map((item) => (
-        <li key={item.id} className="relative">
+        <li key={item.id} className="relative min-w-0">
           <span
             aria-hidden
             className="absolute -left-[25px] top-1.5 size-2.5 rounded-full border-2 border-surface bg-primary"
           />
-          <p className="text-sm font-medium text-text">
+          {/* A consent record carries a WhatsApp id, one long unbroken word, so every line in the
+              timeline breaks inside the column instead of running under the next one. */}
+          <p className="text-sm font-medium text-text [overflow-wrap:anywhere]">
             <span className="sr-only">{kindLabel[item.kind] ?? item.kind}: </span>
             {item.title}
           </p>
           {item.detail ? (
-            <p className="whitespace-pre-line text-13 text-text-muted">{item.detail}</p>
+            <p className="whitespace-pre-line text-13 text-text-muted [overflow-wrap:anywhere]">
+              {item.detail}
+            </p>
           ) : null}
           <p className="text-xs text-text-muted">
             {formatDateTime(item.at)}

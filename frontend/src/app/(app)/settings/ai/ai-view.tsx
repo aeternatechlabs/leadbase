@@ -1,9 +1,9 @@
 "use client";
 
 import { handoffReasonLabels, type HandoffReason } from "@leadbase/shared";
-import { Button, Checkbox, Field, Input, Label, toast } from "@leadbase/ui";
+import { Button, ChipToggle, Field, Input, SettingsCard, Switch, toast } from "@leadbase/ui";
 import { useQuery } from "@tanstack/react-query";
-import { Loader2 } from "lucide-react";
+import { Check, Loader2 } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
@@ -23,14 +23,19 @@ import {
 
 const topics: HandoffReason[] = ["price", "negotiation", "complaint", "legal", "human_request"];
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
+function Card({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description?: string;
+  children: ReactNode;
+}) {
   return (
-    <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-      <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-        {title}
-      </legend>
-      {children}
-    </fieldset>
+    <SettingsCard title={title} description={description}>
+      <div className="flex flex-col gap-4 p-5">{children}</div>
+    </SettingsCard>
   );
 }
 
@@ -92,25 +97,28 @@ function AiForm({ initial, model }: { initial: AiSettings; model: string | null 
       }}
       noValidate
     >
-      <Card title="AI receptionist">
+      <Card
+        title="AI receptionist"
+        description="How the assistant answers, and when it hands a conversation to a person."
+      >
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
         <p className="text-13 text-text-muted">
           Model: <span className="font-mono">{model ?? "not connected"}</span> (set by GEMINI_MODEL
           on the server). The AI always says it is an assistant, never states prices and always
           offers a person.
         </p>
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="ai-on"
-            checked={ai.enabled}
-            onCheckedChange={(v) => setAi({ ...ai, enabled: v === true })}
-          />
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <Label htmlFor="ai-on">AI replies on</Label>
+            <p className="text-sm font-medium text-text">AI replies on</p>
             <p className="text-13 text-text-muted">
               When off, every new message goes straight to a person.
             </p>
           </div>
+          <Switch
+            checked={ai.enabled}
+            aria-label="AI replies on"
+            onCheckedChange={(v) => setAi({ ...ai, enabled: v === true })}
+          />
         </div>
         <div className="flex flex-wrap gap-4">
           <Field
@@ -149,25 +157,27 @@ function AiForm({ initial, model }: { initial: AiSettings; model: string | null 
         </div>
         <div>
           <p className="mb-2 text-sm font-medium text-text">Always hand off these topics</p>
-          <div className="flex flex-wrap gap-4">
-            {topics.map((t) => (
-              <div key={t} className="flex items-center gap-2">
-                <Checkbox
-                  id={`topic-${t}`}
-                  checked={ai.handoffTopics.includes(t)}
-                  onCheckedChange={(on) =>
+          <div className="flex flex-wrap gap-1.5">
+            {topics.map((t) => {
+              const on = ai.handoffTopics.includes(t);
+              return (
+                <ChipToggle
+                  key={t}
+                  on={on}
+                  onClick={() =>
                     setAi({
                       ...ai,
-                      handoffTopics:
-                        on === true
-                          ? [...ai.handoffTopics, t]
-                          : ai.handoffTopics.filter((x) => x !== t),
+                      handoffTopics: on
+                        ? ai.handoffTopics.filter((x) => x !== t)
+                        : [...ai.handoffTopics, t],
                     })
                   }
-                />
-                <Label htmlFor={`topic-${t}`}>{handoffReasonLabels[t]}</Label>
-              </div>
-            ))}
+                >
+                  {on ? <Check aria-hidden /> : null}
+                  {handoffReasonLabels[t]}
+                </ChipToggle>
+              );
+            })}
           </div>
         </div>
         <Area
@@ -176,7 +186,7 @@ function AiForm({ initial, model }: { initial: AiSettings; model: string | null 
           value={ai.tone}
           onChange={(tone) => setAi({ ...ai, tone })}
         />
-        <div>
+        <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save AI settings
@@ -203,7 +213,10 @@ function WhatsappForm({ initial }: { initial: WhatsappSettings }) {
       }}
       noValidate
     >
-      <Card title="WhatsApp replies">
+      <Card
+        title="WhatsApp replies"
+        description="The automatic replies the assistant sends on WhatsApp."
+      >
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
         <Field
           id="wa-keywords"
@@ -236,7 +249,7 @@ function WhatsappForm({ initial }: { initial: WhatsappSettings }) {
           value={w.outOfHoursReply}
           onChange={(v) => setW({ ...w, outOfHoursReply: v })}
         />
-        <div>
+        <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save WhatsApp settings
@@ -260,7 +273,10 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
       }}
       noValidate
     >
-      <Card title="Daily budgets">
+      <Card
+        title="Daily budgets"
+        description="Caps on what automation may spend each day, per provider."
+      >
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
         <p className="text-13 text-text-muted">
           At 80% admins get an alert. At 100% automated use stops for the day; people can still
@@ -316,7 +332,7 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
             />
           </Field>
         </div>
-        <div>
+        <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save budgets
@@ -344,21 +360,21 @@ function AiCallsForm({ initial }: { initial: AiCallSettings }) {
       }}
       noValidate
     >
-      <Card title="AI calls">
+      <Card title="AI calls" description="Recordings, transfers and how often a number is called.">
         {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="calls-store"
-            checked={s.storeRecordings}
-            onCheckedChange={(v) => setS({ ...s, storeRecordings: v === true })}
-          />
+        <div className="flex items-start justify-between gap-4">
           <div>
-            <Label htmlFor="calls-store">Store AI call recordings</Label>
+            <p className="text-sm font-medium text-text">Store AI call recordings</p>
             <p className="text-13 text-text-muted">
               Sarvam records every connected AI call. When this is on, Leadbase copies the recording
               and shows it on the lead. Transcripts and outcomes are stored either way.
             </p>
           </div>
+          <Switch
+            checked={s.storeRecordings}
+            aria-label="Store AI call recordings"
+            onCheckedChange={(v) => setS({ ...s, storeRecordings: v === true })}
+          />
         </div>
         <div className="flex flex-wrap gap-4">
           <Field
@@ -382,7 +398,7 @@ function AiCallsForm({ initial }: { initial: AiCallSettings }) {
           {s.hoursBetweenAttempts} hours apart (TRAI rule). Real customers are called only in the
           outbound hours; listed test numbers at any time.
         </p>
-        <div>
+        <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save AI call settings

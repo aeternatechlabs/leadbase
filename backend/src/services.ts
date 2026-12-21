@@ -1,4 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
+import { plivoCallbackUrl } from "./webhooks/plivo-parse.js";
 import { noIntegrations, type Integrations } from "./integrations/index.js";
 import { createLogger, type Logger } from "./lib/logger.js";
 import type { Mailer } from "./lib/mailer.js";
@@ -20,6 +21,12 @@ import { createNotificationService } from "./modules/notifications/service.js";
 import { createSettingsService } from "./modules/settings/service.js";
 import { createPerformanceService } from "./modules/sourcing/performance.js";
 import { createSourcingService } from "./modules/sourcing/service.js";
+import {
+  createUnifiedCampaigns,
+  type CampaignFunds,
+  type CampaignProvider,
+} from "./modules/sourcing/unified/campaigns.js";
+import { createUnifiedService } from "./modules/sourcing/unified/reporting.js";
 import { createTemplateService } from "./modules/templates/service.js";
 import { createViewService } from "./modules/views/service.js";
 import { createWhatsappService } from "./modules/whatsapp/service.js";
@@ -33,6 +40,10 @@ export type ServiceDeps = {
   webhookBaseUrl?: string;
   /** {API_URL}/webhooks/apify/{APIFY_WEBHOOK_SECRET}; without it no Apify run starts. */
   apifyWebhookUrl?: string | null;
+  /** Unified campaign paid dispatch adapter. Defaults to the deterministic fake. */
+  campaignProvider?: CampaignProvider;
+  /** Provider account funds check for unified campaigns. */
+  campaignFunds?: () => Promise<CampaignFunds>;
   /**
    * The job queue jobs send follow-on jobs to (the reply flow's first reply and follow-up). A
    * getter, because the queue is built after the services. Without it, such a job fails loudly.
@@ -60,6 +71,22 @@ export function vobizUrls(base: string | undefined): WebhookPaths | null {
     recording: `${b}/webhooks/vobiz/recording`,
     notice: `${b}/webhooks/vobiz/notice`,
   };
+}
+
+/** Plivo webhook callbacks are kept separate from Vobiz's legacy paths. */
+export function plivoUrls(base: string | undefined): WebhookPaths | null {
+  if (!base) return null;
+  try {
+    return {
+      answer: plivoCallbackUrl(base, "/webhooks/plivo/answer"),
+      hangup: plivoCallbackUrl(base, "/webhooks/plivo/hangup"),
+      status: plivoCallbackUrl(base, "/webhooks/plivo/status"),
+      recording: plivoCallbackUrl(base, "/webhooks/plivo/recording"),
+      notice: plivoCallbackUrl(base, "/webhooks/plivo/notice"),
+    };
+  } catch {
+    return null;
+  }
 }
 
 const noMail: Mailer = { send: () => Promise.resolve() };
@@ -102,15 +129,27 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     settings,
     notifications,
     apify: integrations.apify,
+    network: integrations.network,
     logger,
     webhookUrl: deps.apifyWebhookUrl ?? null,
-    // The same test as the dialer's: Vobiz keys and the webhook base URL (§11.5 step 11).
-    automaticAvailable: Boolean(integrations.vobiz && vobizUrls(deps.webhookBaseUrl)),
+    automaticAvailable: async () => {
+      const provider =
+        (await settings.dialer()).provider ?? integrations.humanCallProvider ?? "vobiz";
+      return provider === "plivo"
+        ? Boolean(integrations.plivo && plivoUrls(deps.webhookBaseUrl))
+        : Boolean(integrations.vobiz && vobizUrls(deps.webhookBaseUrl));
+    },
   });
   return {
     integrations,
     notice,
     sourcing,
+    unified: createUnifiedService(prisma, { settings }),
+    unifiedCampaigns: createUnifiedCampaigns(prisma, {
+      settings,
+      provider: deps.campaignProvider,
+      fundsProvider: deps.campaignFunds,
+    }),
     performance: createPerformanceService(prisma, { settings }),
     dialer: createDialerService(prisma, {
       settings,
@@ -118,9 +157,15 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
       notifications,
       notice,
       vobiz: integrations.vobiz,
+      plivo: integrations.plivo ?? null,
+      selectedProvider: integrations.humanCallProvider ?? "vobiz",
+      plivoMode: integrations.plivoMode ?? "test",
+      plivoMaxLegs: integrations.plivoMaxLegs ?? 2,
+      plivoOutboundCps: integrations.plivoOutboundCps ?? 1,
       store: integrations.store,
       logger,
       urls: vobizUrls(deps.webhookBaseUrl),
+      plivoUrls: plivoUrls(deps.webhookBaseUrl),
     }),
     recordings: createRecordingService(prisma, { settings, store: integrations.store, logger }),
     settings,

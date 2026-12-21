@@ -2,9 +2,15 @@
 
 import { can } from "@leadbase/shared";
 import {
+  Avatar,
   Badge,
   Button,
   Checkbox,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   EmptyState,
   Input,
   Select,
@@ -19,9 +25,10 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  cn,
   toast,
 } from "@leadbase/ui";
-import { Contact, Download, FileUp, Search } from "lucide-react";
+import { Contact, Download, FileUp, MoreHorizontal, Search } from "lucide-react";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -39,9 +46,10 @@ import {
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { useAgents, useContacts, useTags } from "@/lib/crm-api";
+import { useAgents, useContacts, useTags, type ContactRow } from "@/lib/crm-api";
 import { formatDate, formatPhone, sourceLabel } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
+import { useMediaQuery } from "@/lib/use-media";
 import { useUrlState } from "@/lib/url-state";
 
 const PAGE_SIZE = 25;
@@ -56,6 +64,113 @@ const columns = [
   { id: "source", label: "Source" },
   { id: "created", label: "Created" },
 ] as const;
+
+/** Phone layout: identity and status, phone and email, owner, then a disclosure with the rest. */
+function ContactsMobileList({
+  rows,
+  canBulk,
+  selection,
+  visible,
+}: {
+  rows: ContactRow[];
+  canBulk: boolean;
+  selection: { has: (id: string) => boolean; toggle: (id: string, on: boolean) => void };
+  visible: (id: string) => boolean;
+}) {
+  return (
+    <ul aria-label="Contacts" className="divide-y divide-border">
+      {rows.map((c) => {
+        const selected = selection.has(c.id);
+        return (
+          <li
+            key={c.id}
+            data-state={selected ? "selected" : undefined}
+            className={cn("px-4 py-3", selected && "bg-primary-tint")}
+          >
+            <div className="flex items-start gap-3">
+              {canBulk ? (
+                <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+                  <Checkbox
+                    aria-label={`Select ${c.name}`}
+                    checked={selected}
+                    onCheckedChange={(v) => selection.toggle(c.id, v === true)}
+                  />
+                </label>
+              ) : null}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <Avatar name={c.name} size="sm" />
+                  <Link
+                    href={`/contacts/detail/?id=${c.id}`}
+                    data-row-link
+                    className="break-words text-sm font-semibold text-text hover:text-primary hover:underline"
+                  >
+                    {c.name}
+                  </Link>
+                  {c.existingClient ? <Badge tone="success">Client</Badge> : null}
+                </div>
+                <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
+                  {c.phone ? (
+                    <a
+                      href={`tel:${c.phone}`}
+                      className="w-fit font-mono text-text hover:text-primary hover:underline"
+                    >
+                      {formatPhone(c.phone)}
+                    </a>
+                  ) : null}
+                  {c.email ? (
+                    <a
+                      href={`mailto:${c.email}`}
+                      className="w-fit break-all text-text hover:text-primary hover:underline"
+                    >
+                      {c.email}
+                    </a>
+                  ) : null}
+                  <span>{c.owner?.name ?? "Unassigned"}</span>
+                </p>
+              </div>
+            </div>
+            <details className={cn("mt-1", canBulk && "pl-11")}>
+              <summary className="inline-flex min-h-11 cursor-pointer items-center text-13 font-medium text-primary">
+                Details
+              </summary>
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pt-1 text-13">
+                {c.company && visible("company") ? (
+                  <>
+                    <dt className="text-text-muted">Company</dt>
+                    <dd className="break-words text-text">{c.company.name}</dd>
+                  </>
+                ) : null}
+                {c.tags.length && visible("tags") ? (
+                  <>
+                    <dt className="text-text-muted">Tags</dt>
+                    <dd className="flex flex-wrap gap-1">
+                      {c.tags.map((t) => (
+                        <Badge key={t.id}>{t.name}</Badge>
+                      ))}
+                    </dd>
+                  </>
+                ) : null}
+                {visible("source") ? (
+                  <>
+                    <dt className="text-text-muted">Source</dt>
+                    <dd className="text-text">{sourceLabel(c.source)}</dd>
+                  </>
+                ) : null}
+                {visible("created") ? (
+                  <>
+                    <dt className="text-text-muted">Added</dt>
+                    <dd className="text-text">{formatDate(c.createdAt)}</dd>
+                  </>
+                ) : null}
+              </dl>
+            </details>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export function ContactsView() {
   const url = useUrlState();
@@ -81,6 +196,7 @@ export function ContactsView() {
   // Import creates leads with their contacts, so it needs the same permission as the Import page.
   const canImport = me ? can(me.permissions, "leads.write") : false;
   const rows = contacts.data?.contacts ?? [];
+  const wideList = useMediaQuery("(min-width: 640px)");
   const allIds = rows.map((c) => c.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
@@ -108,22 +224,33 @@ export function ContactsView() {
         description="Everyone who has enquired, with their phones, consent and history."
         actions={
           canExport || canImport ? (
-            <>
-              {canExport ? (
-                <Button variant="secondary" onClick={() => void onExport()}>
-                  <Download aria-hidden />
-                  Export CSV
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="secondary">
+                  <MoreHorizontal aria-hidden />
+                  More
                 </Button>
-              ) : null}
-              {canImport ? (
-                <Button asChild variant="secondary">
-                  <Link href="/import/">
-                    <FileUp aria-hidden />
-                    Import CSV
-                  </Link>
-                </Button>
-              ) : null}
-            </>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-52">
+                {canExport ? (
+                  <DropdownMenuItem onSelect={() => void onExport()}>
+                    <Download aria-hidden />
+                    Export CSV
+                  </DropdownMenuItem>
+                ) : null}
+                {canImport ? (
+                  <>
+                    {canExport ? <DropdownMenuSeparator /> : null}
+                    <DropdownMenuItem asChild>
+                      <Link href="/import/">
+                        <FileUp aria-hidden />
+                        Import CSV
+                      </Link>
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : undefined
         }
       />
@@ -134,14 +261,17 @@ export function ContactsView() {
               Search contacts
             </label>
             <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Search
+                aria-hidden
+                className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+              />
               <Input
                 id="contacts-search"
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name, phone, email…"
-                className="h-8 w-full pl-8 sm:w-56"
+                className="h-9 w-full pl-9 sm:w-56"
               />
             </div>
           </form>
@@ -152,7 +282,7 @@ export function ContactsView() {
               value={url.get("owner") || "any"}
               onValueChange={(v) => url.set({ owner: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Owner">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Owner">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -169,7 +299,7 @@ export function ContactsView() {
               value={url.get("client") || "any"}
               onValueChange={(v) => url.set({ client: v === "any" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Existing client">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Existing client">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -183,7 +313,7 @@ export function ContactsView() {
                 value={url.get("tag") || "any"}
                 onValueChange={(v) => url.set({ tag: v === "any" ? null : v })}
               >
-                <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Tag">
+                <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Tag">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -212,7 +342,7 @@ export function ContactsView() {
               value={url.get("sort") || "-createdAt"}
               onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
             >
-              <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Sort">
+              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Sort">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -252,106 +382,127 @@ export function ContactsView() {
               onDone={selection.clear}
             />
           ) : null}
-          <Table>
-            <TableCaption>Contacts</TableCaption>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                {canBulk ? (
-                  <TableHead pin="select">
-                    <Checkbox
-                      aria-label="Select all contacts on this page"
-                      checked={allSelected ? true : selection.ids.length ? "indeterminate" : false}
-                      onCheckedChange={(v) => selection.setAll(allIds, v === true)}
-                    />
-                  </TableHead>
-                ) : null}
-                <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
-                {columns
-                  .filter((c) => cols.isVisible(c.id))
-                  .map((c) => (
-                    <TableHead key={c.id}>{c.label}</TableHead>
-                  ))}
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {rows.map((c) => (
-                <TableRow key={c.id}>
-                  {canBulk ? (
-                    <TableCell pin="select">
-                      <Checkbox
-                        aria-label={`Select ${c.name}`}
-                        checked={selection.has(c.id)}
-                        onCheckedChange={(v) => selection.toggle(c.id, v === true)}
-                      />
-                    </TableCell>
-                  ) : null}
-                  <TableCell pin={canBulk ? "afterSelect" : "lead"}>
-                    <Link
-                      href={`/contacts/detail/?id=${c.id}`}
-                      data-row-link
-                      title={c.name}
-                      className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
-                    >
-                      {c.name}
-                    </Link>
-                    {c.existingClient ? (
-                      <Badge tone="success" className="ml-2">
-                        Client
-                      </Badge>
+          <div className="overflow-hidden rounded-card border border-border bg-surface shadow-xs">
+            {wideList ? (
+              <Table framed={false}>
+                <TableCaption>Contacts</TableCaption>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    {canBulk ? (
+                      <TableHead pin="select">
+                        <Checkbox
+                          aria-label="Select all contacts on this page"
+                          checked={
+                            allSelected ? true : selection.ids.length ? "indeterminate" : false
+                          }
+                          onCheckedChange={(v) => selection.setAll(allIds, v === true)}
+                        />
+                      </TableHead>
                     ) : null}
-                  </TableCell>
-                  {cols.isVisible("phone") ? (
-                    <TableCell className="font-mono text-13">{formatPhone(c.phone)}</TableCell>
-                  ) : null}
-                  {cols.isVisible("email") ? (
-                    <TableCell className="max-w-56 truncate">{c.email ?? "—"}</TableCell>
-                  ) : null}
-                  {cols.isVisible("company") ? (
-                    <TableCell>
-                      {c.company ? (
-                        <Link
-                          href={`/companies/detail/?id=${c.company.id}`}
-                          className="text-text hover:text-primary hover:underline"
-                        >
-                          {c.company.name}
-                        </Link>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("owner") ? (
-                    <TableCell>
-                      {c.owner?.name ?? <span className="text-text-muted">Unassigned</span>}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("tags") ? (
-                    <TableCell>
-                      {c.tags.length ? (
-                        <span className="flex flex-wrap gap-1">
-                          {c.tags.map((t) => (
-                            <Badge key={t.id}>{t.name}</Badge>
-                          ))}
+                    <TableHead pin={canBulk ? "afterSelect" : "lead"}>Name</TableHead>
+                    {columns
+                      .filter((c) => cols.isVisible(c.id))
+                      .map((c) => (
+                        <TableHead key={c.id}>{c.label}</TableHead>
+                      ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((c) => (
+                    <TableRow key={c.id}>
+                      {canBulk ? (
+                        <TableCell pin="select">
+                          <Checkbox
+                            aria-label={`Select ${c.name}`}
+                            checked={selection.has(c.id)}
+                            onCheckedChange={(v) => selection.toggle(c.id, v === true)}
+                          />
+                        </TableCell>
+                      ) : null}
+                      <TableCell pin={canBulk ? "afterSelect" : "lead"}>
+                        <span className="flex items-center gap-2.5">
+                          <Avatar name={c.name} size="sm" />
+                          <Link
+                            href={`/contacts/detail/?id=${c.id}`}
+                            data-row-link
+                            title={c.name}
+                            className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                          >
+                            {c.name}
+                          </Link>
+                          {c.existingClient ? (
+                            <Badge tone="success" className="ml-1">
+                              Client
+                            </Badge>
+                          ) : null}
                         </span>
-                      ) : (
-                        "—"
-                      )}
-                    </TableCell>
-                  ) : null}
-                  {cols.isVisible("source") ? <TableCell>{sourceLabel(c.source)}</TableCell> : null}
-                  {cols.isVisible("created") ? (
-                    <TableCell>{formatDate(c.createdAt)}</TableCell>
-                  ) : null}
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          <Pager
-            page={page}
-            pageSize={PAGE_SIZE}
-            total={total}
-            onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
-          />
+                      </TableCell>
+                      {cols.isVisible("phone") ? (
+                        <TableCell className="font-mono text-13">{formatPhone(c.phone)}</TableCell>
+                      ) : null}
+                      {cols.isVisible("email") ? (
+                        <TableCell className="max-w-56 truncate">{c.email ?? "—"}</TableCell>
+                      ) : null}
+                      {cols.isVisible("company") ? (
+                        <TableCell>
+                          {c.company ? (
+                            <Link
+                              href={`/companies/detail/?id=${c.company.id}`}
+                              className="text-text hover:text-primary hover:underline"
+                            >
+                              {c.company.name}
+                            </Link>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("owner") ? (
+                        <TableCell>
+                          {c.owner?.name ?? <span className="text-text-muted">Unassigned</span>}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("tags") ? (
+                        <TableCell>
+                          {c.tags.length ? (
+                            <span className="flex flex-wrap gap-1">
+                              {c.tags.map((t) => (
+                                <Badge key={t.id}>{t.name}</Badge>
+                              ))}
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </TableCell>
+                      ) : null}
+                      {cols.isVisible("source") ? (
+                        <TableCell>{sourceLabel(c.source)}</TableCell>
+                      ) : null}
+                      {cols.isVisible("created") ? (
+                        <TableCell>{formatDate(c.createdAt)}</TableCell>
+                      ) : null}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <ContactsMobileList
+                rows={rows}
+                canBulk={canBulk}
+                selection={selection}
+                visible={cols.isVisible}
+              />
+            )}
+            <div className="border-t border-border px-5 py-2">
+              <Pager
+                className="mt-0"
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onPage={(p) => url.set({ page: String(p) }, { keepPage: true })}
+              />
+            </div>
+          </div>
         </>
       )}
     </>

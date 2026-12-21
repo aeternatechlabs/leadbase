@@ -15,7 +15,7 @@ const FORM_SECRET = "test-website-form-secret-0123456789abcdef";
 async function csrf(page: Page) {
   const res = await page.request.get(`${API}/api/csrf`);
   return {
-    origin: "http://localhost:3000",
+    origin: process.env.LB_ISOLATED ? "http://localhost:3308" : "http://localhost:3000",
     "x-csrf-token": ((await res.json()) as { token: string }).token,
   };
 }
@@ -172,7 +172,7 @@ test("click-to-call rings the agent, records, needs an outcome, and the playback
 
   // 5. Calls and recordings: the recording plays in the CRM and the playback is audited (§3.4).
   await page.goto("/calls/?channel=human");
-  await expect(page.getByRole("heading", { name: "Calls and recordings", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Call history", level: 1 })).toBeVisible();
   const row = page.getByRole("row", { name: new RegExp(name) });
   await expect(row.getByText("Recorded")).toBeVisible();
   await expectAccessible(page);
@@ -219,8 +219,13 @@ test("an inbound call rings the on-duty agent, and a missed one creates a callba
   });
   await vobiz(page, "/webhooks/vobiz/hangup", { CallUUID: uuid, Direction: "inbound" });
 
-  await page.goto("/tasks/");
-  await expect(page.getByText(`Missed call: call back Caller +${caller}`)).toBeVisible();
+  // Hangup is processed by the test queue after the webhook acknowledgement.
+  await expect(async () => {
+    await page.goto("/tasks/?assignee=any&q=" + caller);
+    await expect(page.getByText(`Missed call: call back Caller +${caller}`)).toBeVisible({
+      timeout: 2000,
+    });
+  }).toPass({ timeout: 15000 });
   await page.goto("/calls/?direction=inbound");
   await expect(
     page.getByRole("row", { name: new RegExp(`Caller \\+${caller}`) }).getByText("Missed"),

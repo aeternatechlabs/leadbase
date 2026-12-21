@@ -86,12 +86,11 @@ export async function breakGlassCode(code: string, kind: "totp" | "backup") {
 
 export function useSignOut() {
   const queryClient = useQueryClient();
-  const router = useRouter();
   return async () => {
-    await authApi("/sign-out").catch(() => undefined);
+    await authApi("/sign-out");
     queryClient.clear();
     forgetListState();
-    router.replace("/login/");
+    window.location.replace("/");
   };
 }
 

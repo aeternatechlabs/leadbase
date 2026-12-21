@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  ADMIN,
   API,
   OTHER_TENANT,
   TENANT,
@@ -19,9 +20,10 @@ test("admin invites a colleague, who signs in and sees only what their role allo
 
   // Admin pages live in the Settings area, which opens on Users for admins.
   await page
-    .getByRole("navigation", { name: "Main" })
-    .getByRole("link", { name: "Settings" })
+    .getByRole("banner")
+    .getByRole("button", { name: /account menu/i })
     .click();
+  await page.getByRole("menuitem", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "Settings" })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1, name: "Users" })).toBeVisible();
   await page.getByRole("button", { name: "Invite colleague" }).click();
@@ -36,7 +38,7 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   const mail = await latestEmailTo(email);
   expect(mail.from).toBe("no-reply@aeternatechlabs.com");
   expect(mail.subject).toBe("Ravi M invited you to Leadbase");
-  const link = /http:\/\/localhost:3000\/invite\/\?token=[\w%-]+/.exec(mail.text)?.[0];
+  const link = /http:\/\/localhost:(?:3000|3308)\/invite\/\?token=[\w%-]+/.exec(mail.text)?.[0];
   expect(link).toBeTruthy();
 
   const context = await browser.newContext();
@@ -44,15 +46,20 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   await colleague.goto(link ?? "");
   await expect(colleague.getByText("Lead gen agent")).toBeVisible();
   await colleague.getByRole("button", { name: "Sign in with Microsoft" }).click();
-  await colleague.waitForURL(/127\.0\.0\.1:4455/);
+  await colleague.waitForURL(/127\.0\.0\.1:4456/);
   await expect(colleague.getByLabel("Email")).toHaveValue(email);
   await completeMicrosoft(colleague, { name: "Priya K" });
-  await colleague.waitForURL(/localhost:3000\/home\/$/);
+  await colleague.waitForURL(/localhost:(?:3000|3308)\/home\/$/);
 
   const nav = colleague.getByRole("navigation", { name: "Main" });
-  await expect(nav.getByRole("link", { name: "Home" })).toBeVisible();
+  await expect(nav.getByRole("link", { name: "Home", exact: true })).toBeVisible();
   // A lead gen agent has no settings permission, so the Settings area isn't offered at all.
-  await expect(nav.getByRole("link", { name: "Settings" })).toHaveCount(0);
+  await expect(
+    colleague.getByRole("banner").getByRole("link", { name: "Settings", exact: true }),
+  ).toHaveCount(0);
+  await colleague.getByRole("button", { name: /account menu/i }).click();
+  await expect(colleague.getByRole("menuitem", { name: "Settings", exact: true })).toHaveCount(0);
+  await colleague.keyboard.press("Escape");
   await expect(nav.getByRole("link", { name: "Dialer" })).toBeVisible();
 
   await colleague.goto("/settings/users/");
@@ -113,11 +120,23 @@ for (const r of refusals) {
   });
 }
 
+test("marketing sign-in opens Microsoft once and returning members see the dashboard link", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page.locator("header a.signin:visible").first().click();
+  await completeMicrosoft(page, { ...ADMIN, tid: TENANT });
+  await page.waitForURL("/home/");
+  await page.goto("/tour/");
+  await expect(page.locator("header a.signin:visible").first()).toHaveText("Open dashboard");
+});
+
 test("signing out ends the session", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.getByRole("button", { name: /account menu/i }).click();
+  await page.getByRole("button", { name: /Ravi M Admin|account menu/i }).click();
   await page.getByRole("menuitem", { name: "Sign out" }).click();
-  await page.waitForURL(/\/login\/$/);
+  await page.waitForURL("/");
+  await expect(page.locator("header a.signin").first()).toHaveText("Sign in");
   await page.goto("/home/");
   await page.waitForURL(/\/login\/$/);
   expect((await page.request.get(`${API}/api/me`)).status()).toBe(401);

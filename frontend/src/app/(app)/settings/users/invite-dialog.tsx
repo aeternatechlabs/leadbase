@@ -1,8 +1,9 @@
 "use client";
 
+import { worksProspects } from "@leadbase/shared";
 import {
   Button,
-  Checkbox,
+  ChipToggle,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -12,7 +13,6 @@ import {
   DialogTrigger,
   Field,
   Input,
-  Label,
   Select,
   SelectContent,
   SelectItem,
@@ -52,6 +52,18 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     }
   }
 
+  // Business lines are asked for only when the chosen role works prospects.
+  const selectedRole = roles.find((r) => r.id === roleId);
+  const sellsProspects = selectedRole
+    ? worksProspects(selectedRole.permissions, selectedRole.name)
+    : false;
+
+  function chooseRole(id: string) {
+    setRoleId(id);
+    const role = roles.find((r) => r.id === id);
+    if (!role || !worksProspects(role.permissions, role.name)) setLineIds([]);
+  }
+
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const email = String(new FormData(e.currentTarget).get("email")).trim();
@@ -65,7 +77,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
         email,
         roleId,
         teamId: teamId === NO_TEAM ? null : teamId,
-        businessLineIds: lineIds,
+        businessLineIds: sellsProspects ? lineIds : [],
       });
       reset(false);
     } catch (err) {
@@ -91,78 +103,110 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
             expires in 48 hours.
           </DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-4" onSubmit={(e) => void onSubmit(e)} noValidate>
-          <Field id="invite-email" label="Office email" error={errors.email}>
-            <Input
+        <form className="flex flex-col gap-5" onSubmit={(e) => void onSubmit(e)} noValidate>
+          <section aria-labelledby="invite-identity" className="flex flex-col gap-3">
+            <h3 id="invite-identity" className="text-sm font-semibold text-text">
+              Identity
+            </h3>
+            <Field
               id="invite-email"
-              name="email"
-              type="email"
-              placeholder="name@aeternatechlabs.com"
-              autoComplete="off"
-              aria-invalid={errors.email ? true : undefined}
-              aria-describedby={errors.email ? "invite-email-error" : undefined}
-            />
-          </Field>
-          <Field id="invite-role" label="Role" error={errors.roleId}>
-            <Select value={roleId} onValueChange={setRoleId}>
-              <SelectTrigger
-                id="invite-role"
-                aria-invalid={errors.roleId ? true : undefined}
-                aria-describedby={errors.roleId ? "invite-role-error" : undefined}
-              >
-                <SelectValue placeholder="Choose a role" />
-              </SelectTrigger>
-              <SelectContent>
-                {roles.map((r) => (
-                  <SelectItem key={r.id} value={r.id}>
-                    {r.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field id="invite-team" label="Team (optional)" error={errors.teamId}>
-            <Select value={teamId} onValueChange={setTeamId}>
-              <SelectTrigger id="invite-team">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NO_TEAM}>No team</SelectItem>
-                {teams.map((t) => (
-                  <SelectItem key={t.id} value={t.id}>
-                    {t.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          {lines.data?.lines.length ? (
-            <fieldset className="flex flex-col gap-2">
-              <legend className="text-sm font-medium text-text">
-                Business lines (for lead generation roles)
-              </legend>
-              <p className="text-13 text-text-muted">
-                What they sell. They receive prospects from these lines once they accept and go on
-                duty. None chosen means the default line.
-              </p>
-              <div className="flex flex-wrap gap-x-6 gap-y-2">
-                {lines.data.lines.map((l) => (
-                  <div key={l.id} className="flex items-center gap-2">
-                    <Checkbox
-                      id={`invite-line-${l.id}`}
-                      checked={lineIds.includes(l.id)}
-                      onCheckedChange={(v) =>
-                        setLineIds((cur) =>
-                          v === true ? [...cur, l.id] : cur.filter((x) => x !== l.id),
-                        )
-                      }
-                    />
-                    <Label htmlFor={`invite-line-${l.id}`}>{l.name}</Label>
-                  </div>
-                ))}
-              </div>
-            </fieldset>
-          ) : null}
+              label="Office email"
+              hint="Required. They sign in with Microsoft using this address."
+              error={errors.email}
+            >
+              <Input
+                id="invite-email"
+                name="email"
+                type="email"
+                placeholder="name@aeternatechlabs.com"
+                autoComplete="off"
+                aria-invalid={errors.email ? true : undefined}
+                aria-describedby={errors.email ? "invite-email-error" : "invite-email-hint"}
+                aria-required
+              />
+            </Field>
+          </section>
+          <section
+            aria-labelledby="invite-access"
+            className="flex flex-col gap-3 border-t border-border pt-4"
+          >
+            <h3 id="invite-access" className="text-sm font-semibold text-text">
+              Access
+            </h3>
+            <Field
+              id="invite-role"
+              label="Role"
+              hint="Required. Sets what they can see and do."
+              error={errors.roleId}
+            >
+              <Select value={roleId} onValueChange={chooseRole}>
+                <SelectTrigger
+                  id="invite-role"
+                  aria-invalid={errors.roleId ? true : undefined}
+                  aria-describedby={errors.roleId ? "invite-role-error" : "invite-role-hint"}
+                  aria-required
+                >
+                  <SelectValue placeholder="Choose a role" />
+                </SelectTrigger>
+                <SelectContent>
+                  {roles.map((r) => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+          </section>
+          <section
+            aria-labelledby="invite-assign"
+            className="flex flex-col gap-3 border-t border-border pt-4"
+          >
+            <h3 id="invite-assign" className="text-sm font-semibold text-text">
+              Assignment
+            </h3>
+            <Field id="invite-team" label="Team (optional)" error={errors.teamId}>
+              <Select value={teamId} onValueChange={setTeamId}>
+                <SelectTrigger id="invite-team">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NO_TEAM}>No team</SelectItem>
+                  {teams.map((t) => (
+                    <SelectItem key={t.id} value={t.id}>
+                      {t.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            {sellsProspects && lines.data?.lines.length ? (
+              <fieldset className="flex flex-col gap-2">
+                <legend className="text-sm font-medium text-text">Business lines (optional)</legend>
+                <p className="text-13 text-text-muted">
+                  Shown because this role works prospects. What they sell. They receive prospects
+                  from these lines once they accept and go on duty. None chosen means the default
+                  line.
+                </p>
+                <div className="flex flex-wrap gap-x-6 gap-y-2">
+                  {lines.data.lines.map((l) => {
+                    const on = lineIds.includes(l.id);
+                    return (
+                      <ChipToggle
+                        key={l.id}
+                        on={on}
+                        onClick={() =>
+                          setLineIds((cur) => (on ? cur.filter((x) => x !== l.id) : [...cur, l.id]))
+                        }
+                      >
+                        {l.name}
+                      </ChipToggle>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            ) : null}
+          </section>
           <DialogFooter>
             <Button variant="secondary" onClick={() => reset(false)}>
               Cancel

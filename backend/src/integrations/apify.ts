@@ -5,6 +5,8 @@
 const API = "https://api.apify.com/v2";
 
 export type ApifyRunState = {
+  finishedAt?: string;
+  build?: string;
   id: string;
   /** READY | RUNNING | SUCCEEDED | FAILED | ABORTING | ABORTED | TIMING-OUT | TIMED-OUT */
   status: string;
@@ -34,6 +36,9 @@ export type ApifyPlace = {
 };
 
 export type ApifyClient = {
+  /** Validate input without starting a paid run. */
+  validateInput?(actor: string, input: Record<string, unknown>): Promise<void>;
+  inputIndustries?(actor: string): Promise<string[]>;
   /** Starts an actor run. Throws with Apify's error type when Apify refuses it. */
   startRun(input: {
     actor: string;
@@ -42,7 +47,8 @@ export type ApifyClient = {
     webhookUrl: string;
   }): Promise<ApifyRunState>;
   getRun(runId: string): Promise<ApifyRunState>;
-  datasetItems(datasetId: string, limit: number): Promise<ApifyPlace[]>;
+  deleteDataset?(id: string): Promise<void>;
+  datasetItems(datasetId: string, limit: number, offset?: number): Promise<unknown[]>;
   /** Cheap authenticated read, for Settings → Integrations and the input check. */
   me(): Promise<{ username: string; plan: string }>;
   /**
@@ -71,8 +77,35 @@ export class ApifyError extends Error {
   }
 }
 
+/** Some actors finish successfully while returning a diagnostic instead of leads. */
+export class ApifyOutputError extends Error {
+  constructor(message: string) {
+    super(apifyErrorMessage(new Error(message)));
+    this.name = "ApifyOutputError";
+  }
+}
+
+export function apifyErrorMessage(error: unknown): string {
+  const detail = error instanceof Error ? error.message : "Unknown provider error";
+  const cause =
+    error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
+  const code =
+    typeof cause?.code === "string" && /^[A-Z_0-9]+$/.test(cause.code) ? ` (${cause.code})` : "";
+  return `${error instanceof ApifyError ? `${error.type}: ` : ""}${detail}${code}`
+    .replace(/apify_api_[\w-]+/gi, "[redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, "[number redacted]")
+    .replace(/[^\s@]+@[^\s@]+/g, "[email redacted]")
+    .replace(/https?:\/\/[^\s"<>]+/gi, "[URL redacted]")
+    .slice(0, 500);
+}
+
 function runState(data: Record<string, unknown>): ApifyRunState {
   return {
+    ...(typeof data.finishedAt === "string" && Number.isFinite(Date.parse(data.finishedAt))
+      ? { finishedAt: new Date(data.finishedAt).toISOString() }
+      : {}),
+    build: typeof data.buildId === "string" ? data.buildId : undefined,
     id: typeof data.id === "string" ? data.id : "",
     status: typeof data.status === "string" ? data.status : "",
     datasetId: typeof data.defaultDatasetId === "string" ? data.defaultDatasetId : null,
@@ -104,6 +137,25 @@ export function createApifyClient(token: string): ApifyClient {
   }
 
   return {
+    async validateInput(actor, input) {
+      await call(`/actors/${actor.replace("/", "~")}/validate-input`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    async inputIndustries(actor) {
+      const result = (await call(`/acts/${actor.replace("/", "~")}/builds/default`)) as {
+        data: { inputSchema?: string };
+      };
+      const schema = JSON.parse(result.data.inputSchema ?? "{}") as {
+        properties?: Record<string, { items?: { enum?: unknown[] } }>;
+      };
+      return (
+        schema.properties?.company_industry?.items?.enum ??
+        schema.properties?.industries?.items?.enum ??
+        []
+      ).filter((value): value is string => typeof value === "string");
+    },
     async startRun({ actor, input, maxTotalChargeUsd, webhookUrl }) {
       // An ad-hoc webhook for this run only: base64 JSON in the `webhooks` query parameter.
       const webhooks = Buffer.from(
@@ -137,11 +189,15 @@ export function createApifyClient(token: string): ApifyClient {
       return runState(res.data);
     },
 
-    async datasetItems(datasetId, limit) {
+    async deleteDataset(id) {
+      await call(`/datasets/${encodeURIComponent(id)}`, { method: "DELETE" });
+    },
+    async datasetItems(datasetId, limit, offset = 0) {
       const res = await call(
-        `/datasets/${encodeURIComponent(datasetId)}/items?clean=true&format=json&limit=${String(limit)}`,
+        `/datasets/${encodeURIComponent(datasetId)}/items?offset=${String(offset)}&clean=true&format=json&limit=${String(limit)}`,
       );
-      return Array.isArray(res) ? (res as ApifyPlace[]) : [];
+      if (!Array.isArray(res)) throw Error("Invalid dataset");
+      return res as unknown[];
     },
 
     async me() {

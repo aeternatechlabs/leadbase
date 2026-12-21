@@ -1,9 +1,11 @@
 import { createPrismaClient } from "@leadbase/db";
+import { GOOGLE_MAPS_ACTOR } from "@leadbase/shared";
 import { loadEnv } from "./config/env.js";
 import { integrationsFromEnv } from "./integrations/index.js";
 import { createLogger } from "./lib/logger.js";
 import { createMailer } from "./lib/mailer.js";
 import { createPgBossQueue, startPgBoss, startWorkers } from "./lib/queue.js";
+import { createApifyCampaignProvider } from "./modules/sourcing/unified/campaigns.js";
 import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 
 // The leadbase-worker process (MASTER-PLAN §2, §6). It runs every pg-boss job: website form
@@ -15,23 +17,62 @@ import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 const env = loadEnv();
 const logger = createLogger(env.LOG_LEVEL);
 const prisma = createPrismaClient(env.DATABASE_URL);
+const integrations = integrationsFromEnv(env);
+const apify = integrations.apify;
+const apifyWebhook = apifyWebhookUrl(env.WEBHOOK_BASE_URL ?? env.API_URL, env.APIFY_WEBHOOK_SECRET);
 // Only the worker runs cron schedules; the API's pg-boss instance only sends.
 const boss = await startPgBoss(env.DATABASE_URL, logger, { schedule: true });
 // Jobs that start other jobs: the website form's first WhatsApp reply, then its follow-up.
 const queue = createPgBossQueue(boss);
 const services = createServices(prisma, {
-  integrations: integrationsFromEnv(env),
+  integrations,
   mailer: createMailer(env),
   logger,
-  webhookBaseUrl: env.WEBHOOK_BASE_URL,
-  apifyWebhookUrl: apifyWebhookUrl(env.WEBHOOK_BASE_URL ?? env.API_URL, env.APIFY_WEBHOOK_SECRET),
   queue: () => queue,
+  webhookBaseUrl: env.WEBHOOK_BASE_URL,
+  apifyWebhookUrl: apifyWebhook,
+  campaignProvider:
+    integrations.apify && apifyWebhook
+      ? createApifyCampaignProvider({
+          client: integrations.apify,
+          actor: GOOGLE_MAPS_ACTOR,
+          webhookUrl: apifyWebhook,
+        })
+      : undefined,
+  campaignFunds: apify
+    ? async () => {
+        try {
+          const limits = await apify.limits();
+          return {
+            known: true,
+            remainingMicroUsd: Math.max(
+              0,
+              Math.round((limits.maxUsd - limits.usedUsd) * 1_000_000),
+            ),
+          };
+        } catch {
+          return { known: false, remainingMicroUsd: null };
+        }
+      }
+    : undefined,
 });
 await startWorkers(boss, jobHandlers(services), logger);
 
+let stopping = false;
+async function fallback() {
+  try {
+    await services.sourcing.pollRuns();
+    await services.sourcing.checkNextMobile();
+  } catch {
+    logger.warn("Search status refresh failed");
+  }
+  if (!stopping) setTimeout(() => void fallback(), 5000 + Math.random() * 1200).unref();
+}
+void fallback();
 logger.info("leadbase worker running");
 
 function shutdown(signal: string) {
+  stopping = true;
   logger.info({ signal }, "worker shutting down");
   void boss
     .stop({ graceful: true, timeout: 8_000 })

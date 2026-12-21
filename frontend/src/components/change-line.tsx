@@ -4,7 +4,6 @@ import { moveSkipReasonLabels, websiteRuleLabels, type MoveSkipReason } from "@l
 import {
   Badge,
   Button,
-  Checkbox,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -16,6 +15,7 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  Switch,
 } from "@leadbase/ui";
 import { Loader2 } from "lucide-react";
 import { useState } from "react";
@@ -270,8 +270,13 @@ export function ChangeLineDialog({
                   <ul className="flex flex-col gap-1.5">
                     {list.map((m) => (
                       <li key={m.id} className="flex items-center gap-2 text-13">
-                        <Checkbox
-                          id={`cl-${m.id}`}
+                        <span className="text-text">{m.name}</span>
+                        {m.onDuty ? <Badge tone="success">On duty</Badge> : null}
+                        <span className="ml-auto tabular-nums text-text-muted">
+                          {String(m.untouched)} untouched
+                        </span>
+                        <Switch
+                          aria-label={`Include ${m.name}`}
                           checked={!unticked.has(m.id)}
                           onCheckedChange={(v) => {
                             const next = new Set(unticked);
@@ -280,13 +285,6 @@ export function ChangeLineDialog({
                             setUnticked(next);
                           }}
                         />
-                        <label htmlFor={`cl-${m.id}`} className="text-text">
-                          {m.name}
-                        </label>
-                        {m.onDuty ? <Badge tone="success">On duty</Badge> : null}
-                        <span className="ml-auto tabular-nums text-text-muted">
-                          {String(m.untouched)} untouched
-                        </span>
                       </li>
                     ))}
                   </ul>

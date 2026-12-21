@@ -236,9 +236,16 @@ export const waApi = {
   setBudgets: (b: BudgetSettings) => api("/api/settings/budgets", { method: "PUT", body: b }),
   integrations: () =>
     api<{
-      configured: { meta: boolean; gemini: boolean; sarvam: boolean; r2: boolean; vobiz: boolean };
+      configured: {
+        meta: boolean;
+        gemini: boolean;
+        sarvam: boolean;
+        r2: boolean;
+        vobiz: boolean;
+        plivo?: boolean;
+      };
     }>("/api/integrations"),
-  testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2" | "vobiz") =>
+  testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2" | "vobiz" | "plivo") =>
     api<{ ok: boolean; detail: string; ms: number }>(`/api/integrations/${name}/test`, {
       method: "POST",
     }),

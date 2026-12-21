@@ -83,12 +83,24 @@ export const envSchema = z
     VOBIZ_CALLER_ID: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
     /** Empty until a 140-series number exists; cold leads stay blocked without it (§3.1). */
     VOBIZ_CALLER_ID_140: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    TEAM_CALL_PROVIDER: z.enum(["vobiz", "plivo"]).default("vobiz"),
+    PLIVO_AUTH_ID: optional(z.string().min(4)),
+    PLIVO_AUTH_TOKEN: optional(z.string().min(16)),
+    PLIVO_CALLER_ID: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    PLIVO_CALLER_ID_140: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
+    PLIVO_LIVE_MODE: z.enum(["test", "service"]).default("test"),
+    PLIVO_LOCAL_MAX_LEGS: z.coerce.number().int().min(2).default(2),
+    PLIVO_OUTBOUND_CPS: z.coerce.number().int().positive().default(1),
     /** Public HTTPS base of /webhooks/* that Vobiz calls back (the leadbase-dev tunnel locally). */
     WEBHOOK_BASE_URL: optional(z.url()),
     /** Sarvam Model API key (indus.sarvam.ai), for the recording notice clips in EN/HI/KN (§3.4). */
     SARVAM_TTS_API_KEY: optional(z.string().min(16)),
     // Phase 8A: Apify lead sourcing (§11.5). The webhook secret is the path segment of
     // /webhooks/apify/{secret}, generated on each server.
+    TWILIO_LINE_STATUS: optional(z.enum(["on", "off"])),
+    TWILIO_ACCOUNT_SID: optional(z.string().regex(/^AC[a-fA-F0-9]{32}$/)),
+    TWILIO_AUTH_TOKEN: optional(z.string().min(20)),
+    TWILIO_CHECK_MICRO_USD: optional(z.coerce.number().int().positive()),
     APIFY_TOKEN: optional(z.string().min(20)),
     APIFY_WEBHOOK_SECRET: optional(z.string().min(32)),
   })

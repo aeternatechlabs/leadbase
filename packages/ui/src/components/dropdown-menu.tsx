@@ -18,7 +18,7 @@ export function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 min-w-44 rounded-input border border-border bg-surface p-1 shadow-md data-[state=open]:animate-fade-in",
+          "z-50 min-w-44 rounded-card border border-border bg-surface p-1 shadow-popover data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}
@@ -63,7 +63,7 @@ export function DropdownMenuCheckboxItem({
       }}
       {...props}
     >
-      <span className="absolute left-2 flex size-4 items-center justify-center rounded-[4px] border border-border-control">
+      <span className="absolute left-2 flex size-4 items-center justify-center rounded-sm border-[1.5px] border-border-control">
         <MenuPrimitive.ItemIndicator>
           <Check aria-hidden className="size-3.5 text-primary" strokeWidth={3} />
         </MenuPrimitive.ItemIndicator>

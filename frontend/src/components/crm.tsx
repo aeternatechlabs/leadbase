@@ -10,7 +10,7 @@ import {
 import {
   Badge,
   Button,
-  Checkbox,
+  ChipToggle,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -25,7 +25,9 @@ import {
   DropdownMenuTrigger,
   Field,
   Input,
-  Label,
+  SegmentedControl,
+  SegmentedItem,
+  Switch,
   cn,
   toast,
 } from "@leadbase/ui";
@@ -122,8 +124,9 @@ export function FilterMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          variant="secondary"
+          variant="filter"
           size="sm"
+          data-active={count > 0}
           aria-label={count ? `${label}, ${count} selected` : label}
         >
           {label}
@@ -170,15 +173,12 @@ export function SavedViews({
   query,
   onApply,
   builtIn,
-  quiet,
 }: {
   module: ViewModule;
   query: string;
   onApply: (query: string) => void;
   /** Fixed views shipped with the list. They replace "All records" and can't be deleted. */
   builtIn?: { name: string; query: string }[];
-  /** Borderless, for a toolbar whose filters carry the borders */
-  quiet?: boolean;
 }) {
   const views = useViews(module);
   const me = useMe().data;
@@ -225,7 +225,7 @@ export function SavedViews({
     <>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant={quiet ? "ghost" : "secondary"} size="sm">
+          <Button variant="filter" size="sm">
             <Bookmark aria-hidden />
             {current ? current.name : "Views"}
             <ChevronDown aria-hidden />
@@ -292,13 +292,18 @@ export function SavedViews({
               />
             </Field>
             {isAdmin ? (
-              <div className="flex items-center gap-2">
-                <Checkbox
-                  id="view-shared"
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-text">Share with everyone</p>
+                  <p className="mt-0.5 text-13 text-text-muted">
+                    Everyone can open it. Leave it off to keep it to yourself.
+                  </p>
+                </div>
+                <Switch
+                  aria-label="Share with everyone"
                   checked={shared}
                   onCheckedChange={(v) => setShared(v === true)}
                 />
-                <Label htmlFor="view-shared">Share with everyone</Label>
               </div>
             ) : null}
             <DialogFooter>
@@ -337,23 +342,25 @@ export function ConsentSourceFields({
         Tick only what the customer agreed to. Calls and AI calls about an enquiry are allowed for 7
         days, then need a new enquiry.
       </p>
-      <div className="flex flex-wrap gap-4">
-        {consentChannels.map((ch) => (
-          <div key={ch} className="flex items-center gap-2">
-            <Checkbox
-              id={`${idPrefix}-${ch}`}
-              checked={value.channels.includes(ch)}
-              onCheckedChange={(on) =>
+      <div className="flex flex-wrap gap-1.5">
+        {consentChannels.map((ch) => {
+          const on = value.channels.includes(ch);
+          return (
+            <ChipToggle
+              key={ch}
+              on={on}
+              onClick={() =>
                 onChange({
                   ...value,
-                  channels:
-                    on === true ? [...value.channels, ch] : value.channels.filter((c) => c !== ch),
+                  channels: on ? value.channels.filter((c) => c !== ch) : [...value.channels, ch],
                 })
               }
-            />
-            <Label htmlFor={`${idPrefix}-${ch}`}>{consentChannelLabels[ch]}</Label>
-          </div>
-        ))}
+            >
+              {on ? <Check aria-hidden /> : null}
+              {consentChannelLabels[ch]}
+            </ChipToggle>
+          );
+        })}
       </div>
       <Field
         id={`${idPrefix}-evidence`}
@@ -397,36 +404,18 @@ export function ViewSwitch<T extends string>({
   className?: string;
 }) {
   return (
-    <div
-      role="group"
-      aria-label={label}
-      className={cn(
-        "inline-flex max-w-full overflow-x-auto rounded-input border border-border bg-subtle p-0.5 [scrollbar-width:none]",
-        className,
-      )}
-    >
+    <SegmentedControl label={label} className={className}>
       {options.map((o) => {
         const active = o.value === value;
         const Icon = o.icon;
         return (
-          <button
-            key={o.value}
-            type="button"
-            aria-pressed={active}
-            onClick={() => onChange(o.value)}
-            className={cn(
-              "inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-13 font-medium transition-colors duration-150",
-              active
-                ? "bg-surface text-text shadow-[0_0_0_1px_var(--lb-border)]"
-                : "text-text-muted hover:text-text",
-            )}
-          >
+          <SegmentedItem key={o.value} active={active} onClick={() => onChange(o.value)}>
             {Icon ? <Icon aria-hidden className="size-4" /> : null}
             {o.label}
-          </button>
+          </SegmentedItem>
         );
       })}
-    </div>
+    </SegmentedControl>
   );
 }
 

@@ -1,0 +1,340 @@
+import {
+  allowedSource,
+  conflictOf,
+  sharedNumber,
+  internallyAssignable,
+  permitted,
+} from "./research.js";
+import { filteredNoWebsite, rolloutOf } from "./company.js";
+import type { Prisma, Prospect } from "@leadbase/db";
+import {
+  defaults,
+  policySchema,
+  strictSchema,
+  websiteRuleSchema,
+  type StrictSearch,
+  type TerritoryPolicy,
+} from "@leadbase/shared";
+import { isDeepStrictEqual } from "node:util";
+import type { Snapshot } from "./strict.js";
+import { AppError } from "../../lib/errors.js";
+import type { SourcingSettings } from "../settings/schema.js";
+import { matchesLanguage } from "./strict.js";
+import { matchesWebsiteRule, istTime } from "./rules.js";
+export type Tx = Prisma.TransactionClient;
+export const key = "sourcing.b2b";
+export async function policy(db: Tx) {
+  const row = await db.setting.findUnique({ where: { key } });
+  return row ? policySchema.parse(row.value) : defaults;
+}
+export function block(message: string): never {
+  throw new AppError("conflict", message);
+}
+export async function roster(
+  db: Tx,
+  c: StrictSearch,
+  t: TerritoryPolicy,
+  line: string,
+  s: SourcingSettings,
+  now: Date,
+  preferred?: string | null,
+) {
+  const agents = await db.user.findMany({
+    where: {
+      teamId: c.team,
+      ...(t.agentIds ? { id: { in: t.agentIds }, coverage: { some: { territoryId: t.id } } } : {}),
+      status: "active",
+      onDuty: true,
+      isBreakGlass: false,
+      sourcingPaused: false,
+      roleRef: { name: { not: "Admin" }, permissions: { some: { permission: "sourcing.work" } } },
+    },
+    include: { roleRef: { select: { name: true } } },
+  });
+  const midnight = new Date(
+    new Date(now.getTime() + 19800000).toISOString().slice(0, 10) + "T00:00:00+05:30",
+  );
+  const held = await db.prospect.groupBy({
+    by: ["ownerId"],
+    where: {
+      ownerId: { in: agents.map((a) => a.id) },
+      OR: [{ status: "assigned" }, { assignedAt: { gte: midnight } }],
+    },
+    _count: true,
+    _max: { assignedAt: true },
+  });
+  return agents
+    .filter(
+      (a) =>
+        (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(line) &&
+        matchesLanguage(t, c, a.workingLanguages, preferred),
+    )
+    .map((a) => {
+      const h = held.find((x) => x.ownerId === a.id);
+      const limit =
+        a.dailyLimitOverride ??
+        (a.roleRef.name === "Lead gen team lead" ? s.teamLeadDailyLimit : s.dailyLimit);
+      return {
+        id: a.id,
+        room: Math.max(0, limit - (h?._count ?? 0)),
+        last: h?._max.assignedAt?.getTime() ?? 0,
+        rank: t.languages.findIndex(
+          (x) => c.languages.includes(x) && a.workingLanguages.includes(x),
+        ),
+      };
+    })
+    .sort((a, b) => a.rank - b.rank || a.last - b.last || a.id.localeCompare(b.id));
+}
+export async function eligible(
+  db: Tx,
+  p: Prospect,
+  s: SourcingSettings,
+  now: Date,
+  calling = false,
+) {
+  const rules = await policy(db);
+  if (
+    !rules.enabled ||
+    (calling && !rules.outreach) ||
+    !p.candidateId ||
+    !p.expiresAt ||
+    p.expiresAt <= now ||
+    !p.e164 ||
+    !p.searchId ||
+    !p.runId
+  )
+    return [];
+  const candidate = await db.sourcingCandidate.findUnique({ where: { id: p.candidateId } });
+  // Company search v2 release snapshots check their own evidence instead of the strict title
+  // and mobile rules (blueprint §7, 17 Dec 2026).
+  const internal = candidate?.reasons.includes("INTERNAL_ASSIGNMENT") ?? false;
+  if (!internal && !rules.release) return [];
+  if (candidate?.resultId) return eligibleV2(db, p, s, now, calling, candidate, internal);
+  if (internal) return [];
+  if (!p.contactName || !p.jobTitle) return [];
+  const search = await db.savedSearch.findUnique({
+    where: { id: p.searchId },
+    include: { businessLine: true },
+  });
+  const run = await db.sourcingRun.findUnique({ where: { id: p.runId } });
+  if (
+    !search ||
+    search.paused ||
+    !search.businessLine.active ||
+    search.businessLineId !== p.businessLineId ||
+    !run ||
+    run.status !== "succeeded" ||
+    search.versionId !== run.versionId ||
+    candidate?.state !== "released" ||
+    candidate.mobile !== p.e164 ||
+    candidate.decision !== "PASS" ||
+    !matchesWebsiteRule(
+      p.website ? "present" : null,
+      search.businessLine.websiteRule as "any" | "with" | "without",
+    )
+  )
+    return [];
+  const c = strictSchema.parse(search.strict);
+  const version = await db.searchVersion.findUnique({ where: { id: run.versionId ?? "" } });
+  const snapshot = version?.snapshot as unknown as Snapshot | undefined;
+  if (
+    !snapshot ||
+    !isDeepStrictEqual(snapshot.aliases, rules.aliases) ||
+    !isDeepStrictEqual(
+      snapshot.areas.find((t) => t.id === p.territoryId),
+      rules.territories.find((t) => t.id === p.territoryId),
+    )
+  )
+    return [];
+  const area = rules.territories.find(
+    (t) =>
+      t.id === p.territoryId &&
+      t.active &&
+      t.teams.includes(c.team) &&
+      t.lines.includes(p.businessLineId),
+  );
+  if (
+    !area ||
+    !rules[c.provider].approved ||
+    (!calling && istTime(now) < c.distribution) ||
+    (await db.suppression.findFirst({ where: { e164: p.e164 } }))
+  )
+    return [];
+  return (await roster(db, c, area, p.businessLineId, s, now, p.preferredLanguage)).filter(
+    (a) => calling || (a.room > 0 && !p.previousOwnerIds.includes(a.id)),
+  );
+}
+/** Team agents who can work a v2 company prospect on its line, with their remaining room. */
+async function eligibleV2(
+  db: Tx,
+  p: Prospect,
+  s: SourcingSettings,
+  now: Date,
+  calling: boolean,
+  candidate: {
+    state: string;
+    mobile: string | null;
+    decision: string;
+    resultId: string | null;
+    phoneId: string | null;
+  },
+  internal: boolean,
+) {
+  if (
+    candidate.state !== "released" ||
+    candidate.decision !== "PASS" ||
+    candidate.mobile !== p.e164
+  )
+    return [];
+  if (await db.suppression.findFirst({ where: { e164: p.e164 } })) return [];
+  const search = await db.savedSearch.findUnique({
+    where: { id: p.searchId ?? "" },
+    include: { businessLine: true },
+  });
+  const run = await db.sourcingRun.findUnique({ where: { id: p.runId ?? "" } });
+  const result = await db.sourcingCompanyResult.findUnique({
+    where: { id: candidate.resultId ?? "" },
+    include: { phones: true },
+  });
+  const version = run?.versionId
+    ? await db.searchVersion.findUnique({ where: { id: run.versionId } })
+    : null;
+  const plan = version?.snapshot as {
+    draft?: { policyVersion?: number };
+    effectiveWebsite?: string;
+  } | null;
+  const filteredRuns =
+    result &&
+    plan?.draft?.policyVersion === 3 &&
+    plan.effectiveWebsite === "without" &&
+    run?.batchId
+      ? await db.sourcingRun.findMany({
+          where: { batchId: run.batchId, provider: "maps" },
+          select: { id: true },
+        })
+      : [];
+  const filteredWebsite =
+    !!result && filteredNoWebsite(result, new Set(filteredRuns.map((item) => item.id)));
+  if (
+    !search ||
+    search.paused ||
+    !search.businessLine.active ||
+    search.businessLineId !== p.businessLineId ||
+    !run ||
+    run.status !== "succeeded" ||
+    search.versionId !== run.versionId ||
+    !result ||
+    result.batchId !== run.batchId ||
+    (result.matchState !== "match" && !filteredWebsite) ||
+    result.expiresAt <= now
+  )
+    return [];
+  const rule = websiteRuleSchema.catch("any").parse(search.businessLine.websiteRule);
+  if (
+    (rule === "without" &&
+      !filteredWebsite &&
+      !["no_own_site_listed", "confirmed_absent"].includes(result.websiteEvidence)) ||
+    (rule === "with" && result.websiteEvidence !== "own_site_listed")
+  )
+    return [];
+  if (
+    !candidate.phoneId ||
+    search.kind !== "company_v2" ||
+    search.strictTeamId !== p.strictTeamId ||
+    !(await rolloutOf(db))[internal ? "manualAssignment" : "release"] ||
+    (await conflictOf(db, result, p.id))
+  )
+    return [];
+  if (candidate.phoneId) {
+    const phone = await db.sourcingPhone.findUnique({ where: { id: candidate.phoneId } });
+    if (
+      !phone ||
+      phone.resultId !== result.id ||
+      !(internal && !calling
+        ? internallyAssignable(phone, result.namedRequired, now)
+        : permitted(phone, result.namedRequired, now, internal)) ||
+      phone.e164 !== p.e164 ||
+      !p.e164 ||
+      (await sharedNumber(db, result, p.e164, now)) ||
+      !(await allowedSource(db, result, phone)) ||
+      (phone.source === "B2BSearch" && !(await policy(db)).b2bsearch.approved)
+    )
+      return [];
+  }
+  if (!p.strictTeamId) return [];
+  const team = await db.team.findUnique({ where: { id: p.strictTeamId }, select: { id: true } });
+  if (!team) return [];
+  const agents = await db.user.findMany({
+    where: {
+      teamId: team.id,
+      status: "active",
+      onDuty: true,
+      isBreakGlass: false,
+      sourcingPaused: false,
+      roleRef: { name: { not: "Admin" }, permissions: { some: { permission: "sourcing.work" } } },
+    },
+    include: { roleRef: { select: { name: true } } },
+  });
+  const midnight = new Date(
+    new Date(now.getTime() + 19800000).toISOString().slice(0, 10) + "T00:00:00+05:30",
+  );
+  const held = await db.prospect.groupBy({
+    by: ["ownerId"],
+    where: {
+      ownerId: { in: agents.map((a) => a.id) },
+      OR: [{ status: "assigned" }, { assignedAt: { gte: midnight } }],
+    },
+    _count: true,
+    _max: { assignedAt: true },
+  });
+  return agents
+    .filter((a) =>
+      (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(p.businessLineId),
+    )
+    .map((a) => {
+      const h = held.find((x) => x.ownerId === a.id);
+      const limit =
+        a.dailyLimitOverride ??
+        (a.roleRef.name === "Lead gen team lead" ? s.teamLeadDailyLimit : s.dailyLimit);
+      return {
+        id: a.id,
+        room: Math.max(0, limit - (h?._count ?? 0)),
+        last: h?._max.assignedAt?.getTime() ?? 0,
+        rank: 0,
+      };
+    })
+    .filter((a) => calling || (a.room > 0 && !p.previousOwnerIds.includes(a.id)))
+    .sort((a, b) => a.last - b.last || a.id.localeCompare(b.id));
+}
+
+export async function guard(
+  db: Tx,
+  id: string,
+  user: string,
+  s: SourcingSettings,
+  now = new Date(),
+  calling = false,
+) {
+  const p = await db.prospect.findUniqueOrThrow({ where: { id } });
+  if (!p.candidateId) {
+    if (
+      !calling &&
+      (await policy(db)).strictTeams.includes(
+        (await db.user.findUnique({ where: { id: user } }))?.teamId ?? "",
+      )
+    )
+      block("This team accepts only strict prospects.");
+    return;
+  }
+  if (
+    (!calling && !["pool", "assigned", "follow_up", "retry"].includes(p.status)) ||
+    (calling &&
+      (!p.ownerId ||
+        p.ownerId !== user ||
+        !["assigned", "follow_up", "retry", "converted"].includes(p.status))) ||
+    !(await eligible(db, p, s, now, calling)).some((a) => a.id === user)
+  )
+    block(
+      "Strict prospect held. Check approval, language, hours, capacity, ownership and evidence.",
+    );
+}

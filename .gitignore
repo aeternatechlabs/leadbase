@@ -37,6 +37,7 @@ Thumbs.db
 
 # claude code local state
 .claude/settings.local.json
+.claude/worktrees/
 
 # playwright mcp scratch
 .playwright-mcp/
@@ -46,3 +47,18 @@ packages/db/src/generated/
 
 # local mail outbox
 .outbox/
+
+# Local development artifacts and generated marketing reviews
+.tmp/
+/.leadbase-prep-check/
+marketing/qa/screenshots/
+
+# Archived private reference assets and locally maintained decisions
+docs/archive/reference-assets/
+docs/archive/fixes/
+docs/archive/ui-overhaul/*.png
+
+# Generated local QA and Prisma agent files
+/marketing/qa/perf.json
+/packages/db/.agents/
+/packages/db/skills-lock.json

@@ -10,6 +10,7 @@ import type { Logger } from "../../lib/logger.js";
 import { renderEmail, type Mailer } from "../../lib/mailer.js";
 import { currentRequestMeta, getRequestValue, setRequestValue } from "../../lib/request-context.js";
 import { cookieConfig } from "./cookies.js";
+import { authDiagnosticLogger } from "./diagnostics.js";
 import {
   isAllowedEmail,
   isMethodAllowed,
@@ -142,6 +143,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
     ],
     database: prismaAdapter(prisma, { provider: "postgresql" }),
     telemetry: { enabled: false },
+    logger: env.NODE_ENV === "development" ? authDiagnosticLogger(logger) : { disabled: true },
     disabledPaths,
     onAPIError: { errorURL: `${env.APP_URL}/login/` },
     emailAndPassword: {

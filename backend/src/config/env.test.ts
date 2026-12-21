@@ -21,6 +21,26 @@ describe("loadEnv", () => {
     expect(env.PORT).toBe(4000);
     expect(env.MAIL_TRANSPORT).toBe("graph");
     expect(env.ALLOWED_EMAIL_DOMAIN).toBe("aeternatechlabs.com");
+    expect(env.TEAM_CALL_PROVIDER).toBe("vobiz");
+    expect(env.PLIVO_LIVE_MODE).toBe("test");
+    expect(env.PLIVO_LOCAL_MAX_LEGS).toBe(2);
+    expect(env.PLIVO_OUTBOUND_CPS).toBe(1);
+  });
+
+  it("accepts Plivo only when the selector and conservative caps are valid", () => {
+    const env = loadEnv({
+      ...base,
+      TEAM_CALL_PROVIDER: "plivo",
+      PLIVO_AUTH_ID: "MA1234",
+      PLIVO_AUTH_TOKEN: "x".repeat(20),
+      PLIVO_CALLER_ID: "+919876543210",
+      PLIVO_LIVE_MODE: "test",
+      PLIVO_LOCAL_MAX_LEGS: "2",
+      PLIVO_OUTBOUND_CPS: "1",
+    });
+    expect(env.TEAM_CALL_PROVIDER).toBe("plivo");
+    expect(() => loadEnv({ ...base, TEAM_CALL_PROVIDER: "twilio" })).toThrow(/TEAM_CALL_PROVIDER/);
+    expect(() => loadEnv({ ...base, PLIVO_LOCAL_MAX_LEGS: "1" })).toThrow(/PLIVO_LOCAL_MAX_LEGS/);
   });
 
   it("names the bad variable without echoing secret values", () => {

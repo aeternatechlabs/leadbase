@@ -1,4 +1,6 @@
 "use client";
+import { Languages } from "../../sourcing/b2b";
+import Link from "next/link";
 
 import {
   callModeLabels,
@@ -14,7 +16,12 @@ import {
 import {
   Badge,
   Button,
-  Checkbox,
+  BudgetMeter,
+  ChipToggle,
+  Dialog,
+  DialogTitle,
+  DialogTrigger,
+  SheetContent,
   EmptyState,
   Field,
   Input,
@@ -25,24 +32,40 @@ import {
   SelectTrigger,
   SelectValue,
   toast,
+  FieldsetCard,
+  Switch,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { Loader2, Plus, Trash2, Users } from "lucide-react";
+import {
+  CalendarClock,
+  Layers3,
+  Loader2,
+  Network,
+  PhoneForwarded,
+  Plus,
+  Trash2,
+  Users,
+  Wallet,
+  Workflow,
+} from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
-import { ApiError } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
+import { useUnifiedClock } from "@/lib/unified-api";
 import {
   sourcingApi,
   useBusinessLines,
   useSourcingAgents,
   useSourcingSettings,
   type BusinessLine,
+  type SourceStatus,
   type SourcingAgent,
+  type SourcingCapabilities,
   type SourcingSettings,
 } from "@/lib/sourcing-api";
 
@@ -52,6 +75,15 @@ import {
 type NumKey = {
   [K in keyof SourcingSettings]: SourcingSettings[K] extends number ? K : never;
 }[keyof SourcingSettings];
+type SettingsSection = "sources" | "distribution" | "calling" | "agents" | "lines";
+
+const spendingKeys: NumKey[] = [
+  "pricePer1000Usd",
+  "filterPricePer1000Usd",
+  "runCapUsd",
+  "monthlyBudgetUsd",
+];
+
 type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
 
 const numbers: {
@@ -66,15 +98,15 @@ const numbers: {
   // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
   {
     key: "dailyLimit",
-    label: "Prospects held at once (agents)",
+    label: "Agent capacity",
     hint: (s) =>
-      `Each working day at ${s.distributionTime}, everyone is topped up to this many untouched prospects. Retries and follow-ups don't count. Someone who works in two lines gets half from each.`,
+      `Refilled at ${s.distributionTime} on working days. Capacity is split across assigned lines.`,
     min: 0,
   },
-  { key: "teamLeadDailyLimit", label: "Prospects held at once (team leads)", min: 0 },
+  { key: "teamLeadDailyLimit", label: "Team lead capacity", min: 0 },
   {
     key: "refillDays",
-    label: "Days of prospects to keep ready",
+    label: "Reserve stock (days)",
     hint: "Automatic refill tops each line's pool up to this many days for the team.",
     min: 1,
   },
@@ -83,18 +115,18 @@ const numbers: {
     label: "Days before an area is searched again",
     min: 1,
   },
-  { key: "getMoreMax", label: "Get-more daily maximum", min: 0 },
+  { key: "getMoreMax", label: "Daily extra prospect limit", min: 0 },
   // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
   {
     key: "recycleDays",
-    label: (n) => `Recycle after ${String(n)} working days`,
+    label: "Recycle after (working days)",
     hint: "With no activity and no open next step. Days off and holidays don't count.",
     min: 1,
   },
-  { key: "unansweredBeforeClose", label: "Unanswered attempts before close", min: 1 },
+  { key: "unansweredBeforeClose", label: "Unanswered calls before closing", min: 1 },
   {
     key: "attentionAgeDays",
-    label: (n) => `Flag untouched after ${String(n)} working days`,
+    label: "Flag untouched after (working days)",
     hint: "Shown in Needs attention. Days off and holidays don't count.",
     min: 1,
   },
@@ -110,7 +142,7 @@ const numbers: {
   {
     key: "runCapUsd",
     label: "Per-run charge cap (USD)",
-    hint: "Apify refuses caps under $0.50 for this actor.",
+    hint: "Minimum $0.50.",
     step: "0.01",
     min: 0.5,
   },
@@ -127,203 +159,297 @@ const LOCKED = teamCallBlockLabels.automatic_unavailable;
 
 function SettingsForm({
   initial,
+  section,
+  onSectionChange,
   isAdmin,
   automaticCalling,
 }: {
   initial: SourcingSettings;
+  section: SettingsSection;
+  onSectionChange: (section: SettingsSection) => void;
   isAdmin: boolean;
   automaticCalling: boolean;
 }) {
   const qc = useQueryClient();
   const lines = useBusinessLines().data?.lines ?? [];
   const [s, setS] = useState(initial);
+  const [saved, setSaved] = useState(initial);
   const [caller, setCaller] = useState(initial.callerId140 ?? "");
+  const [plivoCaller, setPlivoCaller] = useState(initial.plivoCallerId140 ?? "");
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
   const [pending, setPending] = useState(false);
+
+  const dirty =
+    JSON.stringify({
+      ...s,
+      callerId140: caller.replace(/[\s()-]/g, "") || null,
+      plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
+    }) !== JSON.stringify(saved);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setPending(true);
     try {
       const digits = caller.replace(/[\s()-]/g, "");
-      await sourcingApi.setSettings({ ...s, callerId140: digits || null });
+      const next = {
+        ...s,
+        callerId140: digits || null,
+        plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
+      };
+      await sourcingApi.setSettings(next);
+      setSaved(next);
       await qc.invalidateQueries({ queryKey: ["settings"] });
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
       setErrors({});
       toast.success("Lead sourcing settings saved");
     } catch (err) {
-      if (err instanceof ApiError && err.details) setErrors(err.details);
-      else toastError(err);
+      if (err instanceof ApiError && err.details) {
+        setErrors(err.details);
+        const field = Object.keys(err.details)[0];
+        const number = numbers.find((n) => n.key === field);
+        if (number) onSectionChange(spendingKeys.includes(number.key) ? "sources" : "distribution");
+        else if (times.some((t) => t.key === field)) onSectionChange("distribution");
+        else if (field === "callerId140" || field === "plivoCallerId140")
+          onSectionChange("calling");
+      }
+      toastError(err);
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <form onSubmit={(e) => void submit(e)} noValidate className="flex max-w-3xl flex-col gap-5">
-      <fieldset className="grid gap-4 rounded-card border border-border bg-surface p-5 sm:grid-cols-2">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Distribution and costs
-        </legend>
-        {numbers.map((n) => (
+    <form
+      onSubmit={(e) => void submit(e)}
+      noValidate
+      hidden={section === "agents"}
+      className="max-w-4xl space-y-5"
+    >
+      {section === "sources" || section === "distribution" ? (
+        <>
+          {(section === "sources"
+            ? [{ title: "Pricing and limits", fields: spendingKeys }]
+            : [
+                {
+                  title: "Capacity and refill",
+                  fields: [
+                    "dailyLimit",
+                    "teamLeadDailyLimit",
+                    "refillDays",
+                    "getMoreMax",
+                    "defaultMaxPlaces",
+                    "areaCooldownDays",
+                  ] as NumKey[],
+                },
+                {
+                  title: "Prospect follow-up",
+                  fields: ["recycleDays", "unansweredBeforeClose", "attentionAgeDays"] as NumKey[],
+                },
+              ]
+          ).map(({ title, fields }) => (
+            <FieldsetCard key={title} title={title}>
+              <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+                {numbers
+                  .filter((n) => fields.includes(n.key))
+                  .map((n) => (
+                    <Field
+                      key={n.key}
+                      id={`ss-${n.key}`}
+                      label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
+                      hint={typeof n.hint === "function" ? n.hint(s) : n.hint}
+                      error={errors[n.key]?.[0]}
+                    >
+                      <Input
+                        id={`ss-${n.key}`}
+                        type="number"
+                        min={n.min}
+                        step={n.step ?? "1"}
+                        value={s[n.key]}
+                        onChange={(e) => setS({ ...s, [n.key]: Number(e.target.value) })}
+                        aria-describedby={n.hint ? `ss-${n.key}-hint` : undefined}
+                        className="w-36"
+                      />
+                    </Field>
+                  ))}
+              </div>
+            </FieldsetCard>
+          ))}
+          {section === "distribution" ? (
+            <FieldsetCard title="Schedules" description="All times are in IST.">
+              <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
+                {times.map((t) => (
+                  <Field key={t.key} id={`ss-${t.key}`} label={t.label} error={errors[t.key]?.[0]}>
+                    <Input
+                      id={`ss-${t.key}`}
+                      type="time"
+                      value={s[t.key]}
+                      onChange={(e) => setS({ ...s, [t.key]: e.target.value })}
+                      className="w-36"
+                    />
+                  </Field>
+                ))}
+              </div>
+            </FieldsetCard>
+          ) : null}
+        </>
+      ) : null}
+      {section === "lines" ? (
+        <FieldsetCard
+          id="default-line"
+          title="Business line for agents"
+          description="Where an agent without a line of their own gets prospects."
+        >
           <Field
-            key={n.key}
-            id={`ss-${n.key}`}
-            label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
-            hint={typeof n.hint === "function" ? n.hint(s) : n.hint}
-            error={errors[n.key]?.[0]}
+            id="ss-line"
+            label="Default business line"
+            hint="Agents with no line of their own get prospects from this line, and new searches start on it."
+            error={errors.defaultLineId?.[0]}
           >
-            <Input
-              id={`ss-${n.key}`}
-              type="number"
-              min={n.min}
-              step={n.step ?? "1"}
-              value={s[n.key]}
-              onChange={(e) => setS({ ...s, [n.key]: Number(e.target.value) })}
-              aria-describedby={n.hint ? `ss-${n.key}-hint` : undefined}
-              className="w-36"
-            />
+            <Select value={s.defaultLineId} onValueChange={(v) => setS({ ...s, defaultLineId: v })}>
+              <SelectTrigger
+                id="ss-line"
+                className="w-full max-w-72"
+                aria-describedby="ss-line-hint"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {lines.map((l) => (
+                  <SelectItem key={l.id} value={l.id}>
+                    {l.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </Field>
-        ))}
-        {times.map((t) => (
-          <Field key={t.key} id={`ss-${t.key}`} label={t.label} error={errors[t.key]?.[0]}>
-            <Input
-              id={`ss-${t.key}`}
-              type="time"
-              value={s[t.key]}
-              onChange={(e) => setS({ ...s, [t.key]: e.target.value })}
-              className="w-36"
-            />
-          </Field>
-        ))}
-      </fieldset>
-      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Business line for agents
-        </legend>
-        <Field
-          id="ss-line"
-          label="Default business line"
-          hint="Agents with no line of their own get prospects from this line, and new searches start on it."
-          error={errors.defaultLineId?.[0]}
-        >
-          <Select value={s.defaultLineId} onValueChange={(v) => setS({ ...s, defaultLineId: v })}>
-            <SelectTrigger id="ss-line" className="w-72" aria-describedby="ss-line-hint">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {lines.map((l) => (
-                <SelectItem key={l.id} value={l.id}>
-                  {l.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      </fieldset>
-      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Prospect calls
-        </legend>
-        <Field
-          id="ss-140"
-          label="140-series caller ID"
-          hint="Prospect calls always show this number. It must start with +91140 and be on the company's Vobiz account. Leave empty until it is live."
-          error={errors.callerId140?.[0]}
-        >
-          <Input
-            id="ss-140"
-            type="tel"
-            value={caller}
-            onChange={(e) => setCaller(e.target.value)}
-            placeholder="+91140XXXXXXX"
-            aria-describedby="ss-140-hint"
-            className="w-56 font-mono"
-          />
-        </Field>
-        <p className="text-13 text-text-muted">
-          The “Prospect calls” switch is in Settings → Compliance and can be turned on once this
-          number is set.
-        </p>
-      </fieldset>
-      <fieldset className="flex flex-col gap-4 rounded-card border border-border bg-surface p-5">
-        <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-          Call modes
-        </legend>
-        <Field
-          id="ss-mode"
-          label="Default call mode"
-          hint={
-            automaticCalling
-              ? "Agents with no mode of their own work in this mode. A manager or team lead can set each agent’s mode below."
-              : `${LOCKED} Every agent works in Manual until a calling provider is connected.`
-          }
-          error={errors.defaultCallMode?.[0]}
-        >
-          <Select
-            value={s.defaultCallMode}
-            onValueChange={(v) => setS({ ...s, defaultCallMode: v as CallMode })}
+        </FieldsetCard>
+      ) : null}
+      {section === "calling" ? (
+        <>
+          <FieldsetCard
+            id="prospect-calls"
+            title="Prospect calls"
+            description="Optional promotional caller IDs. Regular customer calls use the selected provider’s ordinary number."
           >
-            <SelectTrigger id="ss-mode" className="w-56" aria-describedby="ss-mode-hint">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {callModes.map((m) => (
-                <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
-                  {callModeLabels[m]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <div className="flex items-start gap-3">
-          <Checkbox
-            id="ss-fallback"
-            checked={s.manualFallback}
-            onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
-          />
-          <div>
-            <Label htmlFor="ss-fallback">
-              Allow manual calls when automatic calling is unavailable
-            </Label>
+            <Field
+              id="ss-140"
+              label="Vobiz 140-series caller ID"
+              hint="Leave empty until you have a 140-series number from Vobiz."
+              error={errors.callerId140?.[0]}
+            >
+              <Input
+                id="ss-140"
+                type="tel"
+                value={caller}
+                onChange={(e) => setCaller(e.target.value)}
+                placeholder="+91140XXXXXXX"
+                aria-describedby="ss-140-hint"
+                className="w-full max-w-56 font-mono"
+              />
+            </Field>
+            <Field
+              id="ss-plivo-140"
+              label="Plivo 140-series caller ID"
+              hint="Leave empty until you have a 140-series number from Plivo."
+              error={errors.plivoCallerId140?.[0]}
+            >
+              <Input
+                id="ss-plivo-140"
+                type="tel"
+                value={plivoCaller}
+                onChange={(e) => setPlivoCaller(e.target.value)}
+                placeholder="+91140XXXXXXX"
+                aria-describedby="ss-plivo-140-hint"
+                className="w-full max-w-56 font-mono"
+              />
+            </Field>
             <p className="text-13 text-text-muted">
-              When the provider isn’t set up or a call can’t be placed, an agent in Automatic can
-              call that prospect from their own phone. Manual prospect calls must be on in Settings
-              → Compliance.
+              The “Prospect calls” switch is in Settings → Compliance and can be turned on once this
+              number is set.
             </p>
-          </div>
-        </div>
-      </fieldset>
-      {isAdmin ? (
-        <fieldset className="flex flex-col gap-2 rounded-card border border-border bg-surface p-5">
-          <legend className="float-left col-span-full w-full text-base font-semibold text-text">
-            Company-size enrichment
-          </legend>
-          <div className="flex items-start gap-3">
-            <Checkbox
-              id="ss-enrich"
+          </FieldsetCard>
+          <FieldsetCard
+            id="call-modes"
+            title="Call modes"
+            description="How agents place calls by default, and what happens when calling is down."
+          >
+            <Field
+              id="ss-mode"
+              label="Default call mode"
+              hint={
+                automaticCalling
+                  ? "Agents with no mode of their own work in this mode. A manager or team lead can set each agent’s mode below."
+                  : `${LOCKED} Every agent works in Manual until a calling provider is connected.`
+              }
+              error={errors.defaultCallMode?.[0]}
+            >
+              <Select
+                value={s.defaultCallMode}
+                onValueChange={(v) => setS({ ...s, defaultCallMode: v as CallMode })}
+              >
+                <SelectTrigger
+                  id="ss-mode"
+                  className="w-full max-w-56"
+                  aria-describedby="ss-mode-hint"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {callModes.map((m) => (
+                    <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
+                      {callModeLabels[m]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-sm font-medium text-text">
+                  Allow manual calls when automatic calling is unavailable
+                </p>
+                <p className="text-13 text-text-muted">
+                  When the provider isn’t set up or a call can’t be placed, an agent in Automatic
+                  can call that prospect from their own phone. Manual prospect calls must be on in
+                  Settings → Compliance.
+                </p>
+              </div>
+              <Switch
+                checked={s.manualFallback}
+                aria-label="Allow manual calls when automatic calling is unavailable"
+                onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
+              />
+            </div>
+          </FieldsetCard>
+        </>
+      ) : null}
+      {section === "sources" && isAdmin ? (
+        <FieldsetCard
+          id="enrichment"
+          title="Company-size enrichment"
+          description="Adds company size to imported businesses for an additional provider charge."
+        >
+          <div className="flex items-start justify-between gap-4">
+            <div>
+              <p className="text-sm font-medium text-text">Company-size enrichment</p>
+            </div>
+            <Switch
               checked={s.companySizeEnrichment}
+              aria-label="Company-size enrichment"
               onCheckedChange={(v) => setS({ ...s, companySizeEnrichment: v === true })}
             />
-            <div>
-              <Label htmlFor="ss-enrich">Company-size enrichment</Label>
-              <p className="text-13 text-text-muted">
-                Off until the Phase 9 lawyer review. While it is off, every run sends 0 enrichment
-                records.
-              </p>
-            </div>
           </div>
-        </fieldset>
+        </FieldsetCard>
       ) : null}
-      <div>
-        <Button type="submit" disabled={pending}>
-          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-          Save lead sourcing settings
-        </Button>
-        <p className="mt-2 text-13 text-text-muted">
-          Saving needs a recent sign-in, and every change is in the audit log.
-        </p>
-      </div>
+      {dirty ? (
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-card border border-border bg-surface px-4 py-3 shadow-xs">
+          <Button type="submit" disabled={pending}>
+            {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+            Save changes
+          </Button>
+          <p className="text-13 text-text-muted">Unsaved changes</p>
+        </div>
+      ) : null}
     </form>
   );
 }
@@ -362,129 +488,161 @@ function AgentRow({
         <Badge tone={a.effectiveCallMode === "manual" ? "neutral" : "primary"}>
           {callModeLabels[a.effectiveCallMode]}
         </Badge>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
-        {lines.map((l) => (
-          <div key={l.id} className="flex items-center gap-2">
-            <Checkbox
-              id={`al-${a.id}-${l.id}`}
-              checked={a.effectiveLineIds.includes(l.id)}
-              onCheckedChange={(v) =>
-                void update(
-                  {
-                    businessLineIds:
-                      v === true
-                        ? [...new Set([...a.effectiveLineIds, l.id])]
-                        : a.effectiveLineIds.filter((x) => x !== l.id),
-                  },
-                  `${a.name}: lines saved`,
-                )
-              }
-            />
-            <Label htmlFor={`al-${a.id}-${l.id}`}>{l.name}</Label>
-          </div>
-        ))}
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id={`ad-${a.id}`}
-            checked={a.onDuty}
-            onCheckedChange={(v) => void update({ onDuty: v === true }, `${a.name}: on-duty saved`)}
-          />
-          <Label htmlFor={`ad-${a.id}`}>On duty</Label>
-        </div>
-        <div className="flex items-center gap-2">
-          <Checkbox
-            id={`ap-${a.id}`}
-            checked={a.sourcingPaused}
-            onCheckedChange={(v) =>
-              void update(
-                { sourcingPaused: v === true },
-                v === true ? `${a.name}: paused` : `${a.name}: resumed`,
-              )
-            }
-          />
-          <Label htmlFor={`ap-${a.id}`}>Pause sourcing</Label>
-        </div>
-        <div className="flex items-center gap-2">
-          <Label htmlFor={`ao-${a.id}`}>Prospects held at once</Label>
-          <Input
-            id={`ao-${a.id}`}
-            type="number"
-            min={0}
-            max={500}
-            value={limit}
-            placeholder={String(a.effectiveLimit)}
-            onChange={(e) => setLimit(e.target.value)}
-            onBlur={() =>
-              void update(
-                { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                `${a.name}: prospects held at once saved`,
-              )
-            }
-            className="h-8 w-24"
-          />
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          title="Moves untouched prospects from others in the same lines to this person, up to their daily limit. Follow-ups never move."
-          onClick={() =>
-            void (async () => {
-              try {
-                const res = await sourcingApi.rebalance(a.id);
-                await qc.invalidateQueries({ queryKey: ["sourcing"] });
-                toast.success(
-                  (res.moved
-                    ? `${a.name}: ${String(res.moved)} prospects moved to them.`
-                    : `${a.name}: nothing to move (they are full, or nobody holds spare prospects).`) +
-                    (res.inCall
-                      ? ` ${String(res.inCall)} left with their owner: in a call now.`
-                      : ""),
-                );
-              } catch (err) {
-                toastError(err);
-              }
-            })()
-          }
-        >
-          Rebalance
-        </Button>
-        <div className="flex items-center gap-2">
-          <Label htmlFor={`am-${a.id}`}>Call mode</Label>
-          <Select
-            value={a.callMode ?? "default"}
-            disabled={!a.canSetCallMode}
-            onValueChange={(v) =>
-              void update(
-                { callMode: v === "default" ? null : (v as CallMode) },
-                `${a.name}: call mode saved`,
-              )
-            }
+        <Dialog>
+          <DialogTrigger asChild>
+            <Button variant="secondary" size="sm" className="ml-auto">
+              Edit agent
+            </Button>
+          </DialogTrigger>
+          <SheetContent
+            side="right"
+            aria-describedby={undefined}
+            className="gap-5 overflow-y-auto p-6"
           >
-            <SelectTrigger
-              id={`am-${a.id}`}
-              className="h-8 w-40"
-              aria-describedby={`am-${a.id}-hint`}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="default">Default</SelectItem>
-              {callModes.map((m) => (
-                <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
-                  {callModeLabels[m]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <span id={`am-${a.id}-hint`} className="text-13 text-text-muted">
-            {!a.canSetCallMode
-              ? "Your manager or team lead sets your call mode."
-              : !automaticCalling
-                ? `Automatic is greyed out: ${LOCKED}`
-                : null}
-          </span>
-        </div>
+            <DialogTitle>{a.name}</DialogTitle>
+            <p className="text-13 text-text-muted">Changes save as you edit.</p>
+            <div className="space-y-4">
+              <Languages
+                value={a.workingLanguages ?? []}
+                on={(workingLanguages) =>
+                  void update({ workingLanguages }, "Working languages saved")
+                }
+              />
+              <fieldset className="flex flex-wrap gap-2">
+                <legend className="mb-2 text-sm font-medium">Business lines</legend>
+                {lines.map((l) => {
+                  const on = a.effectiveLineIds.includes(l.id);
+                  return (
+                    <ChipToggle
+                      key={l.id}
+                      on={on}
+                      aria-label={`${l.name} for ${a.name}`}
+                      onClick={() =>
+                        void update(
+                          {
+                            businessLineIds: on
+                              ? a.effectiveLineIds.filter((x) => x !== l.id)
+                              : [...new Set([...a.effectiveLineIds, l.id])],
+                          },
+                          `${a.name}: lines saved`,
+                        )
+                      }
+                    >
+                      {l.name}
+                    </ChipToggle>
+                  );
+                })}
+              </fieldset>
+              <label className="flex items-center gap-2 text-13">
+                <Switch
+                  checked={a.onDuty}
+                  aria-label={`${a.name} on duty`}
+                  onCheckedChange={(v) =>
+                    void update({ onDuty: v === true }, `${a.name}: on-duty saved`)
+                  }
+                />
+                On duty
+              </label>
+              <label className="flex items-center gap-2 text-13">
+                <Switch
+                  checked={a.sourcingPaused}
+                  aria-label={`Pause sourcing for ${a.name}`}
+                  onCheckedChange={(v) =>
+                    void update(
+                      { sourcingPaused: v === true },
+                      v === true ? `${a.name}: paused` : `${a.name}: resumed`,
+                    )
+                  }
+                />
+                Pause sourcing
+              </label>
+              <div className="flex items-center gap-2">
+                <Label htmlFor={`ao-${a.id}`}>Capacity override</Label>
+                <Input
+                  id={`ao-${a.id}`}
+                  type="number"
+                  min={0}
+                  max={500}
+                  value={limit}
+                  placeholder={String(a.effectiveLimit)}
+                  onChange={(e) => setLimit(e.target.value)}
+                  onBlur={() =>
+                    void update(
+                      { dailyLimitOverride: limit === "" ? null : Number(limit) },
+                      `${a.name}: prospects held at once saved`,
+                    )
+                  }
+                  className="h-8 w-24"
+                />
+              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                title="Moves untouched prospects from others in the same lines to this person, up to their daily limit. Follow-ups never move."
+                onClick={() =>
+                  void (async () => {
+                    try {
+                      const res = await sourcingApi.rebalance(a.id);
+                      await qc.invalidateQueries({ queryKey: ["sourcing"] });
+                      toast.success(
+                        (res.moved
+                          ? `${a.name}: ${String(res.moved)} prospects moved to them.`
+                          : `${a.name}: nothing to move (they are full, or nobody holds spare prospects).`) +
+                          (res.inCall
+                            ? ` ${String(res.inCall)} left with their owner: in a call now.`
+                            : ""),
+                      );
+                    } catch (err) {
+                      toastError(err);
+                    }
+                  })()
+                }
+              >
+                Rebalance
+              </Button>
+              <div className="flex flex-col items-start gap-2">
+                <Label htmlFor={`am-${a.id}`}>Call mode</Label>
+                <Select
+                  value={a.callMode ?? "default"}
+                  disabled={!a.canSetCallMode}
+                  onValueChange={(v) =>
+                    void update(
+                      { callMode: v === "default" ? null : (v as CallMode) },
+                      `${a.name}: call mode saved`,
+                    )
+                  }
+                >
+                  <SelectTrigger
+                    id={`am-${a.id}`}
+                    className="h-8 w-full max-w-40"
+                    aria-describedby={`am-${a.id}-hint`}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">Default</SelectItem>
+                    {callModes.map((m) => (
+                      <SelectItem
+                        key={m}
+                        value={m}
+                        disabled={m === "automatic" && !automaticCalling}
+                      >
+                        {callModeLabels[m]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <span id={`am-${a.id}-hint`} className="text-13 text-text-muted">
+                  {!a.canSetCallMode
+                    ? "Your manager or team lead sets your call mode."
+                    : !automaticCalling
+                      ? `Automatic is greyed out: ${LOCKED}`
+                      : null}
+                </span>
+              </div>
+            </div>
+          </SheetContent>
+        </Dialog>
       </div>
     </li>
   );
@@ -515,7 +673,7 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
           description="Invite colleagues with the Lead gen agent role in Settings → Users."
         />
       ) : (
-        <ul className="divide-y divide-border rounded-card border border-border bg-surface">
+        <ul className="divide-y divide-border rounded-card border border-border bg-surface shadow-xs">
           {agents.data.agents.map((a) => (
             <AgentRow
               key={a.id}
@@ -611,7 +769,7 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
           id={`ln-${line?.id ?? "new"}`}
           value={name}
           onChange={(e) => setName(e.target.value)}
-          className="w-72"
+          className="w-full max-w-72"
         />
       </Field>
       <Field
@@ -622,7 +780,7 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
         <Select value={websiteRule} onValueChange={(v) => setWebsiteRule(v as WebsiteRule)}>
           <SelectTrigger
             id={`lw-${line?.id ?? "new"}`}
-            className="w-72"
+            className="w-full max-w-72"
             aria-describedby={`lw-${line?.id ?? "new"}-hint`}
           >
             <SelectValue />
@@ -745,7 +903,7 @@ function Lines() {
       ) : lines.isError ? (
         <ListError error={lines.error} onRetry={() => void lines.refetch()} />
       ) : (
-        <ul className="divide-y divide-border rounded-card border border-border bg-surface">
+        <ul className="divide-y divide-border rounded-card border border-border bg-surface shadow-xs">
           {editing === "new" ? (
             <li>
               <LineEditor line={null} onDone={() => setEditing(null)} />
@@ -780,50 +938,301 @@ function Lines() {
   );
 }
 
+const sourceLabels: Record<SourceStatus, string> = {
+  ready: "Ready",
+  plan_unavailable: "Plan unavailable",
+  needs_approval: "Needs approval",
+  rates_out_of_date: "Rates out of date",
+  not_connected: "Not connected",
+  unavailable: "Unavailable",
+};
+
+function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean }) {
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  async function toggle(key: "manualAssignment" | "autoAssign" | "refill") {
+    setBusy(true);
+    try {
+      await api("/api/sourcing/v2/rollout", {
+        method: "PUT",
+        body: { ...c.rollout, [key]: !c.rollout[key] },
+      });
+      await client.invalidateQueries({ queryKey: ["sourcing"] });
+      toast.success("Assignment policy saved");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const sources: { name: string; status: SourceStatus; note?: string }[] = [
+    { name: "Local business search (Maps)", status: c.sources.maps },
+    { name: "Lead Finder", status: c.sources.crafter },
+    { name: "B2BSearch contact lookup", status: c.sources.b2bsearch },
+    {
+      name: "Company directory (size and HQ filters)",
+      status: c.sources.companyDirectory,
+      note:
+        c.sources.companyDirectory === "ready"
+          ? "Authorized file staging only."
+          : "Not available on this workspace.",
+    },
+  ];
+  const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+  return (
+    <section
+      aria-labelledby="cap-title"
+      className="mb-5 max-w-4xl rounded-card border border-border bg-surface p-6"
+    >
+      <h2 id="cap-title" className="text-base font-semibold text-text">
+        Sources and spending
+      </h2>
+      <ul className="mt-2 divide-y divide-border text-13">
+        {sources.map((s) => (
+          <li
+            key={s.name}
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 py-3"
+          >
+            <span className="font-medium text-text">{s.name}</span>
+            <Badge tone={s.status === "ready" ? "success" : "neutral"}>
+              {sourceLabels[s.status]}
+            </Badge>
+            {s.note ? <span className="col-start-1 text-text-muted">{s.note}</span> : null}
+          </li>
+        ))}
+      </ul>
+      <dl className="my-4 grid gap-4 border-y border-border py-4 text-sm sm:grid-cols-2">
+        {[
+          ["Monthly budget", usd(c.spending.monthlyBudgetUsd * 1_000_000)],
+          ["Per-run cap", usd(c.spending.runCapUsd * 1_000_000)],
+          ["Spent this month", usd(c.spending.spentThisMonthMicroUsd)],
+          [
+            "Available after limits",
+            c.spending.availableMicroUsd == null ? "Unknown" : usd(c.spending.availableMicroUsd),
+          ],
+        ].map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-text-muted">{label}</dt>
+            <dd className="font-semibold tabular-nums">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mb-5">
+        <BudgetMeter
+          label="Monthly sourcing budget used"
+          spent={c.spending.spentThisMonthMicroUsd}
+          cap={c.spending.monthlyBudgetUsd * 1_000_000}
+        />
+      </div>
+      <details className="my-3 text-sm">
+        <summary className="cursor-pointer font-medium">Search and assignment permissions</summary>
+        {admin ? (
+          <div className="mt-3 grid gap-3">
+            {(
+              [
+                ["manualAssignment", "Allow manual assignment"],
+                ["refill", "Allow scheduled purchases"],
+                ["autoAssign", "Allow automatic assignment"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="flex items-center justify-between gap-3">
+                {label}
+                <Switch
+                  aria-label={label}
+                  checked={!!c.rollout[key]}
+                  disabled={busy}
+                  onCheckedChange={() => void toggle(key)}
+                />
+              </label>
+            ))}
+          </div>
+        ) : null}
+        <p className="mt-3 text-text-muted">
+          New searches require an active team and B2B approval.
+        </p>
+        <p className="mt-1 text-text-muted">
+          Company search: {c.rollout.discovery ? "on" : "off"} {"·"} Contact lookup:{" "}
+          {c.rollout.enrichment ? "on" : "off"} {"·"} Add to Prospects:{" "}
+          {c.rollout.release ? "on" : "off"}
+        </p>
+      </details>
+      {c.canManage ? (
+        <p className="mt-2 text-13">
+          <Link href="/settings/sourcing/legacy/" className="text-primary hover:underline">
+            Legacy automation administration
+          </Link>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function WorkClock() {
+  const clock = useUnifiedClock();
+  const permissions = useMe().data?.permissions;
+  if (clock.isPending || clock.isError || !clock.data) return null;
+  const c = clock.data;
+  const hasWindow = c.effectiveStartMinutes < c.effectiveEndMinutes;
+  const narrowed = c.effectiveStart > c.shift.start || c.effectiveEnd < c.shift.end;
+  const state = c.open
+    ? "Open now"
+    : c.holiday
+      ? "Holiday"
+      : !c.workingDay
+        ? "Non-working day"
+        : hasWindow
+          ? "Closed now"
+          : "No calling window";
+  const canHours = permissions && can(permissions, "users.manage");
+  const canCompliance = permissions && can(permissions, "compliance.manage");
+  return (
+    <section
+      aria-labelledby="lg-clock"
+      className="mb-5 max-w-4xl rounded-card border border-border bg-surface p-5 sm:p-6"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="lg-clock" className="flex items-center gap-2.5 text-base font-semibold text-text">
+          <CalendarClock aria-hidden className="size-5 text-primary" /> Work clock
+        </h2>
+        <Badge tone={c.open ? "success" : "neutral"}>{state}</Badge>
+      </div>
+      <dl className="mt-5 grid gap-4 sm:grid-cols-2">
+        <div className="min-w-0">
+          <dt className="text-sm text-text-muted">Staff shift (IST)</dt>
+          <dd className="mt-1 text-lg font-semibold tabular-nums">
+            {c.shift.start}–{c.shift.end}
+          </dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-sm text-text-muted">Prospect calling hours (IST)</dt>
+          <dd className="mt-1 text-lg font-semibold tabular-nums">
+            {hasWindow ? `${c.effectiveStart}–${c.effectiveEnd}` : "None scheduled"}
+          </dd>
+        </div>
+      </dl>
+      <div className="mt-5 border-t border-border pt-4">
+        <p className="text-sm leading-6 text-text-muted">
+          {c.open
+            ? "Assignments and calls are within the scheduled calling window."
+            : "New assignments and calls wait until the next eligible calling window."}
+          {narrowed ? " Calling hours are limited by the workspace schedule." : null}
+        </p>
+        {canHours || canCompliance ? (
+          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-primary">
+            {canHours ? (
+              <Link href="/settings/hours/" className="hover:underline">
+                Business hours
+              </Link>
+            ) : null}
+            {canCompliance ? (
+              <Link href="/settings/compliance/" className="hover:underline">
+                Calling restrictions
+              </Link>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
 export function SourcingSettingsView() {
   const settings = useSourcingSettings();
   const me = useMe().data;
   const canSettings = me ? can(me.permissions, "sourcing.settings") : false;
+  const [selected, setSelected] = useState<SettingsSection | null>(null);
+  // Grouped as §7 asks: Business lines, Team & capacity, Automation, Sources & spending, Calling.
+  const sections: [SettingsSection, string][] = [
+    ...(canSettings ? ([["lines", "Business lines"]] as [SettingsSection, string][]) : []),
+    ["agents", "Team & capacity"],
+    ...(canSettings
+      ? ([
+          ["distribution", "Automation"],
+          ["sources", "Sources & spending"],
+          ["calling", "Calling"],
+        ] as [SettingsSection, string][])
+      : []),
+  ];
+  const sectionIcons = {
+    lines: Layers3,
+    agents: Network,
+    distribution: Workflow,
+    sources: Wallet,
+    calling: PhoneForwarded,
+  };
+  const section = selected ?? (canSettings ? "lines" : "agents");
   return (
     <>
       <PageHeader
-        title="Lead sourcing"
-        description="How prospects are found, shared out and called. Times are IST."
+        title="Lead Generation"
+        description="Manage lead sources, assignment and calling."
       />
+      <WorkClock />
+      <nav
+        aria-label="Lead Generation settings"
+        className="mb-5 flex max-w-4xl flex-wrap gap-1 border-b border-border"
+      >
+        {sections.map(([key, label]) => {
+          const Icon = sectionIcons[key];
+          return (
+            <button
+              key={key}
+              type="button"
+              aria-current={section === key ? "true" : undefined}
+              onClick={() => setSelected(key)}
+              className={
+                section === key
+                  ? "inline-flex min-h-11 items-center gap-2 border-b-2 border-primary px-3 text-sm font-semibold text-primary transition-colors"
+                  : "inline-flex min-h-11 items-center gap-2 rounded-t-input border-b-2 border-transparent px-3 text-sm font-medium text-text-muted transition-colors hover:bg-subtle hover:text-text"
+              }
+            >
+              <Icon aria-hidden strokeWidth={1.8} className="size-4 shrink-0" />
+              {label}
+            </button>
+          );
+        })}
+      </nav>
       {settings.isPending ? (
         <ListSkeleton label="Loading lead sourcing settings" />
       ) : settings.isError ? (
         <ListError error={settings.error} onRetry={() => void settings.refetch()} />
       ) : (
         <>
-          {!settings.data.apify ? (
-            <div className="mb-4 max-w-3xl">
-              <InlineAlert>
-                Apify is not connected on this server: APIFY_TOKEN is not set.
-              </InlineAlert>
-            </div>
+          {section === "sources" ? (
+            <>
+              {!settings.data.apify ? (
+                <InlineAlert className="mb-4 max-w-4xl">
+                  Apify is disconnected. Connect it to run Maps searches.
+                </InlineAlert>
+              ) : null}
+              {settings.data.capabilities ? (
+                <Capabilities
+                  c={settings.data.capabilities}
+                  admin={canSettings && me?.user.role.name === "Admin"}
+                />
+              ) : null}
+            </>
           ) : null}
           {canSettings ? (
             <>
-              <FreshSessionNotice />
+              {section !== "agents" ? <FreshSessionNotice /> : null}
               <FreshSessionFields>
                 <SettingsForm
                   initial={settings.data.sourcing}
+                  section={section}
+                  onSectionChange={setSelected}
                   isAdmin={me?.user.role.name === "Admin"}
                   automaticCalling={settings.data.automaticCalling}
                 />
               </FreshSessionFields>
             </>
-          ) : (
-            <p className="max-w-3xl text-13 text-text-muted">
-              An admin sets the limits, times, budget and 140-series number. You manage your
-              team&apos;s agents below.
-            </p>
-          )}
+          ) : null}
         </>
       )}
-      <Agents automaticCalling={settings.data?.automaticCalling ?? false} />
-      {canSettings ? <Lines /> : null}
+      {section === "agents" ? (
+        <Agents automaticCalling={settings.data?.automaticCalling ?? false} />
+      ) : null}
+      {section === "lines" && canSettings ? <Lines /> : null}
     </>
   );
 }
