@@ -1,4 +1,3 @@
-import { workloadFor } from "./unified/workload.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { can } from "@leadbase/shared";
 import { z } from "zod";
@@ -6,7 +5,7 @@ import { AppError } from "../../lib/errors.js";
 import type { AuthContext } from "../auth/types.js";
 import type { SettingsService } from "../settings/service.js";
 import { istDay } from "../whatsapp/rules.js";
-import { agentRole } from "./service.js";
+import { agentRole, limitFor } from "./service.js";
 
 // Team performance (MASTER-PLAN §11.5 step 8): per-agent sourcing and calling figures for a date
 // range and business line. Admin sees everyone, a manager their team, an agent only their own.
@@ -339,94 +338,84 @@ export function createPerformanceService(
         }
         return p;
       };
-      const rows = await Promise.all(
-        agents.map(async (a) => {
-          const mine = calls.filter((c) => c.agentId === a.id);
-          const connected = mine.filter((c) => c.answeredAt);
-          // Manual calls count as calls and outcomes, with no talk time (§11.5 step 11), so the
-          // average talk time is over dialer calls only.
-          const timed = connected.filter((c) => !c.manual);
-          const talk = timed.reduce((n, c) => n + (c.durationSec ?? 0), 0);
-          const outcomes: Record<string, number> = {};
-          for (const c of mine) if (c.outcome) outcomes[c.outcome] = (outcomes[c.outcome] ?? 0) + 1;
-          // First-call delay uses the matching ownership period start, never the mutable assignedAt.
-          // Records that predate ownership periods fall back to assignedAt when it is not later.
-          const firsts: number[] = [];
-          for (const [prospectId, first] of firstCallByProspect) {
-            if (first.agentId !== a.id) continue;
-            const period = (periodsByProspect.get(prospectId) ?? []).find(
-              (p) =>
-                p.ownerId === a.id &&
-                p.startedAt.getTime() <= first.at.getTime() &&
-                (!p.endedAt || p.endedAt.getTime() >= first.at.getTime()),
-            );
-            const call = rawCalls.find(
-              (c) =>
-                c.agentId === a.id &&
-                c.prospectId === prospectId &&
-                c.createdAt.getTime() === first.at.getTime(),
-            );
-            const fallback = call?.prospect?.assignedAt;
-            const start = period?.startedAt ?? (fallback && fallback <= first.at ? fallback : null);
-            if (start) firsts.push(first.at.getTime() - start.getTime());
+      const rows = agents.map((a) => {
+        const mine = calls.filter((c) => c.agentId === a.id);
+        const connected = mine.filter((c) => c.answeredAt);
+        // Manual calls count as calls and outcomes, with no talk time (§11.5 step 11), so the
+        // average talk time is over dialer calls only.
+        const timed = connected.filter((c) => !c.manual);
+        const talk = timed.reduce((n, c) => n + (c.durationSec ?? 0), 0);
+        const outcomes: Record<string, number> = {};
+        for (const c of mine) if (c.outcome) outcomes[c.outcome] = (outcomes[c.outcome] ?? 0) + 1;
+        // First-call delay uses the matching ownership period start, never the mutable assignedAt.
+        // Records that predate ownership periods fall back to assignedAt when it is not later.
+        const firsts: number[] = [];
+        for (const [prospectId, first] of firstCallByProspect) {
+          if (first.agentId !== a.id) continue;
+          const period = (periodsByProspect.get(prospectId) ?? []).find(
+            (p) =>
+              p.ownerId === a.id &&
+              p.startedAt.getTime() <= first.at.getTime() &&
+              (!p.endedAt || p.endedAt.getTime() >= first.at.getTime()),
+          );
+          const call = rawCalls.find(
+            (c) =>
+              c.agentId === a.id &&
+              c.prospectId === prospectId &&
+              c.createdAt.getTime() === first.at.getTime(),
+          );
+          const fallback = call?.prospect?.assignedAt;
+          const start = period?.startedAt ?? (fallback && fallback <= first.at ? fallback : null);
+          if (start) firsts.push(first.at.getTime() - start.getTime());
+        }
+        const mineEvents = events.filter((e) => e.userId === a.id);
+        const closedBy: Record<string, number> = {};
+        for (const e of mineEvents) {
+          if (
+            e.kind === "outcome" &&
+            e.result &&
+            ["not_interested", "wrong_number", "do_not_contact", "unreachable"].includes(e.result)
+          ) {
+            closedBy[e.result] = (closedBy[e.result] ?? 0) + 1;
           }
-          const mineEvents = events.filter((e) => e.userId === a.id);
-          const closedBy: Record<string, number> = {};
-          for (const e of mineEvents) {
-            if (
-              e.kind === "outcome" &&
-              e.result &&
-              ["not_interested", "wrong_number", "do_not_contact", "unreachable"].includes(e.result)
-            ) {
-              closedBy[e.result] = (closedBy[e.result] ?? 0) + 1;
-            }
-          }
-          const work = await workloadFor(prisma, a, s, today);
-          return {
-            agent: {
-              id: a.id,
-              name: a.name,
-              onDuty: a.onDuty,
-              paused: a.sourcingPaused,
-              inactive: a.status !== "active",
-            },
-            assigned: num(assigned, a.id),
-            worked: num(worked, a.id),
-            carriedOver: carried.find((c) => c.ownerId === a.id)?._count ?? 0,
-            lostToRecycling: num(recycled, a.id),
-            closed: Object.values(closedBy).reduce((n, v) => n + v, 0),
-            closedBy,
-            interested: num(interested, a.id),
-            callbacks: callbacksMap.get(a.id)?.size ?? 0,
-            unreachable: mineEvents.filter(
-              (e) => e.kind === "outcome" && e.result === "unreachable",
-            ).length,
-            converted: num(converted, a.id),
-            callsMade: mine.length,
-            connected: connected.length,
-            noAnswer: mine.filter((c) => c.status === "no_answer").length,
-            busy: mine.filter((c) => c.status === "busy").length,
-            declined: mine.filter((c) => c.status === "declined").length,
-            dndBlocked: mine.filter((c) => c.status === "dnd_blocked").length,
-            talkTimeSec: talk,
-            avgTalkSec: timed.length ? Math.round(talk / timed.length) : 0,
-            manualCalls: mine.filter((c) => c.manual).length,
-            recordedCalls: mine.filter((c) => c._count.recordings > 0).length,
-            callOutcomes: outcomes,
-            avgFirstCallMin: firsts.length
-              ? Math.round(firsts.reduce((n, v) => n + v, 0) / firsts.length / 60_000)
-              : null,
-            today: {
-              worked: todayWorked.get(a.id)?.size ?? 0,
-              limit: work.limit,
-              slotsUsed: work.used.size,
-              open: work.open,
-              holdingLimit: work.holdingLimit,
-            },
-            pending: pendingOf(a.id),
-          };
-        }),
-      );
+        }
+        return {
+          agent: {
+            id: a.id,
+            name: a.name,
+            onDuty: a.onDuty,
+            paused: a.sourcingPaused,
+            inactive: a.status !== "active",
+          },
+          assigned: num(assigned, a.id),
+          worked: num(worked, a.id),
+          carriedOver: carried.find((c) => c.ownerId === a.id)?._count ?? 0,
+          lostToRecycling: num(recycled, a.id),
+          closed: Object.values(closedBy).reduce((n, v) => n + v, 0),
+          closedBy,
+          interested: num(interested, a.id),
+          callbacks: callbacksMap.get(a.id)?.size ?? 0,
+          unreachable: mineEvents.filter((e) => e.kind === "outcome" && e.result === "unreachable")
+            .length,
+          converted: num(converted, a.id),
+          callsMade: mine.length,
+          connected: connected.length,
+          noAnswer: mine.filter((c) => c.status === "no_answer").length,
+          busy: mine.filter((c) => c.status === "busy").length,
+          declined: mine.filter((c) => c.status === "declined").length,
+          dndBlocked: mine.filter((c) => c.status === "dnd_blocked").length,
+          talkTimeSec: talk,
+          avgTalkSec: timed.length ? Math.round(talk / timed.length) : 0,
+          manualCalls: mine.filter((c) => c.manual).length,
+          recordedCalls: mine.filter((c) => c._count.recordings > 0).length,
+          callOutcomes: outcomes,
+          avgFirstCallMin: firsts.length
+            ? Math.round(firsts.reduce((n, v) => n + v, 0) / firsts.length / 60_000)
+            : null,
+          today: { worked: todayWorked.get(a.id)?.size ?? 0, limit: limitFor(a, s) },
+          pending: pendingOf(a.id),
+        };
+      });
       return { scope, from: fromDay, to: toDay, rows };
     },
   };

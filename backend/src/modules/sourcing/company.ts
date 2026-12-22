@@ -547,28 +547,6 @@ export async function upsertMapsResult(
   return { decision: data.matchState, resultId: result.id, duplicate: !!prior, reason: null };
 }
 
-async function filteredMapsRuns(db: Tx, batchId: string) {
-  const batch = await db.sourcingBatch.findUnique({
-    where: { id: batchId },
-    select: { versionId: true },
-  });
-  const version =
-    batch &&
-    (await db.searchVersion.findUnique({
-      where: { id: batch.versionId },
-      select: { snapshot: true },
-    }));
-  const snapshot = version?.snapshot as
-    { effectiveWebsite?: string; draft?: { policyVersion?: number } } | undefined;
-  if (snapshot?.draft?.policyVersion !== 3 || snapshot.effectiveWebsite !== "without")
-    return new Set<string>();
-  const runs = await db.sourcingRun.findMany({
-    where: { batchId, provider: "maps" },
-    select: { id: true },
-  });
-  return new Set(runs.map((run) => run.id));
-}
-
 export async function shapeRows(
   db: Tx,
   batchId: string,
@@ -588,7 +566,6 @@ export async function shapeRows(
   });
   const rows: CompanyResultRow[] = [];
   const access = await rights(db);
-  const filteredRunIds = opts.filteredRunIds ?? (await filteredMapsRuns(db, batchId));
   for (const r of all) {
     if (!hasSourceRights(access, r.sourceKey)) continue;
     const conflict = await conflictOf(db, r);
@@ -622,7 +599,7 @@ export async function shapeRows(
         validUntil: p.validUntil?.toISOString() ?? null,
       });
     }
-    const inferred = filteredNoWebsite(r, filteredRunIds);
+    const inferred = filteredNoWebsite(r, opts.filteredRunIds ?? new Set());
     const match = r.matchState === "match" || inferred;
     const eligible = !!best && !conflict && match;
     rows.push({
@@ -678,7 +655,6 @@ export async function countResults(
   const all = rows ?? (await shapeRows(db, batchId, "")).all;
   const runs = await db.sourcingRun.findMany({ where: { batchId, stage: "discovery" } });
   const matches = all.filter((r) => r.state === "match");
-  const waiting = all.filter((r) => !r.assigned && !r.existing && !r.eligible);
   const released = rootRunId ? await db.prospect.count({ where: { runId: rootRunId } }) : 0;
   return {
     eligible: all.filter((r) => r.eligible).length,
@@ -686,11 +662,9 @@ export async function countResults(
     diagnostics: runs.reduce((n, r) => n + r.diagnosticRows, 0),
     unique: all.length,
     companies: matches.length,
-    alreadyInCrm: all.filter((r) => r.existing).length,
     withPhone: matches.filter((r) => r.phones.length).length,
     withNamedPhone: matches.filter((r) => r.phones.some((p) => !!p.personName)).length,
     needsReview: all.length - matches.length,
-    needsAction: waiting.length,
     released,
     duplicates: runs.reduce((n, r) => n + r.duplicates, 0),
     excluded,

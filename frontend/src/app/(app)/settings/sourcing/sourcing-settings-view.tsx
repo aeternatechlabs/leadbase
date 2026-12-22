@@ -1,5 +1,5 @@
 "use client";
-import { Languages, PolicyEditor } from "../../sourcing/b2b";
+import { Languages } from "../../sourcing/b2b";
 import Link from "next/link";
 
 import {
@@ -56,7 +56,6 @@ import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { api, ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { useUrlState } from "@/lib/url-state";
 import { useUnifiedClock } from "@/lib/unified-api";
 import {
   sourcingApi,
@@ -74,7 +73,7 @@ import {
 // through the API, which audits it; saving the settings needs a recent sign-in.
 
 type NumKey = {
-  [K in keyof SourcingSettings]-?: SourcingSettings[K] extends number ? K : never;
+  [K in keyof SourcingSettings]: SourcingSettings[K] extends number ? K : never;
 }[keyof SourcingSettings];
 type SettingsSection = "sources" | "distribution" | "calling" | "agents" | "lines";
 
@@ -99,11 +98,12 @@ const numbers: {
   // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
   {
     key: "dailyLimit",
-    label: "Agent daily allowance",
-    hint: "Applies across all business lines.",
+    label: "Agent capacity",
+    hint: (s) =>
+      `Refilled at ${s.distributionTime} on working days. Capacity is split across assigned lines.`,
     min: 0,
   },
-  { key: "teamLeadDailyLimit", label: "Team lead daily allowance", min: 0 },
+  { key: "teamLeadDailyLimit", label: "Team lead capacity", min: 0 },
   {
     key: "refillDays",
     label: "Reserve stock (days)",
@@ -115,6 +115,7 @@ const numbers: {
     label: "Days before an area is searched again",
     min: 1,
   },
+  { key: "getMoreMax", label: "Daily extra prospect limit", min: 0 },
   // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
   {
     key: "recycleDays",
@@ -149,7 +150,7 @@ const numbers: {
 ];
 const times: { key: TimeKey; label: string }[] = [
   { key: "distributionTime", label: "Distribution time (IST)" },
-  { key: "searchTime", label: "Pool refill time (IST)" },
+  { key: "searchTime", label: "Automatic refill time (IST)" },
   { key: "attentionTime", label: "Needs-attention time (IST)" },
 ];
 
@@ -235,7 +236,7 @@ function SettingsForm({
                     "dailyLimit",
                     "teamLeadDailyLimit",
                     "refillDays",
-
+                    "getMoreMax",
                     "defaultMaxPlaces",
                     "areaCooldownDays",
                   ] as NumKey[],
@@ -270,29 +271,6 @@ function SettingsForm({
                       />
                     </Field>
                   ))}
-                {fields.includes("dailyLimit") ? (
-                  <Field
-                    id="ss-holdingLimit"
-                    label="Maximum open prospects per person"
-                    hint="Leave blank for twice each person's daily allowance."
-                    error={errors.holdingLimit?.[0]}
-                  >
-                    <Input
-                      id="ss-holdingLimit"
-                      type="number"
-                      min={0}
-                      max={1000}
-                      value={s.holdingLimit ?? ""}
-                      onChange={(event) =>
-                        setS({
-                          ...s,
-                          holdingLimit:
-                            event.target.value === "" ? null : Number(event.target.value),
-                        })
-                      }
-                    />
-                  </Field>
-                ) : null}
               </div>
             </FieldsetCard>
           ))}
@@ -579,7 +557,7 @@ function AgentRow({
                 Pause sourcing
               </label>
               <div className="flex items-center gap-2">
-                <Label htmlFor={`ao-${a.id}`}>Daily allowance override</Label>
+                <Label htmlFor={`ao-${a.id}`}>Capacity override</Label>
                 <Input
                   id={`ao-${a.id}`}
                   type="number"
@@ -1052,9 +1030,9 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
           <div className="mt-3 grid gap-3">
             {(
               [
-                ["manualAssignment", "Allow managers to add results to Prospects"],
-                ["refill", "Allow scheduled searches and refill"],
-                ["autoAssign", "Assign prospects automatically"],
+                ["manualAssignment", "Allow manual assignment"],
+                ["refill", "Allow scheduled purchases"],
+                ["autoAssign", "Allow automatic assignment"],
               ] as const
             ).map(([key, label]) => (
               <label key={key} className="flex items-center justify-between gap-3">
@@ -1070,20 +1048,21 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
           </div>
         ) : null}
         <p className="mt-3 text-text-muted">
-          Choose a receiving team to route results there, or leave them in the Unassigned pool.
-          Provider access and approval determine which searches can start.
+          New searches require an active team and B2B approval.
         </p>
         <p className="mt-1 text-text-muted">
           Company search: {c.rollout.discovery ? "on" : "off"} {"·"} Contact lookup:{" "}
           {c.rollout.enrichment ? "on" : "off"} {"·"} Add to Prospects:{" "}
-          {c.addToProspects ? "on" : "off"}
-        </p>
-        <p className="mt-1 text-text-muted">
-          Automatic assignment applies to scheduled distribution. Manual assignments remain
-          available when it is off.
+          {c.rollout.release ? "on" : "off"}
         </p>
       </details>
-      {c.canManage ? <PolicyEditor /> : null}
+      {c.canManage ? (
+        <p className="mt-2 text-13">
+          <Link href="/settings/sourcing/legacy/" className="text-primary hover:underline">
+            Legacy automation administration
+          </Link>
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -1093,15 +1072,17 @@ function WorkClock() {
   const permissions = useMe().data?.permissions;
   if (clock.isPending || clock.isError || !clock.data) return null;
   const c = clock.data;
-  const callStart = c.window.start > c.shift.start ? c.window.start : c.shift.start;
-  const callEnd = c.window.end < c.shift.end ? c.window.end : c.shift.end;
+  const hasWindow = c.effectiveStartMinutes < c.effectiveEndMinutes;
+  const narrowed = c.effectiveStart > c.shift.start || c.effectiveEnd < c.shift.end;
   const state = c.open
-    ? "Get more open"
+    ? "Open now"
     : c.holiday
       ? "Holiday"
       : !c.workingDay
         ? "Non-working day"
-        : "Get more closed";
+        : hasWindow
+          ? "Closed now"
+          : "No calling window";
   const canHours = permissions && can(permissions, "users.manage");
   const canCompliance = permissions && can(permissions, "compliance.manage");
   return (
@@ -1125,13 +1106,16 @@ function WorkClock() {
         <div className="min-w-0">
           <dt className="text-sm text-text-muted">Prospect calling hours (IST)</dt>
           <dd className="mt-1 text-lg font-semibold tabular-nums">
-            {callStart < callEnd ? `${callStart} to ${callEnd}` : "None scheduled"}
+            {hasWindow ? `${c.effectiveStart}–${c.effectiveEnd}` : "None scheduled"}
           </dd>
         </div>
       </dl>
       <div className="mt-5 border-t border-border pt-4">
         <p className="text-sm leading-6 text-text-muted">
-          Managers can prepare assignments anytime. Get more follows the staff shift.
+          {c.open
+            ? "Assignments and calls are within the scheduled calling window."
+            : "New assignments and calls wait until the next eligible calling window."}
+          {narrowed ? " Calling hours are limited by the workspace schedule." : null}
         </p>
         {canHours || canCompliance ? (
           <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-primary">
@@ -1153,7 +1137,6 @@ function WorkClock() {
 }
 
 export function SourcingSettingsView() {
-  const url = useUrlState();
   const settings = useSourcingSettings();
   const me = useMe().data;
   const canSettings = me ? can(me.permissions, "sourcing.settings") : false;
@@ -1177,14 +1160,7 @@ export function SourcingSettingsView() {
     sources: Wallet,
     calling: PhoneForwarded,
   };
-  const requestedSection = url.get("section") as SettingsSection;
-  const section =
-    selected ??
-    (sections.some(([key]) => key === requestedSection)
-      ? requestedSection
-      : canSettings
-        ? "lines"
-        : "agents");
+  const section = selected ?? (canSettings ? "lines" : "agents");
   return (
     <>
       <PageHeader
@@ -1203,10 +1179,7 @@ export function SourcingSettingsView() {
               key={key}
               type="button"
               aria-current={section === key ? "true" : undefined}
-              onClick={() => {
-                setSelected(key);
-                url.set({ section: key });
-              }}
+              onClick={() => setSelected(key)}
               className={
                 section === key
                   ? "inline-flex min-h-11 items-center gap-2 border-b-2 border-primary px-3 text-sm font-semibold text-primary transition-colors"

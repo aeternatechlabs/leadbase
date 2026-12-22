@@ -25,10 +25,6 @@ export type ApifyPlace = {
   phoneUnformatted?: string | null;
   website?: string | null;
   address?: string | null;
-  state?: string | null;
-  region?: string | null;
-  country?: string | null;
-  countryCode?: string | null;
   neighborhood?: string | null;
   postalCode?: string | null;
   city?: string | null;

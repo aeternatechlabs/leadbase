@@ -228,7 +228,6 @@ export type ProspectRow = {
   /** The reason picked with "Not interested" */
   lostReason: string | null;
   assignedAt: string | null;
-  workDay?: string | null;
   lastActivityAt: string | null;
   unansweredAttempts: number;
   qualifiedAt: string | null;
@@ -325,7 +324,6 @@ export type SourcingSettings = {
   getMoreMax: number;
   recycleDays: number;
   unansweredBeforeClose: number;
-  holdingLimit?: number | null;
   distributionTime: string;
   searchTime: string;
   attentionTime: string;
@@ -395,7 +393,7 @@ export type PerformanceRow = {
   manualCalls: number;
   callOutcomes: Record<string, number>;
   avgFirstCallMin: number | null;
-  today: { worked: number; limit: number; slotsUsed: number; open: number; holdingLimit: number };
+  today: { worked: number; limit: number };
   /** Live, not tied to the dates (owner decision, 5 Dec 2026) */
   pending: { untouched: number; retry: number; due: number; later: number; total: number };
 };
@@ -649,8 +647,6 @@ export type SourcingCapabilities = {
     refill?: boolean;
     autoAssign?: boolean;
   };
-  addToProspects: boolean;
-  networkCheck?: boolean;
   spending: {
     monthlyBudgetUsd: number;
     runCapUsd: number;
@@ -930,7 +926,7 @@ export const companySearchApi = {
   release: (
     id: string,
     items: { resultId: string; phoneId?: string | null; revision: number }[],
-    assignment?: { key: string; teamId?: string; agentId?: string; workDay?: string },
+    assignment?: { key: string; teamId: string; agentId?: string },
   ) =>
     api<{
       released: number;
@@ -939,7 +935,6 @@ export const companySearchApi = {
         status: string;
         reason: string | null;
         prospectId: string | null;
-        assigned?: boolean;
       }[];
     }>(`/api/sourcing/runs/${id}/release-companies`, {
       method: "POST",
@@ -1017,25 +1012,6 @@ export const useCompanyRun = (id: string) =>
       q.state.data && ["running", "checking"].includes(q.state.data.batch.state) ? 4000 : false,
   });
 
-export function useAssignmentCapacity(ownerId: string | undefined, workDay: string) {
-  return useQuery({
-    queryKey: ["sourcing", "assignment-capacity", ownerId, workDay],
-    queryFn: () =>
-      api<{
-        day: string;
-        limit: number;
-        holdingLimit: number;
-        open: number;
-        room: number;
-        used: number;
-        hasOverride: boolean;
-      }>(
-        `/api/sourcing/agents/${ownerId}/assignment-capacity${workDay ? "?day=" + encodeURIComponent(workDay) : ""}`,
-      ),
-    enabled: !!ownerId && workDay !== "custom",
-  });
-}
-
 export const sourcingApi = {
   createSearch: (body: SearchInput) =>
     api<{ search: SavedSearch }>("/api/sourcing/searches", { method: "POST", body }),
@@ -1050,14 +1026,14 @@ export const sourcingApi = {
     api("/api/sourcing/searches/" + id + "/control", { method: "POST", body: { action: "pause" } }),
   deleteSearch: (id: string) => api(`/api/sourcing/searches/${id}`, { method: "DELETE" }),
   run: (id: string) => api<{ run: Run }>(`/api/sourcing/searches/${id}/run`, { method: "POST" }),
-  assign: (ids: string[], ownerId: string | null, workDay?: string) =>
+  assign: (ids: string[], ownerId: string | null) =>
     api<{
       updated: number;
       skipped: number;
       skippedBy?: Partial<Record<MoveSkipReason, number>>;
     }>("/api/sourcing/prospects/assign", {
       method: "POST",
-      body: { ids, ownerId, workDay },
+      body: { ids, ownerId },
     }),
   changeLine: (body: ChangeLineBody) =>
     api<ChangeLineResult>("/api/sourcing/prospects/change-line", { method: "POST", body }),

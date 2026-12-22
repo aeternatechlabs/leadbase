@@ -1277,7 +1277,6 @@ model SourcingRunPlace {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
-  workDay String?
   stateCode String?
   businessCity String?
   businessCountry String?

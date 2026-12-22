@@ -174,7 +174,7 @@ export async function directory(
           strictTeamId: teamId,
           businessLineId: line.id,
           name: draft.terms.join(", ").slice(0, 120),
-          areas: draft.locations.map((l) => l.city || l.state),
+          areas: draft.locations.map((l) => l.city),
           categories: [],
           searchTerms: draft.terms,
           maxPlaces: rows.length,

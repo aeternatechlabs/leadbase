@@ -509,14 +509,6 @@ export function sourcingRoutes({
         .send(String.fromCharCode(0xfeff) + csv);
     }),
   );
-  r.get(
-    "/sourcing/agents/:id/assignment-capacity",
-    manage,
-    handler(async (req, res) => {
-      const day = assignInputSchema.shape.workDay.parse(req.query.day);
-      res.json(await s.sourcing.assignmentCapacity(authOf(req), id(req), day));
-    }),
-  );
   r.post(
     "/sourcing/prospects/assign",
     manage,
@@ -584,16 +576,7 @@ export function sourcingRoutes({
     manage,
     handler(async (_req, res) => {
       // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
-      const auth = authOf(_req);
-      const teamScoped = auth.permissions["sourcing.manage"] === "team";
-      if (teamScoped && !auth.user.teamId)
-        throw new AppError("forbidden", "Join a team before distributing its prospects.");
-      res.json(
-        await s.sourcing.distribute(new Date(), {
-          force: true,
-          ...(teamScoped && auth.user.teamId ? { teamId: auth.user.teamId } : {}),
-        }),
-      );
+      res.json(await s.sourcing.distribute(new Date(), { force: true }));
     }),
   );
   r.get(

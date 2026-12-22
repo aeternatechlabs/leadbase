@@ -68,7 +68,6 @@ export const defaultCompliance: ComplianceSettings = {
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
 export const sourcingSchema = z.object({
   dailyLimit: z.number().int().min(0).max(500),
-  holdingLimit: z.number().int().min(0).max(1000).nullable().optional(),
   getMoreMax: z.number().int().min(0).max(500),
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
@@ -115,7 +114,6 @@ export type SourcingSettings = z.infer<typeof sourcingSchema>;
 
 export const defaultSourcing: SourcingSettings = {
   dailyLimit: 20,
-  holdingLimit: null,
   getMoreMax: 20,
   recycleDays: 7,
   unansweredBeforeClose: 3,

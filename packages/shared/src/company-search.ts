@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { stateCode } from "./india.js";
 
 /**
  * Company search v2 contract (blueprint §6, 17 Dec 2026).
@@ -24,7 +23,7 @@ export const locationSchema = z.object({
     .transform((x) => x.toUpperCase()),
   /** State or region name as the user knows it */
   state: z.string().trim().min(1).max(80),
-  city: z.string().trim().max(80).optional(),
+  city: z.string().trim().min(1).max(80),
   pin: z
     .string()
     .trim()
@@ -116,7 +115,7 @@ export function normalizeCompanySearchDraft(input: CompanySearchDraft): CompanyS
     const k = [
       l.country,
       l.state.toLowerCase(),
-      l.city?.toLowerCase() ?? "",
+      l.city.toLowerCase(),
       l.pin ?? "",
       (l.locality ?? "").toLowerCase(),
     ].join("|");
@@ -158,7 +157,7 @@ export type CompanyMatchState = (typeof companyMatchStates)[number];
 export const phoneAttributions = ["company", "person", "unknown", "shared", "forwarding"] as const;
 export type PhoneAttribution = (typeof phoneAttributions)[number];
 export const phoneAttributionLabels: Record<PhoneAttribution, string> = {
-  company: "Phone number",
+  company: "Company phone",
   person: "Person phone",
   unknown: "Ownership unknown",
   shared: "Shared number",
@@ -227,11 +226,9 @@ export type CompanySearchCounts = {
   diagnostics: number;
   unique: number;
   companies: number;
-  alreadyInCrm: number;
   withPhone: number;
   withNamedPhone: number;
   needsReview: number;
-  needsAction?: number;
   released: number;
   duplicates: number;
   excluded: number;
@@ -320,10 +317,6 @@ export function parseLegacyLocation(text: string): CompanyLocation | null {
   const city = (parts.at(-3) ?? "").slice(0, 80);
   const state = (parts.at(-2) ?? "").slice(0, 80);
   if (!city || !state) return null;
-  // Older Maps searches commonly stored "neighbourhood, city, country". For India, only
-  // carry a location forward when the middle part is a known state; otherwise the city can
-  // be mistaken for a state and return unrelated or empty results.
-  if (country === "IN" && !stateCode(state)) return null;
   return { country, state, city };
 }
 
@@ -350,7 +343,7 @@ export function companyDraftFromLegacySearch(input: LegacySearchFields): LegacyS
   for (const a of input.areas) {
     const l = parseLegacyLocation(a);
     if (!l) {
-      removed.push(`Location “${a}” needs a state check. Enter the city and choose its state.`);
+      removed.push(`Location “${a}” could not be read. Enter it in the form.`);
       continue;
     }
     if (
@@ -417,8 +410,6 @@ export function companyDraftFromLegacySearch(input: LegacySearchFields): LegacyS
 }
 
 export type CompanySearchPreview = {
-  /** Service chosen by the server; the UI does not let users pick incompatible providers. */
-  provider: "maps" | "crafter" | "b2bsearch";
   verification?: { limit: number; unit: number; maximum: number; provider: string };
   request: CompanySearchDraft;
   /** Human-readable effective filters, in order */
