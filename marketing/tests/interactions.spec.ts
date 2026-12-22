@@ -144,7 +144,9 @@ test.describe("Home page scenes and FAQs", () => {
     for (const logo of await logos.all()) {
       await expect(logo).toHaveAttribute("src", "/assets/aeterna-leadbase-logo-fit.png");
       await expect(logo).toHaveAttribute("alt", "Aeterna Leadbase");
-      expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+      expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(
+        0,
+      );
     }
   });
 

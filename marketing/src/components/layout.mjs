@@ -58,7 +58,8 @@ function solutionsPanel() {
     </div>`;
 }
 
-const wordmark = '<img src="/assets/aeterna-leadbase-logo-fit.png" width="176" height="44" alt="Aeterna Leadbase">';
+const wordmark =
+  '<img src="/assets/aeterna-leadbase-logo-fit.png" width="176" height="44" alt="Aeterna Leadbase">';
 
 function desktopHeader() {
   return `
