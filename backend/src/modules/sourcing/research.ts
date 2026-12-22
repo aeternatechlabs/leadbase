@@ -7,7 +7,7 @@ type Tx = Prisma.TransactionClient;
 export const day = 86400000;
 export const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 // Provisioned separately from rollout. A switch alone never authorizes processing.
-const rightsSchema = z.object({
+export const rightsSchema = z.object({
   approval: z.string().trim().min(5),
   rateDate: z.iso.date(),
   retentionDays: z.number().int().min(1).max(365),
@@ -25,6 +25,12 @@ const rightsSchema = z.object({
   startMicro: z.number().int().positive().default(50),
   directoryMonthlyInr: z.number().nonnegative().default(0),
   reviewHourlyInr: z.number().nonnegative().default(0),
+});
+export const sourceApprovalSchema = rightsSchema.pick({
+  approval: true,
+  rateDate: true,
+  retentionDays: true,
+  maps: true,
 });
 export async function rights(db: Tx) {
   const row = await db.setting.findUnique({ where: { key: "sourcing.v2.rights" } });

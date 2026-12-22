@@ -2,6 +2,7 @@
 
 import {
   bands,
+  can,
   states,
   phoneAttributionLabels,
   websiteDomain,
@@ -282,6 +283,10 @@ export function CompanySearchForm({
 
   const pv = ready ? preview.data : undefined;
   const blocked = !pv || pv.blockers.length > 0 || preview.isError;
+  const canOpenSettings = me.data && can(me.data.permissions, "sourcing.settings");
+  const setupBlocker = pv?.blockers[0]?.match(
+    /not enabled yet|Apify|source approval|needs approval|monthly budget|INR budget|enable one/i,
+  );
 
   async function find() {
     if (!draft || !pv || blocked) return;
@@ -704,7 +709,9 @@ export function CompanySearchForm({
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-text">Search preview</h3>
               <p className="mt-1 text-13 text-text-muted">
-                {pv.blockers.length ? "Fix the issue below to continue." : "Ready to search."}
+                {pv.blockers.length
+                  ? "Search is paused until the issue below is resolved."
+                  : "Ready to search."}
               </p>
               <p className="mt-1 text-13 text-text-muted">
                 Search service:{" "}
@@ -722,118 +729,142 @@ export function CompanySearchForm({
               Search leads
             </Button>
           </div>
-          <dl className="mt-4 grid gap-3 border-y border-border py-3 sm:grid-cols-3">
-            <div>
-              <dt className="text-xs font-medium text-text-muted">Search limit</dt>
-              <dd className="mt-0.5 text-sm font-semibold text-text">
-                Up to {pv.effectiveLimit} listings
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-text-muted">Estimated cost</dt>
-              <dd className="mt-0.5 text-sm font-semibold text-text">
-                {usd(pv.estimateMicroUsd + (pv.verification?.maximum ?? 0))}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-text-muted">Maximum charge</dt>
-              <dd className="mt-0.5 text-sm font-semibold text-text">
-                {usd(pv.maximumMicroUsd + (pv.verification?.maximum ?? 0))}
-              </dd>
-            </div>
-          </dl>
-          <p className="mt-3 text-sm text-text-muted">
-            Some results may already exist or lack a usable phone.
-          </p>
-          {pv.filters.length || pv.steps.length ? (
-            <details className="mt-3 border-t border-border pt-3">
-              <summary className="min-h-10 cursor-pointer text-sm font-medium text-primary">
-                Cost and search details
-              </summary>
-              <dl className="grid gap-3 pt-2 text-13 sm:grid-cols-2">
+          {pv.blockers[0] ? (
+            <InlineAlert tone="danger" className="mt-3">
+              {pv.blockers[0] === "Company search is not enabled yet."
+                ? "Lead search is off. A Leadbase admin can turn it on."
+                : pv.blockers[0]}
+              {setupBlocker && canOpenSettings ? (
+                <>
+                  {" "}
+                  <Link
+                    className="font-medium underline"
+                    href="/settings/sourcing/?section=sources"
+                  >
+                    Open Sources &amp; spending
+                  </Link>
+                </>
+              ) : null}
+            </InlineAlert>
+          ) : null}
+          {pv.plan !== "No source available" ? (
+            <>
+              <dl className="mt-4 grid gap-3 border-y border-border py-3 sm:grid-cols-3">
                 <div>
-                  <dt className="font-medium text-text">Search criteria</dt>
-                  <dd className="mt-2">
-                    <dl className="grid gap-y-2 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-x-3">
-                      <dt className="text-text-muted">Business type</dt>
-                      <dd className="break-words text-text">{pv.request.terms.join(", ")}</dd>
-                      <dt className="text-text-muted">Location</dt>
-                      <dd className="break-words text-text">
-                        {pv.request.locations
-                          .map((location) =>
-                            [location.city, location.state, location.country]
-                              .filter(Boolean)
-                              .join(", "),
-                          )
-                          .join(" · ")}
-                      </dd>
-                      <dt className="text-text-muted">Website</dt>
-                      <dd className="text-text">
-                        {pv.request.filters.website === "without"
-                          ? "No website listed"
-                          : pv.request.filters.website === "listed"
-                            ? "Website listed"
-                            : "Any website"}
-                        {pv.line?.websiteRule !== "any" ? " · Required by business line" : ""}
-                      </dd>
-                      {pv.request.filters.minimumRating != null ? (
-                        <>
-                          <dt className="text-text-muted">Minimum rating</dt>
-                          <dd className="text-text">{pv.request.filters.minimumRating} and up</dd>
-                        </>
-                      ) : null}
-                      {pv.request.filters.categories.length ? (
-                        <>
-                          <dt className="text-text-muted">Categories</dt>
-                          <dd className="break-words text-text">
-                            {pv.request.filters.categories.join(", ")}
-                          </dd>
-                        </>
-                      ) : null}
-                      {pv.request.filters.exclude.length ? (
-                        <>
-                          <dt className="text-text-muted">Excluded words</dt>
-                          <dd className="break-words text-text">
-                            {pv.request.filters.exclude.join(", ")}
-                          </dd>
-                        </>
-                      ) : null}
-                    </dl>
+                  <dt className="text-xs font-medium text-text-muted">Search limit</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-text">
+                    Up to {pv.effectiveLimit} listings
                   </dd>
                 </div>
                 <div>
-                  <dt className="font-medium text-text">Cost assumptions</dt>
-                  <dd className="mt-2">
-                    {pv.steps.length ? (
-                      <dl className="grid gap-y-2 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-x-3">
-                        {pv.steps.map((step) => (
-                          <div key={step.label} className="contents">
-                            <dt className="text-text-muted">{step.label}</dt>
-                            <dd className="text-text">{step.detail}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    ) : (
-                      <span className="text-text-muted">No additional charges</span>
-                    )}
+                  <dt className="text-xs font-medium text-text-muted">Estimated cost</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-text">
+                    {usd(pv.estimateMicroUsd + (pv.verification?.maximum ?? 0))}
                   </dd>
                 </div>
                 <div>
-                  <dt className="font-medium text-text">Available account credit</dt>
-                  <dd className="mt-1 text-text-muted">
-                    {pv.availableMicroUsd === null ? "Unknown" : usd(pv.availableMicroUsd)}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="font-medium text-text">Monthly estimate</dt>
-                  <dd className="mt-1 text-text-muted">
-                    ₹{pv.maximumInr} · Rates {pv.rateDate || "pending approval"}
+                  <dt className="text-xs font-medium text-text-muted">Maximum charge</dt>
+                  <dd className="mt-0.5 text-sm font-semibold text-text">
+                    {usd(pv.maximumMicroUsd + (pv.verification?.maximum ?? 0))}
                   </dd>
                 </div>
               </dl>
-            </details>
+              <p className="mt-3 text-sm text-text-muted">
+                Some results may already exist or lack a usable phone.
+              </p>
+              {pv.filters.length || pv.steps.length ? (
+                <details className="mt-3 border-t border-border pt-3">
+                  <summary className="min-h-10 cursor-pointer text-sm font-medium text-primary">
+                    Cost and search details
+                  </summary>
+                  <dl className="grid gap-3 pt-2 text-13 sm:grid-cols-2">
+                    <div>
+                      <dt className="font-medium text-text">Search criteria</dt>
+                      <dd className="mt-2">
+                        <dl className="grid gap-y-2 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-x-3">
+                          <dt className="text-text-muted">Business type</dt>
+                          <dd className="break-words text-text">{pv.request.terms.join(", ")}</dd>
+                          <dt className="text-text-muted">Location</dt>
+                          <dd className="break-words text-text">
+                            {pv.request.locations
+                              .map((location) =>
+                                [location.city, location.state, location.country]
+                                  .filter(Boolean)
+                                  .join(", "),
+                              )
+                              .join(" · ")}
+                          </dd>
+                          <dt className="text-text-muted">Website</dt>
+                          <dd className="text-text">
+                            {pv.request.filters.website === "without"
+                              ? "No website listed"
+                              : pv.request.filters.website === "listed"
+                                ? "Website listed"
+                                : "Any website"}
+                            {pv.line?.websiteRule !== "any" ? " · Required by business line" : ""}
+                          </dd>
+                          {pv.request.filters.minimumRating != null ? (
+                            <>
+                              <dt className="text-text-muted">Minimum rating</dt>
+                              <dd className="text-text">
+                                {pv.request.filters.minimumRating} and up
+                              </dd>
+                            </>
+                          ) : null}
+                          {pv.request.filters.categories.length ? (
+                            <>
+                              <dt className="text-text-muted">Categories</dt>
+                              <dd className="break-words text-text">
+                                {pv.request.filters.categories.join(", ")}
+                              </dd>
+                            </>
+                          ) : null}
+                          {pv.request.filters.exclude.length ? (
+                            <>
+                              <dt className="text-text-muted">Excluded words</dt>
+                              <dd className="break-words text-text">
+                                {pv.request.filters.exclude.join(", ")}
+                              </dd>
+                            </>
+                          ) : null}
+                        </dl>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium text-text">Cost assumptions</dt>
+                      <dd className="mt-2">
+                        {pv.steps.length ? (
+                          <dl className="grid gap-y-2 sm:grid-cols-[6.5rem_minmax(0,1fr)] sm:gap-x-3">
+                            {pv.steps.map((step) => (
+                              <div key={step.label} className="contents">
+                                <dt className="text-text-muted">{step.label}</dt>
+                                <dd className="text-text">{step.detail}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                        ) : (
+                          <span className="text-text-muted">No additional charges</span>
+                        )}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium text-text">Available account credit</dt>
+                      <dd className="mt-1 text-text-muted">
+                        {pv.availableMicroUsd === null ? "Unknown" : usd(pv.availableMicroUsd)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="font-medium text-text">Monthly estimate</dt>
+                      <dd className="mt-1 text-text-muted">
+                        ₹{pv.maximumInr} · Rates {pv.rateDate || "pending approval"}
+                      </dd>
+                    </div>
+                  </dl>
+                </details>
+              ) : null}
+            </>
           ) : null}
-          {pv.warnings
+          {(!pv.blockers.length ? pv.warnings : [])
             .filter((w) => !w.startsWith("Some listings"))
             .map((w) => (
               <p
@@ -843,15 +874,6 @@ export function CompanySearchForm({
                 {w}
               </p>
             ))}
-          {pv.blockers.slice(0, 1).map((b) => (
-            <p
-              key={b}
-              role="alert"
-              className="mt-3 rounded-input border border-danger-border bg-danger-tint px-3 py-2 text-sm text-danger"
-            >
-              {b}
-            </p>
-          ))}
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
@@ -1445,7 +1467,7 @@ export function CompanyResults({ id }: { id: string }) {
           ))}
         {d.batch.unified && !d.batch.manualEnabled ? (
           <InlineAlert tone="info">
-            Research only. Check team and manual assignment settings.
+            Adding results to Prospects is off. Enable it in Lead Generation settings.
           </InlineAlert>
         ) : null}
         {matches.length ? (

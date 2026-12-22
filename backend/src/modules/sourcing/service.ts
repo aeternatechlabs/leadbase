@@ -11,6 +11,8 @@ import { createHash } from "node:crypto";
 import { allowance, issued, quote } from "./pricing.js";
 import {
   rights,
+  rightsSchema,
+  sourceApprovalSchema,
   fresh,
   allowedSource,
   hasSourceRights,
@@ -1441,20 +1443,22 @@ export function createSourcingService(
     const failures: string[] = [];
     let selected: Source | undefined;
     let providerLimit = 100;
-    for (const candidate of candidates) {
+    if (!rollout.discovery) blockers.push("Company search is not enabled yet.");
+    else if (!deps.apify) blockers.push("Ask an admin to connect Apify.");
+    else if (!deps.webhookUrl) blockers.push("Ask an admin to finish connecting Apify.");
+    for (const candidate of blockers.length ? [] : candidates) {
       const unsupported = sourceBlock(candidate, draft, rule);
       if (unsupported) {
         failures.push(unsupported);
         continue;
       }
-      if (!deps.apify || !deps.webhookUrl || !rollout.discovery) break;
       if (
         !hasSourceRights(a, candidate) ||
         (candidate !== "maps" && (!pricing.enabled || !pricing[candidate].approved))
       ) {
         failures.push(
           candidate === "maps"
-            ? "Ask an admin to enable local business search."
+            ? "Google Maps needs approval in Lead Generation settings."
             : "Ask an admin to enable a company or contact source for these filters.",
         );
         continue;
@@ -1465,7 +1469,7 @@ export function createSourcingService(
           !fresh(pricing.rateDate, now) ||
           !rate.perThousand ||
           !rate.minimum ||
-          !deps.apify.validateInput
+          !deps.apify?.validateInput
         ) {
           failures.push("Ask an admin to confirm the source and its rates.");
           continue;
@@ -1561,16 +1565,13 @@ export function createSourcingService(
         blockers.push("Pause overlapping schedules for this line before enabling refill.");
     }
     if (draft.policyVersion === 3) {
-      if (!rollout.manualAssignment || !(await policy(prisma)).enabled)
+      if (selected && !rollout.manualAssignment)
         warnings.unshift(
-          "Research only. Ask an admin to enable manual assignment before assigning results.",
+          "Adding results to Prospects is off. Enable it in Lead Generation settings.",
         );
       if (draft.rawLimit && draft.rawLimit > draft.companyLimit)
         blockers.push("Listing limit exceeds the requested number.");
     }
-    if (!rollout.discovery) blockers.push("Company search is not enabled yet.");
-    if (!deps.apify) blockers.push("Ask an admin to connect Apify.");
-    if (!deps.webhookUrl) blockers.push("Ask an admin to finish connecting Apify.");
     const effectiveWebsite =
       rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
     if (
@@ -4657,12 +4658,19 @@ export function createSourcingService(
               : "unavailable",
         },
         networkCheck: Boolean(deps.network && a?.network),
-        addToProspects: p.enabled && rollout.manualAssignment,
+        addToProspects: !!a && !!rollout.manualAssignment,
         rollout,
+        sourceApproval:
+          auth.user.roleName === "Admin" && can(auth.permissions, "sourcing.settings") && a
+            ? sourceApprovalSchema.parse(a)
+            : null,
         spending: {
           monthlyBudgetUsd: s.monthlyBudgetUsd,
           runCapUsd: s.runCapUsd,
           spentThisMonthMicroUsd: sp.spentMicro,
+          providerLimitUsd: real?.maxUsd ?? null,
+          providerUsedUsd: real?.usedUsd ?? null,
+          pendingMicroUsd: sp.heldMicro,
           availableMicroUsd: !real
             ? null
             : Math.max(0, Math.min(monthly, Math.floor(real.maxUsd * MICRO)) - sp.spentMicro),
@@ -4705,6 +4713,31 @@ export function createSourcingService(
         after: value,
       });
       return value;
+    },
+
+    async setSourceApproval(input: unknown, meta: AuditMeta) {
+      const approval = sourceApprovalSchema.parse(input);
+      if (!fresh(approval.rateDate, new Date()))
+        heldBack("Enter a prices-checked date within the last 30 days.");
+      return prisma.$transaction(async (tx) => {
+        await v2Lock(tx);
+        const before = await rights(tx);
+        const value = rightsSchema.parse({ ...before, ...approval });
+        await tx.setting.upsert({
+          where: { key: "sourcing.v2.rights" },
+          create: { key: "sourcing.v2.rights", value },
+          update: { value },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.v2_source_approval",
+          entity: "setting",
+          entityId: "sourcing.v2.rights",
+          before,
+          after: value,
+        });
+        return { sourceApproval: sourceApprovalSchema.parse(value) };
+      });
     },
 
     async createCompanySearch(
@@ -4777,8 +4810,7 @@ export function createSourcingService(
           id: batch.id,
           state: active ? "running" : batch.state,
           unified: snapshot.draft.policyVersion === 3,
-          manualEnabled:
-            !!(await rolloutOf(prisma)).manualAssignment && (await policy(prisma)).enabled,
+          manualEnabled: !!(await rolloutOf(prisma)).manualAssignment && !!(await rights(prisma)),
           searchId: search.id,
           rootRunId: batch.rootRunId,
           line,
@@ -4846,8 +4878,9 @@ export function createSourcingService(
         ? assignmentDay(now, await settings.hours(), assignment.workDay)
         : null;
       if (assignment && !day) heldBack("Choose today or an upcoming working day.");
-      const disabled =
-        !p.enabled || (direct ? !rollout.manualAssignment : !rollout.release || !p.release);
+      const disabled = direct
+        ? !rollout.manualAssignment || (!meta.actorId && !p.enabled)
+        : !p.enabled || !rollout.release || !p.release;
       type Outcome = {
         resultId: string;
         status: "added" | "existing" | "blocked" | "stale";
@@ -4906,7 +4939,7 @@ export function createSourcingService(
             (!meta.actorId &&
               direct &&
               (!(await rolloutOf(tx)).autoAssign || !snapshot.draft.autoAssign)) ||
-            !current.enabled ||
+            ((!direct || !meta.actorId) && !current.enabled) ||
             (direct
               ? !(await rolloutOf(tx)).manualAssignment
               : !current.release || !(await rolloutOf(tx)).release) ||

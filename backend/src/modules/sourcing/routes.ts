@@ -423,6 +423,16 @@ export function sourcingRoutes({
       res.json({ rollout: await s.sourcing.setCompanyRollout(req.body, requestMeta(req)) });
     }),
   );
+  r.put(
+    "/sourcing/v2/source-approval",
+    requirePermission("sourcing.settings"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      if (authOf(req).user.roleName !== "Admin")
+        throw new AppError("forbidden", "Administrator approval required.");
+      res.json(await s.sourcing.setSourceApproval(req.body, requestMeta(req)));
+    }),
+  );
 
   // Campaign history: one page of runs the caller may manage, newest first.
   r.get(

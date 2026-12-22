@@ -83,9 +83,22 @@ test("company search finds companies, corrects evidence and keeps settings reada
   const h = await csrf(page);
   const rollout = await page.request.put(`${API}/api/sourcing/v2/rollout`, {
     headers: h,
-    data: { discovery: true, manualAssignment: true, enrichment: false, release: false },
+    data: { discovery: false, manualAssignment: false, enrichment: false, release: false },
   });
   expect(rollout.status(), await rollout.text()).toBe(200);
+  await page.goto("/settings/sourcing/?section=sources");
+  await page.getByText("Search source approval", { exact: true }).click();
+  await page.getByLabel("Source approval reference").fill("Synthetic browser Maps approval");
+  await page.getByRole("button", { name: "Save source approval" }).click();
+  await expect(page.getByText("Search source approval saved")).toBeVisible();
+  const enableSearch = page.getByRole("switch", { name: "Enable lead search" });
+  await expect(enableSearch).not.toBeChecked();
+  await enableSearch.click();
+  await expect(enableSearch).toBeChecked();
+  await page.getByRole("switch", { name: "Allow managers to add results to Prospects" }).click();
+  await expect(
+    page.getByRole("switch", { name: "Allow managers to add results to Prospects" }),
+  ).toBeChecked();
 
   {
     // The default line's rule decides which website option applies.
@@ -244,10 +257,11 @@ test("company search finds companies, corrects evidence and keeps settings reada
     const sourcesTab = page.getByRole("button", { name: "Sources & spending" });
     await expect(sourcesTab).toBeVisible();
     await sourcesTab.click();
-    await page.getByText("Search and assignment permissions", { exact: true }).click();
-    await expect(page.getByText("Company search: on")).toBeVisible();
+    await expect(page.getByRole("switch", { name: "Enable lead search" })).toBeChecked();
     await inspect(page, "settings");
-    await expect(page.getByText("Add to Prospects: off")).toBeVisible();
+    await expect(
+      page.getByRole("switch", { name: "Allow managers to add results to Prospects" }),
+    ).toBeChecked();
     await expect(page.getByText("Advanced sourcing controls")).toBeVisible();
     await expect(page.getByRole("link", { name: "Legacy automation administration" })).toHaveCount(
       0,
@@ -341,7 +355,7 @@ test("a v2 company moves from release to assignment, a human call outcome and co
         data: {
           ...policyBefore,
           enabled: true,
-          release: true,
+          release: false,
           outreach: true,
           approval: "Offline fixture only",
           rateDate: today,
@@ -359,7 +373,7 @@ test("a v2 company moves from release to assignment, a human call outcome and co
   ).toBe(true);
   await page.request.put(`${API}/api/sourcing/v2/rollout`, {
     headers: h,
-    data: { discovery: true, enrichment: false, release: true, manualAssignment: true },
+    data: { discovery: true, enrichment: false, release: false, manualAssignment: true },
   });
 
   // Invite an agent on the same team and line, and pause everyone else.
@@ -448,6 +462,15 @@ test("a v2 company moves from release to assignment, a human call outcome and co
       .fill("Synthetic independent record");
     await resultRow.getByLabel("Date checked", { exact: true }).first().fill(today);
     await resultRow.getByRole("button", { name: "Confirm association" }).click();
+    expect(
+      (
+        await page.request.put(`${API}/api/sourcing/b2b`, {
+          headers: h,
+          data: { ...policyBefore, enabled: false, release: false, outreach: false },
+        })
+      ).ok(),
+    ).toBe(true);
+    await page.reload();
     await page.getByRole("checkbox", { name: "Select Koramangala Bakes" }).check();
     await page.getByRole("button", { name: "Add and assign", exact: true }).click();
     await inspect(page, "assignment");
@@ -469,6 +492,25 @@ test("a v2 company moves from release to assignment, a human call outcome and co
     const target = rows.find((r) => (r.name ?? r.contactName ?? "").includes("Koramangala Bakes"));
     expect(target?.id).toBeTruthy();
     expect(distributedText).toContain('"assigned":0');
+    // Assignment works with strict collection disabled. Calling uses its separate approvals.
+    expect(await (await page.request.get(`${API}/api/sourcing/b2b`)).json()).toMatchObject({
+      enabled: false,
+    });
+    expect(
+      (
+        await page.request.put(`${API}/api/sourcing/b2b`, {
+          headers: h,
+          data: {
+            ...policyBefore,
+            enabled: true,
+            release: false,
+            outreach: true,
+            approval: "Offline fixture only",
+            rateDate: today,
+          },
+        })
+      ).ok(),
+    ).toBe(true);
     // The fixture phone changes per run. List it as a test number so the call works at any hour.
     expect(target?.e164).toBeTruthy();
     expect(

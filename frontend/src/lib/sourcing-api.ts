@@ -634,6 +634,12 @@ export type SourceStatus =
   | "rates_out_of_date"
   | "not_connected"
   | "unavailable";
+export type SourceApproval = {
+  approval: string;
+  rateDate: string;
+  retentionDays: number;
+  maps: boolean;
+};
 export type SourcingCapabilities = {
   sources: {
     maps: SourceStatus;
@@ -650,11 +656,15 @@ export type SourcingCapabilities = {
     autoAssign?: boolean;
   };
   addToProspects: boolean;
+  sourceApproval: SourceApproval | null;
   networkCheck?: boolean;
   spending: {
     monthlyBudgetUsd: number;
     runCapUsd: number;
     spentThisMonthMicroUsd: number;
+    providerLimitUsd: number | null;
+    providerUsedUsd: number | null;
+    pendingMicroUsd: number;
     availableMicroUsd: number | null;
   };
   canManage: boolean;
