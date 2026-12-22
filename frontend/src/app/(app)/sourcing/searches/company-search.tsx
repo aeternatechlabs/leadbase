@@ -74,17 +74,13 @@ function parseLocations(
   cityText: string,
   stateText: string,
   countryText = "IN",
-):
-  | { ok: true; value: CompanySearchDraft["locations"] }
-  | { ok: false; error: string } {
+): { ok: true; value: CompanySearchDraft["locations"] } | { ok: false; error: string } {
   const selectedStates = stateText
     .split(",")
     .map((x) => x.trim())
     .filter(Boolean);
-  if (!selectedStates.length)
-    return { ok: false, error: "Enter a state, for example Karnataka." };
-  if (selectedStates.length > 5)
-    return { ok: false, error: "Choose up to five states." };
+  if (!selectedStates.length) return { ok: false, error: "Enter a state, for example Karnataka." };
+  if (selectedStates.length > 5) return { ok: false, error: "Choose up to five states." };
   const country = COUNTRIES.find((item) => item.code === countryText)?.code;
   if (!country) return { ok: false, error: "Choose a supported country." };
   return {
@@ -108,19 +104,19 @@ export function CompanySearchForm({
   const original = prefill?.original;
   const originalCompanySearch = Boolean(
     original &&
-      (original.jobTitle ||
-        original.namedRequired ||
-        original.geography === "hq" ||
-        original.filters.industries.length ||
-        original.filters.employeeRanges.length ||
-        original.sizeMode === "confirmed"),
+    (original.jobTitle ||
+      original.namedRequired ||
+      original.geography === "hq" ||
+      original.filters.industries.length ||
+      original.filters.employeeRanges.length ||
+      original.sizeMode === "confirmed"),
   );
   const originalLocalFilters = Boolean(
     originalCompanySearch &&
-      (d?.website === "without" ||
-        d?.categories.length ||
-        d?.minimumRating != null ||
-        original?.locations[0]?.pin),
+    (d?.website === "without" ||
+      d?.categories.length ||
+      d?.minimumRating != null ||
+      original?.locations[0]?.pin),
   );
   const [term, setTerm] = useState(d?.term ?? "");
   const [city, setCity] = useState(d?.locations[0]?.city ?? "");
@@ -142,7 +138,7 @@ export function CompanySearchForm({
   const [more, setMore] = useState(
     Boolean(
       originalCompanySearch ||
-        (d && (d.exclude.length || d.categories.length || d.minimumRating !== null)),
+      (d && (d.exclude.length || d.categories.length || d.minimumRating !== null)),
     ),
   );
   const [busy, setBusy] = useState(false);
@@ -164,9 +160,7 @@ export function CompanySearchForm({
       .join(",") ?? "",
   );
   const [industry, setIndustry] = useState(original?.filters.industries.join(", ") ?? "");
-  const [pin, setPin] = useState(
-    originalCompanySearch ? "" : (original?.locations[0]?.pin ?? ""),
-  );
+  const [pin, setPin] = useState(originalCompanySearch ? "" : (original?.locations[0]?.pin ?? ""));
   const [named, setNamed] = useState(!!original?.namedRequired);
   const [confirmed, setConfirmed] = useState(original?.sizeMode === "confirmed");
   const keyRef = useRef<{ sig: string; key: string } | null>(null);
@@ -203,11 +197,11 @@ export function CompanySearchForm({
     !minRating.trim() || (Number.isFinite(ratingNumber) && ratingNumber >= 1 && ratingNumber <= 5);
   const companyFiltersActive = Boolean(
     jobTitle.trim() ||
-      industry.trim() ||
-      size.trim() ||
-      named ||
-      confirmed ||
-      originalCompanySearch,
+    industry.trim() ||
+    size.trim() ||
+    named ||
+    confirmed ||
+    originalCompanySearch,
   );
   const companyLocationError =
     companyFiltersActive && country !== "IN"
@@ -342,9 +336,9 @@ export function CompanySearchForm({
               ? "Use one business type or keyword with these filters."
               : terms.length > 10
                 ? "Use up to ten business types or keywords."
-              : term && !terms.length
-                ? "Enter at least two letters."
-                : undefined
+                : term && !terms.length
+                  ? "Enter at least two letters."
+                  : undefined
           }
         >
           <Input
@@ -354,7 +348,9 @@ export function CompanySearchForm({
             placeholder="Machinery manufacturers"
             autoComplete="off"
           />
-          <p className="mt-1 text-13 text-text-muted">Separate multiple business types with commas.</p>
+          <p className="mt-1 text-13 text-text-muted">
+            Separate multiple business types with commas.
+          </p>
         </Field>
         <Field id="cs-line" label="Business line">
           <select
@@ -589,18 +585,14 @@ export function CompanySearchForm({
                     <Input
                       id="cs-title"
                       value={jobTitle}
-                      onChange={(e) =>
-                        activateCompanyFilters(() => setJobTitle(e.target.value))
-                      }
+                      onChange={(e) => activateCompanyFilters(() => setJobTitle(e.target.value))}
                     />
                   </Field>
                   <Field id="cs-industry" label="Industry">
                     <Input
                       id="cs-industry"
                       value={industry}
-                      onChange={(e) =>
-                        activateCompanyFilters(() => setIndustry(e.target.value))
-                      }
+                      onChange={(e) => activateCompanyFilters(() => setIndustry(e.target.value))}
                     />
                   </Field>
                   <fieldset className="min-w-0 sm:col-span-2">
@@ -663,12 +655,7 @@ export function CompanySearchForm({
                   />
                 </Field>
 
-                <Field
-                  id="cs-categories"
-                  label="Business category"
-                  optional
-                  hint="Comma separated"
-                >
+                <Field id="cs-categories" label="Business category" optional hint="Comma separated">
                   <Input
                     id="cs-categories"
                     value={categories}
@@ -720,13 +707,14 @@ export function CompanySearchForm({
                 {pv.blockers.length ? "Fix the issue below to continue." : "Ready to search."}
               </p>
               <p className="mt-1 text-13 text-text-muted">
-                Search service: {pv.plan === "No source available"
+                Search service:{" "}
+                {pv.plan === "No source available"
                   ? "Unavailable for this search."
                   : `${searchServiceNames[pv.provider]} (selected automatically).`}
               </p>
               <p className="mt-1 text-13 text-text-muted">
-                Business line: {pv.line?.name ?? "Choose an active business line"} · Receiving
-                team: {pv.team?.name ?? "Unassigned pool · assign later"}
+                Business line: {pv.line?.name ?? "Choose an active business line"} · Receiving team:{" "}
+                {pv.team?.name ?? "Unassigned pool · assign later"}
               </p>
             </div>
             <Button onClick={() => void find()} disabled={blocked || busy}>

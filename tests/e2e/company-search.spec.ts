@@ -124,13 +124,14 @@ test("company search finds companies, corrects evidence and keeps settings reada
       await page.getByRole("option", { name: "No website listed" }).click();
     }
     await expect(page.getByText("Maximum charge")).toBeVisible();
-    await expect(page.getByText(/Search service: Google Maps \(selected automatically\)/)).toBeVisible();
+    await expect(
+      page.getByText(/Search service: Google Maps \(selected automatically\)/),
+    ).toBeVisible();
     const findButton = page.getByRole("button", { name: "Search leads" });
     await expect(findButton).toBeEnabled();
     if (
-      (await page
-        .getByRole("button", { name: /More filters/ })
-        .getAttribute("aria-expanded")) === "true"
+      (await page.getByRole("button", { name: /More filters/ }).getAttribute("aria-expanded")) ===
+      "true"
     )
       await page.getByRole("button", { name: /More filters/ }).click();
     await inspect(page, "search");
@@ -168,13 +169,9 @@ test("company search finds companies, corrects evidence and keeps settings reada
       .locator("section")
       .filter({ has: page.getByRole("heading", { name: /Needs confirmation/ }) });
     const reviewRow = reviewSection.getByRole("listitem").filter({ hasText: "Koramangala Bakes" });
-    await reviewRow
-      .getByRole("button", { name: /Koramangala Bakes/ })
-      .click();
+    await reviewRow.getByRole("button", { name: /Koramangala Bakes/ }).click();
     await reviewRow.getByText("Source and review details", { exact: true }).click();
-    await reviewRow
-      .getByLabel("Source", { exact: true })
-      .fill("Google Business Profile");
+    await reviewRow.getByLabel("Source", { exact: true }).fill("Google Business Profile");
     await reviewRow.getByLabel("Date checked", { exact: true }).last().fill("2026-12-22");
     await page.getByRole("button", { name: restore, exact: true }).click();
     await expect(page.getByRole("heading", { name: /Needs confirmation \(1\)/ })).toBeHidden();
@@ -221,9 +218,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
     await expect(page.getByLabel("Business type or keywords")).toHaveValue("bakery");
     await expect(page.getByLabel("City or area")).toHaveValue("");
     await expect(page.locator("#cs-state")).toHaveValue("");
-    await expect(
-      page.getByRole("status").filter({ hasText: "needs a state check" }),
-    ).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "needs a state check" })).toBeVisible();
     await expect(page.getByLabel("Number of leads")).toHaveValue("15");
     await expect(
       page.getByRole("status").filter({ hasText: "Changes from the legacy search" }),
@@ -254,7 +249,9 @@ test("company search finds companies, corrects evidence and keeps settings reada
     await inspect(page, "settings");
     await expect(page.getByText("Add to Prospects: off")).toBeVisible();
     await expect(page.getByText("Advanced sourcing controls")).toBeVisible();
-    await expect(page.getByRole("link", { name: "Legacy automation administration" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Legacy automation administration" })).toHaveCount(
+      0,
+    );
     await expectAccessible(page);
     await page.goto("/settings/sourcing/legacy/");
     await expect(page).toHaveURL(/\/settings\/sourcing\/\?section=sources/);
