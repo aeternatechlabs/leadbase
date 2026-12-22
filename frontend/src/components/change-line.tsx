@@ -33,45 +33,6 @@ import {
 
 type Mode = "pool" | "one" | "split";
 
-export type OverLimit = { name: string; holds: number; limit: number };
-
-/**
- * Who would end up above their hold limit if `count` prospects are shared among `people` the way
- * the split does it: evenly, fewest untouched first. One person gets them all.
- */
-export function overLimit(
-  people: { name: string; untouched: number; limit: number }[],
-  count: number,
-): OverLimit[] {
-  if (!people.length) return [];
-  const order = [...people].sort((a, b) => a.untouched - b.untouched);
-  const base = Math.floor(count / order.length);
-  const extra = count % order.length;
-  return order
-    .map((p, i) => ({
-      name: p.name,
-      holds: p.untouched + base + (i < extra ? 1 : 0),
-      limit: p.limit,
-    }))
-    .filter((p) => p.holds > p.limit);
-}
-
-/** "{name} will hold {x} untouched (limit {limit})": a manager may go above it (§3.18). */
-export function OverLimitNote({ over }: { over: OverLimit[] }) {
-  return (
-    <div role="status" className="rounded-input bg-warning-tint px-3 py-2.5 text-13 text-warning">
-      <ul className="flex flex-col gap-0.5">
-        {over.map((o) => (
-          <li key={o.name}>
-            {o.name} will hold {String(o.holds)} untouched (limit {String(o.limit)})
-          </li>
-        ))}
-      </ul>
-      <p className="mt-1">This is above the limit. Confirm to go ahead.</p>
-    </div>
-  );
-}
-
 export function ChangeLineDialog({
   open,
   onOpenChange,
@@ -92,8 +53,6 @@ export function ChangeLineDialog({
   const [unticked, setUnticked] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<ChangeLineResult | null>(null);
-  // The choice the manager confirmed going over a limit for; any change asks again.
-  const [confirmedFor, setConfirmedFor] = useState("");
   const members = useLineMembers(toLineId || null);
   const list = members.data?.members ?? [];
   const ticked = list.filter((m) => !unticked.has(m.id)).map((m) => m.id);
@@ -105,7 +64,6 @@ export function ChangeLineDialog({
       setOwnerId("");
       setUnticked(new Set());
       setResult(null);
-      setConfirmedFor("");
     }
     onOpenChange(next);
   }
@@ -133,22 +91,6 @@ export function ChangeLineDialog({
     Boolean(toLineId) &&
     (mode === "pool" || (mode === "one" && ownerId) || (mode === "split" && ticked.length > 0));
   const target = lines.find((l) => l.id === toLineId);
-  // A manager may go above someone's limit; the dialog says so and asks once more (§3.18).
-  const over =
-    mode === "one"
-      ? overLimit(
-          list.filter((m) => m.id === ownerId),
-          ids.length,
-        )
-      : mode === "split"
-        ? overLimit(
-            list.filter((m) => ticked.includes(m.id)),
-            ids.length,
-          )
-        : [];
-  const overKey = `${mode}:${ownerId}:${ticked.join(",")}:${toLineId}`;
-  const confirmed = confirmedFor === overKey;
-
   return (
     <Dialog open={open} onOpenChange={reset}>
       <DialogContent>
@@ -265,7 +207,7 @@ export function ChangeLineDialog({
               ) : (
                 <fieldset>
                   <legend className="mb-1 text-13 text-text-muted">
-                    Split evenly, fewest untouched first. Daily limits are not applied.
+                    Split evenly. Excess prospects stay in the new line pool.
                   </legend>
                   <ul className="flex flex-col gap-1.5">
                     {list.map((m) => (
@@ -292,23 +234,13 @@ export function ChangeLineDialog({
               )
             ) : null}
 
-            {over.length ? <OverLimitNote over={over} /> : null}
-
             <DialogFooter>
               <Button variant="ghost" onClick={() => reset(false)}>
                 Cancel
               </Button>
-              <Button
-                disabled={!ready || pending}
-                onClick={() => {
-                  if (over.length && !confirmed) setConfirmedFor(overKey);
-                  else void save();
-                }}
-              >
+              <Button disabled={!ready || pending} onClick={() => void save()}>
                 {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
-                {over.length && confirmed
-                  ? `Move ${String(ids.length)} anyway`
-                  : `Move ${String(ids.length)}`}
+                Move {String(ids.length)}
               </Button>
             </DialogFooter>
           </div>

@@ -1,3 +1,4 @@
+import { istDate } from "@leadbase/shared";
 import type { Prisma } from "@leadbase/db";
 import {
   consentChannels,
@@ -214,9 +215,10 @@ export async function applyProspectOutcome(
       userId: p.ownerId ?? input.actorId,
       actorId: input.actorId,
       kind: "outcome",
+      createdAt: now,
       detail: input.outcome,
       result: r.closedReason ?? r.status,
-      data: { nextStep, channel: input.channel ?? null },
+      data: { nextStep, channel: input.channel ?? null, workDay: istDate(input.calledAt ?? now) },
     },
   });
   // Closing the current commitment through this outcome resolves the existing obligation.

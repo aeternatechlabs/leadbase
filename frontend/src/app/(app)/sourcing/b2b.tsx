@@ -424,7 +424,7 @@ export function PolicyEditor({ defaultOpen = false }: { defaultOpen?: boolean })
       onToggle={(e) => setOpen(e.currentTarget.open)}
       className="my-5 max-w-3xl rounded-lg border border-border p-4"
     >
-      <summary className="cursor-pointer font-semibold">Strict B2B sourcing</summary>
+      <summary className="cursor-pointer font-semibold">Advanced sourcing controls</summary>
       {q.data ? <Editor initial={q.data} /> : q.isError ? "Unable to load settings" : "Loading…"}
     </details>
   );

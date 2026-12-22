@@ -6,6 +6,7 @@ import { AppError } from "../../../lib/errors.js";
 import type { Services } from "../../../services.js";
 import { requirePermission } from "../../auth/middleware.js";
 import type { AuthContext } from "../../auth/types.js";
+import { TransitionError } from "./transitions.js";
 import { campaignInputSchema } from "./campaigns.js";
 import { dailyQuerySchema, unifiedRangeSchema } from "./reporting.js";
 
@@ -37,6 +38,7 @@ const transitionSchema = z.object({
   method: z.enum(["distribution", "get_more", "manual", "transfer"]).optional(),
   cancelOpenTasksReason: z.string().max(300).optional(),
   occurredAt: z.coerce.date().optional(),
+  workDay: z.union([z.iso.date(), z.literal("next")]).optional(),
 });
 const adjustSchema = z.object({
   weekStart: z.iso.date(),
@@ -349,15 +351,28 @@ export function unifiedRoutes({
     handler(async (req, res) => {
       const input = transitionSchema.parse(req.body);
       const a = authOf(req);
-      const shift = await s.sourcing.workShift(input.occurredAt ?? new Date());
-      res.json(
-        await s.unified.transitions.transition({
-          ...input,
-          enforceShift: { open: shift.open },
-          prospectId: String(req.params.id),
-          actorId: a.user.id,
-        }),
-      );
+      try {
+        const prospectId = String(req.params.id);
+        const target = ["assign", "transfer"].includes(input.action) ? input.toOwnerId : null;
+        const workDay = await s.sourcing.checkManagerTransition(
+          a,
+          prospectId,
+          target,
+          input.workDay,
+        );
+        res.json(
+          await s.unified.transitions.transition({
+            ...input,
+            workDay,
+            prospectId,
+            actorId: a.user.id,
+          }),
+        );
+      } catch (error) {
+        if (error instanceof TransitionError)
+          throw new AppError(error.code === "not_found" ? "not_found" : "conflict", error.message);
+        throw error;
+      }
     }),
   );
 

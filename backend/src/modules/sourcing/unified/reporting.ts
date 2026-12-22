@@ -1,3 +1,4 @@
+import { recordDayPlan, workloadFor } from "./workload.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   POLICY_VERSION,
@@ -353,86 +354,47 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
       });
       if (!user) throw new AppError("not_found", "User not found.");
       const settings = await deps.settings.sourcing();
-      const role = user.roleRef.name === "Lead gen team lead" ? "team_lead" : "agent";
-      const limit =
-        user.dailyLimitOverride ??
-        (role === "team_lead" ? settings.teamLeadDailyLimit : settings.dailyLimit);
-      const to = istNextDayStart(day);
-      const owned = await prisma.prospect.findMany({
-        where: { ownerId: userId, status: { in: ["assigned", "retry", "follow_up"] } },
-        select: {
-          id: true,
-          status: true,
-          assignedAt: true,
-          tasks: { where: { status: "open" }, select: { id: true, dueAt: true } },
-        },
-      });
-      const reservedIds = new Set<string>();
-      const futureIds = new Set<string>();
-      for (const p of owned) {
-        const due = p.tasks.some((t) => t.dueAt.getTime() < to.getTime());
-        if (due) reservedIds.add(p.id);
-        else if (p.tasks.length) futureIds.add(p.id);
-        else if (p.status === "assigned" || p.status === "retry") reservedIds.add(p.id);
-      }
-      const openOwnership = owned.length;
-      const reserved = reservedIds.size;
-      const fresh = Math.max(0, Math.min(limit - reserved, limit * 2 - openOwnership));
-      const itemIds = [...reservedIds];
+      const work = await workloadFor(prisma, user, settings, day);
       const existing = await prisma.dayPlan.findUnique({ where: { userId_day: { userId, day } } });
-      if (existing) {
-        const items = await prisma.dayPlanItem.findMany({ where: { planId: existing.id } });
-        const completed = items.filter((i) => i.state === "completed").length;
-        const removed = items.filter((i) => i.state === "removed").length;
-        return {
-          asOf: new Date().toISOString(),
-          definitionVersion: POLICY_VERSION,
-          unit: "prospects",
-          plan: {
-            ...existing,
-            reserved: existing.frozenAt ? existing.reserved : reserved,
-            fresh: existing.frozenAt ? existing.fresh : fresh,
-            planned: existing.frozenAt ? existing.planned : reserved + fresh,
-          },
-          openOwnership,
-          futureDayDue: futureIds.size,
-          completed,
-          removed,
-          remaining: Math.max(0, existing.planned - completed - removed),
-          items,
-        };
-      }
-      // Only freeze for the current day; past days stay read-only on demand.
-      const today = new Date();
-      const isToday = day === istDayString(today);
-      const plan = await prisma.dayPlan.create({
-        data: {
-          userId,
-          day,
-          limit,
-          reserved,
-          fresh,
-          planned: reserved + fresh,
-          overflow: Math.max(0, reserved - limit),
-          policyVersion: POLICY_VERSION,
-          frozenAt: isToday ? new Date() : null,
-          items: {
-            create: itemIds.map((prospectId) => ({ userId, day, prospectId, kind: "carryover" })),
-          },
-        },
-        include: { items: true },
-      });
+      const today = istDayString(new Date());
+      const plan =
+        day === today
+          ? await recordDayPlan(prisma, userId, day, work)
+          : (existing ??
+            (await prisma.dayPlan.upsert({
+              where: { userId_day: { userId, day } },
+              create: { userId, day, limit: work.limit, policyVersion: POLICY_VERSION },
+              update: {},
+            })));
+      const completed = new Set([
+        ...work.completed,
+        ...work.items.filter((item) => item.state === "completed").map((item) => item.prospectId),
+      ]).size;
+      const removed = work.items.filter(
+        (item) => item.state === "removed" && !work.completed.has(item.prospectId),
+      ).length;
+      const current = day >= today;
+      const reserved = current ? work.used.size : plan.reserved;
+      const fresh = current ? work.room : plan.fresh;
       return {
         asOf: nowIso(),
         definitionVersion: POLICY_VERSION,
         unit: "prospects",
-        plan,
-        openOwnership,
-        futureDayDue: futureIds.size,
-        completed: 0,
-        removed: 0,
-        remaining: plan.planned,
-        items: plan.items,
+        plan: {
+          ...plan,
+          limit: current ? work.limit : plan.limit,
+          reserved,
+          fresh,
+          planned: current ? reserved + fresh : plan.planned,
+          overflow: current ? Math.max(0, reserved - work.limit) : plan.overflow,
+        },
+        openOwnership: work.open,
+        holdingLimit: work.holdingLimit,
+        futureDayDue: work.future,
+        completed,
+        removed,
+        remaining: Math.max(0, (current ? reserved : plan.planned) - completed - removed),
+        items: work.items,
       };
     },
 
@@ -675,36 +637,37 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         m.set(lineId, (m.get(lineId) ?? 0) + 1);
         dueByMemberLine.set(owner, m);
       }
-      const rows = members.map((m) => {
-        const role = m.roleRef.name === "Lead gen team lead" ? "team_lead" : "agent";
-        const limit =
-          m.dailyLimitOverride ??
-          (role === "team_lead" ? settings.teamLeadDailyLimit : settings.dailyLimit);
-        const eligibleLines = lines.filter(
-          (l) => m.businessLineIds.length === 0 || m.businessLineIds.includes(l.id),
-        );
-        const dueByLine = Object.fromEntries(
-          eligibleLines.map((l) => [l.id, dueByMemberLine.get(m.id)?.get(l.id) ?? 0]),
-        );
-        const allocation = allocateLineSlots({
-          limit,
-          lines: eligibleLines.map((l) => ({
-            lineId: l.id,
-            target: latest.get(l.id)?.target ?? null,
-            priority: latest.get(l.id)?.priority ?? 0,
-          })),
-          dueByLine,
-        });
-        return {
-          userId: m.id,
-          name: m.name,
-          role,
-          onDuty: m.onDuty,
-          limit,
-          activeCap: limit * 2,
-          ...allocation,
-        };
-      });
+      const rows = await Promise.all(
+        members.map(async (m) => {
+          const role = m.roleRef.name === "Lead gen team lead" ? "team_lead" : "agent";
+          const work = await workloadFor(prisma, m, settings, day);
+          const limit = work.limit;
+          const eligibleLines = lines.filter(
+            (l) => m.businessLineIds.length === 0 || m.businessLineIds.includes(l.id),
+          );
+          const dueByLine = Object.fromEntries(
+            eligibleLines.map((l) => [l.id, dueByMemberLine.get(m.id)?.get(l.id) ?? 0]),
+          );
+          const allocation = allocateLineSlots({
+            limit,
+            lines: eligibleLines.map((l) => ({
+              lineId: l.id,
+              target: latest.get(l.id)?.target ?? null,
+              priority: latest.get(l.id)?.priority ?? 0,
+            })),
+            dueByLine,
+          });
+          return {
+            userId: m.id,
+            name: m.name,
+            role,
+            onDuty: m.onDuty,
+            limit,
+            activeCap: work.holdingLimit,
+            ...allocation,
+          };
+        }),
+      );
       const lineSummary = lines.map((l) => {
         const target = latest.get(l.id)?.target ?? null;
         const allocated = rows.reduce(

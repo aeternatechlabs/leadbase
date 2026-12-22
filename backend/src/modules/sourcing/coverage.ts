@@ -9,6 +9,7 @@ import { filteredNoWebsite, rolloutOf } from "./company.js";
 import type { Prisma, Prospect } from "@leadbase/db";
 import {
   defaults,
+  istDate,
   policySchema,
   strictSchema,
   websiteRuleSchema,
@@ -21,6 +22,7 @@ import { AppError } from "../../lib/errors.js";
 import type { SourcingSettings } from "../settings/schema.js";
 import { matchesLanguage } from "./strict.js";
 import { matchesWebsiteRule, istTime } from "./rules.js";
+import { workloadFor } from "./unified/workload.js";
 export type Tx = Prisma.TransactionClient;
 export const key = "sourcing.b2b";
 export async function policy(db: Tx) {
@@ -30,6 +32,24 @@ export async function policy(db: Tx) {
 export function block(message: string): never {
   throw new AppError("conflict", message);
 }
+async function agentSlot(
+  db: Tx,
+  agent: { id: string; dailyLimitOverride: number | null; roleRef: { name: string } },
+  settings: SourcingSettings,
+  now: Date,
+  day: string,
+) {
+  const [work, last] = await Promise.all([
+    workloadFor(db, agent, settings, day, istDate(now)),
+    db.prospectAssignment.findFirst({
+      where: { ownerId: agent.id },
+      orderBy: { startedAt: "desc" },
+      select: { startedAt: true },
+    }),
+  ]);
+  return { id: agent.id, room: work.room, last: last?.startedAt.getTime() ?? 0 };
+}
+
 export async function roster(
   db: Tx,
   c: StrictSearch,
@@ -38,52 +58,35 @@ export async function roster(
   s: SourcingSettings,
   now: Date,
   preferred?: string | null,
+  workDay = istDate(now),
+  manual = false,
 ) {
   const agents = await db.user.findMany({
     where: {
       teamId: c.team,
       ...(t.agentIds ? { id: { in: t.agentIds }, coverage: { some: { territoryId: t.id } } } : {}),
       status: "active",
-      onDuty: true,
+      ...(!manual ? { onDuty: true } : {}),
       isBreakGlass: false,
       sourcingPaused: false,
       roleRef: { name: { not: "Admin" }, permissions: { some: { permission: "sourcing.work" } } },
     },
     include: { roleRef: { select: { name: true } } },
   });
-  const midnight = new Date(
-    new Date(now.getTime() + 19800000).toISOString().slice(0, 10) + "T00:00:00+05:30",
+  const members = agents.filter(
+    (a) =>
+      (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(line) &&
+      matchesLanguage(t, c, a.workingLanguages, preferred),
   );
-  const held = await db.prospect.groupBy({
-    by: ["ownerId"],
-    where: {
-      ownerId: { in: agents.map((a) => a.id) },
-      OR: [{ status: "assigned" }, { assignedAt: { gte: midnight } }],
-    },
-    _count: true,
-    _max: { assignedAt: true },
-  });
-  return agents
-    .filter(
-      (a) =>
-        (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(line) &&
-        matchesLanguage(t, c, a.workingLanguages, preferred),
-    )
-    .map((a) => {
-      const h = held.find((x) => x.ownerId === a.id);
-      const limit =
-        a.dailyLimitOverride ??
-        (a.roleRef.name === "Lead gen team lead" ? s.teamLeadDailyLimit : s.dailyLimit);
-      return {
-        id: a.id,
-        room: Math.max(0, limit - (h?._count ?? 0)),
-        last: h?._max.assignedAt?.getTime() ?? 0,
-        rank: t.languages.findIndex(
-          (x) => c.languages.includes(x) && a.workingLanguages.includes(x),
-        ),
-      };
-    })
-    .sort((a, b) => a.rank - b.rank || a.last - b.last || a.id.localeCompare(b.id));
+  const slots = await Promise.all(
+    members.map(async (agent) => ({
+      ...(await agentSlot(db, agent, s, now, workDay)),
+      rank: t.languages.findIndex(
+        (x) => c.languages.includes(x) && agent.workingLanguages.includes(x),
+      ),
+    })),
+  );
+  return slots.sort((a, b) => a.rank - b.rank || a.last - b.last || a.id.localeCompare(b.id));
 }
 export async function eligible(
   db: Tx,
@@ -91,6 +94,9 @@ export async function eligible(
   s: SourcingSettings,
   now: Date,
   calling = false,
+  workDay = istDate(now),
+  manual = false,
+  receivingTeamId?: string,
 ) {
   const rules = await policy(db);
   if (
@@ -109,7 +115,19 @@ export async function eligible(
   // and mobile rules (blueprint §7, 17 Dec 2026).
   const internal = candidate?.reasons.includes("INTERNAL_ASSIGNMENT") ?? false;
   if (!internal && !rules.release) return [];
-  if (candidate?.resultId) return eligibleV2(db, p, s, now, calling, candidate, internal);
+  if (candidate?.resultId)
+    return eligibleV2(
+      db,
+      p,
+      s,
+      now,
+      calling,
+      candidate,
+      internal,
+      workDay,
+      manual,
+      receivingTeamId,
+    );
   if (internal) return [];
   if (!p.contactName || !p.jobTitle) return [];
   const search = await db.savedSearch.findUnique({
@@ -135,6 +153,7 @@ export async function eligible(
   )
     return [];
   const c = strictSchema.parse(search.strict);
+  if (receivingTeamId && c.team !== receivingTeamId) return [];
   const version = await db.searchVersion.findUnique({ where: { id: run.versionId ?? "" } });
   const snapshot = version?.snapshot as unknown as Snapshot | undefined;
   if (
@@ -156,13 +175,13 @@ export async function eligible(
   if (
     !area ||
     !rules[c.provider].approved ||
-    (!calling && istTime(now) < c.distribution) ||
+    (!calling && !manual && istTime(now) < c.distribution) ||
     (await db.suppression.findFirst({ where: { e164: p.e164 } }))
   )
     return [];
-  return (await roster(db, c, area, p.businessLineId, s, now, p.preferredLanguage)).filter(
-    (a) => calling || (a.room > 0 && !p.previousOwnerIds.includes(a.id)),
-  );
+  return (
+    await roster(db, c, area, p.businessLineId, s, now, p.preferredLanguage, workDay, manual)
+  ).filter((a) => calling || manual || (a.room > 0 && !p.previousOwnerIds.includes(a.id)));
 }
 /** Team agents who can work a v2 company prospect on its line, with their remaining room. */
 async function eligibleV2(
@@ -179,6 +198,9 @@ async function eligibleV2(
     phoneId: string | null;
   },
   internal: boolean,
+  workDay: string,
+  manual: boolean,
+  receivingTeamId?: string,
 ) {
   if (
     candidate.state !== "released" ||
@@ -237,10 +259,12 @@ async function eligibleV2(
     (rule === "with" && result.websiteEvidence !== "own_site_listed")
   )
     return [];
+  const effectiveTeamId = p.strictTeamId ?? receivingTeamId;
   if (
     !candidate.phoneId ||
     search.kind !== "company_v2" ||
     search.strictTeamId !== p.strictTeamId ||
+    (receivingTeamId && effectiveTeamId !== receivingTeamId) ||
     !(await rolloutOf(db))[internal ? "manualAssignment" : "release"] ||
     (await conflictOf(db, result, p.id))
   )
@@ -261,49 +285,35 @@ async function eligibleV2(
     )
       return [];
   }
-  if (!p.strictTeamId) return [];
-  const team = await db.team.findUnique({ where: { id: p.strictTeamId }, select: { id: true } });
-  if (!team) return [];
+  if (
+    effectiveTeamId &&
+    !(await db.team.findUnique({ where: { id: effectiveTeamId }, select: { id: true } }))
+  )
+    return [];
   const agents = await db.user.findMany({
     where: {
-      teamId: team.id,
+      ...(effectiveTeamId ? { teamId: effectiveTeamId } : {}),
       status: "active",
-      onDuty: true,
+      ...(!manual ? { onDuty: true } : {}),
       isBreakGlass: false,
       sourcingPaused: false,
       roleRef: { name: { not: "Admin" }, permissions: { some: { permission: "sourcing.work" } } },
     },
     include: { roleRef: { select: { name: true } } },
   });
-  const midnight = new Date(
-    new Date(now.getTime() + 19800000).toISOString().slice(0, 10) + "T00:00:00+05:30",
+  const members = agents.filter((a) =>
+    (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(p.businessLineId),
   );
-  const held = await db.prospect.groupBy({
-    by: ["ownerId"],
-    where: {
-      ownerId: { in: agents.map((a) => a.id) },
-      OR: [{ status: "assigned" }, { assignedAt: { gte: midnight } }],
-    },
-    _count: true,
-    _max: { assignedAt: true },
-  });
-  return agents
-    .filter((a) =>
-      (a.businessLineIds.length ? a.businessLineIds : [s.defaultLineId]).includes(p.businessLineId),
-    )
-    .map((a) => {
-      const h = held.find((x) => x.ownerId === a.id);
-      const limit =
-        a.dailyLimitOverride ??
-        (a.roleRef.name === "Lead gen team lead" ? s.teamLeadDailyLimit : s.dailyLimit);
-      return {
-        id: a.id,
-        room: Math.max(0, limit - (h?._count ?? 0)),
-        last: h?._max.assignedAt?.getTime() ?? 0,
-        rank: 0,
-      };
-    })
-    .filter((a) => calling || (a.room > 0 && !p.previousOwnerIds.includes(a.id)))
+  const slots = calling
+    ? members.map(({ id }) => ({ id, room: 0, last: 0, rank: 0 }))
+    : await Promise.all(
+        members.map(async (agent) => ({
+          ...(await agentSlot(db, agent, s, now, workDay)),
+          rank: 0,
+        })),
+      );
+  return slots
+    .filter((a) => calling || manual || (a.room > 0 && !p.previousOwnerIds.includes(a.id)))
     .sort((a, b) => a.last - b.last || a.id.localeCompare(b.id));
 }
 
@@ -314,6 +324,8 @@ export async function guard(
   s: SourcingSettings,
   now = new Date(),
   calling = false,
+  workDay?: string,
+  manual = false,
 ) {
   const p = await db.prospect.findUniqueOrThrow({ where: { id } });
   if (!p.candidateId) {
@@ -332,7 +344,7 @@ export async function guard(
       (!p.ownerId ||
         p.ownerId !== user ||
         !["assigned", "follow_up", "retry", "converted"].includes(p.status))) ||
-    !(await eligible(db, p, s, now, calling)).some((a) => a.id === user)
+    !(await eligible(db, p, s, now, calling, workDay, manual)).some((a) => a.id === user)
   )
     block(
       "Strict prospect held. Check approval, language, hours, capacity, ownership and evidence.",

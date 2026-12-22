@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { companySearchDraftSchema, defaults } from "@leadbase/shared";
-import { choose, structuredInput, employer } from "./discovery.js";
+import { companySearchDraftSchema } from "@leadbase/shared";
+import { sourceCandidates, sourceBlock, structuredInput, employer } from "./discovery.js";
 import { decodeRow } from "./strict.js";
 import { qualify } from "./company.js";
 const draft = companySearchDraftSchema.parse({
@@ -19,7 +19,10 @@ it("keeps disjoint bands and never injects a default title", () => {
       employeeRanges: [...draft.filters.employeeRanges, { min: 501, max: 1000 }],
     },
   };
-  expect(choose(two, defaults)).toBe("crafter");
+  expect(sourceCandidates(two)).toEqual(["b2bsearch", "crafter", "maps"]);
+  expect(sourceBlock("b2bsearch", two, "any")).toContain("continuous employee range");
+  expect(sourceBlock("crafter", two, "any")).toBeNull();
+  expect(sourceBlock("crafter", two, "without")).toBeTruthy();
   expect(structuredInput("crafter", two, 10)).toMatchObject({
     size: ["51-100", "101-200", "501-1000"],
   });
@@ -32,6 +35,34 @@ it("keeps disjoint bands and never injects a default title", () => {
     maxResults: 10,
   });
   expect(input).not.toHaveProperty("jobTitles");
+});
+it("keeps listing-only filters on Maps and explains incompatible mixed filters", () => {
+  const listing = {
+    ...draft,
+    geography: "local" as const,
+    filters: { ...draft.filters, employeeRanges: [], categories: ["Cafe"] },
+  };
+  expect(sourceCandidates(listing)).toEqual(["maps"]);
+  expect(sourceBlock("maps", listing, "any")).toBeNull();
+
+  const mixed = {
+    ...draft,
+    filters: { ...draft.filters, categories: ["Cafe"] },
+  };
+  expect(sourceCandidates(mixed)).toContain("maps");
+  expect(sourceBlock("b2bsearch", mixed, "any")).toContain(
+    "cannot use Google categories or ratings",
+  );
+
+  const company = { ...draft, geography: "local" as const };
+  expect(sourceBlock("b2bsearch", company, "any")).toContain("city in India");
+
+  const statewide = {
+    ...listing,
+    locations: [{ country: "IN", state: "Karnataka", city: "" }],
+  };
+  expect(sourceBlock("maps", statewide, "any")).toBeNull();
+  expect(sourceBlock("crafter", statewide, "any")).toContain("one city in India");
 });
 it.each([
   [

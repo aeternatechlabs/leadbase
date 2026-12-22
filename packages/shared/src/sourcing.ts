@@ -252,6 +252,7 @@ export const moveSkipReasons = [
   "duplicate",
   "not_their_line",
   "no_phone",
+  "capacity",
 ] as const;
 export type MoveSkipReason = (typeof moveSkipReasons)[number];
 export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
@@ -265,6 +266,7 @@ export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
   duplicate: "Already a prospect in that line",
   not_their_line: "Not their business line",
   no_phone: "No phone",
+  capacity: "No available capacity",
 };
 
 /** Closing reasons that mean the business must not be referred to another line. */

@@ -182,6 +182,7 @@ export type DayPlanResponse = {
     frozenAt: string | null;
   };
   openOwnership: number;
+  holdingLimit: number;
   futureDayDue: number;
   completed: number;
   removed: number;
@@ -194,6 +195,7 @@ export type ClockResponse = {
   day: string;
   workingDay: boolean;
   open: boolean;
+  nextOpen?: string | null;
   effectiveStartMinutes: number;
   effectiveEndMinutes: number;
   effectiveStart: string;

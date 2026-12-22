@@ -55,6 +55,8 @@ import {
 } from "@/lib/sourcing-api";
 import { CompanySearchForm } from "./company-search";
 import { SearchDialog } from "./search-dialog";
+import { CampaignHistoryView } from "../campaigns/campaigns-view";
+import { useUrlState } from "@/lib/url-state";
 
 // Saved searches (MASTER-PLAN §11.5 steps 1–2): Apify Google Maps searches per business line,
 // Run now with the cost shown first; automatic refill runs them when a line's pool is short.
@@ -87,7 +89,7 @@ function RecentRuns() {
           Recent runs
         </h2>
         <Link
-          href="/sourcing/campaigns/?tab=runs"
+          href="/sourcing/searches/?tab=runs"
           className="text-13 font-medium text-primary hover:underline"
         >
           View run history
@@ -355,7 +357,7 @@ function SearchCard({
       {waiting?.runs && waiting.firstRunId ? (
         <div
           role="status"
-          className="flex items-center gap-3 border-b border-warning-border bg-warning-tint px-5 py-2.5 text-13 text-warning"
+          className="flex items-center gap-3 border-b border-border bg-subtle px-5 py-2.5 text-13 text-text-muted"
         >
           <CircleAlert aria-hidden className="size-4 shrink-0" />
           <span className="min-w-0 flex-1">
@@ -552,6 +554,7 @@ function searchCopy(s: SavedSearch): SearchInput {
 }
 
 export function SearchesView() {
+  const url = useUrlState();
   const searches = useSearches();
   const qc = useQueryClient();
   const [editing, setEditing] = useState<SavedSearch | null | "new">(null);
@@ -559,6 +562,7 @@ export function SearchesView() {
   const [impact, setImpact] = useState("");
   const [deleting, setDeleting] = useState<SavedSearch | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [prefill, setPrefill] = useState<{
     draft: LegacySearchDraft;
     original?: CompanySearchDraft;
@@ -618,16 +622,21 @@ export function SearchesView() {
         description={
           <>
             {waitingTotal ? (
-              <span className="ml-1 font-medium text-warning">
+              <span className="text-text-muted">
                 {num(waitingTotal)} prospects are waiting for review.
               </span>
             ) : null}
           </>
         }
         actions={
-          <Button asChild variant="secondary">
-            <Link href="/sourcing/campaigns/?tab=runs">Run history</Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button asChild variant="secondary">
+              <Link href="/sourcing/searches/?tab=plans">Schedules</Link>
+            </Button>
+            <Button asChild variant="secondary">
+              <Link href="/sourcing/searches/?tab=runs">Run history</Link>
+            </Button>
+          </div>
         }
       />
       <div ref={formRef}>
@@ -728,15 +737,24 @@ export function SearchesView() {
           </ul>
         </section>
       ) : null}
-      <details className="mt-5">
+      <details
+        className="mt-5"
+        open={showAdvanced || url.get("tab") === "plans" || url.get("tab") === "runs"}
+        onToggle={(event) => {
+          const nextOpen = event.currentTarget.open;
+          if (!nextOpen && (url.get("tab") === "plans" || url.get("tab") === "runs"))
+            url.set({ tab: null });
+          setShowAdvanced(nextOpen);
+        }}
+      >
         <summary className="cursor-pointer py-3 text-13 font-medium text-primary">
-          Earlier campaigns and admin tools
+          More search options, schedules and run history
         </summary>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[15px] font-semibold text-text">Existing campaigns</h2>
+          <h2 className="text-[15px] font-semibold text-text">Older saved searches</h2>
           <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
             <Plus aria-hidden />
-            New legacy search
+            New saved search
           </Button>
         </div>
         {legacySearches.some((x) => x.strict) && <Comparison />}
@@ -747,8 +765,8 @@ export function SearchesView() {
         ) : legacySearches.length === 0 ? (
           <EmptyState
             icon={MapPinned}
-            title="No existing campaigns"
-            description="Old saved searches and strict B2B campaigns appear here. Use Find leads above for a new search."
+            title="No older saved searches"
+            description="Saved searches created with earlier sourcing settings appear here. Start a new search with the form above."
           />
         ) : (
           <ul className="flex flex-col gap-3">
@@ -765,6 +783,9 @@ export function SearchesView() {
             ))}
           </ul>
         )}
+        <div className="mt-5 border-t border-border pt-4">
+          <CampaignHistoryView embedded />
+        </div>
       </details>
       {deleting ? (
         <Dialog open onOpenChange={(v) => !v && !busy && setDeleting(null)}>
