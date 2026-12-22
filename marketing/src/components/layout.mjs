@@ -7,6 +7,22 @@ export function featureHref(slug) {
   return `/product/${slug}/`;
 }
 
+const featureIcons = {
+  leads: "users",
+  tasks: "tasks",
+  sourcing: "search",
+  performance: "chart",
+  whatsapp: "message",
+  "ai-receptionist": "headset",
+  knowledge: "book",
+  calling: "phone",
+  "ai-calls": "mic",
+};
+
+export function featureLabel(f) {
+  return `${icon(featureIcons[f.slug])}<span>${esc(f.name)}</span>`;
+}
+
 function productPanel() {
   const groups = FEATURE_GROUPS.map(
     (g) => `
@@ -16,7 +32,7 @@ function productPanel() {
           ${g.slugs
             .map((slug) => {
               const f = bySlug.get(slug);
-              return `<li><a href="${featureHref(f.slug)}"><span>${esc(f.name)}</span></a></li>`;
+              return `<li><a href="${featureHref(f.slug)}">${featureLabel(f)}</a></li>`;
             })
             .join("\n")}
         </ul>
@@ -24,20 +40,15 @@ function productPanel() {
   ).join("\n");
   return `
     <div class="panel panel-product" id="menu-product" hidden>
-      <div class="panel-inner">
-        <a class="menu-overview" href="/product/">
-          <span class="menu-overview-title">Product overview</span>
-          <span class="menu-overview-copy">One record for the conversation and the work that follows.</span>
-        </a>
-        <div class="menu-groups">${groups}</div>
-      </div>
+      <a class="menu-overview" href="/product/">Product overview ${arrow}</a>
+      <div class="menu-groups">${groups}</div>
     </div>`;
 }
 
 function solutionsPanel() {
   return `
     <div class="panel" id="menu-solutions" hidden>
-      <div class="panel-inner panel-inner-narrow">
+      <div class="panel-inner-narrow">
         <ul role="list" class="menu-list">
           ${ROLES.map(
             (r) => `<li><a href="/solutions/${r.slug}/"><span>${esc(r.name)}</span></a></li>`,
@@ -47,13 +58,15 @@ function solutionsPanel() {
     </div>`;
 }
 
+const wordmark =
+  '<img src="/assets/aeterna-leadbase-logo-fit.png" width="176" height="44" alt="Aeterna Leadbase">';
+
 function desktopHeader() {
   return `
     <header class="site-header" data-header>
       <div class="wrap header-row">
-        <a class="brand" href="/" aria-label="Leadbase home">
-          <img src="/assets/aeterna-mark.png" width="34" height="34" alt="">
-          <span>Leadbase</span>
+        <a class="brand" href="/" aria-label="Aeterna Leadbase home">
+          ${wordmark}
         </a>
         <nav class="desk-nav" aria-label="Primary">
           <div class="nav-item">
@@ -75,6 +88,7 @@ function desktopHeader() {
           <a class="signin" href="${APP_SIGN_IN_URL}">Sign in</a>
           <a class="btn btn-primary btn-header" href="/demo/">Request a demo</a>
           <a class="btn btn-primary btn-compact" href="/demo/">Demo</a>
+          <a class="menu-fallback" href="#site-links">Menu</a>
           <button type="button" class="menu-toggle" aria-expanded="false" aria-controls="mobile-menu" aria-label="Open menu">
             ${icon("menu", 22)}
           </button>
@@ -91,7 +105,7 @@ function mobileMenu() {
         ${g.slugs
           .map((slug) => {
             const f = bySlug.get(slug);
-            return `<li><a href="${featureHref(f.slug)}">${esc(f.name)}</a></li>`;
+            return `<li><a href="${featureHref(f.slug)}">${featureLabel(f)}</a></li>`;
           })
           .join("\n")}
       </ul>`,
@@ -99,9 +113,8 @@ function mobileMenu() {
   return `
     <div class="mobile-menu" id="mobile-menu" role="dialog" aria-modal="true" aria-label="Menu" hidden>
       <div class="mobile-menu-top">
-        <span class="brand brand-static">
-          <img src="/assets/aeterna-mark.png" width="30" height="30" alt="">
-          <span>Leadbase</span>
+        <span class="brand">
+          ${wordmark}
         </span>
         <button type="button" class="menu-close" aria-label="Close menu">${icon("close", 22)}</button>
       </div>
@@ -149,13 +162,12 @@ export function siteFooter({ year }) {
     `<li><a href="${APP_SIGN_IN_URL}">Sign in</a></li>`,
   ].join("\n");
   return `
-    <footer class="site-footer">
+    <footer class="site-footer" id="site-links" tabindex="-1">
       <div class="wrap">
         <div class="footer-grid">
           <div class="footer-brand">
-            <a class="brand" href="/" aria-label="Leadbase home">
-              <img src="/assets/aeterna-mark.png" width="32" height="32" alt="">
-              <span>Leadbase</span>
+            <a class="brand" href="/" aria-label="Aeterna Leadbase home">
+              ${wordmark}
             </a>
             <p>${esc(SITE.tagline)}</p>
           </div>
@@ -173,15 +185,31 @@ export function siteFooter({ year }) {
           </div>
         </div>
         <div class="footer-base">
-          <p>© ${esc(year)} Leadbase</p>
+          <p>© ${esc(year)} Aeterna Leadbase</p>
+          <a class="text-link" href="#main">Back to top ${arrow}</a>
         </div>
       </div>
     </footer>`;
 }
 
+// Parallel paths trace the handoff into the inbox. The highlight runs once.
+export function flowLines() {
+  const paths = Array.from({ length: 16 }, (_, i) => {
+    const d = `M-5 ${20 + 13 * i} C160 ${-6 + 21 * i} 230 ${280 - 9 * i} 610 ${308 + 5 * i}`;
+    return `<path d="${d}"/>${i === 5 ? `<path class="flow-pulse" d="${d}" pathLength="100"/>` : ""}`;
+  }).join("");
+  return ["left", "right"]
+    .map(
+      (side) => `
+    <svg class="flow-lines flow-${side}" viewBox="0 0 600 400" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true">${paths}</svg>`,
+    )
+    .join("");
+}
+
 export function ctaBand({ heading = "See Leadbase with your own sales process in mind." } = {}) {
   return `
     <section class="cta-band" aria-labelledby="cta-title">
+      ${flowLines()}
       <div class="wrap cta-inner">
         <h2 id="cta-title">${esc(heading)}</h2>
         <a class="btn btn-primary" href="/demo/">Request a demo</a>
@@ -229,7 +257,6 @@ export function document({ route, config, body }) {
     `<link rel="icon" href="/assets/aeterna-mark.png" type="image/png">`,
     `<link rel="preload" href="/assets/fonts/inter-latin-var.woff2" as="font" type="font/woff2" crossorigin>`,
     `<link rel="stylesheet" href="/assets/site.css">`,
-    `<script>document.documentElement.className=document.documentElement.className.replace('no-js','js');</script>`,
   ]
     .filter(Boolean)
     .join("\n    ");

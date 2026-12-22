@@ -664,7 +664,7 @@ const BODIES = {
   },
   "ai-calls": {
     layout: "split",
-    scene: () => `<figure class="exhibit feature-scene">${voiceIllustration()}</figure>`,
+    scene: voiceIllustration,
     exhibits: aiCallsExhibits,
     explanations: [
       [
@@ -684,7 +684,7 @@ function featureBody(f) {
   const split = b.layout === "split";
   const vertical = b.layout === "vertical";
   return `
-    <section class="section page-top feature feature-${b.layout}" aria-labelledby="page-title">
+    <section class="section page-top feature feature-${b.layout} feature-${f.slug}" aria-labelledby="page-title">
       <div class="wrap${vertical ? " wrap-narrow-intro" : ""}">
         ${breadcrumb([{ label: "Home", href: "/" }, { label: "Product", href: "/product/" }, { label: f.name }])}
         <div class="${split ? "feature-hero feature-hero-split" : vertical ? "feature-hero feature-hero-narrow" : "feature-hero feature-hero-left"}">

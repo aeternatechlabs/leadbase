@@ -154,14 +154,16 @@ export function demoPage({ config, mode }) {
           <div class="demo-intro">
             <h1 id="page-title">What would you like to see in Leadbase?</h1>
             <p class="lead">Tell us how you handle enquiries today and which part of Leadbase you’d like to explore.</p>
-            ${topicExamples()}
-            <p class="demo-tour">${textLink("/tour/", "Take the product tour")}</p>
           </div>
           <div class="demo-form-col">
             <noscript>
               <p class="form-notice">Preparing a demo request needs JavaScript in your browser. Nothing is sent from this page. You can still <a href="/tour/">take the product tour</a>.</p>
             </noscript>
             ${form}
+          </div>
+          <div class="demo-examples">
+            ${topicExamples()}
+            <p class="demo-tour">${textLink("/tour/", "Take the product tour")}</p>
           </div>
         </div>
       </div>

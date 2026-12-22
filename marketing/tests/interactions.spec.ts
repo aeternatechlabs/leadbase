@@ -123,6 +123,33 @@ test.describe("Header and navigation", () => {
 });
 
 test.describe("Home page scenes and FAQs", () => {
+  test("callback scenes stay readable when the script fails to load", async ({ page }) => {
+    await page.route("**/assets/site.js", (route) => route.abort());
+    await page.goto("/");
+    const panels = page.locator("[data-step-panel]");
+    await expect(panels).toHaveCount(3);
+    let bottom = 0;
+    for (const panel of await panels.all()) {
+      const box = await panel.boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.y).toBeGreaterThanOrEqual(bottom);
+      bottom = box!.y + box!.height;
+    }
+  });
+
+  test("the header, mobile menu and footer use the dashboard wordmark", async ({ page }) => {
+    await page.goto("/");
+    const logos = page.locator(".brand img");
+    await expect(logos).toHaveCount(3);
+    for (const logo of await logos.all()) {
+      await expect(logo).toHaveAttribute("src", "/assets/aeterna-leadbase-logo-fit.png");
+      await expect(logo).toHaveAttribute("alt", "Aeterna Leadbase");
+      expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(
+        0,
+      );
+    }
+  });
+
   test("three stacked steps switch the scene, without autoplay", async ({ page }) => {
     await page.goto("/", { waitUntil: "networkidle" });
     const links = page.locator("[data-step-link]");
@@ -288,6 +315,47 @@ test.describe("Product tour", () => {
   });
 });
 
+test.describe("Keyboard navigation across marketing pages", () => {
+  test("leaving a disclosure closes it and identifies the current page", async ({ page }) => {
+    await page.goto("/product/tasks/");
+    const trigger = page.locator('[aria-controls="menu-product"]');
+    await trigger.focus();
+    await page.keyboard.press("Enter");
+    const panel = page.locator("#menu-product");
+    await expect(panel.locator('[aria-current="page"]')).toHaveAttribute("href", "/product/tasks/");
+    await panel.locator("a").last().focus();
+    await page.keyboard.press("Tab");
+    await expect(panel).toBeHidden();
+    await expect(page.locator('[aria-controls="menu-solutions"]')).toBeFocused();
+  });
+
+  test("home steps support Space and expose the selected region", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const step = page.locator('[data-step-link="3"]');
+    await step.focus();
+    await page.keyboard.press("Space");
+    await expect(step).toBeFocused();
+    await expect(step).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator('[data-step-link="1"]')).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByRole("region", { name: /Assign the follow-up/ })).toBeVisible();
+  });
+
+  test("tour focus stays on an available control at both ends", async ({ page }) => {
+    await page.goto("/tour/#step-2");
+    await page.locator("[data-tour-prev]").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("[data-tour-next]")).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(page.locator("[data-tour-demo]")).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(page.locator("[data-tour-next]")).toBeFocused();
+    await page.locator('[data-tour-go="1"]').focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(page.locator('[data-tour-go="2"]')).toBeFocused();
+  });
+});
+
 test.describe("Reduced motion", () => {
   test("transitions are removed with prefers-reduced-motion", async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== "chromium", "Motion check runs once.");
@@ -298,5 +366,13 @@ test.describe("Reduced motion", () => {
       .first()
       .evaluate((el) => getComputedStyle(el).transitionDuration);
     expect(parseFloat(duration)).toBeLessThanOrEqual(0.001);
+    await page.locator(".voice-art").scrollIntoViewIfNeeded();
+    for (const selector of [".flow-pulse", ".voice-wave rect", ".voice-ring", ".hero-app .ring"]) {
+      const animation = await page
+        .locator(selector)
+        .first()
+        .evaluate((el) => getComputedStyle(el).animationName);
+      expect(animation).toBe("none");
+    }
   });
 });

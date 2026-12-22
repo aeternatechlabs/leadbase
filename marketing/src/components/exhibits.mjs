@@ -1,4 +1,4 @@
-import { esc } from "./escape.mjs";
+import { esc, icon } from "./escape.mjs";
 import { TABLE_ROWS } from "../content/site.mjs";
 
 /* Shared product-surface primitives (HTML + text, no fake controls). */
@@ -13,7 +13,7 @@ function avatar(name) {
     .map((p) => p[0])
     .slice(0, 2)
     .join("");
-  return `<span class="avatar" aria-hidden="true">${esc(initials)}</span>`;
+  return `<span class="avatar avatar-${esc(initials)}" aria-hidden="true">${esc(initials)}</span>`;
 }
 
 function bubble({ side, text, who, time, label, big = false, tone = "" }) {
@@ -62,28 +62,28 @@ export function heroExhibit() {
     <figure class="hero-figure">
       <div class="app hero-app" role="group" aria-label="Example Leadbase inbox: one WhatsApp conversation with Kavya Rao, owned by Priya Shah, next action 4:15 pm">
         <div class="hero-col hero-list">
-          <p class="app-title">Inbox</p>
+          <p class="app-title">${icon("inbox")} Inbox</p>
           <div class="app-tabs" aria-hidden="true">
             <span class="app-tab is-on">Open</span>
             <span class="app-tab">Handoff</span>
           </div>
           <ul class="thread-list" role="list" aria-label="Open conversations">
             <li class="thread is-active">
-              <span class="thread-dot" aria-hidden="true"></span>
+              ${avatar("Kavya Rao")}
               <span class="thread-text">
                 <span class="thread-name">Kavya Rao</span>
                 <span class="thread-preview">Could you call me after 4…</span>
               </span>
             </li>
             <li class="thread">
-              <span class="thread-dot thread-dot-muted" aria-hidden="true"></span>
+              ${avatar("Dev Malik")}
               <span class="thread-text">
                 <span class="thread-name">Dev Malik</span>
                 <span class="thread-preview">New enquiry</span>
               </span>
             </li>
             <li class="thread">
-              <span class="thread-dot thread-dot-muted" aria-hidden="true"></span>
+              ${avatar("Meera Sen")}
               <span class="thread-text">
                 <span class="thread-name">Meera Sen</span>
                 <span class="thread-preview">Proposal follow-up</span>
@@ -118,7 +118,7 @@ export function heroExhibit() {
           </div>
         </div>
         <div class="hero-col hero-detail">
-          <p class="app-title">Lead details</p>
+          <p class="app-title">${icon("record")} Lead details</p>
           <dl class="detail-list">
             <div class="detail-row">
               <dt>Owner</dt>
@@ -130,7 +130,7 @@ export function heroExhibit() {
             </div>
             <div class="detail-row">
               <dt>Next action</dt>
-              <dd><span class="v-ring"><span class="ring" aria-hidden="true"></span><span class="ring-time">4:15 pm</span></span><span class="detail-sub">Call Kavya Rao</span></dd>
+              <dd><span class="v-ring"><span class="ring" aria-hidden="true"></span><span class="ring-time">4:15 pm</span></span><span class="detail-sub">${icon("phone", 16)} Call Kavya Rao</span></dd>
             </div>
           </dl>
         </div>
@@ -286,11 +286,11 @@ export function homeStepPanels() {
     .map(
       (it) => `
       <div class="whos-step" data-step="${it.step}">
-        <a class="step-btn" href="#step-panel-${esc(it.id)}" data-step-link="${it.step}" aria-controls="step-panel-${esc(it.id)}">
+        <a class="step-btn" id="step-${esc(it.id)}" href="#step-panel-${esc(it.id)}" data-step-link="${it.step}" aria-controls="step-panel-${esc(it.id)}">
           <span class="step-num">${esc(it.n)}</span>
           <span class="step-label">${esc(it.label)}</span>
         </a>
-        <div class="whos-scene" id="step-panel-${esc(it.id)}" data-step-panel="${it.step}">
+        <div class="whos-scene" role="region" aria-labelledby="step-${esc(it.id)}" id="step-panel-${esc(it.id)}" data-step-panel="${it.step}">
           ${tourScene(it.step)}
         </div>
       </div>`,
@@ -344,7 +344,7 @@ export function snapshotTable() {
           ${TABLE_ROWS.map(
             (r) => `
             <tr>
-              <th scope="row" data-label="Name">${esc(r.name)}</th>
+              <th scope="row" data-label="Name"><span class="lead-name">${avatar(r.name)} ${esc(r.name)}</span></th>
               <td data-label="Company">${esc(r.company)}</td>
               <td data-label="Stage">${badge(r.stage, r.stage === "New" ? "neutral" : "teal")}</td>
               <td data-label="Owner">${esc(r.owner)}</td>
@@ -418,14 +418,14 @@ const OPACITY = [0.5, 0.62, 0.72, 0.8, 0.9, 0.96, 1];
 export function voiceIllustration() {
   const bars = BARS.map(([x, h], i) => {
     const op = OPACITY[Math.min(OPACITY.length - 1, Math.floor(i % 7))] * 0.95;
-    return `<rect x="${x}" y="${(218 - h / 2).toFixed(1)}" width="3.4" height="${h}" rx="1.7" opacity="${op.toFixed(2)}"/>`;
+    return `<rect style="--delay:${Math.abs(x - 300) * 3}ms" x="${x}" y="${(218 - h / 2).toFixed(1)}" width="3.4" height="${h}" rx="1.7" opacity="${op.toFixed(2)}"/>`;
   }).join("");
   return `
     <figure class="voice-figure">
       <svg class="voice-art" viewBox="0 0 600 440" width="600" height="440" role="img" aria-label="Illustration of a phone showing an AI callback requested for 4:15 pm, with a voice waveform behind it">
         <title>AI callback illustration</title>
         <rect width="600" height="440" rx="20" fill="#F0FBF8"/>
-        <g fill="#0F766E" aria-hidden="true">${bars}</g>
+        <g class="voice-wave" fill="#0F766E" aria-hidden="true">${bars}</g>
         <g transform="translate(312 216) rotate(9)" aria-hidden="true">
           <defs>
             <filter id="phoneShadow" x="-40%" y="-30%" width="180%" height="170%">
@@ -442,6 +442,7 @@ export function voiceIllustration() {
           <rect x="-87" y="-165" width="174" height="330" rx="24" fill="url(#phoneBody)"/>
           <rect x="-79" y="-157" width="158" height="314" rx="18" fill="#0E201D"/>
           <rect x="-16" y="-153" width="32" height="6" rx="3" fill="#0A1715"/>
+          <circle class="voice-ring" cx="0" cy="-42" r="53" fill="none" stroke="#49beae" stroke-opacity=".4"/>
           <circle cx="0" cy="-42" r="42" fill="#0F766E"/>
           <circle cx="0" cy="-42" r="42" fill="none" stroke="#2A9C92" stroke-width="1.5"/>
           <g fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 -42)">

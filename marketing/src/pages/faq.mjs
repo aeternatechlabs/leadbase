@@ -1,4 +1,4 @@
-import { esc, arrow } from "../components/escape.mjs";
+import { esc } from "../components/escape.mjs";
 import { breadcrumb, ctaBand, textLink } from "../components/layout.mjs";
 import { FAQS } from "../content/site.mjs";
 
@@ -27,7 +27,6 @@ export function faqPage() {
             </details>`,
           ).join("\n")}
         </div>
-        <p class="section-link">${textLink("/demo/", "Request a demo")}</p>
       </div>
     </section>
     ${ctaBand()}`;

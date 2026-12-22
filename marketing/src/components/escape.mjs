@@ -13,6 +13,14 @@ export function join(parts) {
 /** Inline SVG icon, 16–20px, 1.7px stroke (decorative). */
 export function icon(name, size = 18, className = "") {
   const paths = {
+    inbox: '<path d="M3 13 6 5h12l3 8v6H3zM3 13h5l2 3h4l2-3h5"/>',
+    tasks: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',
+    search: '<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>',
+    chart: '<path d="M5 19v-6m7 6V5m7 14V9"/>',
+    record:
+      '<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="M6 16a3 3 0 0 1 6 0m3-6h3m-3 4h2"/>',
+    headset:
+      '<path d="M4 14v-3a8 8 0 0 1 16 0v6q0 4-5 4h-3"/><rect x="3" y="11" width="5" height="6" rx="2"/><rect x="16" y="11" width="5" height="6" rx="2"/>',
     arrow: '<path d="M5 12h14"/><path d="m13 6 6 6-6 6"/>',
     "chevron-down": '<path d="m6 9 6 6 6-6"/>',
     menu: '<path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/>',
@@ -32,4 +40,4 @@ export function icon(name, size = 18, className = "") {
   return `<svg class="ico ${className}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[name] ?? ""}</svg>`;
 }
 
-export const arrow = `<span class="arrow" aria-hidden="true">→</span>`;
+export const arrow = icon("arrow", 18, "arrow");
