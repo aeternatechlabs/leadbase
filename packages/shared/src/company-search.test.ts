@@ -30,6 +30,16 @@ describe("company search v2 draft", () => {
     });
   });
 
+  it("allows state-wide locations without a city", () => {
+    const d = normalizeCompanySearchDraft(
+      companySearchDraftSchema.parse({
+        ...base,
+        locations: [{ country: "IN", state: "Karnataka" }],
+      }),
+    );
+    expect(d.locations).toEqual([{ country: "IN", state: "Karnataka" }]);
+  });
+
   it("deduplicates repeated terms, locations and filters", () => {
     const d = normalizeCompanySearchDraft(
       companySearchDraftSchema.parse({
@@ -85,6 +95,7 @@ describe("company search v2 draft", () => {
       state: "Karnataka",
       city: "Bengaluru",
     });
+    expect(parseLegacyLocation("Koramangala, Bengaluru, India")).toBeNull();
     expect(parseLegacyLocation("Bengaluru, Karnataka")).toBeNull();
     expect(parseLegacyLocation("Bengaluru, Karnataka, Atlantis")).toBeNull();
   });
@@ -106,13 +117,14 @@ describe("company search v2 draft", () => {
     expect(r).toMatchObject({
       businessLineId: "bl_tech",
       term: "cafe, bakery",
-      location: "Koramangala, Bengaluru, IN",
       limit: 100,
       website: "without",
       categories: ["Cafe"],
       minimumRating: 4,
     });
+    expect(r.locations).toHaveLength(0);
     expect(r.removed.join(" ")).toContain("Schedule and automatic refill are off");
+    expect(r.removed.join(" ")).toContain("needs a state check");
     expect(r.removed.join(" ")).toContain("bad area");
     expect(r.removed.join(" ")).toContain("reduced from 250");
     expect(r.removed.join(" ")).toContain("People enrichment");
@@ -149,7 +161,7 @@ describe("company search v2 draft", () => {
       enrichment: false,
       release: false,
     });
-    expect(phoneAttributionLabels.company).toBe("Company phone");
+    expect(phoneAttributionLabels.company).toBe("Phone number");
     expect(phoneAttributionLabels.unknown).toBe("Ownership unknown");
   });
 });

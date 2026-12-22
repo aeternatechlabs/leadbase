@@ -1,5 +1,12 @@
-import { choose, sources, structuredInput, employer, type Source } from "./discovery.js";
-import { istMinutes, mergeBands, parseClock } from "@leadbase/shared";
+import {
+  sourceCandidates,
+  sourceBlock,
+  sources,
+  structuredInput,
+  employer,
+  type Source,
+} from "./discovery.js";
+import { istMinutes, parseClock, stateCode } from "@leadbase/shared";
 import { createHash } from "node:crypto";
 import { allowance, issued, quote } from "./pricing.js";
 import {
@@ -36,7 +43,8 @@ import {
   upsertMapsResult,
 } from "./company.js";
 import { guard, policy, eligible, block as heldBack } from "./coverage.js";
-import { applyTransition, closeOwnership } from "./unified/transitions.js";
+import { assignmentDay, workloadFor } from "./unified/workload.js";
+import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
   companyV2RolloutSchema,
@@ -100,7 +108,6 @@ import {
   effectiveCallMode,
   effectiveCapMicroUsd,
   fitPlacesPerTerm,
-  getMoreAllowance,
   maxPlacesForCap,
   runCostMicroUsd,
   istMonth,
@@ -383,6 +390,7 @@ export const agentInputSchema = z.object({
 export const assignInputSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(500),
   ownerId: z.string().min(1).max(64).nullable(),
+  workDay: z.union([z.iso.date(), z.literal("next")]).optional(),
 });
 
 const ids500 = z.array(z.string().min(1).max(64)).min(1).max(500);
@@ -587,7 +595,8 @@ export const companyReleaseSchema = z.object({
     .object({
       key: z.uuid(),
       agentId: z.string().min(1).max(100).optional(),
-      teamId: z.string().min(1),
+      workDay: z.union([z.iso.date(), z.literal("next")]).optional(),
+      teamId: z.string().min(1).optional(),
     })
     .optional(),
   items: z
@@ -611,7 +620,19 @@ export const enrichmentStartSchema = enrichmentInputSchema.extend({
 export const evidenceCorrectionSchema = z.object({
   target: z.enum(["website", "phone"]),
   targetId: z.string().min(1).max(64).optional(),
-  evidence: z.string().trim().min(2).max(300),
+  evidence: z
+    .string()
+    .trim()
+    .min(2)
+    .max(300)
+    .refine((value) => {
+      const match = value.match(/^(.+?)\s+·\s+(\d{4}-\d{2}-\d{2})$/);
+      if (!match || (match[1] ?? "").trim().length < 2) return false;
+      const date = match[2];
+      if (!date) return false;
+      const parsed = new Date(`${date}T00:00:00.000Z`);
+      return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date;
+    }, "Enter a source and a valid date."),
   note: z.string().trim().max(500).optional(),
   /** website: own_site_listed | no_own_site_listed | confirmed_absent | unknown; phone: suppressed | confirmed | conflict */
   effective: z.string().trim().min(2).max(40),
@@ -778,8 +799,8 @@ export function createSourcingService(
     const hours = await settings.hours();
     const minutes = istMinutes(now);
     const working = isWorkingDay(hours, now);
-    const start = Math.max(9 * 60, parseClock(hours.outbound.start));
-    const end = Math.min(17 * 60, parseClock(hours.outbound.end));
+    const start = parseClock("09:00");
+    const end = parseClock("17:00");
     const open = working && start < end && minutes >= start && minutes < end;
     return { open, working, minutes, start, end, day: istDay(now) };
   }
@@ -790,7 +811,7 @@ export function createSourcingService(
     if (!status.open) {
       throw new AppError(
         "conflict",
-        "Outside working hours (09:00–17:00 IST on working days). New assignments wait for the next shift.",
+        "Outside working hours (09:00–17:00 IST on working days). Get more is available during the next shift.",
       );
     }
   }
@@ -998,11 +1019,18 @@ export function createSourcingService(
   }
 
   /** Agents who may receive prospects now (§11.5 step 5). */
-  async function eligibleAgents(s: SourcingSettings) {
-    const strictTeams = (await policy(prisma)).strictTeams;
-    const users = await prisma.user.findMany({
+  async function eligibleAgents(
+    tx: Tx,
+    s: SourcingSettings,
+    now: Date,
+    day: string,
+    teamId?: string,
+  ) {
+    const strictTeams = (await policy(tx)).strictTeams;
+    const users = await tx.user.findMany({
       where: {
         status: "active",
+        ...(teamId ? { teamId } : {}),
         OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
         onDuty: true,
         sourcingPaused: false,
@@ -1016,18 +1044,12 @@ export function createSourcingService(
         roleRef: { select: { name: true } },
       },
     });
-    const held = await prisma.prospect.groupBy({
-      by: ["ownerId"],
-      where: { status: "assigned", ownerId: { in: users.map((u) => u.id) } },
-      _count: true,
-    });
-    const untouched = new Map(held.map((h) => [h.ownerId, h._count]));
-    return users.map((u) => ({
-      id: u.id,
-      lines: linesOf(u, s),
-      untouched: untouched.get(u.id) ?? 0,
-      limit: limitFor(u, s),
-    }));
+    return Promise.all(
+      users.map(async (u) => {
+        const workload = await workloadFor(tx, u, s, day, istDay(now));
+        return { id: u.id, lines: linesOf(u, s), untouched: 0, limit: workload.room };
+      }),
+    );
   }
 
   async function assignTo(
@@ -1037,6 +1059,7 @@ export function createSourcingService(
     by: "distribution" | "get_more" | "manual",
     actorId: string | null,
     now: Date,
+    workDay?: string,
   ) {
     for (const id of prospectIds) {
       const before = await tx.prospect.findUnique({
@@ -1051,6 +1074,7 @@ export function createSourcingService(
         toOwnerId: ownerId,
         method: by,
         occurredAt: now,
+        workDay,
         lastActivityAt: now,
       });
     }
@@ -1338,6 +1362,7 @@ export function createSourcingService(
     closedReason: true,
     lostReason: true,
     assignedAt: true,
+    workDay: true,
     lastActivityAt: true,
     unansweredAttempts: true,
     qualifiedAt: true,
@@ -1412,59 +1437,109 @@ export function createSourcingService(
     const warnings: string[] = [];
     const a = await rights(prisma);
     const pricing = await policy(prisma);
-    const provider = choose(draft, pricing);
-    const actor = provider === "maps" ? GOOGLE_MAPS_ACTOR : providers[provider];
-    const rate = provider === "maps" ? null : pricing[provider];
-    if (provider !== "maps") {
+    const candidates = sourceCandidates(draft);
+    const failures: string[] = [];
+    let selected: Source | undefined;
+    let providerLimit = 100;
+    for (const candidate of candidates) {
+      const unsupported = sourceBlock(candidate, draft, rule);
+      if (unsupported) {
+        failures.push(unsupported);
+        continue;
+      }
+      if (!deps.apify || !deps.webhookUrl || !rollout.discovery) break;
       if (
-        !pricing.enabled ||
-        !rate?.approved ||
-        !a?.structured ||
-        !a.discoverySources.includes(provider)
-      )
-        blockers.push("This source needs storage and reuse approval.");
-      if (
-        !fresh(pricing.rateDate, now) ||
-        !rate?.perThousand ||
-        !rate.minimum ||
-        !deps.apify?.validateInput
-      )
-        blockers.push("Confirm provider access and rates.");
-      if (
-        provider === "crafter" &&
-        (pricing.plan.toLowerCase() === "free" || !(await strict.providerAllowed(provider)))
-      )
-        blockers.push("Leads Finder requires confirmed paid account access.");
-      if (
-        draft.locations.length !== 1 ||
-        draft.locations[0]?.country !== "IN" ||
-        draft.terms.length !== 1 ||
-        draft.geography !== "hq" ||
-        draft.filters.categories.length ||
-        draft.filters.minimumRating != null ||
-        draft.filters.website === "without" ||
-        rule === "without" ||
-        draft.locations[0].pin ||
-        draft.locations[0].locality
-      )
-        blockers.push(
-          "No available source supports this combination. Use one employer headquarters location without listing filters.",
+        !hasSourceRights(a, candidate) ||
+        (candidate !== "maps" && (!pricing.enabled || !pricing[candidate].approved))
+      ) {
+        failures.push(
+          candidate === "maps"
+            ? "Ask an admin to enable local business search."
+            : "Ask an admin to enable a company or contact source for these filters.",
         );
-      if (provider === "b2bsearch" && mergeBands(draft.filters.employeeRanges).length > 1)
-        blockers.push("Choose one continuous size range.");
-      warnings.push(
-        "The source searches contact locations. Only reported employer headquarters can match. Coverage in India may be low.",
-      );
-      if (!blockers.length)
+        continue;
+      }
+      if (candidate !== "maps") {
+        const rate = pricing[candidate];
+        if (
+          !fresh(pricing.rateDate, now) ||
+          !rate.perThousand ||
+          !rate.minimum ||
+          !deps.apify.validateInput
+        ) {
+          failures.push("Ask an admin to confirm the source and its rates.");
+          continue;
+        }
+        const account = await deps.apify.me().catch(() => null);
+        const plan = account?.plan.trim().toUpperCase();
+        if (!plan || (candidate === "crafter" && plan === "FREE")) {
+          failures.push(
+            plan
+              ? "Leads Finder needs a paid Apify plan for CRM searches."
+              : "Could not confirm source access. Try again shortly.",
+          );
+          continue;
+        }
+        if (draft.namedRequired) {
+          failures.push(
+            "Named mobiles are unavailable for assignment. Search for business numbers.",
+          );
+          continue;
+        }
+        const cap = candidate === "b2bsearch" && plan === "FREE" ? 25 : 100;
+        const quantity = Math.min(cap, draft.rawLimit ?? draft.companyLimit);
+        const maxCharge =
+          Math.ceil(
+            Math.max(
+              rate.minimum,
+              rate.start + (quantity * (rate.perThousand + rate.mobilePerThousand)) / 1_000,
+            ) * 100,
+          ) / 100;
+        if (maxCharge > s.runCapUsd) {
+          failures.push("Reduce the result limit to fit the search budget.");
+          continue;
+        }
         try {
-          await deps.apify?.validateInput?.(
-            actor,
-            structuredInput(provider, draft, draft.companyLimit),
+          await deps.apify.validateInput(
+            providers[candidate],
+            structuredInput(candidate, draft, quantity),
           );
         } catch {
-          blockers.push("The source cannot accept these filters.");
+          failures.push("The source could not accept these filters. Review the search details.");
+          continue;
         }
+        providerLimit = cap;
+      }
+      selected = candidate;
+      break;
     }
+    const firstFailure = failures[0];
+    if (!selected && firstFailure) {
+      const uniqueFailures = [...new Set(failures)];
+      const filterFailure = uniqueFailures.find(
+        (failure) =>
+          failure.startsWith("Company search cannot use") ||
+          failure.startsWith("This search’s business line requires"),
+      );
+      const companyServiceUnavailable = uniqueFailures.some((failure) =>
+        failure.startsWith("Ask an admin to enable a company or contact source"),
+      );
+      blockers.push(
+        filterFailure ??
+          (companyServiceUnavailable
+            ? "No company search service is enabled for these filters. Ask an admin to enable one."
+            : uniqueFailures.length === 1
+              ? firstFailure
+              : `No available search can run this combination. ${uniqueFailures.join(" ")}`),
+      );
+    }
+    const provider = selected ?? candidates[0];
+    const actor = provider === "maps" ? GOOGLE_MAPS_ACTOR : providers[provider];
+    const rate = provider === "maps" ? null : pricing[provider];
+    if (selected && provider !== "maps")
+      warnings.push(
+        "The source searches contact locations. Employer headquarters are checked after delivery.",
+      );
     if (draft.refillBelow || draft.autoAssign) {
       if (!team || draft.policyVersion !== 3 || !pricing.enabled || !rollout.manualAssignment)
         blockers.push("Choose a team and enable internal assignment first.");
@@ -1486,34 +1561,16 @@ export function createSourcingService(
         blockers.push("Pause overlapping schedules for this line before enabling refill.");
     }
     if (draft.policyVersion === 3) {
-      if (!team) warnings.unshift("Research only. Choose a receiving team to allow assignment.");
       if (!rollout.manualAssignment || !(await policy(prisma)).enabled)
         warnings.unshift(
           "Research only. Ask an admin to enable manual assignment before assigning results.",
         );
       if (draft.rawLimit && draft.rawLimit > draft.companyLimit)
         blockers.push("Listing limit exceeds the requested number.");
-      if (draft.jobTitle && provider === "maps")
-        blockers.push(
-          "No approved source supports these business location filters. Choose Automatic and remove job title.",
-        );
     }
-    if (provider === "maps" && !a?.maps) blockers.push("Maps storage and reuse rights required.");
-    if (provider === "maps" && draft.geography === "hq")
-      blockers.push("HQ discovery requires an approved company directory.");
-    if (draft.namedRequired && (!rollout.enrichment || !(await policy(prisma)).b2bsearch.approved))
-      blockers.push("Named contacts need approved enrichment.");
     if (!rollout.discovery) blockers.push("Company search is not enabled yet.");
-    if (!deps.apify) blockers.push("Apify is not connected on this server.");
-    if (!deps.webhookUrl) blockers.push("The Apify webhook is not configured.");
-    if (provider === "maps" && draft.filters.employeeRanges.length)
-      blockers.push(
-        "Employee size needs the company directory, which is not enabled yet. Remove the size filter to search local companies.",
-      );
-    if (provider === "maps" && draft.filters.industries.length)
-      blockers.push(
-        "Structured industry search needs the company directory, which is not enabled yet. Use a business type phrase instead.",
-      );
+    if (!deps.apify) blockers.push("Ask an admin to connect Apify.");
+    if (!deps.webhookUrl) blockers.push("Ask an admin to finish connecting Apify.");
     const effectiveWebsite =
       rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
     if (
@@ -1539,7 +1596,7 @@ export function createSourcingService(
     const groups = draft.terms.length * draft.locations.length;
     const effectiveLimit = Math.min(
       draft.rawLimit ?? draft.companyLimit,
-      rate ? 100 : maxCompaniesForCap(price, s.runCapUsd) * groups,
+      rate ? providerLimit : maxCompaniesForCap(price, s.runCapUsd) * groups,
       100,
     );
     if (effectiveLimit < groups) blockers.push("Insufficient raw rows for the selected jobs.");
@@ -1555,7 +1612,7 @@ export function createSourcingService(
     const estimateMicroUsd = rate
       ? structuredEstimate
       : alloc.reduce((n, k) => n + mapsRunEstimateMicro(k, price), 0);
-    const real = rollout.discovery && (rate ? a?.structured : a?.maps) ? await realUsage() : null;
+    const real = selected ? await realUsage() : null;
     const sp = await spend(prisma, now, real);
     const funds = await allowance(
       prisma,
@@ -1601,7 +1658,7 @@ export function createSourcingService(
       );
     }
     const availableMicro = real ? funds.available : null;
-    blockers.push(...funds.blockers);
+    if (selected) blockers.push(...funds.blockers);
     const prior = await prisma.savedSearch.findMany({
       where: {
         kind: "company_v2",
@@ -1698,11 +1755,12 @@ export function createSourcingService(
       rateDate: a?.rateDate ?? "",
       request: draft,
       filters,
-      plan:
-        sources[provider].name +
-        (provider === "maps"
-          ? " · Contact details when available"
-          : " · Employer details checked after delivery"),
+      plan: !selected
+        ? "No source available"
+        : sources[provider].name +
+          (provider === "maps"
+            ? " · Contact details when available"
+            : " · Employer details checked after delivery"),
       steps: [
         {
           label: "Find companies",
@@ -3402,11 +3460,6 @@ export function createSourcingService(
           after: input,
         });
       });
-      // Putting an agent on duty, resuming them or changing their lines tops them up at once.
-      if (input.onDuty === true || input.sourcingPaused === false || input.businessLineIds)
-        await this.distribute().catch((err: unknown) => {
-          logger.warn({ err }, "distribution after an agent change failed");
-        });
     },
 
     // ---------- Saved searches and runs ----------
@@ -4251,6 +4304,10 @@ export function createSourcingService(
             "phoneUnformatted",
             "website",
             "address",
+            "state",
+            "region",
+            "country",
+            "countryCode",
             "neighborhood",
             "postalCode",
             "city",
@@ -4306,7 +4363,7 @@ export function createSourcingService(
       });
       await budgetAlerts(now);
       // A reviewed "Run now" goes out only when someone releases it.
-      if (counts.created && run.review !== "pending") await this.distribute(now);
+
       // A refill run that left its line short starts the next area.
       if (run.trigger === "schedule")
         await this.refill(now).catch((err: unknown) => {
@@ -4452,6 +4509,9 @@ export function createSourcingService(
             website: base.website,
             domain: keys.domain,
             address: place.address?.slice(0, 300) ?? null,
+            businessCity: place.city?.slice(0, 120) ?? null,
+            stateCode: stateCode(place.state ?? place.region, place.address),
+            businessCountry: place.countryCode ?? place.country ?? null,
             area: (place.neighborhood ?? run.area).slice(0, 120),
             pincode: pincodeOf(place),
             rating: typeof place.totalScore === "number" ? place.totalScore : null,
@@ -4596,6 +4656,8 @@ export function createSourcingService(
                 : "rates_out_of_date"
               : "unavailable",
         },
+        networkCheck: Boolean(deps.network && a?.network),
+        addToProspects: p.enabled && rollout.manualAssignment,
         rollout,
         spending: {
           monthlyBudgetUsd: s.monthlyBudgetUsd,
@@ -4716,9 +4778,7 @@ export function createSourcingService(
           state: active ? "running" : batch.state,
           unified: snapshot.draft.policyVersion === 3,
           manualEnabled:
-            !!snapshot.teamId &&
-            !!(await rolloutOf(prisma)).manualAssignment &&
-            (await policy(prisma)).enabled,
+            !!(await rolloutOf(prisma)).manualAssignment && (await policy(prisma)).enabled,
           searchId: search.id,
           rootRunId: batch.rootRunId,
           line,
@@ -4775,11 +4835,17 @@ export function createSourcingService(
       const releaseTeamId = snapshot.teamId ?? snapshot.draft.teamId ?? null;
       const p = await policy(prisma);
       const direct = snapshot.draft.policyVersion === 3;
+      const scope = manageScope(auth);
+      if (direct && scope !== "all" && (!scope?.teamId || releaseTeamId !== scope.teamId))
+        heldBack("This search is not assigned to your team.");
       const assignment = input.assignment;
-      if (direct !== !!assignment || (assignment && assignment.teamId !== releaseTeamId))
+      if (assignment && (!direct || (assignment.teamId ?? null) !== releaseTeamId))
         heldBack("Check the receiving team and refresh the search.");
       const config = await settings.sourcing();
-      const working = isWorkingDay(await settings.hours(), now);
+      const day = assignment
+        ? assignmentDay(now, await settings.hours(), assignment.workDay)
+        : null;
+      if (assignment && !day) heldBack("Choose today or an upcoming working day.");
       const disabled =
         !p.enabled || (direct ? !rollout.manualAssignment : !rollout.release || !p.release);
       type Outcome = {
@@ -4787,6 +4853,7 @@ export function createSourcingService(
         status: "added" | "existing" | "blocked" | "stale";
         reason: string | null;
         prospectId: string | null;
+        assigned?: boolean;
       };
       if (disabled)
         return {
@@ -4837,7 +4904,7 @@ export function createSourcingService(
               (await tx.sourcingBatch.findUniqueOrThrow({ where: { id: batch.id } })).state,
             ) ||
             (!meta.actorId &&
-              assignment &&
+              direct &&
               (!(await rolloutOf(tx)).autoAssign || !snapshot.draft.autoAssign)) ||
             !current.enabled ||
             (direct
@@ -4848,8 +4915,7 @@ export function createSourcingService(
             search.paused ||
             search.businessLineId !== line.id ||
             search.strictTeamId !== releaseTeamId ||
-            !releaseTeamId ||
-            !(await tx.team.findUnique({ where: { id: releaseTeamId } })) ||
+            (releaseTeamId && !(await tx.team.findUnique({ where: { id: releaseTeamId } }))) ||
             root.status !== "succeeded" ||
             root.chargedMicroUsd === null ||
             (await tx.sourcingRun.count({
@@ -5026,26 +5092,15 @@ export function createSourcingService(
                 expiresAt: result.expiresAt,
               },
             });
-            if (assignment) {
-              const target = working
-                ? (await eligible(tx, prospect, config, now)).find(
-                    (a) => !assignment.agentId || a.id === assignment.agentId,
-                  )
-                : undefined;
-              if (!target) {
-                await tx.prospect.delete({ where: { id: prospect.id } });
-                await tx.sourcingCandidate.delete({ where: { id: candidate.id } });
-                out.push({
-                  resultId: item.resultId,
-                  status: "blocked",
-                  reason: working
-                    ? "No eligible agent has capacity on this team."
-                    : "Outside working days.",
-                  prospectId: null,
-                });
-                continue;
+            let assigned = false;
+            if (assignment && day) {
+              const target = (await eligible(tx, prospect, config, now, false, day, true)).find(
+                (a) => a.room > 0 && (!assignment.agentId || a.id === assignment.agentId),
+              );
+              if (target) {
+                await assignTo(tx, [prospect.id], target.id, "manual", auth.user.id, now, day);
+                assigned = true;
               }
-              await assignTo(tx, [prospect.id], target.id, "manual", auth.user.id, now);
             }
             remaining--;
             const claims = [
@@ -5069,8 +5124,12 @@ export function createSourcingService(
             out.push({
               resultId: item.resultId,
               status: "added",
-              reason: null,
+              reason:
+                assignment && !assigned
+                  ? "Saved to Unassigned. No eligible agent had capacity."
+                  : null,
               prospectId: prospect.id,
+              assigned,
             });
           }
           await writeAudit(tx, {
@@ -5338,7 +5397,6 @@ export function createSourcingService(
             ownerId: ["This person doesn't have this search's business line."],
           });
       }
-      const limit = assignee ? limitFor(assignee, s) : 0;
       const result = await prisma.$transaction(async (tx) => {
         let assigned = 0;
         const claimed = await tx.sourcingRun.updateMany({
@@ -5375,17 +5433,27 @@ export function createSourcingService(
             // 11 Dec 2026). The distribution lock keeps the count right.
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
             const rules = await lineRules(tx);
-            const holding = await tx.prospect.count({
-              where: { ownerId: input.ownerId, status: "assigned" },
+            const agent = await tx.user.findUniqueOrThrow({
+              where: { id: input.ownerId },
+              include: { roleRef: true },
             });
-            const room = Math.max(0, limit - holding);
+            const workDay = assignmentDay(now, await settings.hours());
+            const room = workDay ? (await workloadFor(tx, agent, s, workDay, istDay(now))).room : 0;
             const callable = waiting
               .filter(
                 (p) => p.e164 && matchesWebsiteRule(p.domain, rules.get(p.businessLineId) ?? "any"),
               )
               .slice(0, room)
               .map((p) => p.id);
-            await assignTo(tx, callable, input.ownerId, "manual", auth.user.id, now);
+            await assignTo(
+              tx,
+              callable,
+              input.ownerId,
+              "manual",
+              auth.user.id,
+              now,
+              workDay ?? undefined,
+            );
             assigned = callable.length;
           }
         }
@@ -5408,14 +5476,14 @@ export function createSourcingService(
           title: `${String(result.assigned)} prospect${result.assigned === 1 ? "" : "s"} assigned to you`,
           link: "/sourcing/prospects/?view=mine",
         });
-      if (input.action === "release") await this.distribute(now);
+
       return {
         prospects: result.prospects,
         ...(assignee
           ? {
               assigned: result.assigned,
               pooled: result.prospects - result.assigned,
-              owner: { name: assignee.name, limit },
+              owner: { name: assignee.name, limit: limitFor(assignee, s) },
             }
           : {}),
       };
@@ -5626,28 +5694,44 @@ export function createSourcingService(
      * release, on duty-on and daily, on working days only (owner decision, 11 Dec 2026). A
      * manager's manual "Distribute" passes `force` and runs on any day.
      */
-    async distribute(now = new Date(), opts: { force?: boolean; strictOnly?: boolean } = {}) {
-      if (!opts.force && !isWorkingDay(await settings.hours(), now)) return { assigned: 0 };
+    async distribute(
+      now = new Date(),
+      opts: { force?: boolean; strictOnly?: boolean; teamId?: string } = {},
+    ) {
+      const hours = await settings.hours();
       const s = await settings.sourcing();
+      if (!opts.force && (!isWorkingDay(hours, now) || istTime(now) < s.distributionTime))
+        return { assigned: 0 };
+      const day = assignmentDay(now, hours);
+      if (!day) return { assigned: 0 };
       const b2b = await policy(prisma);
       let strictAssigned = 0;
-      if (b2b.enabled && b2b.release && isWorkingDay(await settings.hours(), now)) {
+      if (b2b.enabled) {
         strictAssigned = await prisma.$transaction(
           async (tx) => {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
             const rows = await tx.prospect.findMany({
-              where: { candidateId: { not: null }, status: "pool", expiresAt: { gt: now } },
+              where: {
+                candidateId: { not: null },
+                status: "pool",
+                expiresAt: { gt: now },
+                ...(opts.strictOnly ? { search: { kind: "strict_v1" } } : {}),
+              },
               orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
             });
             let n = 0;
             const scarcity = new Map<string, number>();
-            for (const p of rows) scarcity.set(p.id, (await eligible(tx, p, s, now)).length);
+            for (const p of rows)
+              scarcity.set(
+                p.id,
+                (await eligible(tx, p, s, now, false, day, false, opts.teamId)).length,
+              );
             for (const p of rows.sort(
               (a, b) => (scarcity.get(a.id) ?? 0) - (scarcity.get(b.id) ?? 0),
             )) {
-              const target = (await eligible(tx, p, s, now))[0];
+              const target = (await eligible(tx, p, s, now, false, day, false, opts.teamId))[0];
               if (target) {
-                await assignTo(tx, [p.id], target.id, "distribution", null, now);
+                await assignTo(tx, [p.id], target.id, "distribution", null, now, day);
                 n++;
               }
             }
@@ -5657,13 +5741,12 @@ export function createSourcingService(
         );
       }
       if (opts.strictOnly) return { assigned: strictAssigned };
-      const agents = await eligibleAgents(s);
-      if (!agents.length) return { assigned: strictAssigned };
-      const room = agents.reduce((n, a) => n + Math.max(0, a.limit - a.untouched), 0);
-      if (!room) return { assigned: strictAssigned };
       const rules = await lineRules();
       const result = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+        const agents = await eligibleAgents(tx, s, now, day, opts.teamId);
+        const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
+        if (!room) return 0;
         // Loaded per line, so one line's older pool can't crowd out another line's share of the
         // limit (owner decision, 11 Dec 2026). Each line's website rule is in the query (5 Dec).
         const lineIdsWanted = [...new Set(agents.flatMap((a) => a.lines))];
@@ -5705,7 +5788,8 @@ export function createSourcingService(
         );
         const byAgent = new Map<string, string[]>();
         for (const [pid, aid] of plan) byAgent.set(aid, [...(byAgent.get(aid) ?? []), pid]);
-        for (const [aid, pids] of byAgent) await assignTo(tx, pids, aid, "distribution", null, now);
+        for (const [aid, pids] of byAgent)
+          await assignTo(tx, pids, aid, "distribution", null, now, day);
         const lastAgent = [...plan.values()].at(-1);
         if (lastAgent)
           await tx.setting.upsert({
@@ -5737,6 +5821,7 @@ export function createSourcingService(
       const candidates = await prisma.prospect.findMany({
         where: {
           status: { in: ["assigned", "follow_up", "retry"] },
+          OR: [{ workDay: null }, { workDay: { lte: istDay(now) } }],
           lastActivityAt: { lt: new Date(now.getTime() - s.recycleDays * DAY_MS) },
           // An open next step (callback, send info, meeting), due or overdue, keeps the prospect
           // with its agent; an overdue one shows in "Needs attention" instead (4 Dec 2026). A
@@ -5792,25 +5877,11 @@ export function createSourcingService(
       const myLines = linesOf(user, s);
       const assigned = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
-        const untouched = await tx.prospect.count({
-          where: { ownerId: auth.user.id, status: "assigned" },
-        });
-        const pulledToday = await tx.prospectEvent.count({
-          where: {
-            userId: auth.user.id,
-            kind: "assigned",
-            detail: "get_more",
-            createdAt: { gte: istDayStart(istDay(now)) },
-          },
-        });
-        const allowance = getMoreAllowance({ untouched, pulledToday, getMoreMax: s.getMoreMax });
-        if (untouched > 0) throw new AppError("conflict", "Work your untouched prospects first.");
-        if (!allowance)
-          throw new AppError(
-            "conflict",
-            `You have pulled the daily maximum of ${String(s.getMoreMax)} extra prospects.`,
-          );
-        const take = Math.min(allowance, limitFor(user, s));
+        const take = (
+          await workloadFor(tx, { ...user, id: auth.user.id }, s, istDay(now), istDay(now))
+        ).room;
+        if (!take)
+          throw new AppError("conflict", "You have no remaining daily or holding capacity.");
         // Split evenly across the agent's lines, as distribution does (11 Dec 2026).
         const rules = await lineRules(tx);
         const perLine = await Promise.all(
@@ -5858,6 +5929,68 @@ export function createSourcingService(
       return { assigned };
     },
 
+    async assignmentCapacity(auth: AuthContext, userId: string, requested?: string) {
+      const scope = manageScope(auth);
+      if (!scope || (scope !== "all" && !scope.teamId)) throw notFound("Agent");
+      const person = await prisma.user.findFirst({
+        where: {
+          id: userId,
+          status: "active",
+          sourcingPaused: false,
+          isBreakGlass: false,
+          roleRef: agentRole,
+          ...(scope === "all" ? {} : { teamId: scope.teamId }),
+        },
+        include: { roleRef: { select: { name: true } } },
+      });
+      if (!person) throw notFound("Agent");
+      const day = await this.assignmentDate(requested);
+      const { limit, holdingLimit, open, room, used } = await workloadFor(
+        prisma,
+        person,
+        await settings.sourcing(),
+        day,
+      );
+      return {
+        day,
+        limit,
+        holdingLimit,
+        open,
+        room,
+        used: used.size,
+        hasOverride: person.dailyLimitOverride !== null,
+      };
+    },
+
+    async checkManagerTransition(
+      auth: AuthContext,
+      prospectId: string,
+      ownerId?: string | null,
+      requested?: string,
+    ) {
+      if (!manageScope(auth)) throw notFound("Prospect");
+      const prospect = await prisma.prospect.findFirst({
+        where: { AND: [{ id: prospectId }, await scopeWhere(auth)] },
+        select: { id: true, businessLineId: true },
+      });
+      if (!prospect) throw notFound("Prospect");
+      if (!ownerId) return undefined;
+      const { day } = await this.assignmentCapacity(auth, ownerId, requested);
+      const config = await settings.sourcing();
+      if (
+        !(await peopleLines(prisma, [ownerId], config)).get(ownerId)?.has(prospect.businessLineId)
+      )
+        heldBack("Choose someone who works this business line.");
+      await guard(prisma, prospect.id, ownerId, config, new Date(), false, day, true);
+      return day;
+    },
+
+    async assignmentDate(requested?: string) {
+      const day = assignmentDay(new Date(), await settings.hours(), requested);
+      if (!day) throw new AppError("conflict", "Choose today or an upcoming working day.");
+      return day;
+    },
+
     /** Managers assign and bulk reassign; a null owner returns the prospects to the pool. */
     async assign(auth: AuthContext, input: z.infer<typeof assignInputSchema>, meta: AuditMeta) {
       const m = manageScope(auth);
@@ -5865,12 +5998,15 @@ export function createSourcingService(
       if (m !== "all" && !m.teamId)
         throw new AppError("forbidden", "Join a team in Settings → Teams to assign prospects.");
       const now = new Date();
+      const day = input.ownerId ? assignmentDay(now, await settings.hours(), input.workDay) : null;
+      if (input.ownerId && !day) heldBack("Choose today or an upcoming working day.");
       if (input.ownerId) {
-        await assertShift(now);
         const ok = await prisma.user.count({
           where: {
             id: input.ownerId,
             status: "active",
+            sourcingPaused: false,
+            isBreakGlass: false,
             roleRef: agentRole,
             // A team lead assigns only to people in their own team.
             ...(m === "all" ? {} : { teamId: m.teamId }),
@@ -5912,6 +6048,8 @@ export function createSourcingService(
         : null;
       const rows = found.filter((p) => {
         if (busy.has(p.id)) skipped.push({ id: p.id, reason: "in_call" });
+        else if (p.status === "review" || p.status === "discarded")
+          skipped.push({ id: p.id, reason: p.status });
         else if (input.ownerId && !p.e164) skipped.push({ id: p.id, reason: "no_phone" });
         else if (theirLines && !theirLines.has(p.businessLineId))
           skipped.push({ id: p.id, reason: "not_their_line" });
@@ -5922,26 +6060,36 @@ export function createSourcingService(
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
         for (const p of rows) {
           if (p.ownerId === input.ownerId) continue;
-          if (input.ownerId) {
-            await guard(tx, p.id, input.ownerId, await settings.sourcing(), now);
-            if (
-              !isWorkingDay(await settings.hours(), now) &&
-              (await tx.prospect.findUnique({ where: { id: p.id } }))?.candidateId
-            )
-              heldBack("Strict distribution waits for a working day.");
+          if (input.ownerId)
+            await guard(
+              tx,
+              p.id,
+              input.ownerId,
+              await settings.sourcing(),
+              now,
+              false,
+              day ?? undefined,
+              true,
+            );
+          try {
+            await applyTransition(tx, {
+              prospectId: p.id,
+              action: input.ownerId ? (p.ownerId ? "transfer" : "assign") : "remove",
+              actorId: auth.user.id,
+              toOwnerId: input.ownerId ?? null,
+              method: "manual",
+              workDay: day ?? undefined,
+              reason: input.ownerId ? undefined : "returned",
+              cancelOpenTasksReason: input.ownerId ? undefined : "returned",
+              occurredAt: now,
+              preserveStatus: true,
+              lastActivityAt: now,
+            });
+          } catch (error) {
+            if (!(error instanceof TransitionError) || error.code !== "capacity") throw error;
+            skipped.push({ id: p.id, reason: "capacity" });
+            continue;
           }
-          await applyTransition(tx, {
-            prospectId: p.id,
-            action: input.ownerId ? (p.ownerId ? "transfer" : "assign") : "remove",
-            actorId: auth.user.id,
-            toOwnerId: input.ownerId ?? null,
-            method: "manual",
-            reason: input.ownerId ? undefined : "returned",
-            cancelOpenTasksReason: input.ownerId ? undefined : "returned",
-            occurredAt: now,
-            preserveStatus: true,
-            lastActivityAt: now,
-          });
           // Keep the old owner's unassigned event for historical attribution (§7).
           if (input.ownerId && p.ownerId)
             await tx.prospectEvent.create({
@@ -5960,16 +6108,17 @@ export function createSourcingService(
           after: { ids: rows.map((r) => r.id), ownerId: input.ownerId },
         });
       });
-      if (input.ownerId && rows.length && input.ownerId !== auth.user.id)
+      const updated = rows.length - skipped.filter((item) => item.reason === "capacity").length;
+      if (input.ownerId && updated && input.ownerId !== auth.user.id)
         await notifications.notify(prisma, {
           userId: input.ownerId,
           kind: "sourcing",
-          title: `${String(rows.length)} prospect${rows.length === 1 ? "" : "s"} assigned to you`,
+          title: `${String(updated)} prospect${updated === 1 ? "" : "s"} assigned to you`,
           link: "/sourcing/prospects/?view=mine",
         });
       return {
-        updated: rows.length,
-        skipped: input.ids.length - rows.length,
+        updated,
+        skipped: input.ids.length - updated,
         skippedBy: tally([
           ...skipped,
           ...input.ids
@@ -6041,7 +6190,7 @@ export function createSourcingService(
       if (m !== "all" && !m.teamId)
         throw new AppError("forbidden", "Join a team in Settings → Teams to move prospects.");
       const s = await settings.sourcing();
-      if (input.mode !== "pool") await assertShift(now);
+      const workDay = assignmentDay(now, await settings.hours());
       if (
         await prisma.prospect.count({
           where: { id: { in: input.ids }, candidateId: { not: null } },
@@ -6165,7 +6314,15 @@ export function createSourcingService(
         const assignedPer = new Map<string, number>();
         let websiteBlocked = 0;
         for (const r of moving) {
-          const to = owners.get(r.id) ?? null;
+          let to = owners.get(r.id) ?? null;
+          if (to && to !== r.ownerId) {
+            const agent = await tx.user.findUniqueOrThrow({
+              where: { id: to },
+              include: { roleRef: true },
+            });
+            if (!workDay || !(await workloadFor(tx, agent, s, workDay, istDay(now))).room)
+              to = null;
+          }
           // Every line move goes through the one transition service (§4.2): it ends old
           // responsibility, starts the new period, logs line transfer out/in with one
           // transition ID, closes open tasks as cancelled obligations and writes the events.
@@ -6174,6 +6331,7 @@ export function createSourcingService(
             action: "line_move",
             toLineId: target.id,
             toOwnerId: to,
+            workDay: workDay ?? undefined,
             actorId: auth.user.id,
             occurredAt: now,
             lineId: r.businessLineId,
@@ -6212,10 +6370,6 @@ export function createSourcingService(
             body: `Moved to ${target.name}.`,
             link: "/sourcing/prospects/?view=mine",
           });
-      if (input.mode === "pool" && result.moved)
-        await this.distribute(now).catch((err: unknown) => {
-          logger.warn({ err }, "distribution after a line change failed");
-        });
       return {
         moved: result.moved,
         assigned: [...result.assignedPer].map(([id, count]) => ({
@@ -6345,10 +6499,6 @@ export function createSourcingService(
         entityId: p.id,
         after: { toLineId: target.id, ...result },
       });
-      if (result.created)
-        await this.distribute().catch((err: unknown) => {
-          logger.warn({ err }, "distribution after a referral failed");
-        });
       return result;
     },
 
@@ -7074,10 +7224,6 @@ export function createSourcingService(
               batch.rootRunId,
               {
                 items,
-                assignment: {
-                  teamId: job.strictTeamId,
-                  key: digest(batch.id + day + stableStringify(items)),
-                },
               },
               { actorId: null },
               now,
@@ -7147,7 +7293,13 @@ export function createSourcingService(
     async workShift(now = new Date()) {
       const status = await workShiftStatus(now);
       const hours = await settings.hours();
+      const nextDay = assignmentDay(
+        now,
+        hours,
+        status.working && status.minutes >= status.end ? "next" : undefined,
+      );
       return {
+        nextOpen: !status.open && nextDay ? `${nextDay}T09:00:00+05:30` : null,
         asOf: now.toISOString(),
         day: status.day,
         workingDay: status.working,
@@ -7172,10 +7324,12 @@ export function createSourcingService(
       await strict.tick(now).catch(() => {
         logger.warn("Strict sourcing tick held. Check campaign status.");
       });
+      // Existing strict campaigns retain their approved, per-campaign distribution time.
+      const autoAssign = (await rolloutOf(prisma)).autoAssign;
       if (
+        autoAssign &&
         (await policy(prisma)).release &&
-        isWorkingDay(await settings.hours(), now) &&
-        (await prisma.prospect.count({ where: { candidateId: { not: null }, status: "pool" } }))
+        (await prisma.prospect.count({ where: { status: "pool", search: { kind: "strict_v1" } } }))
       )
         await this.distribute(now, { strictOnly: true });
       // Refill, recycling, distribution and the attention alerts run on working days only
@@ -7190,10 +7344,10 @@ export function createSourcingService(
           });
       }
       if (time >= s.distributionTime && !(await doneToday("sourcing.done.distribution", day))) {
-        await markDone("sourcing.done.distribution", day);
         if (working) {
           await this.recycle(now);
-          await this.distribute(now);
+          if (autoAssign) await this.distribute(now);
+          await markDone("sourcing.done.distribution", day);
         }
       }
       if (time >= s.attentionTime && !(await doneToday("sourcing.done.attention", day))) {
@@ -7357,10 +7511,7 @@ export function createSourcingService(
       };
       const moved = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
-        const holding = await tx.prospect.count({
-          where: { ownerId: target.id, status: "assigned" },
-        });
-        let room = Math.max(0, limitFor(target, s) - holding);
+        let room = (await workloadFor(tx, target, s, istDay(now), istDay(now))).room;
         if (!room) return 0;
         // A team lead takes only from their own team.
         const donors = await tx.prospect.groupBy({

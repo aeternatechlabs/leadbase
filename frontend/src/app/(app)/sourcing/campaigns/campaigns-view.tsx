@@ -239,7 +239,7 @@ function SpendSummary({ rows, spend }: { rows: HistoryRun[]; spend?: HistorySpen
   );
 }
 
-export function CampaignHistoryView() {
+export function CampaignHistoryView({ embedded = false }: { embedded?: boolean } = {}) {
   const url = useUrlState();
   const filtered = RUN_FILTERS.some((key) => url.get(key) !== "");
   const showHistory =
@@ -270,18 +270,20 @@ export function CampaignHistoryView() {
 
   return (
     <>
-      <PageHeader
-        title="Campaigns"
-        description="Plan recurring searches for your business lines and review their results and spending."
-        actions={
-          <Button asChild variant="secondary">
-            <Link href="/sourcing/searches/">
-              <Search aria-hidden />
-              Find leads
-            </Link>
-          </Button>
-        }
-      />
+      {!embedded ? (
+        <PageHeader
+          title="Find leads"
+          description="Plan recurring searches and review their results and spending."
+          actions={
+            <Button asChild variant="secondary">
+              <Link href="/sourcing/searches/">
+                <Search aria-hidden />
+                Find leads
+              </Link>
+            </Button>
+          }
+        />
+      ) : null}
 
       <Tabs
         value={tab}

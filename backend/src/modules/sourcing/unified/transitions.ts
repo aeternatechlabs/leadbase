@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { POLICY_VERSION, istDate } from "@leadbase/shared";
 import { createHash, randomUUID } from "node:crypto";
+import { assignmentSettings, recordDayPlan, workloadFor } from "./workload.js";
 
 // Unified ownership transition service (docs/LEADBASE-UNIFIED-WORKFLOW.md §4.2, §9 phase 3).
 // One transaction writes state, tasks, periods, movements and the receipt. Callers must pass an
@@ -14,6 +15,7 @@ export type TransitionErrorCode =
   | "owner_not_found"
   | "owner_inactive"
   | "same_owner"
+  | "capacity"
   | "outside_shift"
   | "idempotency_conflict"
   | "scope_forbidden";
@@ -39,6 +41,7 @@ export type OwnershipRequest = {
   /** Duplicate request key. Strongly recommended; required for safe retries. */
   requestKey?: string;
   occurredAt?: Date;
+  workDay?: string;
   /** How the assignment was made: distribution | get_more | manual | transfer. */
   method?: string;
   /** Line at the time of the action (defaults to the prospect's current line). */
@@ -96,6 +99,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       method: req.method ?? null,
       cancelOpenTasksReason: req.cancelOpenTasksReason ?? null,
       occurredAt: occurredAt.toISOString(),
+      ...(req.workDay ? { workDay: req.workDay } : {}),
     };
     const hash = hashOf(body);
     {
@@ -199,6 +203,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             status: targetId ? "assigned" : "pool",
             ownerId: targetId,
             assignedAt: targetId ? occurredAt : null,
+            workDay: targetId ? (req.workDay ?? istDate(occurredAt)) : null,
             assignedBy: targetId ? "manual" : null,
             lastOutcome: null,
             closedReason: null,
@@ -312,6 +317,19 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           });
         }
         await tx.prospectEvent.createMany({ data: events });
+        if (targetId) {
+          const day = req.workDay ?? istDate(occurredAt);
+          const agent = await tx.user.findUniqueOrThrow({
+            where: { id: targetId },
+            include: { roleRef: true },
+          });
+          await recordDayPlan(
+            tx,
+            targetId,
+            day,
+            await workloadFor(tx, agent, await assignmentSettings(tx), day, istDate(occurredAt)),
+          );
+        }
         return finish({
           action: req.action,
           status: "changed",
@@ -347,6 +365,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           data: {
             ownerId: null,
             assignedAt: null,
+            workDay: null,
             assignedBy: null,
             status: "pool",
             previousOwnerIds,
@@ -424,7 +443,14 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         throw new TransitionError("owner_not_found", "Choose a person to own this prospect.");
       const target = await tx.user.findUnique({
         where: { id: targetId },
-        select: { id: true, status: true, teamId: true, sourcingPaused: true },
+        select: {
+          id: true,
+          status: true,
+          teamId: true,
+          sourcingPaused: true,
+          dailyLimitOverride: true,
+          roleRef: { select: { name: true } },
+        },
       });
       if (!target) throw new TransitionError("owner_not_found", "The chosen person was not found.");
       if (target.status !== "active") {
@@ -456,6 +482,19 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           "Closed or converted prospects cannot be reassigned.",
         );
       }
+      const planDay = req.workDay ?? istDate(occurredAt);
+      const capacity = await workloadFor(
+        tx,
+        target,
+        await assignmentSettings(tx),
+        planDay,
+        istDate(occurredAt),
+      );
+      if (
+        capacity.open >= capacity.holdingLimit ||
+        (capacity.room === 0 && !capacity.used.has(locked.id))
+      )
+        throw new TransitionError("capacity", "This person has no capacity for that work date.");
       const fromOwnerId = locked.ownerId;
       const fromTeamId = locked.owner?.teamId ?? null;
       const previousOwnerIds = fromOwnerId
@@ -468,6 +507,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         data: {
           ownerId: targetId,
           assignedAt: occurredAt,
+          workDay: planDay,
           assignedBy: method,
           status: req.preserveStatus
             ? locked.status === "pool"
@@ -566,31 +606,23 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           result: locked.tasks.length ? locked.status : "assigned",
         },
       });
-      // Keep the target's day plan item unique per prospect (same-day second task reuses it).
-      const planDay = istDate(occurredAt);
-      const plan = await tx.dayPlan.findUnique({
-        where: { userId_day: { userId: targetId, day: planDay } },
-        select: { id: true },
+      capacity.used.add(locked.id);
+      capacity.room = Math.max(
+        0,
+        Math.min(capacity.limit - capacity.used.size, capacity.holdingLimit - capacity.open - 1),
+      );
+      const plan = await recordDayPlan(tx, targetId, planDay, capacity);
+      await tx.dayPlanItem.upsert({
+        where: { userId_day_prospectId: { userId: targetId, day: planDay, prospectId: locked.id } },
+        create: {
+          planId: plan.id,
+          userId: targetId,
+          day: planDay,
+          prospectId: locked.id,
+          kind: fromOwnerId ? "transfer_in" : "fresh",
+        },
+        update: { state: "planned", removedReason: null },
       });
-      if (plan) {
-        await tx.dayPlanItem.upsert({
-          where: {
-            userId_day_prospectId: {
-              userId: targetId,
-              day: planDay,
-              prospectId: locked.id,
-            },
-          },
-          create: {
-            planId: plan.id,
-            userId: targetId,
-            day: planDay,
-            prospectId: locked.id,
-            kind: fromOwnerId ? "transfer_in" : "fresh",
-          },
-          update: {},
-        });
-      }
       return finish({
         action: req.action,
         status: "changed",

@@ -1,5 +1,5 @@
 import type { Prisma } from "@leadbase/db";
-import { defaultRolePermissions, weekStart } from "@leadbase/shared";
+import { defaultRolePermissions, istDate, weekStart } from "@leadbase/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AuthContext } from "../src/modules/auth/types.js";
 import { applyProspectOutcome } from "../src/modules/sourcing/outcomes.js";
@@ -729,9 +729,9 @@ describe("T09 work clock", () => {
     // Monday 21 Dec 2026. Outbound is 10:00-19:00 by default, so the effective window is 10:00-17:00.
     const early = await services.sourcing.workShift(at("2026-12-21T04:29:00Z")); // 09:59 IST
     expect(early.workingDay).toBe(true);
-    expect(early.effectiveStart).toBe("10:00");
+    expect(early.effectiveStart).toBe("09:00");
     expect(early.effectiveEnd).toBe("17:00");
-    expect(early.open).toBe(false);
+    expect(early.open).toBe(true);
     expect((await services.sourcing.workShift(at("2026-12-21T04:30:00Z"))).open).toBe(true); // 10:00
     expect((await services.sourcing.workShift(at("2026-12-21T11:29:00Z"))).open).toBe(true); // 16:59
     expect((await services.sourcing.workShift(at("2026-12-21T11:30:00Z"))).open).toBe(false); // 17:00
@@ -774,12 +774,12 @@ describe("T09 work clock", () => {
     expect(await prisma.prospectAssignment.count({ where: { prospectId: p.id } })).toBe(0);
   });
 
-  it("blocks legacy Get more and assigned line moves outside the shift", async () => {
+  it("restricts Get more and allows managers to assign work outside the shift", async () => {
     const admin = await makeUser("Admin Clock 3", "Admin", teamId);
     const agent = await makeUser("Agent Clock 3", "Lead gen agent", teamId);
     const p = await makeProspect({ businessLineId: TECH, e164: "+919800033333" });
-    // Monday 21 Dec 2026, 09:30 IST: inside the shift but before the 10:00 outbound start.
-    const closed = new Date("2026-12-21T04:00:00Z");
+    // Monday 21 Dec 2026, 08:30 IST.
+    const closed = new Date("2026-12-21T03:00:00Z");
     await expect(
       services.sourcing.getMore(
         authFor(agent, "Lead gen agent") as never,
@@ -794,8 +794,40 @@ describe("T09 work clock", () => {
         { actorId: admin.id },
         closed,
       ),
-    ).rejects.toThrow(/Outside working hours/);
-    expect(await prisma.prospectAssignment.count({ where: { prospectId: p.id } })).toBe(0);
+    ).resolves.toMatchObject({ moved: 1 });
+    expect(await prisma.prospectAssignment.count({ where: { prospectId: p.id } })).toBe(1);
+  });
+
+  it("reserves future work and keeps today's allowance available", async () => {
+    const admin = await makeUser("Admin planning", "Admin", teamId);
+    const agent = await makeUser("Agent planning", "Lead gen agent", teamId);
+    await services.settings.setSourcing(
+      {
+        ...(await services.settings.sourcing()),
+        dailyLimit: 1,
+        holdingLimit: 2,
+      },
+      { actorId: admin.id },
+    );
+    const [first, second] = await Promise.all([
+      makeProspect({ e164: "+919800011111" }),
+      makeProspect({ e164: "+919800011112" }),
+    ]);
+    const future = await services.sourcing.assignmentDate("next");
+    const auth = authFor(admin, "Admin");
+    const result = await services.sourcing.assign(
+      auth,
+      { ids: [first.id, second.id], ownerId: agent.id, workDay: future },
+      { actorId: admin.id },
+    );
+    expect(result).toMatchObject({ updated: 1, skipped: 1, skippedBy: { capacity: 1 } });
+    expect(await prisma.prospect.count({ where: { ownerId: agent.id, workDay: future } })).toBe(1);
+    const today = await services.unified.dayPlan(agent.id, istDate(new Date()));
+    expect(today).toMatchObject({
+      openOwnership: 1,
+      holdingLimit: 2,
+      plan: { reserved: 0, fresh: 1 },
+    });
   });
 });
 

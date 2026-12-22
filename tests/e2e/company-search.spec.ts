@@ -83,7 +83,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
   const h = await csrf(page);
   const rollout = await page.request.put(`${API}/api/sourcing/v2/rollout`, {
     headers: h,
-    data: { discovery: true, enrichment: false, release: false },
+    data: { discovery: true, manualAssignment: true, enrichment: false, release: false },
   });
   expect(rollout.status(), await rollout.text()).toBe(200);
 
@@ -116,7 +116,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
     await expectAccessible(page);
     await inspect(page, "empty");
     await page.getByLabel("Business type or keywords").fill("cafe");
-    await page.locator("#cs-state").fill("Karnataka");
+    await page.locator("#cs-state").selectOption({ label: "Karnataka" });
     await page.getByLabel("City or area").fill("Bengaluru");
     await page.getByLabel("Number of leads").fill("5");
     if (rule !== "with") {
@@ -124,14 +124,16 @@ test("company search finds companies, corrects evidence and keeps settings reada
       await page.getByRole("option", { name: "No website listed" }).click();
     }
     await expect(page.getByText("Maximum charge")).toBeVisible();
+    await expect(
+      page.getByText(/Search service: Google Maps \(selected automatically\)/),
+    ).toBeVisible();
     const findButton = page.getByRole("button", { name: "Search leads" });
     await expect(findButton).toBeEnabled();
     if (
-      (await page
-        .getByRole("button", { name: /Advanced filters/ })
-        .getAttribute("aria-expanded")) === "true"
+      (await page.getByRole("button", { name: /More filters/ }).getAttribute("aria-expanded")) ===
+      "true"
     )
-      await page.getByRole("button", { name: /Advanced filters/ }).click();
+      await page.getByRole("button", { name: /More filters/ }).click();
     await inspect(page, "search");
     await findButton.click();
     await page.waitForURL(/\/sourcing\/searches\/run\/\?id=/);
@@ -142,6 +144,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
 
     // 3. Results: three companies, two with a phone, one without.
     await page.reload();
+    await page.getByRole("button", { name: "All results" }).click();
     await expect(page.getByText("2 companies", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Third Wave Coffee").first()).toBeVisible();
     await expect(page.getByText("Koramangala Bakes").first()).toBeVisible();
@@ -152,27 +155,29 @@ test("company search finds companies, corrects evidence and keeps settings reada
     // 4. A dated website correction that conflicts with the search moves the company to review.
     const conflict = rule === "with" ? "No website listed" : "Website listed";
     const restore = rule === "with" ? "Website listed" : "No website listed";
-    await page
-      .getByRole("button", { name: /Koramangala Bakes/ })
-      .first()
-      .click();
-    await page.getByLabel("Source and date", { exact: true }).fill("Owner said the site is live");
+    const resultRow = page.getByRole("listitem").filter({ hasText: "Koramangala Bakes" });
+    await resultRow.getByRole("button", { name: /Koramangala Bakes/ }).click();
+    await resultRow.getByText("Source and review details", { exact: true }).click();
+    await resultRow.getByLabel("Source", { exact: true }).fill("Business owner");
+    await resultRow.getByLabel("Date checked", { exact: true }).last().fill("2026-12-22");
     await page.getByRole("button", { name: conflict, exact: true }).click();
+    await page.getByRole("button", { name: "Needs review" }).click();
     await expect(page.getByRole("heading", { name: /Needs confirmation \(1\)/ })).toBeVisible();
     await inspect(page, "review");
     // 5. A second correction restores it. It stays saved after reload.
-    await page
+    const reviewSection = page
       .locator("section")
-      .filter({ has: page.getByRole("heading", { name: /Needs confirmation/ }) })
-      .getByRole("button", { name: /Koramangala Bakes/ })
-      .click();
-    await page
-      .getByLabel("Source and date", { exact: true })
-      .fill("Checked listing again: no site");
+      .filter({ has: page.getByRole("heading", { name: /Needs confirmation/ }) });
+    const reviewRow = reviewSection.getByRole("listitem").filter({ hasText: "Koramangala Bakes" });
+    await reviewRow.getByRole("button", { name: /Koramangala Bakes/ }).click();
+    await reviewRow.getByText("Source and review details", { exact: true }).click();
+    await reviewRow.getByLabel("Source", { exact: true }).fill("Google Business Profile");
+    await reviewRow.getByLabel("Date checked", { exact: true }).last().fill("2026-12-22");
     await page.getByRole("button", { name: restore, exact: true }).click();
     await expect(page.getByRole("heading", { name: /Needs confirmation \(1\)/ })).toBeHidden();
     await page.reload();
     await expect(page.getByRole("heading", { name: /Needs confirmation \(1\)/ })).toBeHidden();
+    await page.getByRole("button", { name: "All results" }).click();
     await expect(page.getByText("2 companies", { exact: true }).first()).toBeVisible();
 
     // 6. A legacy saved search becomes a company-search draft with changes listed, and does
@@ -204,15 +209,16 @@ test("company search finds companies, corrects evidence and keeps settings reada
       }
     ).searches.length;
     await page.goto("/sourcing/searches/");
-    await page.getByText("Earlier campaigns and admin tools").click();
+    await page.getByText("More search options, schedules and run history").click();
     const legacyCard = page
       .getByRole("listitem")
       .filter({ has: page.getByRole("heading", { name: legacyName }) });
     await legacyCard.getByRole("button", { name: `More actions for ${legacyName}` }).click();
     await page.getByRole("menuitem", { name: "Use as company search" }).click();
     await expect(page.getByLabel("Business type or keywords")).toHaveValue("bakery");
-    await expect(page.getByLabel("City or area")).toHaveValue("Koramangala");
-    await expect(page.locator("#cs-state")).toHaveValue("Bengaluru");
+    await expect(page.getByLabel("City or area")).toHaveValue("");
+    await expect(page.locator("#cs-state")).toHaveValue("");
+    await expect(page.getByRole("status").filter({ hasText: "needs a state check" })).toBeVisible();
     await expect(page.getByLabel("Number of leads")).toHaveValue("15");
     await expect(
       page.getByRole("status").filter({ hasText: "Changes from the legacy search" }),
@@ -233,7 +239,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
     ).toBe(true);
     await expectAccessible(page);
 
-    // 7. Settings: capability summary and the legacy administration link.
+    // 7. Settings: capability summary and advanced controls in the main settings page.
     await page.goto("/settings/sourcing/");
     const sourcesTab = page.getByRole("button", { name: "Sources & spending" });
     await expect(sourcesTab).toBeVisible();
@@ -241,14 +247,14 @@ test("company search finds companies, corrects evidence and keeps settings reada
     await page.getByText("Search and assignment permissions", { exact: true }).click();
     await expect(page.getByText("Company search: on")).toBeVisible();
     await inspect(page, "settings");
-    await expect(
-      page.getByRole("link", { name: "Legacy automation administration" }),
-    ).toBeVisible();
+    await expect(page.getByText("Add to Prospects: off")).toBeVisible();
+    await expect(page.getByText("Advanced sourcing controls")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Legacy automation administration" })).toHaveCount(
+      0,
+    );
     await expectAccessible(page);
-    await page.getByRole("link", { name: "Legacy automation administration" }).click();
-    await expect(
-      page.getByRole("heading", { name: "Legacy automation administration", level: 1 }),
-    ).toBeVisible();
+    await page.goto("/settings/sourcing/legacy/");
+    await expect(page).toHaveURL(/\/settings\/sourcing\/\?section=sources/);
   }
 });
 
@@ -263,16 +269,25 @@ for (const width of [390, 768, 1280]) {
     });
     await page.goto("/sourcing/searches/");
     await expect(page.getByRole("heading", { name: "Find leads" })).toBeVisible();
-    await page.getByRole("button", { name: "Advanced filters" }).press("Enter");
+    await page.getByRole("button", { name: "More filters" }).press("Enter");
     await expect(page.getByLabel("Raw row ceiling")).toHaveCount(0);
     await page.getByLabel("Business type or keywords").fill("machinery manufacturers");
-    await page.locator("#cs-state").fill("Karnataka");
+    await page.locator("#cs-state").selectOption({ label: "Karnataka" });
     await page.getByLabel("City or area").fill("Bengaluru");
     await page.getByLabel("Number of leads").fill("5");
     await expect(page.getByText("Maximum charge")).toBeVisible();
     await expect(page.getByRole("button", { name: "Search leads" })).toBeEnabled();
     if (width === 390) {
+      await page.getByRole("combobox", { name: "Website" }).click();
+      await page.getByRole("option", { name: "No website listed" }).click();
       await page.getByLabel("Job title").fill("Buyer");
+      await expect(page.getByRole("combobox", { name: "Website" })).toContainText("Any");
+      await expect(
+        page.getByRole("status").filter({ hasText: "Local filters were cleared" }),
+      ).toBeVisible();
+      await page.getByRole("combobox", { name: "Website" }).click();
+      await expect(page.getByRole("option", { name: "No website listed" })).toBeDisabled();
+      await page.keyboard.press("Escape");
       await expect(page.getByRole("button", { name: "Search leads" })).toBeDisabled();
       await inspect(page, "blocked");
       await page.getByLabel("Job title").clear();
@@ -395,7 +410,7 @@ test("a v2 company moves from release to assignment, a human call outcome and co
     // Discovery through the form.
     await page.goto("/sourcing/searches/");
     await page.getByLabel("Business type or keywords").fill("bakery");
-    await page.locator("#cs-state").fill("Karnataka");
+    await page.locator("#cs-state").selectOption({ label: "Karnataka" });
     await page.getByLabel("City or area").fill("Bengaluru");
     await page.getByLabel("Number of leads").fill("5");
     await expect(page.getByText("Maximum charge")).toBeVisible();
@@ -423,18 +438,20 @@ test("a v2 company moves from release to assignment, a human call outcome and co
     // Release one company with a phone.
     await page.reload();
     await page.getByRole("button", { name: /Koramangala Bakes/ }).press("Enter");
-    await page.getByRole("button", { name: "Preview mobile check" }).click();
-    await page.getByRole("button", { name: /Check with Fixture/ }).click();
-    await expect(page.getByText(/reachable/).first()).toBeVisible();
-    await page
-      .getByLabel("Business association evidence")
-      .fill("Synthetic independent record checked today");
-    await page.getByRole("button", { name: "Confirm association" }).click();
-    await expect(page.getByLabel("Primary for Prospects")).toBeChecked();
+    const resultRow = page.getByRole("listitem").filter({ hasText: "Koramangala Bakes" });
+    await resultRow.getByText("Source and review details", { exact: true }).click();
+    await resultRow.getByRole("button", { name: "Preview mobile check" }).click();
+    await resultRow.getByRole("button", { name: /Check with Fixture/ }).click();
+    await expect(resultRow.getByText(/reachable/).first()).toBeVisible();
+    await resultRow
+      .getByLabel("Evidence source", { exact: true })
+      .fill("Synthetic independent record");
+    await resultRow.getByLabel("Date checked", { exact: true }).first().fill(today);
+    await resultRow.getByRole("button", { name: "Confirm association" }).click();
     await page.getByRole("checkbox", { name: "Select Koramangala Bakes" }).check();
-    await page.getByRole("button", { name: "Assign", exact: true }).click();
+    await page.getByRole("button", { name: "Add and assign", exact: true }).click();
     await inspect(page, "assignment");
-    await page.getByRole("button", { name: "Confirm assignment" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Add and assign" }).click();
     await expect(page.getByText(/1 added to Prospects/)).toBeVisible();
     const distributed = await page.request.post(API + "/api/sourcing/distribute", { headers: h });
     const distributedText = await distributed.text();

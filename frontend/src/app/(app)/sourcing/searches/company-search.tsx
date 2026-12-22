@@ -4,6 +4,7 @@ import {
   bands,
   states,
   phoneAttributionLabels,
+  websiteDomain,
   type CompanyResultRow,
   type CompanySearchDraft,
   type LegacySearchDraft,
@@ -28,66 +29,68 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ArrowLeft,
-  Building2,
-  UsersRound,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-  Search,
-} from "lucide-react";
+import { ArrowLeft, Building2, ChevronDown, ChevronRight, Loader2, Search } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { InlineAlert } from "@/components/inline-alert";
+import { WorkDateField } from "@/components/work-date-field";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { formatDateTime } from "@/lib/format";
 import {
   companySearchApi,
-  useCompanyRun,
   useBusinessLines,
+  useCompanyRun,
   useSourcingAgents,
+  useSourcingSettings,
   useSourcingTeams,
 } from "@/lib/sourcing-api";
+import { useMe } from "@/lib/auth";
 
 // Company search v2 (blueprint 17 Dec 2026): one compact form, one total limit, company rows
 // with their own phone, name and role. No provider, person or campaign fields.
 
 const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+const searchServiceNames = {
+  maps: "Google Maps",
+  crafter: "Leads Finder",
+  b2bsearch: "B2B Leads",
+} as const;
 
-const COUNTRIES: Record<string, string> = {
-  india: "IN",
-  "united states": "US",
-  usa: "US",
-  "united kingdom": "GB",
-  uk: "GB",
-  singapore: "SG",
-  "united arab emirates": "AE",
-  uae: "AE",
-  canada: "CA",
-  australia: "AU",
-};
+const COUNTRIES = [
+  { code: "IN", name: "India" },
+  { code: "US", name: "United States" },
+  { code: "GB", name: "United Kingdom" },
+  { code: "SG", name: "Singapore" },
+  { code: "AE", name: "United Arab Emirates" },
+  { code: "CA", name: "Canada" },
+  { code: "AU", name: "Australia" },
+];
 
-function parseLocation(
-  text: string,
-): { ok: true; value: CompanySearchDraft["locations"][number] } | { ok: false; error: string } {
-  const parts = text
+function parseLocations(
+  cityText: string,
+  stateText: string,
+  countryText = "IN",
+): { ok: true; value: CompanySearchDraft["locations"] } | { ok: false; error: string } {
+  const selectedStates = stateText
     .split(",")
     .map((x) => x.trim())
     .filter(Boolean);
-  if (parts.length < 2)
-    return { ok: false, error: "Enter city and state, for example Bengaluru, Karnataka, India." };
-  const city = parts[0] ?? "";
-  const state = parts[1] ?? "";
-  const rawCountry = parts[2] ?? "India";
-  const country = COUNTRIES[rawCountry.toLowerCase()] ?? rawCountry.toUpperCase();
-  if (!/^[A-Z]{2}$/.test(country))
-    return { ok: false, error: "Use a two-letter country code or a known country name." };
-  return { ok: true, value: { country, state, city } };
+  if (!selectedStates.length) return { ok: false, error: "Enter a state, for example Karnataka." };
+  if (selectedStates.length > 5) return { ok: false, error: "Choose up to five states." };
+  const country = COUNTRIES.find((item) => item.code === countryText)?.code;
+  if (!country) return { ok: false, error: "Choose a supported country." };
+  return {
+    ok: true,
+    value: selectedStates.map((state) => ({
+      country,
+      state,
+      city: cityText.trim(),
+    })),
+  };
 }
 
 export function CompanySearchForm({
@@ -99,52 +102,81 @@ export function CompanySearchForm({
   const qc = useQueryClient();
   const d = prefill?.draft;
   const original = prefill?.original;
+  const originalCompanySearch = Boolean(
+    original &&
+    (original.jobTitle ||
+      original.namedRequired ||
+      original.geography === "hq" ||
+      original.filters.industries.length ||
+      original.filters.employeeRanges.length ||
+      original.sizeMode === "confirmed"),
+  );
+  const originalLocalFilters = Boolean(
+    originalCompanySearch &&
+    (d?.website === "without" ||
+      d?.categories.length ||
+      d?.minimumRating != null ||
+      original?.locations[0]?.pin),
+  );
   const [term, setTerm] = useState(d?.term ?? "");
   const [city, setCity] = useState(d?.locations[0]?.city ?? "");
-  const [state, setState] = useState(d?.locations[0]?.state ?? "");
-  const location =
-    city.trim() && state.trim() ? [city, state, d?.locations[0]?.country ?? "IN"].join(", ") : "";
+  const [state, setState] = useState(d?.locations.map((loc) => loc.state).join(", ") ?? "");
+  const [country, setCountry] = useState(d?.locations[0]?.country ?? "IN");
+  const [lineId, setLineId] = useState(d?.businessLineId ?? "");
+  const [teamId, setTeamId] = useState(d?.teamId ?? "");
   const [limit, setLimit] = useState(d ? String(d.limit) : "10");
-  const [website, setWebsite] = useState<"any" | "listed" | "without">(d?.website ?? "any");
+  const [website, setWebsite] = useState<"any" | "listed" | "without">(() =>
+    originalCompanySearch && d?.website === "without" ? "any" : (d?.website ?? "any"),
+  );
   const [exclude, setExclude] = useState(d?.exclude.join(", ") ?? "");
-  const [categories, setCategories] = useState(d?.categories.join(", ") ?? "");
-  const [minRating, setMinRating] = useState(
-    d && d.minimumRating !== null ? String(d.minimumRating) : "",
+  const [categories, setCategories] = useState(() =>
+    originalCompanySearch ? "" : (d?.categories.join(", ") ?? ""),
+  );
+  const [minRating, setMinRating] = useState(() =>
+    originalCompanySearch || !d || d.minimumRating === null ? "" : String(d.minimumRating),
   );
   const [more, setMore] = useState(
-    Boolean(d && (d.exclude.length || d.categories.length || d.minimumRating !== null)),
+    Boolean(
+      originalCompanySearch ||
+      (d && (d.exclude.length || d.categories.length || d.minimumRating !== null)),
+    ),
   );
   const [busy, setBusy] = useState(false);
+  const [filterNotice, setFilterNotice] = useState(
+    originalLocalFilters
+      ? "Some local filters were cleared because they do not work with company filters."
+      : "",
+  );
   const notes = d?.removed ?? [];
-  const [lineTeam, setLineTeam] = useState<{ businessLineId?: string; teamId?: string }>({
-    businessLineId: d?.businessLineId,
-    teamId: d?.teamId,
-  });
+  const settings = useSourcingSettings();
+  const capabilities = settings.data?.capabilities;
   const lines = useBusinessLines();
   const teams = useSourcingTeams();
-  const [source, setSource] = useState<NonNullable<CompanySearchDraft["source"]>>(
-    original?.source ?? "auto",
-  );
-  const structured = source === "b2bsearch" || source === "crafter";
-  const [conflict, setConflict] = useState<typeof source | null>(null);
+  const me = useMe();
   const [jobTitle, setJobTitle] = useState(original?.jobTitle ?? "");
-  const [verifyMobiles, setVerify] = useState(false);
-  const [refill, setRefill] = useState(false);
-  const [threshold, setThreshold] = useState("3");
-  const [autoAssign, setAutoAssign] = useState(false);
   const [size, setSize] = useState(
     original?.filters.employeeRanges
       .map((r) => String(r.min) + (r.max ? "-" + String(r.max) : "+"))
       .join(",") ?? "",
   );
   const [industry, setIndustry] = useState(original?.filters.industries.join(", ") ?? "");
-  const [pin, setPin] = useState(original?.locations[0]?.pin ?? "");
-  const [hq, setHq] = useState(original?.geography === "hq");
+  const [pin, setPin] = useState(originalCompanySearch ? "" : (original?.locations[0]?.pin ?? ""));
   const [named, setNamed] = useState(!!original?.namedRequired);
   const [confirmed, setConfirmed] = useState(original?.sizeMode === "confirmed");
   const keyRef = useRef<{ sig: string; key: string } | null>(null);
 
-  const parsed = useMemo(() => parseLocation(location), [location]);
+  const parsed = useMemo(() => parseLocations(city, state, country), [city, state, country]);
+  const selectedStates = state
+    .split(",")
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const defaultLineId = settings.data?.sourcing.defaultLineId ?? "";
+  const selectedLineId = lineId || d?.businessLineId || defaultLineId;
+  const selectedTeamId = teamId || d?.teamId || me.data?.user.teamId || "";
+  const allowedTeams =
+    me.data?.user.role.name === "Lead gen team lead" && me.data.user.teamId
+      ? (teams.data?.teams ?? []).filter((item) => item.id === me.data?.user.teamId)
+      : (teams.data?.teams ?? []);
   const limitNumber = Number(limit);
   const limitOk = Number.isInteger(limitNumber) && limitNumber >= 1 && limitNumber <= 100;
   const terms = term
@@ -163,20 +195,51 @@ export function CompanySearchForm({
   const ratingNumber = Number(minRating);
   const ratingOk =
     !minRating.trim() || (Number.isFinite(ratingNumber) && ratingNumber >= 1 && ratingNumber <= 5);
+  const companyFiltersActive = Boolean(
+    jobTitle.trim() ||
+    industry.trim() ||
+    size.trim() ||
+    named ||
+    confirmed ||
+    originalCompanySearch,
+  );
+  const companyLocationError =
+    companyFiltersActive && country !== "IN"
+      ? "Company filters currently need an Indian city."
+      : companyFiltersActive && selectedStates.length !== 1
+        ? "Company filters need one state and one city."
+        : undefined;
+  const hq = companyFiltersActive || original?.geography === "hq";
+
+  function activateCompanyFilters(update: () => void) {
+    if (!companyFiltersActive) {
+      const cleared =
+        website === "without" || Boolean(pin.trim() || categoryList.length || minRating.trim());
+      setWebsite((current) => (current === "without" ? "any" : current));
+      setPin("");
+      setCategories("");
+      setMinRating("");
+      setFilterNotice(cleared ? "Switched to company search. Local filters were cleared." : "");
+    }
+    update();
+  }
 
   const draft: CompanySearchDraft | null =
-    terms.length && parsed.ok && limitOk && ratingOk
+    terms.length &&
+    terms.length <= 10 &&
+    (!companyFiltersActive || terms.length === 1) &&
+    !companyLocationError &&
+    parsed.ok &&
+    limitOk &&
+    ratingOk
       ? {
-          ...(lineTeam.businessLineId ? { businessLineId: lineTeam.businessLineId } : {}),
-          ...(lineTeam.teamId ? { teamId: lineTeam.teamId } : {}),
           terms,
-          locations: [{ ...parsed.value, pin: pin || undefined }],
+          locations: parsed.value.map((location) => ({ ...location, pin: pin || undefined })),
+          ...(selectedLineId ? { businessLineId: selectedLineId } : {}),
+          ...(selectedTeamId ? { teamId: selectedTeamId } : {}),
           policyVersion: 3,
-          verifyMobiles,
-          source,
+          source: "auto",
           jobTitle,
-          refillBelow: refill ? Number(threshold) : undefined,
-          autoAssign,
           namedRequired: named,
           geography: hq ? "hq" : "local",
           sizeMode: confirmed ? "confirmed" : "reported",
@@ -218,7 +281,7 @@ export function CompanySearchForm({
   });
 
   const pv = ready ? preview.data : undefined;
-  const blocked = !!conflict || !pv || pv.blockers.length > 0 || preview.isError;
+  const blocked = !pv || pv.blockers.length > 0 || preview.isError;
 
   async function find() {
     if (!draft || !pv || blocked) return;
@@ -268,7 +331,15 @@ export function CompanySearchForm({
         <Field
           id="cs-term"
           label="Business type or keywords"
-          error={term && !terms.length ? "Enter at least two letters." : undefined}
+          error={
+            companyFiltersActive && terms.length > 1
+              ? "Use one business type or keyword with these filters."
+              : terms.length > 10
+                ? "Use up to ten business types or keywords."
+                : term && !terms.length
+                  ? "Enter at least two letters."
+                  : undefined
+          }
         >
           <Input
             id="cs-term"
@@ -277,28 +348,144 @@ export function CompanySearchForm({
             placeholder="Machinery manufacturers"
             autoComplete="off"
           />
+          <p className="mt-1 text-13 text-text-muted">
+            Separate multiple business types with commas.
+          </p>
         </Field>
-        <Field id="cs-state" label="State">
-          <Input
-            list="india-states"
-            id="cs-state"
-            value={state}
-            onChange={(e) => setState(e.target.value)}
-            placeholder="Karnataka"
-          />
-          <datalist id="india-states">
-            {Object.values(states).map((s) => (
-              <option key={s} value={s} />
+        <Field id="cs-line" label="Business line">
+          <select
+            id="cs-line"
+            className={cn(controlClass, "w-full")}
+            value={selectedLineId}
+            onChange={(event) => setLineId(event.target.value)}
+            disabled={lines.isPending || lines.isError}
+          >
+            {!selectedLineId ? <option value="">Choose a business line</option> : null}
+            {(lines.data?.lines ?? [])
+              .filter((item) => item.active)
+              .map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+          </select>
+        </Field>
+        <Field id="cs-team" label="Receiving team">
+          <select
+            id="cs-team"
+            className={cn(controlClass, "w-full")}
+            value={selectedTeamId}
+            onChange={(event) => setTeamId(event.target.value)}
+            disabled={
+              teams.isPending ||
+              teams.isError ||
+              (allowedTeams.length === 1 && selectedTeamId === allowedTeams[0]?.id)
+            }
+          >
+            <option value="">Unassigned pool</option>
+            {allowedTeams.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
             ))}
-          </datalist>
+          </select>
         </Field>
-        <Field id="cs-location" label="City or area">
+        <Field id="cs-country" label="Country">
+          <select
+            id="cs-country"
+            className={cn(controlClass, "w-full")}
+            value={country}
+            onChange={(event) => {
+              setCountry(event.target.value);
+              setState("");
+            }}
+          >
+            {COUNTRIES.map((item) => (
+              <option key={item.code} value={item.code}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          id="cs-state"
+          label="State or states"
+          error={!parsed.ok ? parsed.error : companyLocationError}
+        >
+          {country === "IN" ? (
+            <select
+              id="cs-state"
+              className={cn(controlClass, "w-full")}
+              value=""
+              onChange={(event) => {
+                const next = event.target.value;
+                if (next && !selectedStates.includes(next))
+                  setState([...selectedStates, next].join(", "));
+              }}
+            >
+              <option value="">Choose a state in India</option>
+              {Object.values(states).map((item) => (
+                <option
+                  key={item}
+                  value={item}
+                  disabled={selectedStates.includes(item) || selectedStates.length >= 5}
+                >
+                  {item}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <Input
+              id="cs-state"
+              value={state}
+              onChange={(event) => setState(event.target.value)}
+              placeholder="Enter state or states"
+            />
+          )}
+          {selectedStates.length ? (
+            <ul className="mt-2 flex flex-wrap gap-2" aria-label="Selected states">
+              {selectedStates.map((item) => (
+                <li key={item}>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item}`}
+                    className="rounded-full border border-border px-3 py-1 text-13 hover:border-primary"
+                    onClick={() =>
+                      setState(selectedStates.filter((selected) => selected !== item).join(", "))
+                    }
+                  >
+                    {item} <span aria-hidden="true">×</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <p className="mt-1 text-13 text-text-muted">
+            {country === "IN"
+              ? "Choose up to five states. Karnataka is searched within India."
+              : "Enter up to five states for the selected country, separated by commas."}
+          </p>
+        </Field>
+        <Field
+          id="cs-location"
+          label={companyFiltersActive ? "City or area" : "City or area (optional)"}
+          error={
+            companyFiltersActive && !city.trim()
+              ? "Choose a city when using company filters."
+              : undefined
+          }
+        >
           <Input
             id="cs-location"
             value={city}
             onChange={(e) => setCity(e.target.value)}
-            placeholder="Bengaluru"
+            placeholder={companyFiltersActive ? "Bengaluru" : "Leave blank for all cities"}
           />
+          <p className="mt-1 text-13 text-text-muted">
+            {companyFiltersActive
+              ? "Required for company filters."
+              : "Leave blank to search across every city in the selected states."}
+          </p>
         </Field>
         <Field
           id="cs-limit"
@@ -324,118 +511,19 @@ export function CompanySearchForm({
             <SelectContent>
               <SelectItem value="any">Any</SelectItem>
               <SelectItem value="listed">Website listed</SelectItem>
-              <SelectItem value="without">No website listed</SelectItem>
+              <SelectItem value="without" disabled={companyFiltersActive}>
+                No website listed
+              </SelectItem>
             </SelectContent>
           </Select>
         </Field>
-        <Field id="cs-source" label="Source">
-          <Select
-            value={source}
-            onValueChange={(value) => {
-              const next = value as typeof source;
-              if (
-                (next === "maps" && (size || industry || jobTitle || hq || confirmed)) ||
-                ((next === "crafter" || next === "b2bsearch") && (pin || minRating || categories))
-              ) {
-                setConflict(next);
-                return;
-              }
-              setSource(next);
-              setConflict(null);
-              if (next === "crafter" || next === "b2bsearch") setHq(true);
-            }}
-          >
-            <SelectTrigger id="cs-source">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="auto">Automatic</SelectItem>
-              <SelectItem value="maps">Google Maps</SelectItem>
-              <SelectItem value="crafter">Leads Finder</SelectItem>
-              <SelectItem value="b2bsearch">B2B Leads</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        {conflict ? (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center gap-2 rounded-input border border-border bg-subtle p-3 text-13 sm:col-span-2"
-          >
-            This source cannot use all selected filters.
-            <Button
-              variant="secondary"
-              onClick={() => {
-                if (conflict === "maps") {
-                  setSize("");
-                  setIndustry("");
-                  setJobTitle("");
-                  setHq(false);
-                  setConfirmed(false);
-                } else {
-                  setPin("");
-                  setMinRating("");
-                  setCategories("");
-                  setHq(true);
-                }
-                setSource(conflict);
-                setConflict(null);
-              }}
-            >
-              Clear incompatible filters
-            </Button>
-            <Button variant="secondary" onClick={() => setConflict(null)}>
-              Cancel
-            </Button>
-          </div>
+        {companyFiltersActive ? (
+          <p role="status" className="text-13 text-text-muted sm:col-span-2">
+            Company detail filters match each business’s main office. The search service is picked
+            automatically to support those filters.
+            {filterNotice ? ` ${filterNotice}` : ""}
+          </p>
         ) : null}
-      </div>
-      <h2 className="mb-5 mt-6 flex items-center gap-2.5 border-t border-border pt-6 text-lg font-semibold">
-        <UsersRound aria-hidden className="size-5 text-primary" />
-        Lead assignment
-      </h2>
-      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-        <Field id="cs-line" label="Business line">
-          <Select
-            value={lineTeam.businessLineId || "default"}
-            onValueChange={(value) =>
-              setLineTeam({ ...lineTeam, businessLineId: value === "default" ? "" : value })
-            }
-          >
-            <SelectTrigger id="cs-line">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="default">Workspace default</SelectItem>
-              {lines.data?.lines
-                .filter((l) => l.active)
-                .map((l) => (
-                  <SelectItem key={l.id} value={l.id}>
-                    {l.name}
-                  </SelectItem>
-                ))}
-            </SelectContent>
-          </Select>
-        </Field>
-        <Field id="cs-team" label="Receiving team">
-          <Select
-            value={lineTeam.teamId || "default"}
-            onValueChange={(value) =>
-              setLineTeam({ ...lineTeam, teamId: value === "default" ? "" : value })
-            }
-          >
-            <SelectTrigger id="cs-team">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="default">My team</SelectItem>
-              {teams.data?.teams.map((t) => (
-                <SelectItem key={t.id} value={t.id}>
-                  {t.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
       </div>
       <div className="mt-6 border-t border-border pt-2">
         <div className="flex flex-wrap items-center justify-between gap-x-3">
@@ -450,7 +538,7 @@ export function CompanySearchForm({
               aria-hidden
               className={cn("size-4 motion-safe:transition-transform", more && "rotate-90")}
             />
-            Advanced filters{" "}
+            More filters{" "}
             {[
               industry,
               size,
@@ -459,8 +547,6 @@ export function CompanySearchForm({
               exclude,
               categories,
               pin,
-              source !== "auto",
-              hq,
               named,
               confirmed,
             ].filter(Boolean).length || ""}
@@ -470,11 +556,6 @@ export function CompanySearchForm({
               variant="ghost"
               size="sm"
               onClick={() => {
-                setConflict(null);
-                setVerify(false);
-                setRefill(false);
-                setAutoAssign(false);
-                setSource("auto");
                 setJobTitle("");
                 setIndustry("");
                 setSize("");
@@ -482,9 +563,10 @@ export function CompanySearchForm({
                 setExclude("");
                 setCategories("");
                 setPin("");
-                setHq(false);
                 setNamed(false);
                 setConfirmed(false);
+                setWebsite("any");
+                setFilterNotice("");
               }}
             >
               Reset options
@@ -493,24 +575,24 @@ export function CompanySearchForm({
         </div>
         <Collapse open={more} id="cs-advanced-filters" className="scroll-mt-20">
           <div className="rounded-input bg-subtle/60 px-4 sm:px-6">
-            {source !== "maps" ? (
+            {
               <fieldset className="min-w-0 border-b border-border py-6">
                 <legend className="float-left mb-4 w-full text-base font-semibold">
-                  Company and contacts
+                  Company information
                 </legend>
                 <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
                   <Field id="cs-title" label="Job title">
                     <Input
                       id="cs-title"
                       value={jobTitle}
-                      onChange={(e) => setJobTitle(e.target.value)}
+                      onChange={(e) => activateCompanyFilters(() => setJobTitle(e.target.value))}
                     />
                   </Field>
                   <Field id="cs-industry" label="Industry">
                     <Input
                       id="cs-industry"
                       value={industry}
-                      onChange={(e) => setIndustry(e.target.value)}
+                      onChange={(e) => activateCompanyFilters(() => setIndustry(e.target.value))}
                     />
                   </Field>
                   <fieldset className="min-w-0 sm:col-span-2">
@@ -524,11 +606,13 @@ export function CompanySearchForm({
                           <Checkbox
                             checked={size.split(",").includes(b)}
                             onCheckedChange={(checked) =>
-                              setSize(
-                                [
-                                  ...size.split(",").filter((x) => x && x !== b),
-                                  ...(checked === true ? [b] : []),
-                                ].join(","),
+                              activateCompanyFilters(() =>
+                                setSize(
+                                  [
+                                    ...size.split(",").filter((x) => x && x !== b),
+                                    ...(checked === true ? [b] : []),
+                                  ].join(","),
+                                ),
                               )
                             }
                           />
@@ -540,32 +624,28 @@ export function CompanySearchForm({
                   <CheckLabel>
                     <Checkbox
                       checked={confirmed}
-                      onCheckedChange={(checked) => setConfirmed(checked === true)}
+                      onCheckedChange={(checked) =>
+                        activateCompanyFilters(() => setConfirmed(checked === true))
+                      }
                     />
-                    Require independently confirmed size
+                    Only include independently confirmed employee counts
                   </CheckLabel>
-                  {source === "auto" ? (
-                    <CheckLabel>
-                      <Checkbox
-                        checked={hq}
-                        onCheckedChange={(checked) => setHq(checked === true)}
-                      />
-                      Match employer headquarters
-                    </CheckLabel>
-                  ) : null}
                 </div>
               </fieldset>
-            ) : null}
+            }
             <fieldset className="min-w-0 border-b border-border py-6">
               <legend className="float-left mb-4 w-full text-base font-semibold">
-                Location and listings
+                Local filters
               </legend>
               <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
-                {!structured ? (
-                  <Field id="cs-pin" label="Postal PIN code" optional>
-                    <Input id="cs-pin" value={pin} onChange={(e) => setPin(e.target.value)} />
-                  </Field>
-                ) : null}
+                <Field id="cs-pin" label="Postal PIN code" optional>
+                  <Input
+                    id="cs-pin"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    disabled={hq}
+                  />
+                </Field>
                 <Field id="cs-exclude" label="Exclude words" optional hint="Comma separated">
                   <Input
                     id="cs-exclude"
@@ -575,110 +655,66 @@ export function CompanySearchForm({
                   />
                 </Field>
 
-                {!structured ? (
-                  <>
-                    <Field
-                      id="cs-categories"
-                      label="Google categories"
-                      optional
-                      hint="Comma separated"
-                    >
-                      <Input
-                        id="cs-categories"
-                        value={categories}
-                        onChange={(e) => setCategories(e.target.value)}
-                        placeholder="Cafe, Bakery"
-                      />
-                    </Field>
-                    <Field
-                      id="cs-rating"
-                      label="Minimum rating"
-                      optional
-                      hint="From 1 to 5. Leave blank for any rating."
-                      error={minRating && !ratingOk ? "Use a number from 1 to 5." : undefined}
-                    >
-                      <Input
-                        id="cs-rating"
-                        type="number"
-                        min={1}
-                        max={5}
-                        step="0.1"
-                        value={minRating}
-                        onChange={(e) => setMinRating(e.target.value)}
-                        className="tabular-nums"
-                      />
-                    </Field>
-                  </>
-                ) : null}
+                <Field id="cs-categories" label="Business category" optional hint="Comma separated">
+                  <Input
+                    id="cs-categories"
+                    value={categories}
+                    onChange={(e) => setCategories(e.target.value)}
+                    placeholder="Cafe, Bakery"
+                    disabled={hq}
+                  />
+                </Field>
+                <Field
+                  id="cs-rating"
+                  label="Minimum rating"
+                  optional
+                  hint="From 1 to 5. Leave blank for any rating."
+                  error={minRating && !ratingOk ? "Use a number from 1 to 5." : undefined}
+                >
+                  <Input
+                    id="cs-rating"
+                    type="number"
+                    min={1}
+                    max={5}
+                    step="0.1"
+                    value={minRating}
+                    onChange={(e) => setMinRating(e.target.value)}
+                    className="tabular-nums"
+                    disabled={hq}
+                  />
+                </Field>
               </div>
             </fieldset>
-            <CheckLabel>
-              <Checkbox checked={named} onCheckedChange={(checked) => setNamed(checked === true)} />
-              Require a named person’s mobile
-            </CheckLabel>
+            {original?.namedRequired ? (
+              <CheckLabel>
+                <Checkbox
+                  checked={named}
+                  onCheckedChange={(checked) => setNamed(checked === true)}
+                />
+                Require a named person’s mobile
+              </CheckLabel>
+            ) : null}
           </div>
         </Collapse>
       </div>
 
-      <details className="group mt-2 border-t border-border pt-2 text-sm">
-        <summary className="flex min-h-12 cursor-pointer list-none items-center gap-2 rounded-input font-semibold text-primary hover:underline [&::-webkit-details-marker]:hidden">
-          <ChevronRight
-            aria-hidden
-            className="size-4 motion-safe:transition-transform group-open:rotate-90"
-          />
-          Automation
-          <span className="font-normal text-text-muted">{refill || autoAssign ? "On" : "Off"}</span>
-        </summary>
-        <div className="divide-y divide-border rounded-input bg-subtle/60 px-4">
-          <CheckLabel>
-            <Checkbox
-              checked={verifyMobiles}
-              onCheckedChange={(checked) => setVerify(checked === true)}
-            />
-            Include paid mobile checks
-          </CheckLabel>
-          <div className="py-2">
-            <CheckLabel>
-              <Checkbox
-                checked={refill}
-                onCheckedChange={(checked) => setRefill(checked === true)}
-              />
-              Repeat paid search when inventory is low
-            </CheckLabel>
-            {refill ? (
-              <div className="ml-8 mt-2 max-w-52 pb-2">
-                <Field id="cs-refill-threshold" label="Refill below (businesses)">
-                  <Input
-                    id="cs-refill-threshold"
-                    type="number"
-                    value={threshold}
-                    min={1}
-                    max={100}
-                    onChange={(e) => setThreshold(e.target.value)}
-                  />
-                </Field>
-              </div>
-            ) : null}
-          </div>
-          <CheckLabel>
-            <Checkbox
-              checked={autoAssign}
-              onCheckedChange={(checked) => setAutoAssign(checked === true)}
-            />
-            Assign ready businesses automatically
-          </CheckLabel>
-        </div>
-      </details>
       {pv ? (
         <div className="mt-4 rounded-card border border-border bg-subtle/70 p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-text">Search preview</h3>
               <p className="mt-1 text-13 text-text-muted">
-                {pv.plan}
-                {pv.line
-                  ? ` · ${pv.line.name}${pv.line.websiteRule !== "any" ? ` · ${pv.line.websiteRule === "without" ? "No website listed" : "Website listed"} by line rule` : ""}`
-                  : ""}
+                {pv.blockers.length ? "Fix the issue below to continue." : "Ready to search."}
+              </p>
+              <p className="mt-1 text-13 text-text-muted">
+                Search service:{" "}
+                {pv.plan === "No source available"
+                  ? "Unavailable for this search."
+                  : `${searchServiceNames[pv.provider]} (selected automatically).`}
+              </p>
+              <p className="mt-1 text-13 text-text-muted">
+                Business line: {pv.line?.name ?? "Choose an active business line"} · Receiving team:{" "}
+                {pv.team?.name ?? "Unassigned pool · assign later"}
               </p>
             </div>
             <Button onClick={() => void find()} disabled={blocked || busy}>
@@ -707,8 +743,7 @@ export function CompanySearchForm({
             </div>
           </dl>
           <p className="mt-3 text-sm text-text-muted">
-            {refill ? "Refill purchases are enabled." : "Automatic refill is off."} Fewer businesses
-            may match.
+            Some results may already exist or lack a usable phone.
           </p>
           {pv.filters.length || pv.steps.length ? (
             <details className="mt-3 border-t border-border pt-3">
@@ -821,7 +856,9 @@ export function CompanySearchForm({
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="text-13 text-text-muted">
-            Enter a business type and location to preview the cost.
+            {companyFiltersActive && terms.length > 1
+              ? "Use one business type or keyword with these filters."
+              : "Enter a business type and location to preview the cost."}
           </p>
           <Button disabled>
             <Search aria-hidden />
@@ -829,7 +866,7 @@ export function CompanySearchForm({
           </Button>
         </div>
       )}
-      {draft ? (
+      {draft && capabilities?.canManage ? (
         <details className="mt-3 text-13">
           <summary>Admin tools</summary>
           <DirectoryImport key={draftKey} draft={draft} />
@@ -845,35 +882,35 @@ export function CompanySearchForm({
 }
 
 function PhoneLine({
-  row,
   phone,
+  showNumber,
 }: {
-  row: CompanyResultRow;
   phone: CompanyResultRow["phones"][number];
+  showNumber: boolean;
 }) {
   return (
-    <li className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-13">
-      <span className="font-medium tabular-nums text-text">{phone.display ?? "No number"}</span>
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-13">
+      {showNumber ? (
+        <span className="font-medium tabular-nums text-text">{phone.display ?? "No number"}</span>
+      ) : null}
       <span className="text-text-muted">{phoneAttributionLabels[phone.attribution]}</span>
       {phone.personName ? (
         <span className="text-text">
           {phone.personName}
           {phone.personRole ? ` · ${phone.personRole}` : ""}
         </span>
-      ) : (
-        <span className="text-text-muted">No person listed</span>
-      )}
+      ) : null}
       {phone.verification !== "reported" ? (
         <Badge tone={phone.verification === "conflict" ? "danger" : "success"}>
           {phone.verification === "conflict" ? "Needs review" : "Confirmed"}
         </Badge>
       ) : null}
       <span className="text-xs text-text-muted">
-        {phone.source ?? "Source"}
+        {[phone.type, phone.network, phone.source].filter(Boolean).join(" · ")}
         {phone.observedAt ? ` · ${formatDateTime(phone.observedAt)}` : ""}
+        {phone.checkedAt ? ` · Checked ${formatDateTime(phone.checkedAt)}` : ""}
       </span>
-      {row.existing ? <Badge>Already in CRM</Badge> : null}
-    </li>
+    </div>
   );
 }
 
@@ -885,6 +922,7 @@ function CompanyRow({
   onSelect,
   runId,
   onCorrect,
+  allowNetworkCheck = false,
 }: {
   row: CompanyResultRow;
   selected: boolean;
@@ -892,6 +930,7 @@ function CompanyRow({
   choose?: (id: string) => void;
   onSelect: (v: boolean) => void;
   runId?: string;
+  allowNetworkCheck?: boolean;
   onCorrect?: (
     row: CompanyResultRow,
     effective: "own_site_listed" | "no_own_site_listed",
@@ -899,15 +938,17 @@ function CompanyRow({
   ) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
-  const [evidence, setEvidence] = useState("");
+  const [evidenceSource, setEvidenceSource] = useState("");
+  const [evidenceDate, setEvidenceDate] = useState("");
   const [correcting, setCorrecting] = useState(false);
 
   async function correct(effective: "own_site_listed" | "no_own_site_listed") {
-    if (!onCorrect || evidence.trim().length < 2) return;
+    if (!onCorrect || evidenceSource.trim().length < 2 || !evidenceDate) return;
     setCorrecting(true);
     try {
-      await onCorrect(row, effective, evidence.trim());
-      setEvidence("");
+      await onCorrect(row, effective, `${evidenceSource.trim()} · ${evidenceDate}`);
+      setEvidenceSource("");
+      setEvidenceDate("");
     } finally {
       setCorrecting(false);
     }
@@ -917,7 +958,7 @@ function CompanyRow({
     <li className="border-b border-border last:border-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3">
         <Checkbox
-          disabled={row.state === "review" || row.assigned}
+          disabled={!row.eligible || row.assigned}
           checked={selected}
           onCheckedChange={(v) => onSelect(v === true)}
           aria-label={`Select ${row.name}`}
@@ -966,7 +1007,7 @@ function CompanyRow({
           )}
         </div>
         {row.assigned ? (
-          <Badge>Already assigned</Badge>
+          <Badge>In Prospects</Badge>
         ) : row.existing ? (
           <Badge>Already in CRM</Badge>
         ) : row.state === "review" ? (
@@ -979,129 +1020,146 @@ function CompanyRow({
           </Badge>
         ) : row.eligible ? (
           <Badge>
-            {row.phones.filter((p) => p.permitted).length > 1 && !primary
+            {row.phones.filter((p) => p.permitted).length > 1 &&
+            !row.phones.some((p) => p.permitted && p.id === primary)
               ? "Choose phone"
-              : "Ready to assign"}
+              : "Ready to add"}
           </Badge>
         ) : null}
       </div>
       {open ? (
         <div className="border-t border-border bg-subtle/30 px-4 py-4 sm:px-5">
-          <div className="grid gap-4 lg:grid-cols-2">
-            <section
-              aria-label="Phone numbers"
-              className="min-w-0 rounded-input border border-border bg-surface p-3"
-            >
-              <h3 className="text-sm font-semibold text-text">Phone numbers</h3>
-              {row.phones.length ? (
-                <ul className="mt-2 flex flex-col gap-2">
-                  {row.phones.map((p) => (
-                    <PhoneLine key={p.id} row={row} phone={p} />
+          <details className="rounded-input border border-border bg-surface p-3">
+            <summary className="cursor-pointer font-medium text-text">
+              Source and review details
+            </summary>
+            <div className="grid gap-4 lg:grid-cols-2">
+              <section
+                aria-label="Phone numbers"
+                className="min-w-0 rounded-input border border-border bg-surface p-3"
+              >
+                <h3 className="text-sm font-semibold text-text">Phone numbers</h3>
+                {row.phones.length ? (
+                  <ul className="mt-2 flex flex-col gap-3">
+                    {row.phones.map((p) => (
+                      <li
+                        key={p.id}
+                        className="border-b border-border pb-3 last:border-0 last:pb-0"
+                      >
+                        <PhoneLine phone={p} showNumber={p.id !== (primary ?? row.phones[0]?.id)} />
+                        {runId && choose && !row.existing && !row.assigned ? (
+                          <PhoneReview
+                            phone={p}
+                            row={row}
+                            runId={runId}
+                            choose={choose}
+                            primary={primary}
+                            allowNetworkCheck={allowNetworkCheck}
+                          />
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-13 text-text-muted">No phone number is listed.</p>
+                )}
+              </section>
+              <section
+                aria-label="Company evidence"
+                className="min-w-0 rounded-input border border-border bg-surface p-3"
+              >
+                <h3 className="text-sm font-semibold text-text">Source details</h3>
+                <dl className="mt-2 grid gap-x-3 gap-y-2 text-13 sm:grid-cols-[auto_minmax(0,1fr)]">
+                  {row.size ? (
+                    <>
+                      <dt className="text-text-muted">Employees</dt>
+                      <dd className="text-text">{row.size}</dd>
+                    </>
+                  ) : null}
+                  {row.locations.slice(1).map((location, i) => (
+                    <div key={location + i} className="contents">
+                      <dt className="text-text-muted">Other location</dt>
+                      <dd className="break-words text-text">{location}</dd>
+                    </div>
                   ))}
-                </ul>
-              ) : (
-                <p className="mt-2 text-13 text-text-muted">No phone number is listed.</p>
-              )}
-            </section>
-            <section
-              aria-label="Company evidence"
-              className="min-w-0 rounded-input border border-border bg-surface p-3"
-            >
-              <h3 className="text-sm font-semibold text-text">Company evidence</h3>
-              <dl className="mt-2 grid gap-x-3 gap-y-2 text-13 sm:grid-cols-[auto_minmax(0,1fr)]">
-                {row.size ? (
-                  <>
-                    <dt className="text-text-muted">Employees</dt>
-                    <dd className="text-text">{row.size}</dd>
-                  </>
-                ) : null}
-                {row.locations.slice(1).map((location, i) => (
-                  <div key={location + i} className="contents">
-                    <dt className="text-text-muted">Other location</dt>
-                    <dd className="break-words text-text">{location}</dd>
-                  </div>
-                ))}
-                {row.evidence.map((e, i) => (
-                  <div key={i} className="contents">
-                    <dt className="text-text-muted">{e.fact}</dt>
-                    <dd className="break-words text-text">
-                      {e.status}{" "}
-                      <span className="text-text-muted">
-                        · {e.source} · {formatDateTime(e.observedAt)}
-                      </span>
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          </div>
-          {runId && choose
-            ? row.phones.map((p) => (
-                <PhoneReview
-                  key={p.id}
-                  phone={p}
-                  row={row}
-                  runId={runId}
-                  choose={choose}
-                  primary={primary}
-                />
-              ))
-            : null}
-          {row.people.length ? (
-            <p className="mt-2 text-13 text-text-muted">
-              People:{" "}
-              {row.people
-                .map((p) => [p.name, p.role].filter(Boolean).join(" · ") || "Name not listed")
-                .join("; ")}
-            </p>
-          ) : null}
-          {row.reasons.length ? (
-            <p className="mt-1 text-13 text-warning">
-              Needs confirmation: {row.reasons.join(", ")}
-            </p>
-          ) : null}
-          {runId && onCorrect ? (
-            <div className="mt-4 rounded-input border border-border bg-surface p-3">
-              <h3 className="text-sm font-semibold text-text">Correct website status</h3>
-              <p className="mt-1 text-13 text-text-muted">
-                Add a source and date, then choose the correct status.
-              </p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,24rem)_auto] sm:items-end">
-                <Field id={`ev-${row.id}`} label="Source and date">
-                  <Input
-                    id={`ev-${row.id}`}
-                    value={evidence}
-                    onChange={(e) => setEvidence(e.target.value)}
-                    placeholder="For example, company site checked 20 Dec"
-                    className="max-w-xl"
-                  />
-                </Field>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={correcting || evidence.trim().length < 2}
-                    onClick={() => void correct("own_site_listed")}
-                  >
-                    Website listed
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={correcting || evidence.trim().length < 2}
-                    onClick={() => void correct("no_own_site_listed")}
-                  >
-                    No website listed
-                  </Button>
-                </div>
-              </div>
-              {evidence.trim().length < 2 ? (
-                <p className="mt-2 text-13 text-text-muted">
-                  Enter the source you checked and the date to enable these actions.
-                </p>
-              ) : null}
+                  {row.evidence.map((e, i) => (
+                    <div key={i} className="contents">
+                      <dt className="text-text-muted">{e.fact}</dt>
+                      <dd className="break-words text-text">
+                        {e.fact === "website" && row.websiteEvidence === "no_own_site_listed"
+                          ? "not listed"
+                          : e.status}{" "}
+                        <span className="text-text-muted">
+                          · {e.source} · {formatDateTime(e.observedAt)}
+                        </span>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
             </div>
-          ) : null}
+            {row.people.length ? (
+              <p className="mt-2 text-13 text-text-muted">
+                People:{" "}
+                {row.people
+                  .map((p) => [p.name, p.role].filter(Boolean).join(" · ") || "Name not listed")
+                  .join("; ")}
+              </p>
+            ) : null}
+            {row.reasons.length && !row.existing && !row.assigned ? (
+              <p className="mt-1 text-13 text-warning">Needs review: {row.reasons.join(", ")}</p>
+            ) : null}
+            {runId && onCorrect && !row.existing && !row.assigned ? (
+              <div className="mt-4 rounded-input border border-border bg-surface p-3">
+                <h3 className="text-sm font-semibold text-text">Correct website status</h3>
+                <p className="mt-1 text-13 text-text-muted">
+                  Enter the source and date you checked, then choose the status.
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(0,24rem)_12rem_auto] sm:items-end">
+                  <Field id={`ev-source-${row.id}`} label="Source">
+                    <Input
+                      id={`ev-source-${row.id}`}
+                      value={evidenceSource}
+                      onChange={(e) => setEvidenceSource(e.target.value)}
+                      placeholder="For example, company website"
+                      className="max-w-xl"
+                    />
+                  </Field>
+                  <Field id={`ev-date-${row.id}`} label="Date checked">
+                    <Input
+                      id={`ev-date-${row.id}`}
+                      type="date"
+                      value={evidenceDate}
+                      onChange={(e) => setEvidenceDate(e.target.value)}
+                    />
+                  </Field>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={correcting || evidenceSource.trim().length < 2 || !evidenceDate}
+                      onClick={() => void correct("own_site_listed")}
+                    >
+                      Website listed
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={correcting || evidenceSource.trim().length < 2 || !evidenceDate}
+                      onClick={() => void correct("no_own_site_listed")}
+                    >
+                      No website listed
+                    </Button>
+                  </div>
+                </div>
+                {evidenceSource.trim().length < 2 || !evidenceDate ? (
+                  <p className="mt-2 text-13 text-text-muted">
+                    Enter the source and date before saving a correction.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </details>
         </div>
       ) : null}
     </li>
@@ -1110,10 +1168,14 @@ function CompanyRow({
 
 export function CompanyResults({ id }: { id: string }) {
   const q = useCompanyRun(id);
-  const [tab, setTab] = useState("All retained");
+  const settings = useSourcingSettings();
+  const me = useMe();
+  const allowNetworkCheck = settings.data?.capabilities?.networkCheck === true;
+  const [tab, setTab] = useState("Ready");
   const [region, setRegion] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const [agent, setAgent] = useState("");
+  const [workDay, setWorkDay] = useState("");
   const agents = useSourcingAgents(!!q.data?.batch.unified);
   const request = useRef<{ key: string; sig: string } | null>(null);
   const qc = useQueryClient();
@@ -1133,30 +1195,52 @@ export function CompanyResults({ id }: { id: string }) {
   if (q.isPending) return <ListSkeleton label="Loading company results" rows={5} />;
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   const d = q.data;
+  const needsReview = (row: CompanyResultRow) => !row.assigned && !row.existing && !row.eligible;
   const visible = d.rows.filter(
     (r) =>
       (!region || (r.stateCode ?? "unknown") === region) &&
-      (tab === "All retained" ||
+      (tab === "All results" ||
         (tab === "Ready" && r.eligible) ||
-        (tab === "Needs review" && r.state === "review") ||
-        (tab === "Assigned" && r.assigned)),
+        (tab === "Needs review" && needsReview(r)) ||
+        (tab === "In Prospects" && r.assigned)),
   );
-  const matches = visible.filter((r) => r.state === "match");
-  const selectable = matches.filter((r) => !r.assigned);
+  const matches = visible.filter(
+    (r) => r.state === "match" && (tab !== "Needs review" || !needsReview(r)),
+  );
+  const selectable = matches.filter((r) => r.eligible && !r.assigned);
   const allVisibleSelected = selectable.length > 0 && selectable.every((r) => selected.has(r.id));
-  const review = visible.filter((r) => r.state === "review");
-  const running = ["running", "checking"].includes(d.batch.state);
-  const chosen = matches.filter((r) => selected.has(r.id));
-  const eligible = chosen.filter(
-    (r) =>
-      r.eligible &&
-      r.phones.some(
-        (p) =>
-          p.permitted &&
-          (primary[r.id] === p.id ||
-            (!primary[r.id] && r.phones.filter((x) => x.permitted).length === 1)),
-      ),
+  const review = visible.filter((r) =>
+    tab === "Needs review" ? needsReview(r) : r.state === "review",
   );
+  const running = ["running", "checking"].includes(d.batch.state);
+  const assignableAgents = (agents.data?.agents ?? []).filter(
+    (a) =>
+      (!d.batch.teamId || a.team?.id === d.batch.teamId) &&
+      !a.sourcingPaused &&
+      a.effectiveLineIds.includes(d.search.businessLineId) &&
+      a.role !== "Admin",
+  );
+  const selfCanReceive = assignableAgents.some((a) => a.id === me.data?.user.id);
+  const chosen = matches.filter((r) => selected.has(r.id));
+  const selectedRows = d.rows.filter((r) => selected.has(r.id));
+  const rowDomainCounts = new Map<string, number>();
+  for (const row of d.rows) {
+    const domain = websiteDomain(row.website);
+    if (domain) rowDomainCounts.set(domain, (rowDomainCounts.get(domain) ?? 0) + 1);
+  }
+  const hasUniqueLookupDomain = selectedRows.some((row) => {
+    const domain = websiteDomain(row.website);
+    return domain !== null && rowDomainCounts.get(domain) === 1;
+  });
+  const lookupNeedsWebsite = selectedRows.length > 0 && !hasUniqueLookupDomain;
+  const eligible = chosen.filter((row) => {
+    if (row.assigned || !row.eligible) return false;
+    const permittedPhones = row.phones.filter((phone) => phone.permitted);
+    const primaryPhoneId = primary[row.id];
+    return primaryPhoneId
+      ? permittedPhones.some((phone) => phone.id === primaryPhoneId)
+      : permittedPhones.length === 1;
+  });
 
   async function correct(
     row: CompanyResultRow,
@@ -1198,13 +1282,15 @@ export function CompanyResults({ id }: { id: string }) {
     }
   }
 
-  async function release() {
+  async function release(assign = false) {
     if (!eligible.length) return;
     setBusy(true);
     try {
       const sig = JSON.stringify([
         id,
+        assign,
         agent,
+        workDay,
         eligible.map((r) => [r.id, r.revision, primary[r.id]]),
       ]);
       if (request.current?.sig !== sig) request.current = { sig, key: crypto.randomUUID() };
@@ -1215,14 +1301,21 @@ export function CompanyResults({ id }: { id: string }) {
           phoneId: primary[r.id] ?? r.phones.find((x) => x.permitted)?.id,
           revision: r.revision,
         })),
-        d.batch.unified && d.batch.teamId
-          ? { teamId: d.batch.teamId, key: request.current.key, agentId: agent || undefined }
+        assign && d.batch.unified
+          ? {
+              teamId: d.batch.teamId ?? undefined,
+              key: request.current.key,
+              agentId: agent || undefined,
+              workDay: workDay || undefined,
+            }
           : undefined,
       );
       const added = res.outcomes.filter((o) => o.status === "added").length;
       const held = res.outcomes.filter((o) => o.status !== "added");
+      const assigned = res.outcomes.filter((o) => o.assigned).length;
+      const routed = assign ? ` ? ${assigned} assigned ? ${added - assigned} in Unassigned` : "";
       toast.success(
-        `${String(added)} added to Prospects${held.length ? `, ${String(held.length)} held: ${held[0]?.reason ?? ""}` : ""}`,
+        `${String(added)} added to Prospects${routed}${held.length ? `, ${String(held.length)} held: ${held[0]?.reason ?? ""}` : ""}`,
       );
       dialog.current?.close();
       request.current = null;
@@ -1250,8 +1343,9 @@ export function CompanyResults({ id }: { id: string }) {
       />
       <div className="flex flex-col gap-4">
         <p role="status" className="text-13 tabular-nums">
-          {d.counts.physical} checked · {d.counts.companies} match · {d.counts.needsReview} need
-          review · {d.counts.released} assigned · {d.counts.excluded} skipped ·{" "}
+          {d.counts.physical} checked · {d.counts.eligible} ready to add · {d.counts.alreadyInCrm}{" "}
+          already in CRM · {d.counts.needsAction ?? d.counts.needsReview} need review ·{" "}
+          {d.counts.released} added · {d.counts.excluded} skipped ·{" "}
           <a
             className="text-primary underline"
             href={
@@ -1272,7 +1366,7 @@ export function CompanyResults({ id }: { id: string }) {
         </p>
         <div className="flex flex-wrap items-center gap-2 text-13">
           <SegmentedControl label="Filter company results" className="max-w-full">
-            {["All retained", "Ready", "Needs review", "Assigned"].map((name) => (
+            {["Ready", "Needs review", "In Prospects", "All results"].map((name) => (
               <SegmentedItem
                 key={name}
                 active={tab === name}
@@ -1319,27 +1413,22 @@ export function CompanyResults({ id }: { id: string }) {
             onChange={(e) => setAgent(e.target.value)}
           >
             <option value="">Receiving team · distribute fairly</option>
-            {agents.data?.agents
-              .filter(
-                (a) =>
-                  a.team?.id === d.batch.teamId &&
-                  a.onDuty &&
-                  !a.sourcingPaused &&
-                  a.effectiveLineIds.includes(d.search.businessLineId) &&
-                  a.role !== "Admin",
-              )
+            {selfCanReceive ? <option value={me.data?.user.id}>Assign to me</option> : null}
+            {assignableAgents
+              .filter((a) => a.id !== me.data?.user.id)
               .map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.name}
                 </option>
               ))}
           </select>
-          <div className="flex gap-2">
+          <WorkDateField value={workDay} onChange={setWorkDay} ownerId={agent || undefined} />
+          <div className="mt-4 flex gap-2">
             <Button variant="secondary" onClick={() => dialog.current?.close()}>
               Cancel
             </Button>
-            <Button disabled={busy} onClick={() => void release()}>
-              Confirm assignment
+            <Button disabled={busy || workDay === "custom"} onClick={() => void release(true)}>
+              Add and assign
             </Button>
           </div>
         </dialog>
@@ -1389,13 +1478,13 @@ export function CompanyResults({ id }: { id: string }) {
                   variant="secondary"
                   onClick={() => setEnrichOpen((v) => !v)}
                   aria-expanded={enrichOpen}
-                  disabled={!chosen.length || running}
+                  aria-describedby={lookupNeedsWebsite ? "contact-lookup-website-hint" : undefined}
+                  disabled={!chosen.length || !hasUniqueLookupDomain || running}
                 >
-                  Look up contact details
-                  <span className="text-text-muted">(optional)</span>
+                  Find named contacts
                 </Button>
                 <Button
-                  onClick={() => (d.batch.unified ? dialog.current?.showModal() : void release())}
+                  onClick={() => void release()}
                   disabled={
                     !eligible.length ||
                     busy ||
@@ -1404,14 +1493,29 @@ export function CompanyResults({ id }: { id: string }) {
                   }
                 >
                   {busy ? <Loader2 aria-hidden className="animate-spin" /> : null}
-                  {d.batch.unified ? (
-                    "Assign"
-                  ) : (
-                    <>Add {eligible.length || ""} eligible to Prospects</>
-                  )}
+                  Add to Prospects
                 </Button>
+                {d.batch.unified && d.batch.manualEnabled ? (
+                  <Button
+                    variant="secondary"
+                    disabled={!eligible.length || busy || running}
+                    onClick={() => dialog.current?.showModal()}
+                  >
+                    Add and assign
+                  </Button>
+                ) : null}
               </div>
             </div>
+            {lookupNeedsWebsite ? (
+              <p
+                id="contact-lookup-website-hint"
+                role="status"
+                className="border-b border-border px-5 py-2 text-13 text-text-muted"
+              >
+                Select a business with a unique website to find named contacts. You can still add
+                businesses using the number shown.
+              </p>
+            ) : null}
             {enrichOpen ? (
               <div className="border-b border-border bg-subtle/40 px-5 py-4 text-13">
                 {enrichPreview.isPending ? (
@@ -1422,7 +1526,7 @@ export function CompanyResults({ id }: { id: string }) {
                   <div className="flex flex-col gap-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="font-semibold text-text">Contact details estimate</h3>
-                      <span className="text-text-muted">Company phones stay included.</span>
+                      <span className="text-text-muted">Listed phone numbers stay included.</span>
                     </div>
                     <dl className="grid gap-3 rounded-input border border-border bg-surface p-3 sm:grid-cols-3">
                       <div>
@@ -1483,6 +1587,7 @@ export function CompanyResults({ id }: { id: string }) {
                   row={r}
                   runId={id}
                   onCorrect={correct}
+                  allowNetworkCheck={allowNetworkCheck}
                   primary={primary[r.id]}
                   choose={(phoneId) => setPrimary({ ...primary, [r.id]: phoneId })}
                   selected={selected.has(r.id)}
@@ -1504,10 +1609,10 @@ export function CompanyResults({ id }: { id: string }) {
             {tab === "Needs review"
               ? "Nothing needs review."
               : tab === "Ready"
-                ? "No businesses are ready to assign. Check All retained for details."
-                : tab === "Assigned"
-                  ? "No businesses have been assigned from this search yet."
-                  : "No retained businesses in this search. Check the search details below for excluded or duplicate listings."}
+                ? "No businesses are ready to add. Check All results for details."
+                : tab === "In Prospects"
+                  ? "No businesses have been added from this search yet."
+                  : "No businesses in this search. Check All results for duplicates and excluded listings."}
             {tab === "Needs review" && d.counts.eligible > 0 ? (
               <button
                 type="button"
@@ -1537,6 +1642,7 @@ export function CompanyResults({ id }: { id: string }) {
                   row={r}
                   runId={id}
                   onCorrect={correct}
+                  allowNetworkCheck={allowNetworkCheck}
                   selected={false}
                   onSelect={() => undefined}
                 />
@@ -1625,7 +1731,7 @@ export function CompanyResults({ id }: { id: string }) {
             <dt className="text-text-muted">Excluded by filters</dt>
             <dd>{d.counts.excluded}</dd>
             <dt className="text-text-muted">Needs confirmation</dt>
-            <dd>{d.counts.needsReview}</dd>
+            <dd>{d.counts.needsAction ?? d.counts.needsReview}</dd>
             {d.runs.map((r) => (
               <div key={r.id} className="contents">
                 <dt className="text-text-muted">Job {r.area}</dt>
@@ -1648,17 +1754,21 @@ function PhoneReview({
   runId,
   choose,
   primary,
+  allowNetworkCheck,
 }: {
   row: CompanyResultRow;
   phone: CompanyResultRow["phones"][number];
   runId: string;
   choose: (id: string) => void;
   primary?: string;
+  allowNetworkCheck: boolean;
 }) {
   const qc = useQueryClient();
-  const [evidence, setEvidence] = useState("");
+  const [evidenceSource, setEvidenceSource] = useState("");
+  const [evidenceDate, setEvidenceDate] = useState("");
   const [plan, setPlan] = useState<Awaited<ReturnType<typeof companySearchApi.network>>>();
   const [busy, setBusy] = useState(false);
+  const hasEvidence = evidenceSource.trim().length >= 2 && Boolean(evidenceDate);
   async function act(action: "network" | "confirmed" | "conflict" | "suppressed") {
     setBusy(true);
     try {
@@ -1677,10 +1787,11 @@ function PhoneReview({
           target: "phone",
           targetId: phone.id,
           revision: row.revision,
-          evidence,
+          evidence: `${evidenceSource.trim()} · ${evidenceDate}`,
           effective: action,
         });
-      setEvidence("");
+      setEvidenceSource("");
+      setEvidenceDate("");
       setPlan(undefined);
       await qc.invalidateQueries({ queryKey: ["sourcing"] });
     } catch (err) {
@@ -1692,25 +1803,21 @@ function PhoneReview({
   }
   return (
     <fieldset className="mt-3 grid gap-2 text-13">
-      <legend>
-        {phone.display} · {phone.type} · {phone.network}
-        {phone.checkedAt ? " · Checked " + formatDateTime(phone.checkedAt) : ""}
-      </legend>
-      {phone.permitted ? (
+      <legend>Review phone details</legend>
+      {phone.permitted && row.phones.filter((p) => p.permitted).length > 1 ? (
         <label>
           <input
             type="radio"
             name={row.id}
-            checked={
-              primary === phone.id ||
-              (!primary && row.phones.filter((p) => p.permitted).length === 1)
-            }
+            checked={primary === phone.id}
             onChange={() => choose(phone.id)}
           />{" "}
           Primary for Prospects
         </label>
       ) : null}
-      {phone.type === "mobile" && ["unchecked", "temporary"].includes(phone.network) ? (
+      {allowNetworkCheck &&
+      phone.type === "mobile" &&
+      ["unchecked", "temporary"].includes(phone.network) ? (
         <div>
           <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act("network")}>
             {plan
@@ -1725,12 +1832,16 @@ function PhoneReview({
         </div>
       ) : null}
       <label className="flex max-w-xl flex-col gap-1.5">
-        Business association evidence
+        Evidence source
         <Input
-          placeholder="Independent source and date"
-          value={evidence}
-          onChange={(e) => setEvidence(e.target.value)}
+          placeholder="For example, business website"
+          value={evidenceSource}
+          onChange={(e) => setEvidenceSource(e.target.value)}
         />
+      </label>
+      <label className="flex max-w-xl flex-col gap-1.5">
+        Date checked
+        <Input type="date" value={evidenceDate} onChange={(e) => setEvidenceDate(e.target.value)} />
       </label>
       <div className="flex flex-wrap gap-2">
         {(["confirmed", "conflict", "suppressed"] as const).map((x) => (
@@ -1738,7 +1849,7 @@ function PhoneReview({
             size="sm"
             variant="secondary"
             key={x}
-            disabled={busy || evidence.trim().length < 2}
+            disabled={busy || !hasEvidence}
             onClick={() => void act(x)}
           >
             {x === "confirmed"
@@ -1749,10 +1860,8 @@ function PhoneReview({
           </Button>
         ))}
       </div>
-      {evidence.trim().length < 2 ? (
-        <p className="text-text-muted">
-          Enter an independent source and date to enable these actions.
-        </p>
+      {!hasEvidence ? (
+        <p className="text-text-muted">Add the source and date to record this decision.</p>
       ) : null}
     </fieldset>
   );

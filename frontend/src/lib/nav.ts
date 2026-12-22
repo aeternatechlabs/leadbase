@@ -12,7 +12,6 @@ import {
   Contact,
   FileText,
   AudioLines,
-  Megaphone,
   LayoutDashboard,
   KanbanSquare,
   MessageSquare,
@@ -67,14 +66,8 @@ export const navSections: NavSection[] = [
       },
       {
         href: "/sourcing/searches/",
-        label: "Searches",
+        label: "Find leads",
         icon: Search,
-        permission: "sourcing.manage",
-      },
-      {
-        href: "/sourcing/campaigns/",
-        label: "Campaigns",
-        icon: Megaphone,
         permission: "sourcing.manage",
       },
       {
