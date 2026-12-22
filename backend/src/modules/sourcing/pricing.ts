@@ -29,14 +29,19 @@ export async function allowance(
   const p = await policy(tx),
     a = await rights(tx);
   const blockers: string[] = [];
-  if (!a || !fresh(a.rateDate, now)) blockers.push("Confirm use rights and current rates.");
+  if (!a || !fresh(a.rateDate, now))
+    blockers.push(
+      "Update the source approval and prices-checked date in Lead Generation settings.",
+    );
   if (
     !real?.maxUsd ||
     !Number.isFinite(real.usedUsd) ||
     real.usedUsd < 0 ||
     !(Date.parse(real.cycleStart) <= +now && Date.parse(real.cycleEnd) > +now)
   )
-    blockers.push("Refresh account credit before purchase.");
+    blockers.push(
+      "The Apify usage or monthly limit could not be confirmed. Check the connected account.",
+    );
   const limit = Math.min(monthly, real?.maxUsd ?? 0);
   const network = Number(
     (
@@ -50,14 +55,22 @@ export async function allowance(
     0,
     external ? (a?.networkBudgetMicro ?? 0) - network : Math.floor(limit * 1e6) - spent,
   );
-  if (hold > available) blockers.push("Insufficient account credit or monthly budget.");
+  if (hold > available && real?.maxUsd)
+    blockers.push(
+      external
+        ? "The mobile-check budget has insufficient funds."
+        : real.maxUsd <= monthly
+          ? "The search exceeds the remaining Apify monthly allowance. Check Apify usage and pending searches."
+          : "The search exceeds the remaining Leadbase monthly budget. Check Sources & spending.",
+    );
   const factor = p.fx * (1 + p.tax / 100) * (1 + p.buffer / 100);
   const total =
     cost(p, (spent + (external ? 0 : hold)) / 1e6) +
     ((network + (external ? hold : 0)) / 1e6) * factor +
     (a?.directoryMonthlyInr ?? 0);
   const maximumInr = Math.ceil(total * 100) / 100;
-  if (maximumInr > p.inr) blockers.push("Overall sourcing budget exceeded.");
+  if (maximumInr > p.inr)
+    blockers.push("The search exceeds the overall INR budget. Check Lead Generation settings.");
   return {
     available,
     maximumInr,

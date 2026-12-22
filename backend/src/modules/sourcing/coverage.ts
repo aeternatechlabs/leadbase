@@ -100,8 +100,7 @@ export async function eligible(
 ) {
   const rules = await policy(db);
   if (
-    !rules.enabled ||
-    (calling && !rules.outreach) ||
+    (calling && (!rules.enabled || !rules.outreach)) ||
     !p.candidateId ||
     !p.expiresAt ||
     p.expiresAt <= now ||
@@ -114,7 +113,7 @@ export async function eligible(
   // Company search v2 release snapshots check their own evidence instead of the strict title
   // and mobile rules (blueprint §7, 17 Dec 2026).
   const internal = candidate?.reasons.includes("INTERNAL_ASSIGNMENT") ?? false;
-  if (!internal && !rules.release) return [];
+  if (!internal && (!rules.enabled || !rules.release)) return [];
   if (candidate?.resultId)
     return eligibleV2(
       db,

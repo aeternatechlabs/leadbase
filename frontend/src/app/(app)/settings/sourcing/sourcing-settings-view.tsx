@@ -59,11 +59,13 @@ import { useMe } from "@/lib/auth";
 import { useUrlState } from "@/lib/url-state";
 import { useUnifiedClock } from "@/lib/unified-api";
 import {
+  sourcingKeys,
   sourcingApi,
   useBusinessLines,
   useSourcingAgents,
   useSourcingSettings,
   type BusinessLine,
+  type SourceApproval,
   type SourceStatus,
   type SourcingAgent,
   type SourcingCapabilities,
@@ -969,18 +971,98 @@ const sourceLabels: Record<SourceStatus, string> = {
   unavailable: "Unavailable",
 };
 
+function SourceApprovalForm({ initial }: { initial: SourceApproval | null }) {
+  const client = useQueryClient();
+  const [value, setValue] = useState<SourceApproval>(
+    initial ?? {
+      approval: "",
+      rateDate: "",
+      retentionDays: 30,
+      maps: false,
+    },
+  );
+  const [busy, setBusy] = useState(false);
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api("/api/sourcing/v2/source-approval", { method: "PUT", body: value });
+      await Promise.all([
+        client.invalidateQueries({ queryKey: sourcingKeys.settings }),
+        client.invalidateQueries({ queryKey: ["sourcing"] }),
+      ]);
+      toast.success("Search source approval saved");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <form onSubmit={(event) => void save(event)} className="mt-3 space-y-4">
+      <p className="text-13 text-text-muted">
+        Record your workspace approval to collect, store and use business data. Use the verified
+        rates and the approved retention period.
+      </p>
+      <Field id="source-approval" label="Source approval reference">
+        <Input
+          id="source-approval"
+          required
+          minLength={5}
+          value={value.approval}
+          onChange={(e) => setValue({ ...value, approval: e.target.value })}
+        />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field id="source-rate-date" label="Prices checked">
+          <Input
+            id="source-rate-date"
+            type="date"
+            required
+            value={value.rateDate}
+            onChange={(e) => setValue({ ...value, rateDate: e.target.value })}
+          />
+        </Field>
+        <Field id="source-retention" label="Retention days">
+          <Input
+            id="source-retention"
+            type="number"
+            min={1}
+            max={365}
+            required
+            value={value.retentionDays}
+            onChange={(e) => setValue({ ...value, retentionDays: Number(e.target.value) })}
+          />
+        </Field>
+      </div>
+      <label className="flex items-center justify-between gap-3 text-sm">
+        Approve Google Maps business searches
+        <Switch checked={value.maps} onCheckedChange={(maps) => setValue({ ...value, maps })} />
+      </label>
+      <Button type="submit" disabled={busy}>
+        Save source approval
+      </Button>
+    </form>
+  );
+}
+
 function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean }) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
-  async function toggle(key: "manualAssignment" | "autoAssign" | "refill") {
+  async function toggle(
+    key: "discovery" | "enrichment" | "manualAssignment" | "autoAssign" | "refill",
+  ) {
     setBusy(true);
     try {
       await api("/api/sourcing/v2/rollout", {
         method: "PUT",
         body: { ...c.rollout, [key]: !c.rollout[key] },
       });
-      await client.invalidateQueries({ queryKey: ["sourcing"] });
-      toast.success("Assignment policy saved");
+      await Promise.all([
+        client.invalidateQueries({ queryKey: sourcingKeys.settings }),
+        client.invalidateQueries({ queryKey: ["sourcing"] }),
+      ]);
+      toast.success("Search permissions saved");
     } catch (error) {
       toastError(error);
     } finally {
@@ -1027,7 +1109,20 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
         {[
           ["Monthly budget", usd(c.spending.monthlyBudgetUsd * 1_000_000)],
           ["Per-run cap", usd(c.spending.runCapUsd * 1_000_000)],
-          ["Spent this month", usd(c.spending.spentThisMonthMicroUsd)],
+          ["Used or reserved this month", usd(c.spending.spentThisMonthMicroUsd)],
+          [
+            "Apify monthly limit",
+            c.spending.providerLimitUsd == null
+              ? "Unknown"
+              : usd(c.spending.providerLimitUsd * 1_000_000),
+          ],
+          [
+            "Apify usage",
+            c.spending.providerUsedUsd == null
+              ? "Unknown"
+              : usd(c.spending.providerUsedUsd * 1_000_000),
+          ],
+          ["Reserved for pending searches", usd(c.spending.pendingMicroUsd)],
           [
             "Available after limits",
             c.spending.availableMicroUsd == null ? "Unknown" : usd(c.spending.availableMicroUsd),
@@ -1039,6 +1134,16 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
           </div>
         ))}
       </dl>
+      {c.spending.availableMicroUsd === 0 ? (
+        <InlineAlert tone="info" className="mb-4">
+          No search funds are available.{" "}
+          {c.spending.providerLimitUsd != null &&
+          c.spending.providerLimitUsd <= c.spending.monthlyBudgetUsd
+            ? "Check the monthly usage limit in Apify."
+            : "Check the Leadbase monthly budget below."}{" "}
+          Pending search reservations also count toward the limit.
+        </InlineAlert>
+      ) : null}
       <div className="mb-5">
         <BudgetMeter
           label="Monthly sourcing budget used"
@@ -1046,43 +1151,78 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
           cap={c.spending.monthlyBudgetUsd * 1_000_000}
         />
       </div>
-      <details className="my-3 text-sm">
-        <summary className="cursor-pointer font-medium">Search and assignment permissions</summary>
+      <section className="my-3 text-sm" aria-labelledby="search-permissions">
+        <h3 id="search-permissions" className="font-medium">
+          Search and assignment permissions
+        </h3>
         {admin ? (
-          <div className="mt-3 grid gap-3">
-            {(
-              [
-                ["manualAssignment", "Allow managers to add results to Prospects"],
-                ["refill", "Allow scheduled searches and refill"],
-                ["autoAssign", "Assign prospects automatically"],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="flex items-center justify-between gap-3">
-                {label}
-                <Switch
-                  aria-label={label}
-                  checked={!!c.rollout[key]}
-                  disabled={busy}
-                  onCheckedChange={() => void toggle(key)}
-                />
-              </label>
-            ))}
-          </div>
-        ) : null}
-        <p className="mt-3 text-text-muted">
-          Choose a receiving team to route results there, or leave them in the Unassigned pool.
-          Provider access and approval determine which searches can start.
-        </p>
-        <p className="mt-1 text-text-muted">
-          Company search: {c.rollout.discovery ? "on" : "off"} {"·"} Contact lookup:{" "}
-          {c.rollout.enrichment ? "on" : "off"} {"·"} Add to Prospects:{" "}
-          {c.addToProspects ? "on" : "off"}
-        </p>
-        <p className="mt-1 text-text-muted">
-          Automatic assignment applies to scheduled distribution. Manual assignments remain
-          available when it is off.
-        </p>
-      </details>
+          <FreshSessionFields>
+            <div className="mt-3 grid gap-3">
+              {(
+                [
+                  ["discovery", "Enable lead search"],
+                  ["manualAssignment", "Allow managers to add results to Prospects"],
+                ] as const
+              ).map(([key, label]) => (
+                <label key={key} className="flex items-center justify-between gap-3">
+                  {label}
+                  <Switch
+                    aria-label={label}
+                    checked={!!c.rollout[key]}
+                    disabled={busy}
+                    onCheckedChange={() => void toggle(key)}
+                  />
+                </label>
+              ))}
+              {c.rollout.manualAssignment && !c.addToProspects ? (
+                <p className="text-text-muted">
+                  Save a search source approval to add results to Prospects.
+                </p>
+              ) : null}
+              <details>
+                <summary className="cursor-pointer font-medium">
+                  Contact lookup and automation
+                </summary>
+                <div className="mt-3 grid gap-3">
+                  {(
+                    [
+                      ["enrichment", "Enable named contact lookup"],
+                      ["refill", "Allow scheduled searches and refill"],
+                      ["autoAssign", "Assign prospects automatically"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex items-center justify-between gap-3">
+                      {label}
+                      <Switch
+                        aria-label={label}
+                        checked={!!c.rollout[key]}
+                        disabled={busy}
+                        onCheckedChange={() => void toggle(key)}
+                      />
+                    </label>
+                  ))}
+                </div>
+              </details>
+            </div>
+          </FreshSessionFields>
+        ) : (
+          <p className="mt-2 text-text-muted">
+            Lead search is {c.rollout.discovery ? "on" : "off"}. Adding results to Prospects is{" "}
+            {c.addToProspects ? "on" : "off"}.
+          </p>
+        )}
+      </section>
+      {admin ? (
+        <details
+          className="my-4 rounded-lg border border-border p-4"
+          open={c.sources.maps === "needs_approval" || c.sources.maps === "rates_out_of_date"}
+        >
+          <summary className="cursor-pointer font-medium text-sm">Search source approval</summary>
+          <FreshSessionFields>
+            <SourceApprovalForm key={JSON.stringify(c.sourceApproval)} initial={c.sourceApproval} />
+          </FreshSessionFields>
+        </details>
+      ) : null}
       {c.canManage ? <PolicyEditor /> : null}
     </section>
   );
