@@ -61,8 +61,8 @@ export function DailyProgress() {
     );
   }
 
-  const completed = Math.min(p.completed, p.plan.planned);
-  const pct = p.plan.planned > 0 ? Math.round((completed / p.plan.planned) * 100) : 0;
+  const completed = Math.min(p.completed, p.plan.reserved);
+  const pct = p.plan.reserved > 0 ? Math.round((completed / p.plan.reserved) * 100) : 0;
   const rows = daily.data?.rows ?? [];
   const chartRows = rows.map((r) => ({
     day: shortDay(r.day),
@@ -84,10 +84,8 @@ export function DailyProgress() {
                 Today&apos;s plan
               </h2>
               <p className="mt-1.5 text-sm text-text-muted">
-                <span className="tabular-nums">{p.plan.reserved}</span> carried into today +{" "}
-                <span className="tabular-nums">{p.plan.fresh}</span> fresh ={" "}
-                <span className="font-semibold tabular-nums text-text">{p.plan.planned}</span>{" "}
-                planned
+                {p.plan.reserved} of {p.plan.limit} daily slots used ? {p.openOwnership} of{" "}
+                {p.holdingLimit} open prospects
               </p>
             </div>
             <Link
@@ -99,15 +97,15 @@ export function DailyProgress() {
             </Link>
           </div>
 
-          {p.plan.planned > 0 ? (
+          {p.plan.reserved > 0 ? (
             <div className="mt-3">
               <div
                 role="progressbar"
                 aria-labelledby="home-plan-title"
                 aria-valuemin={0}
-                aria-valuemax={p.plan.planned}
+                aria-valuemax={p.plan.reserved}
                 aria-valuenow={completed}
-                aria-valuetext={`${completed} of ${p.plan.planned} planned items completed`}
+                aria-valuetext={`${completed} of ${p.plan.reserved} planned items completed`}
                 className="h-2.5 overflow-hidden rounded-full bg-muted"
               >
                 <span
@@ -117,9 +115,7 @@ export function DailyProgress() {
               </div>
             </div>
           ) : (
-            <p className="mt-3 text-13 text-text-muted">
-              No planned items today. Unfilled slots stay unfilled; no work is added after the plan.
-            </p>
+            <p className="mt-3 text-13 text-text-muted">No prospects scheduled today.</p>
           )}
 
           <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">

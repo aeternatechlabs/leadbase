@@ -53,19 +53,15 @@ import { ChevronDown, Download, Phone, Sparkles, Store } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
-import {
-  ChangeLineDialog,
-  OverLimitNote,
-  overLimit,
-  type OverLimit,
-} from "@/components/change-line";
+import { ChangeLineDialog } from "@/components/change-line";
+import { WorkDateField } from "@/components/work-date-field";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { API_URL } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { dueLabel, formatDate, formatPhone } from "@/lib/format";
+import { dueLabel, formatDate, formatDateTime, formatPhone } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
 import { useMediaQuery } from "@/lib/use-media";
 import {
@@ -76,7 +72,7 @@ import {
   useSourcingAgents,
   type ProspectRow,
 } from "@/lib/sourcing-api";
-import { useUnifiedClock } from "@/lib/unified-api";
+import { useUnifiedClock, useUnifiedDayPlan } from "@/lib/unified-api";
 import { useUrlState } from "@/lib/url-state";
 import { ProspectFilterBar, withoutPanel } from "./prospect-filters";
 
@@ -207,6 +203,13 @@ function ProspectsMobileList({
                     {p.name}
                   </Link>
                   <StatusBadge p={p} />
+                  {p.workDay &&
+                  p.workDay >
+                    new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) ? (
+                    <span className="text-13 text-text-muted">
+                      Scheduled {formatDate(p.workDay + "T12:00:00+05:30")}
+                    </span>
+                  ) : null}
                 </div>
                 <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
                   <span className="font-mono text-text">{formatPhone(p.e164)}</span>
@@ -286,6 +289,8 @@ export function ProspectsView() {
   const canWork = me ? worksProspects(me.permissions, me.user.role.name) : false;
   const clock = useUnifiedClock(canWork);
   const shiftClosed = clock.data ? !clock.data.open : false;
+  const work = useUnifiedDayPlan(clock.data?.day, canWork);
+  const atCapacity = work.data?.plan.fresh === 0;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const searches = useSearches(canManage);
   const agents = useSourcingAgents(canManage);
@@ -298,12 +303,8 @@ export function ProspectsView() {
   const selection = useSelection(query);
   const [pulling, setPulling] = useState(false);
   const [changing, setChanging] = useState(false);
-  // A bulk assign that puts someone above their hold limit waits for one more click (§3.18).
-  const [overAssign, setOverAssign] = useState<{
-    id: string;
-    name: string;
-    over: OverLimit[];
-  } | null>(null);
+  const [assignment, setAssignment] = useState<{ id: string; name: string } | null>(null);
+  const [workDay, setWorkDay] = useState("");
   useListKeys();
   const page = Number(url.get("page") || "1");
   const rows = prospects.data?.prospects ?? [];
@@ -323,7 +324,7 @@ export function ProspectsView() {
 
   async function refresh() {
     await Promise.all(
-      ["sourcing", "dialer", "team-performance"].map((k) =>
+      ["sourcing", "dialer", "team-performance", "unified-day-plan"].map((k) =>
         qc.invalidateQueries({ queryKey: [k] }),
       ),
     );
@@ -346,9 +347,9 @@ export function ProspectsView() {
     }
   }
 
-  async function assign(ownerId: string | null, label: string) {
+  async function assign(ownerId: string | null, label: string, day?: string) {
     try {
-      const res = await sourcingApi.assign(selection.ids, ownerId);
+      const res = await sourcingApi.assign(selection.ids, ownerId, day);
       await refresh();
       const why = Object.entries(res.skippedBy ?? {})
         .map(([k, n]) => `${moveSkipReasonLabels[k as MoveSkipReason]} ${String(n)}`)
@@ -395,7 +396,7 @@ export function ProspectsView() {
             {canWork ? (
               <Button
                 variant="secondary"
-                disabled={pulling || shiftClosed}
+                disabled={pulling || shiftClosed || atCapacity}
                 title={shiftClosed ? "Outside working hours" : undefined}
                 onClick={() => void getMore()}
               >
@@ -403,9 +404,16 @@ export function ProspectsView() {
                 Get more
               </Button>
             ) : null}
+            {canWork && !shiftClosed && atCapacity ? (
+              <p className="w-full text-13 text-text-muted sm:w-auto" role="status">
+                No daily or holding capacity available.
+              </p>
+            ) : null}
             {shiftClosed ? (
               <p className="w-full text-13 text-text-muted sm:w-auto" role="status">
-                Get more is off outside working hours.
+                {clock.data?.nextOpen
+                  ? `Get more opens ${formatDateTime(clock.data.nextOpen)}.`
+                  : "Get more opens during working hours."}
               </p>
             ) : null}
             {canExport ? (
@@ -501,15 +509,11 @@ export function ProspectsView() {
                     <DropdownMenuItem
                       key={a.id}
                       onSelect={() => {
-                        const over = overLimit(
-                          [{ name: a.name, untouched: a.untouched, limit: a.effectiveLimit }],
-                          selection.ids.length,
-                        );
-                        if (over.length) setOverAssign({ id: a.id, name: a.name, over });
-                        else void assign(a.id, `Assigned to ${a.name}:`);
+                        setWorkDay("");
+                        setAssignment({ id: a.id, name: a.name });
                       }}
                     >
-                      {a.name}
+                      {a.id === me?.user.id ? "Assign to me" : a.name}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -667,6 +671,13 @@ export function ProspectsView() {
                       {cols.isVisible("status") ? (
                         <TableCell className="max-w-44 whitespace-normal">
                           <StatusBadge p={p} />
+                          {p.workDay &&
+                          p.workDay >
+                            new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) ? (
+                            <div className="text-13 text-text-muted">
+                              Scheduled {formatDate(p.workDay + "T12:00:00+05:30")}
+                            </div>
+                          ) : null}
                           {p.outsideRule ? (
                             <Tooltip
                               content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
@@ -724,30 +735,30 @@ export function ProspectsView() {
               />
             </div>
           </div>
-          {overAssign ? (
-            <Dialog open onOpenChange={(v) => !v && setOverAssign(null)}>
+          {assignment ? (
+            <Dialog open onOpenChange={(open) => !open && setAssignment(null)}>
               <DialogContent>
                 <DialogHeader>
-                  <DialogTitle>
-                    Assign {String(selection.ids.length)} to {overAssign.name}?
-                  </DialogTitle>
+                  <DialogTitle>Assign to {assignment.name}</DialogTitle>
                   <DialogDescription>
-                    Managers can assign above the limit. Distribution and Get more never do.
+                    Assign up to {selection.ids.length} prospects. Any above the available capacity
+                    stay with their current owner or in Unassigned.
                   </DialogDescription>
                 </DialogHeader>
-                <OverLimitNote over={overAssign.over} />
+                <WorkDateField value={workDay} onChange={setWorkDay} ownerId={assignment.id} />
                 <DialogFooter>
-                  <Button variant="secondary" onClick={() => setOverAssign(null)}>
+                  <Button variant="secondary" onClick={() => setAssignment(null)}>
                     Cancel
                   </Button>
                   <Button
+                    disabled={workDay === "custom"}
                     onClick={() => {
-                      const { id, name } = overAssign;
-                      setOverAssign(null);
-                      void assign(id, `Assigned to ${name}:`);
+                      const { id, name } = assignment;
+                      setAssignment(null);
+                      void assign(id, `Assigned to ${name}:`, workDay || undefined);
                     }}
                   >
-                    Assign anyway
+                    Assign
                   </Button>
                 </DialogFooter>
               </DialogContent>

@@ -22,7 +22,6 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  Tooltip,
 } from "@leadbase/ui";
 import { ChartColumn, TriangleAlert } from "lucide-react";
 import Link from "next/link";
@@ -949,12 +948,10 @@ export function PerformanceView() {
                 </h2>
                 <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {rows.map((r) => {
-                    // Worked today and the hold limit are different numbers, so no progress bar
-                    // (owner decision, 11 Dec 2026).
-                    const worked = `${String(r.today.worked)} worked today`;
-                    const held = `${String(r.pending.untouched)} of ${String(r.today.limit)} held`;
-                    // Managers may assign above the limit; distribution then gives this person nothing.
-                    const over = r.pending.untouched > r.today.limit;
+                    const worked = `${r.today.worked} worked today`;
+                    const held = `${r.today.open} of ${r.today.holdingLimit} open prospects`;
+                    const over =
+                      r.today.open > r.today.holdingLimit || r.today.slotsUsed > r.today.limit;
                     return (
                       <li
                         key={r.agent.id}
@@ -974,17 +971,10 @@ export function PerformanceView() {
                           {over ? <Badge tone="warning">Over limit</Badge> : null}
                         </div>
                         <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
-                        <Tooltip
-                          content={
-                            over
-                              ? `${String(r.pending.untouched - r.today.limit)} above the limit of ${String(r.today.limit)}, from manual assigning. Distribution gives this person no new prospects until they are below it.`
-                              : `Topped up to ${String(r.today.limit)} untouched each working day; ${String(r.pending.untouched)} untouched now`
-                          }
-                        >
-                          <p tabIndex={0} className="w-fit text-13 tabular-nums text-text-muted">
-                            {held}
-                          </p>
-                        </Tooltip>
+                        <p className="text-13 tabular-nums text-text-muted">
+                          {r.today.slotsUsed} of {r.today.limit} daily slots used
+                        </p>
+                        <p className="text-13 tabular-nums text-text-muted">{held}</p>
                       </li>
                     );
                   })}

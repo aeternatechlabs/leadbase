@@ -309,7 +309,13 @@ export function createDialerService(
   }
 
   /** A prospect the agent may call: only their own. */
-  async function prospectFor(auth: AuthContext, prospectId: string, viaLead = false) {
+  async function prospectFor(
+    auth: AuthContext,
+    prospectId: string,
+    viaLead = false,
+    now = new Date(),
+    saving = false,
+  ) {
     const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
     if (!p) throw notFound("Prospect");
     if (p.candidateId)
@@ -330,6 +336,14 @@ export function createDialerService(
     }
     if (p.status === "closed")
       throw new AppError("conflict", "This prospect is closed and cannot be called.");
+    if (
+      !saving &&
+      p.status !== "converted" &&
+      p.workDay &&
+      p.workDay > istDay(now) &&
+      !(await prisma.task.count({ where: { prospectId, status: "open", dueAt: { lte: now } } }))
+    )
+      throw new AppError("conflict", "This prospect is scheduled for " + p.workDay + ".");
     return p;
   }
 
@@ -1093,7 +1107,6 @@ export function createDialerService(
    * The prospect a Manual call is saved for. Only its owner may save it; a converted prospect is
    * checked through its lead, so the lead's current owner calls it (§11.5 step 6).
    */
-  const manualTarget = (auth: AuthContext, prospectId: string) => prospectFor(auth, prospectId);
 
   /** The checks for a Manual prospect call (§3.1 "Manual prospect calls"), now. */
   async function manualFacts(
@@ -1691,7 +1704,7 @@ export function createDialerService(
      * reason for that mode, if any, and whether Manual is open to them as a fallback.
      */
     async checkProspect(auth: AuthContext, prospectId: string, now = new Date(), viaLead = false) {
-      const p = await prospectFor(auth, prospectId, viaLead);
+      const p = await prospectFor(auth, prospectId, viaLead, now);
       const agent = await prisma.user.findUnique({
         where: { id: auth.user.id },
         select: { mobileE164: true },
@@ -1738,7 +1751,7 @@ export function createDialerService(
      * land on another prospect. Tapping Call again for the same prospect returns the same attempt.
      */
     async startManualProspect(auth: AuthContext, prospectId: string, now = new Date()) {
-      const p = await manualTarget(auth, prospectId);
+      const p = await prospectFor(auth, prospectId, false, now);
       const open = await openManualAttempt(auth.user.id, now);
       if (open && open.prospectId === p.id) return { attempt: attemptView(open) };
       if (open)
@@ -1802,7 +1815,7 @@ export function createDialerService(
       meta: AuditMeta,
       now = new Date(),
     ) {
-      const p = await manualTarget(auth, prospectId);
+      const p = await prospectFor(auth, prospectId, false, now, true);
       const attempt = input.attemptId
         ? await prisma.call.findFirst({
             where: { id: input.attemptId, agentId: auth.user.id, manual: true, prospectId: p.id },
@@ -1908,7 +1921,7 @@ export function createDialerService(
         );
       if (await liveCallOf(auth.user.id))
         throw new AppError("conflict", "You are already on a call.");
-      const p = await prospectFor(auth, input.prospectId, viaLead);
+      const p = await prospectFor(auth, input.prospectId, viaLead, now);
       const type = await prisma.callType.findUnique({ where: { id: input.callTypeId } });
       if (!type || type.key === "inbound") throw notFound("Call type");
       const agent = await prisma.user.findUniqueOrThrow({
@@ -2167,7 +2180,16 @@ export function createDialerService(
         businessLine: { select: { name: true, lostReasons: true } },
       } satisfies Prisma.ProspectSelect;
       const mine = {
-        OR: [{ candidateId: null }, { id: { in: permitted } }],
+        AND: [
+          { OR: [{ candidateId: null }, { id: { in: permitted } }] },
+          {
+            OR: [
+              { workDay: null },
+              { workDay: { lte: istDay(now) } },
+              { tasks: { some: { status: "open", dueAt: { lte: now } } } },
+            ],
+          },
+        ],
         ownerId: auth.user.id,
         status: { in: ["assigned", "retry", "follow_up"] },
         e164: { not: null },
