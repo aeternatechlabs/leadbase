@@ -4,6 +4,28 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
+// Keep the current destination explicit in both menus and the footer.
+for (const link of $$(".desk-nav a, .mobile-nav a, .footer-col a")) {
+  if (link.pathname === location.pathname) link.setAttribute("aria-current", "page");
+}
+
+// The illustration is complete at rest, including without JavaScript.
+const motion = window.matchMedia("(prefers-reduced-motion: no-preference)");
+const graphics = $$(".voice-art, .cta-band");
+if (graphics.length && motion.matches && "IntersectionObserver" in window) {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        entry.target.classList.add("in-view");
+        observer.unobserve(entry.target);
+      }
+    },
+    { threshold: 0.25 },
+  );
+  graphics.forEach((graphic) => observer.observe(graphic));
+}
+
 /* ---------- Header scroll hairline ---------- */
 const header = $("[data-header]");
 if (header) {
@@ -36,6 +58,9 @@ function openMenu(entry) {
 
 navItems.forEach((entry) => {
   if (!entry.trigger || !entry.panel) return;
+  entry.item.addEventListener("focusout", (event) => {
+    if (event.relatedTarget && !entry.item.contains(event.relatedTarget)) closeMenu(entry);
+  });
   entry.trigger.addEventListener("click", (event) => {
     event.stopPropagation();
     const isOpen = entry.trigger.getAttribute("aria-expanded") === "true";
@@ -74,9 +99,10 @@ if (mobileMenu && menuToggle) {
 
   const openMobile = () => {
     mobileMenu.hidden = false;
+    mobileMenu.scrollTop = 0;
     menuToggle.setAttribute("aria-expanded", "true");
     document.documentElement.classList.add("menu-open");
-    backgroundNodes = [$("main"), $(".site-footer"), header].filter(Boolean);
+    backgroundNodes = [$(".skip-link"), $("main"), $(".site-footer"), header].filter(Boolean);
     backgroundNodes.forEach((node) => node.setAttribute("inert", ""));
     const first = menuClose || focusable()[0];
     if (first) first.focus();
@@ -117,13 +143,19 @@ if (mobileMenu && menuToggle) {
   });
 
   window.addEventListener("resize", () => {
-    if (window.innerWidth >= 1024 && !mobileMenu.hidden) closeMobile(false);
+    if (window.innerWidth < 1024) navItems.forEach((item) => closeMenu(item));
+    else if (!mobileMenu.hidden) {
+      closeMobile(false);
+      $(".desk-nav .nav-trigger")?.focus();
+    }
   });
 }
 
+document.documentElement.classList.replace("no-js", "js");
+
 /* ---------- Home: three switchable scenes ---------- */
 const whos = $(".whos");
-if (whos && document.documentElement.classList.contains("js")) {
+if (whos) {
   const links = $$("[data-step-link]", whos);
   const panels = $$("[data-step-panel]", whos);
   const rows = $$(".whos-step", whos);
@@ -131,6 +163,7 @@ if (whos && document.documentElement.classList.contains("js")) {
     links.forEach((link) => {
       const on = link.dataset.stepLink === n;
       link.classList.toggle("is-active", on);
+      link.setAttribute("aria-expanded", String(on));
       if (on) link.setAttribute("aria-current", "step");
       else link.removeAttribute("aria-current");
     });
@@ -140,12 +173,23 @@ if (whos && document.documentElement.classList.contains("js")) {
     rows.forEach((row) => row.classList.toggle("is-active", row.dataset.step === n));
   };
   links.forEach((link) => {
+    link.setAttribute("role", "button");
+    link.addEventListener("keydown", (event) => {
+      if (event.key === " ") {
+        event.preventDefault();
+        link.click();
+      }
+    });
     link.addEventListener("click", (event) => {
       event.preventDefault();
       activate(link.dataset.stepLink);
+      // The previous scene may have collapsed above the tapped row.
+      link.scrollIntoView({ block: "nearest" });
     });
   });
   activate("1");
+  // Only share a grid cell once the other scenes are hidden.
+  whos.classList.add("is-ready");
 }
 
 /* ---------- Product tour ---------- */
@@ -182,6 +226,7 @@ if (tour && document.documentElement.classList.contains("js")) {
 
   const render = (n, { push = false, announceChange = false } = {}) => {
     const changed = n !== current;
+    const active = document.activeElement;
     current = n;
     scenes.forEach((scene) => {
       const on = Number(scene.dataset.tourScene) === n;
@@ -196,6 +241,11 @@ if (tour && document.documentElement.classList.contains("js")) {
     if (next) next.hidden = n === total;
     if (demo) demo.hidden = n !== total;
     if (replay) replay.hidden = n !== total;
+    if (changed) {
+      if (active === next && n === total) demo.focus({ preventScroll: true });
+      if ((active === prev && n === 1) || ((active === demo || active === replay) && n !== total))
+        next.focus({ preventScroll: true });
+    }
     if (push) {
       const url = `#step-${n}`;
       if (location.hash !== url) {
@@ -220,19 +270,15 @@ if (tour && document.documentElement.classList.contains("js")) {
     } else {
       render(1, { announceChange: false });
       // Keep the plain /tour/ URL clean on first load; drop an invalid fragment.
-      if (location.hash) history.replaceState({ step: 1 }, "", location.pathname + location.search);
+      if (location.hash.startsWith("#step-"))
+        history.replaceState({ step: 1 }, "", location.pathname + location.search);
     }
   };
 
-  // Move to a step and keep keyboard focus on a control that is still visible.
   const goWithFocus = (n) => {
-    const active = document.activeElement;
+    const onStep = steps.includes(document.activeElement);
     go(n, { push: true, announceChange: true });
-    if (current === total) {
-      if (active === next || active === replay || active === document.body) demo?.focus();
-    } else if (active === demo || active === replay) {
-      next?.focus();
-    }
+    if (onStep) steps[current - 1].focus();
   };
 
   if (prev) prev.addEventListener("click", () => goWithFocus(current - 1));
@@ -270,7 +316,7 @@ if (tour && document.documentElement.classList.contains("js")) {
   const initial = stepFromHash();
   current = 0;
   render(initial || 1, { push: false });
-  if (!initial && location.hash)
+  if (!initial && location.hash.startsWith("#step-"))
     history.replaceState({ step: 1 }, "", location.pathname + location.search);
 }
 
@@ -395,8 +441,10 @@ if (demoForm) {
     const submit = $("[data-demo-submit]", demoForm);
     const summary = $("[data-demo-summary]", demoForm);
     const success = $("[data-demo-success]", demoForm);
-    const nameEl = $("#name", demoForm);
-    const emailEl = $("#work-email", demoForm);
+    const fallback = $(".fallback", demoForm);
+    fallback?.addEventListener("toggle", () => {
+      if (fallback.open && draft && !draft.value) draft.value = buildSummary();
+    });
     let sending = false;
 
     const setError = (id, message) => {
@@ -456,7 +504,7 @@ if (demoForm) {
         }
         return;
       }
-      if (draft) draft.value = buildSummary();
+      if (draft && !fallback?.open) draft.value = buildSummary();
       sending = true;
       const originalLabel = submit ? submit.textContent : "";
       if (submit) {
@@ -524,6 +572,8 @@ if (demoForm) {
       if (summary) {
         summary.hidden = false;
         summary.textContent = failure;
+        summary.tabIndex = -1;
+        summary.focus();
       }
     });
   }

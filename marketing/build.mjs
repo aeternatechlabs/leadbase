@@ -101,6 +101,9 @@ function copyDir(from, toRel) {
   }
 }
 copyDir(assetsSource, "assets");
+// The dashboard and sign-in page use this same wordmark.
+const logo = "aeterna-leadbase-logo-fit.png";
+writeFile(`assets/${logo}`, fs.readFileSync(path.join(here, "../frontend/public/brand", logo)));
 writeFile("assets/site.css", fs.readFileSync(path.join(here, "styles", "site.css")));
 writeFile("assets/site.js", fs.readFileSync(path.join(here, "scripts", "site.js")));
 

@@ -1,4 +1,4 @@
-import { esc } from "../components/escape.mjs";
+import { esc, arrow } from "../components/escape.mjs";
 import { breadcrumb } from "../components/layout.mjs";
 import { tourScene } from "../components/exhibits.mjs";
 import { TOUR_STEPS } from "../content/site.mjs";
@@ -27,9 +27,9 @@ export function tourPage() {
           </ol>
           <div class="tour-main">
             <div class="tour-controls">
-              <button type="button" class="btn btn-secondary btn-small" data-tour-prev disabled>Previous</button>
+              <button type="button" class="btn btn-secondary btn-small" data-tour-prev disabled>${arrow} Previous</button>
               <p class="tour-counter" aria-hidden="true" data-tour-counter>Step 1 of 5</p>
-              <button type="button" class="btn btn-primary btn-small" data-tour-next>Next</button>
+              <button type="button" class="btn btn-primary btn-small" data-tour-next>Next ${arrow}</button>
               <a class="btn btn-primary btn-small" href="/demo/" data-tour-demo hidden>Request a demo</a>
               <button type="button" class="text-link tour-replay" data-tour-replay hidden>Replay</button>
             </div>
@@ -38,7 +38,7 @@ export function tourPage() {
               ${TOUR_STEPS.map(
                 (s) => `
                 <section class="tour-scene" id="step-${s.n}" data-tour-scene="${s.n}" aria-labelledby="step-title-${s.n}">
-                  <p class="scene-meta">Step ${s.n} of 5 · ${esc(s.label)} · <span class="tnum">${esc(s.time)}</span></p>
+                  <p class="scene-meta"><span class="scene-position">Step ${s.n} of 5 · </span>${esc(s.label)} · <span class="tnum">${esc(s.time)}</span></p>
                   <h2 class="scene-title" id="step-title-${s.n}">${esc(s.title)}</h2>
                   ${tourScene(s.n)}
                   <p class="scene-proves"><span class="proves-k">What it shows</span> ${esc(s.proves)}</p>

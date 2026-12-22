@@ -1,7 +1,8 @@
 import { esc, arrow } from "../components/escape.mjs";
-import { ctaBand, textLink } from "../components/layout.mjs";
+import { ctaBand, flowLines, textLink } from "../components/layout.mjs";
 import {
   heroExhibit,
+  voiceIllustration,
   homeStepPanels,
   handoffExchange,
   snapshotTable,
@@ -59,6 +60,7 @@ export function homePage() {
         </div>
       </div>
       <div class="hero-band">
+        ${flowLines()}
         <div class="wrap">
           ${heroExhibit()}
         </div>
@@ -90,6 +92,20 @@ export function homePage() {
           ${handoffExchange()}
         </div>
         <p class="section-link">${textLink("/product/whatsapp/", "See the WhatsApp inbox")}</p>
+      </div>
+    </section>
+
+    <section class="section callback" aria-labelledby="callback-title">
+      <div class="wrap feature-hero-split">
+        <div>
+          <h2 id="callback-title">They asked for a call. Keep the appointment.</h2>
+          <p class="lead">See the requested time and the customer record together. Your team can handle the call, or use an AI callback where it’s enabled and permitted.</p>
+          <div class="actions section-link">
+            ${textLink("/product/calling/", "Explore calling")}
+            ${textLink("/product/ai-calls/", "How AI callbacks work")}
+          </div>
+        </div>
+        ${voiceIllustration()}
       </div>
     </section>
 

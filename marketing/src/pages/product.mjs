@@ -1,5 +1,5 @@
 import { esc, arrow } from "../components/escape.mjs";
-import { breadcrumb, ctaBand, textLink } from "../components/layout.mjs";
+import { breadcrumb, featureLabel } from "../components/layout.mjs";
 import { badge, timeline } from "../components/exhibits.mjs";
 import { FEATURES } from "../content/site.mjs";
 
@@ -59,15 +59,14 @@ export function productPage() {
         </div>
         <ol class="feature-index" role="list">
           ${FEATURES.map(
-            (f, i) => `
+            (f) => `
             <li>
               <a href="/product/${f.slug}/">
-                <span class="index-num">${String(i + 1).padStart(2, "0")}</span>
                 <span class="index-main">
-                  <span class="index-name">${esc(f.name)}</span>
+                  <span class="index-name">${featureLabel(f)}</span>
                   <span class="index-copy">${esc(f.index)}</span>
                 </span>
-                <span class="index-arrow" aria-hidden="true">→</span>
+                ${arrow}
               </a>
             </li>`,
           ).join("\n")}
@@ -81,6 +80,5 @@ export function productPage() {
           </div>
         </div>
       </div>
-    </section>
-    ${ctaBand()}`;
+    </section>`;
 }
