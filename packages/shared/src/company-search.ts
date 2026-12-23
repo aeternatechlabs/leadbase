@@ -8,7 +8,10 @@ import { stateCode } from "./india.js";
  */
 
 export const COMPANY_LIMIT_MIN = 1;
-export const COMPANY_LIMIT_MAX = 100;
+// Leads Finder accepts 100,000 leads per run. B2B Leads has a lower actor-specific cap.
+export const COMPANY_LIMIT_MAX = 100_000;
+export const COMPANY_TERMS_MAX = 50;
+export const COMPANY_LOCATIONS_MAX = 50;
 export const COMPANY_SEARCH_KINDS = ["maps_v1", "strict_v1", "company_v2"] as const;
 export type CompanySearchKind = (typeof COMPANY_SEARCH_KINDS)[number];
 
@@ -59,12 +62,12 @@ const cleanList = (max: number, each: number) =>
 export const companyFiltersSchema = z
   .object({
     website: z.enum(companyWebsiteFilter).default("any"),
-    employeeRanges: z.array(employeeRangeSchema).max(6).default([]),
-    industries: cleanList(5, 80),
-    exclude: cleanList(20, 60),
+    employeeRanges: z.array(employeeRangeSchema).max(12).default([]),
+    industries: cleanList(COMPANY_TERMS_MAX, 80),
+    exclude: cleanList(COMPANY_TERMS_MAX, 60),
     /** Local listing filters only */
     minimumRating: z.number().min(1).max(5).nullable().optional(),
-    categories: cleanList(10, 80),
+    categories: cleanList(COMPANY_TERMS_MAX, 80),
   })
   .default({
     website: "any",
@@ -84,9 +87,9 @@ export const companySearchDraftSchema = z.object({
   refillBelow: z.number().int().min(1).max(100).optional(),
   autoAssign: z.boolean().optional(),
   source: z.enum(["auto", "maps", "crafter", "b2bsearch"]).optional(),
-  jobTitle: z.string().trim().max(80).optional(),
+  jobTitle: z.string().trim().max(1000).optional(),
   businessLineId: z.string().trim().min(1).optional(),
-  teamId: z.string().trim().min(1).optional(),
+  teamId: z.string().trim().min(1).nullable().optional(),
   /** Business type or industry phrases. One phrase is the common case. */
   terms: z
     .array(
@@ -96,11 +99,11 @@ export const companySearchDraftSchema = z.object({
         .pipe(z.string().min(2).max(80)),
     )
     .min(1)
-    .max(10),
+    .max(COMPANY_TERMS_MAX),
   /** One location by default; more only when added explicitly */
-  locations: z.array(locationSchema).min(1).max(5),
+  locations: z.array(locationSchema).min(1).max(COMPANY_LOCATIONS_MAX),
   /** Older snapshots use companyLimit as their discovery ceiling. */
-  rawLimit: z.number().int().min(1).max(100).optional(),
+  rawLimit: z.number().int().min(1).max(COMPANY_LIMIT_MAX).optional(),
   geography: z.enum(["local", "hq"]).optional(),
   namedRequired: z.boolean().optional(),
   sizeMode: z.enum(["reported", "confirmed"]).optional(),
@@ -344,7 +347,7 @@ export function companyDraftFromLegacySearch(input: LegacySearchFields): LegacyS
       .filter((x) => x.length >= 2)
       .map((x) => x.slice(0, 80)),
   )
-    .slice(0, 10)
+    .slice(0, COMPANY_TERMS_MAX)
     .join(", ");
   const locations: CompanyLocation[] = [];
   for (const a of input.areas) {
@@ -354,7 +357,7 @@ export function companyDraftFromLegacySearch(input: LegacySearchFields): LegacyS
       continue;
     }
     if (
-      locations.length < 5 &&
+      locations.length < COMPANY_LOCATIONS_MAX &&
       !locations.some((x) => x.city === l.city && x.state === l.state && x.country === l.country)
     )
       locations.push(l);

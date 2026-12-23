@@ -26,12 +26,16 @@ export const rightsSchema = z.object({
   directoryMonthlyInr: z.number().nonnegative().default(0),
   reviewHourlyInr: z.number().nonnegative().default(0),
 });
-export const sourceApprovalSchema = rightsSchema.pick({
-  approval: true,
-  rateDate: true,
-  retentionDays: true,
-  maps: true,
-});
+export const sourceApprovalSchema = rightsSchema
+  .pick({
+    approval: true,
+    rateDate: true,
+    retentionDays: true,
+    maps: true,
+  })
+  .extend({
+    discoverySources: z.array(z.enum(["crafter", "b2bsearch"])).optional(),
+  });
 export async function rights(db: Tx) {
   const row = await db.setting.findUnique({ where: { key: "sourcing.v2.rights" } });
   return rightsSchema.safeParse(row?.value).data;
@@ -65,13 +69,22 @@ export async function cleanupResearch(db: PrismaClient, now: Date) {
 }
 type Company = Prisma.SourcingCompanyResultGetPayload<{ include: { phones: true } }>;
 type Phone = Company["phones"][number];
-export function internallyAssignable(phone: Phone, named: boolean, now: Date) {
+function reportedDiscoveryPhone(phone: Phone) {
   return (
-    !named &&
+    phone.attribution === "person" &&
+    !!phone.personId &&
+    (phone.source === "Leads Finder" || phone.source === "B2B Leads")
+  );
+}
+
+export function internallyAssignable(phone: Phone, named: boolean, now: Date) {
+  const person = reportedDiscoveryPhone(phone);
+  return (
+    (!named || person) &&
     !!phone.e164 &&
     phone.expiresAt > now &&
     !phone.suppressed &&
-    phone.attribution === "company" &&
+    (phone.attribution === "company" || person) &&
     phone.verification !== "conflict" &&
     !!phone.observedAt &&
     phone.observedAt <= now &&
@@ -112,13 +125,27 @@ export function hasSourceRights(a: Awaited<ReturnType<typeof rights>>, source: s
     return a.structured && a.discoverySources.includes(source);
   return source === "maps" ? a.maps : source === a.directory;
 }
-export async function allowedSource(tx: Tx, r: Company, phone: Phone) {
+export function allowedPersonEvidence(
+  person: { name: string | null; role: string | null; employerEvidence: string } | null | undefined,
+  phone: Phone,
+  internal: boolean,
+) {
+  if (!phone.personId) return true;
+  return (
+    !!person?.name &&
+    !!person.role &&
+    (person.employerEvidence === "current" ||
+      (internal && reportedDiscoveryPhone(phone) && person.employerEvidence === "reported"))
+  );
+}
+
+export async function allowedSource(tx: Tx, r: Company, phone: Phone, internal = false) {
   if (!hasSourceRights(await rights(tx), r.sourceKey)) return false;
   if (phone.personId) {
     const person = await tx.sourcingPerson.findFirst({
       where: { resultId: r.id, id: phone.personId },
     });
-    if (!person?.name || !person.role || person.employerEvidence !== "current") return false;
+    if (!allowedPersonEvidence(person, phone, internal)) return false;
   }
   return true;
 }
@@ -194,6 +221,116 @@ export async function sharedNumber(tx: Tx, r: Company, n: string, now: Date) {
       !(o.domain && o.domain === r.domain && o.displayName === r.displayName) &&
       !(o.legalKey && o.legalKey === r.legalKey),
   );
+}
+
+/** Batch the same read-only conflict checks used when releasing an individual company. */
+export async function resultReadChecks(tx: Tx, companies: Company[], now: Date) {
+  const numbers = [
+    ...new Set(
+      companies.flatMap((company) =>
+        company.phones.flatMap((phone) => (phone.e164 ? [phone.e164] : [])),
+      ),
+    ),
+  ];
+  const places = [...new Set(companies.flatMap((company) => company.listingIds))];
+  const domains = [
+    ...new Set(companies.flatMap((company) => (company.domain ? [company.domain] : []))),
+  ];
+  const legalKeys = [
+    ...new Set(companies.flatMap((company) => (company.legalKey ? [company.legalKey] : []))),
+  ];
+  const urlsFor = (company: Company) =>
+    company.domain
+      ? [
+          company.domain,
+          "https://" + company.domain,
+          "http://" + company.domain,
+          ...(company.website ? [company.website] : []),
+        ]
+      : [];
+  const urls = [...new Set(companies.flatMap(urlsFor))];
+  const candidates = await tx.sourcingCandidate.findMany({
+    where: { employer: { in: legalKeys } },
+    select: { id: true, employer: true },
+  });
+  const [suppressions, contacts, prospects, existingCompanies, otherPhones] = await Promise.all([
+    tx.suppression.findMany({ where: { e164: { in: numbers } }, select: { e164: true } }),
+    tx.contactPhone.findMany({ where: { e164: { in: numbers } }, select: { e164: true } }),
+    tx.prospect.findMany({
+      where: {
+        OR: [
+          { e164: { in: numbers } },
+          { placeId: { in: places } },
+          { domain: { in: domains } },
+          { candidateId: { in: candidates.map((candidate) => candidate.id) } },
+        ],
+      },
+      select: { e164: true, placeId: true, domain: true, candidateId: true },
+    }),
+    tx.company.findMany({
+      where: { OR: [{ employerKey: { in: domains } }, { website: { in: urls } }] },
+      select: { employerKey: true, website: true },
+    }),
+    tx.sourcingPhone.findMany({
+      where: { e164: { in: numbers }, expiresAt: { gt: now }, result: { expiresAt: { gt: now } } },
+      select: {
+        e164: true,
+        result: {
+          select: { id: true, companyKey: true, domain: true, displayName: true, legalKey: true },
+        },
+      },
+    }),
+  ]);
+  const suppressed = new Set(suppressions.map((row) => row.e164));
+  const crmNumbers = new Set([...contacts, ...prospects].map((row) => row.e164));
+  const crmPlaces = new Set(prospects.map((row) => row.placeId));
+  const crmDomains = new Set(prospects.map((row) => row.domain));
+  const crmCandidates = new Set(prospects.map((row) => row.candidateId));
+  const crmLegal = new Set(
+    candidates.filter((row) => crmCandidates.has(row.id)).map((row) => row.employer),
+  );
+  const crmEmployers = new Set(existingCompanies.map((row) => row.employerKey));
+  const crmWebsites = new Set(existingCompanies.map((row) => row.website));
+  const byNumber = new Map<string | null, typeof otherPhones>();
+  for (const phone of otherPhones) {
+    const list = byNumber.get(phone.e164) ?? [];
+    list.push(phone);
+    byNumber.set(phone.e164, list);
+  }
+  return {
+    conflict(company: Company) {
+      if (
+        company.phones.some(
+          (phone) => phone.suppressed || (phone.e164 && suppressed.has(phone.e164)),
+        )
+      )
+        return "Suppressed";
+      if (
+        company.phones.some((phone) => phone.e164 && crmNumbers.has(phone.e164)) ||
+        company.listingIds.some((id) => crmPlaces.has(id)) ||
+        (company.domain &&
+          (crmDomains.has(company.domain) ||
+            crmEmployers.has(company.domain) ||
+            urlsFor(company).some((url) => crmWebsites.has(url)))) ||
+        (company.legalKey && crmLegal.has(company.legalKey))
+      )
+        return "Existing CRM history";
+      return null;
+    },
+    shared(company: Company, number: string) {
+      return (byNumber.get(number) ?? []).some(
+        ({ result: other }) =>
+          other.id !== company.id &&
+          other.companyKey !== company.companyKey &&
+          !(
+            other.domain &&
+            other.domain === company.domain &&
+            other.displayName === company.displayName
+          ) &&
+          !(other.legalKey && other.legalKey === company.legalKey),
+      );
+    },
+  };
 }
 export function score(r: Company, phone: Phone | null) {
   if (!phone || r.matchState !== "match") return null;

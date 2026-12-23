@@ -1,6 +1,8 @@
 "use client";
 
+import { COMPANY_LIMIT_MAX } from "@leadbase/shared";
 import type {
+  B2BPolicy,
   CallMode,
   CompanyResultRow,
   CompanySearchCounts,
@@ -395,7 +397,14 @@ export type PerformanceRow = {
   manualCalls: number;
   callOutcomes: Record<string, number>;
   avgFirstCallMin: number | null;
-  today: { worked: number; limit: number; slotsUsed: number; open: number; holdingLimit: number };
+  today: {
+    worked: number;
+    limit: number;
+    slotsUsed: number;
+    open: number;
+    untouched: number;
+    holdingLimit: number | null;
+  };
   /** Live, not tied to the dates (owner decision, 5 Dec 2026) */
   pending: { untouched: number; retry: number; due: number; later: number; total: number };
 };
@@ -639,6 +648,8 @@ export type SourceApproval = {
   rateDate: string;
   retentionDays: number;
   maps: boolean;
+  discoverySources?: ("crafter" | "b2bsearch")[];
+  allowCalls?: boolean;
 };
 export type SourcingCapabilities = {
   sources: {
@@ -657,6 +668,7 @@ export type SourcingCapabilities = {
   };
   addToProspects: boolean;
   sourceApproval: SourceApproval | null;
+  sourceRates?: Pick<B2BPolicy, "crafter" | "b2bsearch"> | null;
   networkCheck?: boolean;
   spending: {
     monthlyBudgetUsd: number;
@@ -935,8 +947,10 @@ export const companySearchApi = {
       "/api/sourcing/company-searches",
       { method: "POST", body },
     ),
-  run: (id: string, cursor = 0) =>
-    api<CompanyRunDetail>(`/api/sourcing/runs/${id}/companies?cursor=${String(cursor)}&limit=100`),
+  run: (id: string, cursor = 0, limit = 100) =>
+    api<CompanyRunDetail>(
+      `/api/sourcing/runs/${id}/companies?cursor=${String(cursor)}&limit=${String(limit)}`,
+    ),
   release: (
     id: string,
     items: { resultId: string; phoneId?: string | null; revision: number }[],
@@ -1021,7 +1035,7 @@ export const companySearchApi = {
 export const useCompanyRun = (id: string) =>
   useQuery({
     queryKey: ["sourcing", "company-run", id],
-    queryFn: () => companySearchApi.run(id),
+    queryFn: () => companySearchApi.run(id, 0, COMPANY_LIMIT_MAX),
     enabled: Boolean(id),
     refetchInterval: (q) =>
       q.state.data && ["running", "checking"].includes(q.state.data.batch.state) ? 4000 : false,
@@ -1034,7 +1048,8 @@ export function useAssignmentCapacity(ownerId: string | undefined, workDay: stri
       api<{
         day: string;
         limit: number;
-        holdingLimit: number;
+        untouched: number;
+        holdingLimit: number | null;
         open: number;
         room: number;
         used: number;
@@ -1046,7 +1061,32 @@ export function useAssignmentCapacity(ownerId: string | undefined, workDay: stri
   });
 }
 
+export type ProspectUploadInput = {
+  fileName: string;
+  content: string;
+  businessLineId: string;
+  teamId?: string;
+  assignment: "pool" | "round_robin" | "single";
+  agentId?: string;
+  workDay?: string;
+  requestKey?: string;
+};
+
+export type ProspectUploadResult = {
+  total: number;
+  phoneColumns: string[];
+  invalid: number;
+  duplicates: number;
+  suppressed: number;
+  added: number;
+  assigned: number;
+  unassigned: number;
+  workDay: string | null;
+};
+
 export const sourcingApi = {
+  uploadProspects: (body: ProspectUploadInput) =>
+    api<ProspectUploadResult>("/api/sourcing/prospects/upload", { method: "POST", body }),
   createSearch: (body: SearchInput) =>
     api<{ search: SavedSearch }>("/api/sourcing/searches", { method: "POST", body }),
   updateSearch: (id: string, body: SearchInput) =>

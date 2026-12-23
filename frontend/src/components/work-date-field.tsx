@@ -42,8 +42,10 @@ export function WorkDateField({
       {capacity.data ? (
         <p className="mt-2 text-13 text-text-muted" role="status">
           {capacity.data.room} can be assigned for {capacity.data.day}. {capacity.data.used} of{" "}
-          {capacity.data.limit} daily slots used and {capacity.data.open} of{" "}
-          {capacity.data.holdingLimit} open prospects.{" "}
+          {capacity.data.limit} new prospects assigned.{" "}
+          {capacity.data.holdingLimit !== null
+            ? `${capacity.data.untouched} of ${capacity.data.holdingLimit} untouched.`
+            : ""}{" "}
           {capacity.data.hasOverride ? "Individual daily limit." : "Role daily limit."}
         </p>
       ) : null}

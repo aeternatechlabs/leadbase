@@ -273,6 +273,7 @@ export function applyOutcome(
 
 export type Agent = {
   id: string;
+  teamId?: string | null;
   lines: string[];
   /** Untouched prospects the agent holds now (assigned, no outcome) */
   untouched: number;
@@ -281,6 +282,7 @@ export type Agent = {
 
 export type PoolProspect = {
   id: string;
+  strictTeamId?: string | null;
   businessLineId: string;
   recycled: boolean;
   previousOwnerIds: string[];
@@ -323,6 +325,7 @@ export function planDistribution(
         if (!agent) continue;
         const r = room.get(agent.id) ?? 0;
         if (r <= 0 || !agent.lines.includes(p.businessLineId)) continue;
+        if (p.strictTeamId && p.strictTeamId !== agent.teamId) continue;
         if (p.previousOwnerIds.includes(agent.id)) continue;
         const k = key(agent.id, p.businessLineId);
         if (capByLine && (share.get(k) ?? 0) <= 0) continue;

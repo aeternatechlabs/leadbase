@@ -6,6 +6,7 @@ import {
   callModeLabels,
   callModes,
   can,
+  defaults,
   teamCallBlockLabels,
   websiteRuleLabels,
   websiteRules,
@@ -80,12 +81,7 @@ type NumKey = {
 }[keyof SourcingSettings];
 type SettingsSection = "sources" | "distribution" | "calling" | "agents" | "lines";
 
-const spendingKeys: NumKey[] = [
-  "pricePer1000Usd",
-  "filterPricePer1000Usd",
-  "runCapUsd",
-  "monthlyBudgetUsd",
-];
+const spendingKeys: NumKey[] = ["pricePer1000Usd", "filterPricePer1000Usd"];
 
 type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
 
@@ -101,11 +97,11 @@ const numbers: {
   // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
   {
     key: "dailyLimit",
-    label: "Agent daily allowance",
-    hint: "Applies across all business lines.",
+    label: "New prospects per agent per day",
+    hint: "Across all business lines. Follow-ups and retries are separate.",
     min: 0,
   },
-  { key: "teamLeadDailyLimit", label: "Team lead daily allowance", min: 0 },
+  { key: "teamLeadDailyLimit", label: "New prospects per team lead per day", min: 0 },
   {
     key: "refillDays",
     label: "Reserve stock (days)",
@@ -142,12 +138,12 @@ const numbers: {
   },
   {
     key: "runCapUsd",
-    label: "Per-run charge cap (USD)",
-    hint: "Minimum $0.50.",
+    label: "Automatic search charge cap (USD)",
+    hint: "Minimum $0.50. Manual searches use their quoted charge.",
     step: "0.01",
     min: 0.5,
   },
-  { key: "monthlyBudgetUsd", label: "Monthly Apify budget (USD)", step: "0.01", min: 0 },
+  { key: "monthlyBudgetUsd", label: "Monthly automation budget (USD)", step: "0.01", min: 0 },
 ];
 const times: { key: TimeKey; label: string }[] = [
   { key: "distributionTime", label: "Distribution time (IST)" },
@@ -208,7 +204,14 @@ function SettingsForm({
         setErrors(err.details);
         const field = Object.keys(err.details)[0];
         const number = numbers.find((n) => n.key === field);
-        if (number) onSectionChange(spendingKeys.includes(number.key) ? "sources" : "distribution");
+        if (number)
+          onSectionChange(
+            spendingKeys.includes(number.key)
+              ? "sources"
+              : ["dailyLimit", "teamLeadDailyLimit"].includes(number.key)
+                ? "agents"
+                : "distribution",
+          );
         else if (times.some((t) => t.key === field)) onSectionChange("distribution");
         else if (field === "callerId140" || field === "plivoCallerId140")
           onSectionChange("calling");
@@ -223,30 +226,40 @@ function SettingsForm({
     <form
       onSubmit={(e) => void submit(e)}
       noValidate
-      hidden={section === "agents"}
+
       className="max-w-4xl space-y-5"
     >
-      {section === "sources" || section === "distribution" ? (
+      {section === "sources" || section === "distribution" || section === "agents" ? (
         <>
           {(section === "sources"
-            ? [{ title: "Pricing and limits", fields: spendingKeys }]
-            : [
-                {
-                  title: "Capacity and refill",
-                  fields: [
-                    "dailyLimit",
-                    "teamLeadDailyLimit",
-                    "refillDays",
-
-                    "defaultMaxPlaces",
-                    "areaCooldownDays",
-                  ] as NumKey[],
-                },
-                {
-                  title: "Prospect follow-up",
-                  fields: ["recycleDays", "unansweredBeforeClose", "attentionAgeDays"] as NumKey[],
-                },
-              ]
+            ? [{ title: "Maps pricing", fields: spendingKeys }]
+            : section === "agents"
+              ? [
+                  {
+                    title: "Daily new prospects",
+                    fields: ["dailyLimit", "teamLeadDailyLimit"] as NumKey[],
+                  },
+                ]
+              : [
+                  {
+                    title: "Automatic refill and spending",
+                    fields: [
+                      "runCapUsd",
+                      "monthlyBudgetUsd",
+                      "refillDays",
+                      "defaultMaxPlaces",
+                      "areaCooldownDays",
+                    ] as NumKey[],
+                  },
+                  {
+                    title: "Prospect follow-up",
+                    fields: [
+                      "recycleDays",
+                      "unansweredBeforeClose",
+                      "attentionAgeDays",
+                    ] as NumKey[],
+                  },
+                ]
           ).map(({ title, fields }) => (
             <FieldsetCard key={title} title={title}>
               <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
@@ -275,15 +288,16 @@ function SettingsForm({
                 {fields.includes("dailyLimit") ? (
                   <Field
                     id="ss-holdingLimit"
-                    label="Maximum open prospects per person"
-                    hint="Leave blank for twice each person's daily allowance."
+                    label="Optional maximum untouched queue"
+                    hint="Leave blank for no queue limit. Follow-ups and retries are excluded."
                     error={errors.holdingLimit?.[0]}
                   >
                     <Input
                       id="ss-holdingLimit"
                       type="number"
                       min={0}
-                      max={1000}
+                      max={10000}
+                      placeholder="No limit"
                       value={s.holdingLimit ?? ""}
                       onChange={(event) =>
                         setS({
@@ -581,19 +595,19 @@ function AgentRow({
                 Pause sourcing
               </label>
               <div className="flex items-center gap-2">
-                <Label htmlFor={`ao-${a.id}`}>Daily allowance override</Label>
+                <Label htmlFor={`ao-${a.id}`}>Daily new-prospect override</Label>
                 <Input
                   id={`ao-${a.id}`}
                   type="number"
                   min={0}
-                  max={500}
+                  max={10000}
                   value={limit}
                   placeholder={String(a.effectiveLimit)}
                   onChange={(e) => setLimit(e.target.value)}
                   onBlur={() =>
                     void update(
                       { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                      `${a.name}: prospects held at once saved`,
+                      `${a.name}: daily new-prospect allowance saved`,
                     )
                   }
                   className="h-8 w-24"
@@ -971,7 +985,13 @@ const sourceLabels: Record<SourceStatus, string> = {
   unavailable: "Unavailable",
 };
 
-function SourceApprovalForm({ initial }: { initial: SourceApproval | null }) {
+function SourceApprovalForm({
+  initial,
+  initialRates,
+}: {
+  initial: SourceApproval | null;
+  initialRates: SourcingCapabilities["sourceRates"];
+}) {
   const client = useQueryClient();
   const [value, setValue] = useState<SourceApproval>(
     initial ?? {
@@ -979,14 +999,23 @@ function SourceApprovalForm({ initial }: { initial: SourceApproval | null }) {
       rateDate: "",
       retentionDays: 30,
       maps: false,
+      discoverySources: [],
+      allowCalls: false,
     },
   );
+  const [rates, setRates] = useState(
+    initialRates ?? { crafter: defaults.crafter, b2bsearch: defaults.b2bsearch },
+  );
+  const selected = value.discoverySources ?? [];
   const [busy, setBusy] = useState(false);
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setBusy(true);
     try {
-      await api("/api/sourcing/v2/source-approval", { method: "PUT", body: value });
+      await api("/api/sourcing/v2/source-approval", {
+        method: "PUT",
+        body: { ...value, discoverySources: selected, rates },
+      });
       await Promise.all([
         client.invalidateQueries({ queryKey: sourcingKeys.settings }),
         client.invalidateQueries({ queryKey: ["sourcing"] }),
@@ -1039,6 +1068,62 @@ function SourceApprovalForm({ initial }: { initial: SourceApproval | null }) {
         Approve Google Maps business searches
         <Switch checked={value.maps} onCheckedChange={(maps) => setValue({ ...value, maps })} />
       </label>
+      {(["crafter", "b2bsearch"] as const).map((provider) => (
+        <div key={provider} className="space-y-2">
+          <label className="flex items-center justify-between gap-3 text-sm">
+            {provider === "crafter" ? "Approve Leads Finder" : "Approve B2B Leads"}
+            <Switch
+              checked={selected.includes(provider)}
+              onCheckedChange={(checked) =>
+                setValue({
+                  ...value,
+                  discoverySources: checked
+                    ? [...selected, provider]
+                    : selected.filter((item) => item !== provider),
+                })
+              }
+            />
+          </label>
+          {selected.includes(provider) ? (
+            <details className="rounded-input border border-border p-3">
+              <summary className="cursor-pointer text-13 font-medium">Provider rates (USD)</summary>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    ["perThousand", "Per 1,000 results"],
+                    ["mobilePerThousand", "Phone add-on per 1,000"],
+                    ["start", "Run start fee"],
+                    ["minimum", "Minimum charge"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <Field key={key} id={provider + "-" + key} label={label}>
+                    <Input
+                      id={provider + "-" + key}
+                      type="number"
+                      min={key === "minimum" ? 0.01 : 0}
+                      step="any"
+                      value={rates[provider][key]}
+                      onChange={(event) =>
+                        setRates({
+                          ...rates,
+                          [provider]: { ...rates[provider], [key]: Number(event.target.value) },
+                        })
+                      }
+                    />
+                  </Field>
+                ))}
+              </div>
+            </details>
+          ) : null}
+        </div>
+      ))}
+      <label className="flex items-center justify-between gap-3 text-sm">
+        Allow approved sourced prospects to be called
+        <Switch
+          checked={value.allowCalls ?? false}
+          onCheckedChange={(allowCalls) => setValue({ ...value, allowCalls })}
+        />
+      </label>
       <Button type="submit" disabled={busy}>
         Save source approval
       </Button>
@@ -1049,14 +1134,19 @@ function SourceApprovalForm({ initial }: { initial: SourceApproval | null }) {
 function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean }) {
   const client = useQueryClient();
   const [busy, setBusy] = useState(false);
-  async function toggle(
-    key: "discovery" | "enrichment" | "manualAssignment" | "autoAssign" | "refill",
-  ) {
+  async function toggle(key: "manual" | "enrichment" | "autoAssign" | "refill") {
     setBusy(true);
     try {
       await api("/api/sourcing/v2/rollout", {
         method: "PUT",
-        body: { ...c.rollout, [key]: !c.rollout[key] },
+        body:
+          key === "manual"
+            ? {
+                ...c.rollout,
+                discovery: !(c.rollout.discovery && c.rollout.manualAssignment),
+                manualAssignment: !(c.rollout.discovery && c.rollout.manualAssignment),
+              }
+            : { ...c.rollout, [key]: !c.rollout[key] },
       });
       await Promise.all([
         client.invalidateQueries({ queryKey: sourcingKeys.settings }),
@@ -1071,8 +1161,8 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
   }
   const sources: { name: string; status: SourceStatus; note?: string }[] = [
     { name: "Local business search (Maps)", status: c.sources.maps },
-    { name: "Lead Finder", status: c.sources.crafter },
-    { name: "B2BSearch contact lookup", status: c.sources.b2bsearch },
+    { name: "Leads Finder", status: c.sources.crafter },
+    { name: "B2B Leads", status: c.sources.b2bsearch },
     {
       name: "Company directory (size and HQ filters)",
       status: c.sources.companyDirectory,
@@ -1105,52 +1195,57 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
           </li>
         ))}
       </ul>
-      <dl className="my-4 grid gap-4 border-y border-border py-4 text-sm sm:grid-cols-2">
-        {[
-          ["Monthly budget", usd(c.spending.monthlyBudgetUsd * 1_000_000)],
-          ["Per-run cap", usd(c.spending.runCapUsd * 1_000_000)],
-          ["Used or reserved this month", usd(c.spending.spentThisMonthMicroUsd)],
-          [
-            "Apify monthly limit",
-            c.spending.providerLimitUsd == null
-              ? "Unknown"
-              : usd(c.spending.providerLimitUsd * 1_000_000),
-          ],
-          [
-            "Apify usage",
-            c.spending.providerUsedUsd == null
-              ? "Unknown"
-              : usd(c.spending.providerUsedUsd * 1_000_000),
-          ],
-          ["Reserved for pending searches", usd(c.spending.pendingMicroUsd)],
-          [
-            "Available after limits",
-            c.spending.availableMicroUsd == null ? "Unknown" : usd(c.spending.availableMicroUsd),
-          ],
-        ].map(([label, value]) => (
-          <div key={label}>
-            <dt className="text-text-muted">{label}</dt>
-            <dd className="font-semibold tabular-nums">{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {c.spending.availableMicroUsd === 0 ? (
-        <InlineAlert tone="info" className="mb-4">
-          No search funds are available.{" "}
-          {c.spending.providerLimitUsd != null &&
-          c.spending.providerLimitUsd <= c.spending.monthlyBudgetUsd
-            ? "Check the monthly usage limit in Apify."
-            : "Check the Leadbase monthly budget below."}{" "}
-          Pending search reservations also count toward the limit.
-        </InlineAlert>
-      ) : null}
-      <div className="mb-5">
-        <BudgetMeter
-          label="Monthly sourcing budget used"
-          spent={c.spending.spentThisMonthMicroUsd}
-          cap={c.spending.monthlyBudgetUsd * 1_000_000}
-        />
-      </div>
+      <details className="my-3 rounded-input border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">
+          Usage and automation budgets
+        </summary>
+        <dl className="my-4 grid gap-4 border-y border-border py-4 text-sm sm:grid-cols-2">
+          {[
+            ["Monthly automation budget", usd(c.spending.monthlyBudgetUsd * 1_000_000)],
+            ["Automatic run cap", usd(c.spending.runCapUsd * 1_000_000)],
+            ["Used or reserved this month", usd(c.spending.spentThisMonthMicroUsd)],
+            [
+              "Apify monthly limit",
+              c.spending.providerLimitUsd == null
+                ? "Unknown"
+                : usd(c.spending.providerLimitUsd * 1_000_000),
+            ],
+            [
+              "Apify usage",
+              c.spending.providerUsedUsd == null
+                ? "Unknown"
+                : usd(c.spending.providerUsedUsd * 1_000_000),
+            ],
+            ["Reserved for pending searches", usd(c.spending.pendingMicroUsd)],
+            [
+              "Available for automation",
+              c.spending.availableMicroUsd == null ? "Unknown" : usd(c.spending.availableMicroUsd),
+            ],
+          ].map(([label, value]) => (
+            <div key={label}>
+              <dt className="text-text-muted">{label}</dt>
+              <dd className="font-semibold tabular-nums">{value}</dd>
+            </div>
+          ))}
+        </dl>
+        {c.spending.availableMicroUsd === 0 ? (
+          <InlineAlert tone="info" className="mb-4">
+            The automatic search budget has been reached.{" "}
+            {c.spending.providerLimitUsd != null &&
+            c.spending.providerLimitUsd <= c.spending.monthlyBudgetUsd
+              ? "Check the monthly usage limit in Apify."
+              : "Check the Leadbase monthly budget below."}{" "}
+            Pending search reservations also count toward the limit.
+          </InlineAlert>
+        ) : null}
+        <div className="mb-5">
+          <BudgetMeter
+            label="Monthly sourcing spend"
+            spent={c.spending.spentThisMonthMicroUsd}
+            cap={c.spending.monthlyBudgetUsd * 1_000_000}
+          />
+        </div>
+      </details>
       <section className="my-3 text-sm" aria-labelledby="search-permissions">
         <h3 id="search-permissions" className="font-medium">
           Search and assignment permissions
@@ -1158,22 +1253,19 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
         {admin ? (
           <FreshSessionFields>
             <div className="mt-3 grid gap-3">
-              {(
-                [
-                  ["discovery", "Enable lead search"],
-                  ["manualAssignment", "Allow managers to add results to Prospects"],
-                ] as const
-              ).map(([key, label]) => (
-                <label key={key} className="flex items-center justify-between gap-3">
-                  {label}
-                  <Switch
-                    aria-label={label}
-                    checked={!!c.rollout[key]}
-                    disabled={busy}
-                    onCheckedChange={() => void toggle(key)}
-                  />
-                </label>
-              ))}
+              <label className="flex items-center justify-between gap-3">
+                Enable lead search and assignment
+                <Switch
+                  aria-label="Enable lead search and assignment"
+                  checked={!!c.rollout.discovery && !!c.rollout.manualAssignment}
+                  disabled={busy}
+                  onCheckedChange={() => void toggle("manual")}
+                />
+              </label>
+              <p className="text-13 text-text-muted">
+                Manual searches show a maximum charge before starting. Apify applies its account
+                limits.
+              </p>
               {c.rollout.manualAssignment && !c.addToProspects ? (
                 <p className="text-text-muted">
                   Save a search source approval to add results to Prospects.
@@ -1213,13 +1305,14 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
         )}
       </section>
       {admin ? (
-        <details
-          className="my-4 rounded-lg border border-border p-4"
-          open={c.sources.maps === "needs_approval" || c.sources.maps === "rates_out_of_date"}
-        >
+        <details className="my-4 rounded-lg border border-border p-4">
           <summary className="cursor-pointer font-medium text-sm">Search source approval</summary>
           <FreshSessionFields>
-            <SourceApprovalForm key={JSON.stringify(c.sourceApproval)} initial={c.sourceApproval} />
+            <SourceApprovalForm
+              key={JSON.stringify([c.sourceApproval, c.sourceRates])}
+              initial={c.sourceApproval}
+              initialRates={c.sourceRates}
+            />
           </FreshSessionFields>
         </details>
       ) : null}
@@ -1319,19 +1412,16 @@ export function SourcingSettingsView() {
   };
   const requestedSection = url.get("section") as SettingsSection;
   const section =
-    selected ??
-    (sections.some(([key]) => key === requestedSection)
-      ? requestedSection
-      : canSettings
-        ? "lines"
-        : "agents");
+    selected ?? (sections.some(([key]) => key === requestedSection) ? requestedSection : "agents");
   return (
     <>
       <PageHeader
         title="Lead Generation"
         description="Manage lead sources, assignment and calling."
       />
-      <WorkClock />
+      {section === "agents" || section === "calling" || section === "distribution" ? (
+        <WorkClock />
+      ) : null}
       <nav
         aria-label="Lead Generation settings"
         className="mb-5 flex max-w-4xl flex-wrap gap-1 border-b border-border"
@@ -1382,7 +1472,7 @@ export function SourcingSettingsView() {
           ) : null}
           {canSettings ? (
             <>
-              {section !== "agents" ? <FreshSessionNotice /> : null}
+              <FreshSessionNotice />
               <FreshSessionFields>
                 <SettingsForm
                   initial={settings.data.sourcing}

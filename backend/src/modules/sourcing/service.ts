@@ -25,6 +25,7 @@ import {
 } from "./research.js";
 import { filterCount } from "@leadbase/shared";
 import { directory } from "./directory.js";
+import { prospectUploadSchema, readProspectUpload } from "./upload.js";
 import { checkPhone } from "./network.js";
 import { quality } from "./quality.js";
 import { comparison } from "./comparison.js";
@@ -44,11 +45,12 @@ import {
   stableStringify,
   upsertMapsResult,
 } from "./company.js";
-import { guard, policy, eligible, block as heldBack } from "./coverage.js";
+import { guard, policy, eligible, key as B2B_POLICY_KEY, block as heldBack } from "./coverage.js";
 import { assignmentDay, workloadFor } from "./unified/workload.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
+  COMPANY_LIMIT_MAX,
   companyV2RolloutSchema,
   normalizeCompanySearchDraft,
   strictSchema,
@@ -384,7 +386,7 @@ export const agentInputSchema = z.object({
   businessLineIds: z.array(z.string().min(1).max(64)).max(10).optional(),
   onDuty: z.boolean().optional(),
   sourcingPaused: z.boolean().optional(),
-  dailyLimitOverride: z.number().int().min(0).max(500).nullable().optional(),
+  dailyLimitOverride: z.number().int().min(0).max(10000).nullable().optional(),
   /** Phase 8A.1: the agent's call mode; null goes back to the default (§11.5 step 11) */
   callMode: callModeSchema.nullable().optional(),
 });
@@ -642,7 +644,7 @@ export const evidenceCorrectionSchema = z.object({
 });
 export const companyRunQuerySchema = z.object({
   cursor: z.coerce.number().int().min(0).default(0),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
+  limit: z.coerce.number().int().min(1).max(COMPANY_LIMIT_MAX).default(50),
 });
 
 export function createSourcingService(
@@ -1041,6 +1043,7 @@ export function createSourcingService(
       },
       select: {
         id: true,
+        teamId: true,
         businessLineIds: true,
         dailyLimitOverride: true,
         roleRef: { select: { name: true } },
@@ -1049,7 +1052,13 @@ export function createSourcingService(
     return Promise.all(
       users.map(async (u) => {
         const workload = await workloadFor(tx, u, s, day, istDay(now));
-        return { id: u.id, lines: linesOf(u, s), untouched: 0, limit: workload.room };
+        return {
+          id: u.id,
+          teamId: u.teamId,
+          lines: linesOf(u, s),
+          untouched: 0,
+          limit: workload.room,
+        };
       }),
     );
   }
@@ -1394,9 +1403,22 @@ export function createSourcingService(
   const v2Lock = (tx: Tx) =>
     tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
 
-  function manualMapsOnly(draft: CompanySearchDraft, provider: Source) {
-    return (
-      provider === "maps" && draft.policyVersion === 3 && !draft.refillBelow && !draft.verifyMobiles
+  function manualDiscovery(draft: CompanySearchDraft) {
+    return draft.policyVersion === 3 && !draft.refillBelow && !draft.verifyMobiles;
+  }
+
+  async function manualSourceCard(db: Tx, provider: Source) {
+    const approval = await rights(db);
+    const rates = await policy(db);
+    return digest(
+      stableStringify({
+        provider,
+        approved: hasSourceRights(approval, provider),
+        retentionDays: approval?.retentionDays,
+        ...(provider !== "maps"
+          ? { rates: rates[provider], rateDate: rates.rateDate, enabled: rates.enabled }
+          : {}),
+      }),
     );
   }
 
@@ -1412,14 +1434,15 @@ export function createSourcingService(
         businessLineId: ["Business line not found."],
       });
     const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
-    let teamId = draft.teamId ?? auth.user.teamId ?? null;
+    const scope = manageScope(auth);
+    let teamId = draft.teamId === undefined ? (auth.user.teamId ?? null) : draft.teamId;
+    if (scope !== "all") teamId = scope?.teamId ?? null;
     if (draft.teamId) {
       const team = await prisma.team.findUnique({ where: { id: draft.teamId } });
       if (!team)
         throw new AppError("validation_failed", "Choose an existing team.", {
           teamId: ["Team not found."],
         });
-      const scope = manageScope(auth);
       if (scope !== "all" && scope?.teamId !== draft.teamId)
         throw new AppError("forbidden", "You can only search for your own team.");
     }
@@ -1428,6 +1451,37 @@ export function createSourcingService(
       : null;
     if (!team) teamId = null;
     return { s, line, rule, teamId, team };
+  }
+
+  // One Maps run can search several keywords at the same location. Group equal
+  // per-keyword quantities so the sum of the requested listings stays exact.
+  function discoveryJobs(draft: CompanySearchDraft, provider: Source, total: number) {
+    const jobs: { terms: string[]; loc: CompanyLocation; n: number; perTerm: number }[] = [];
+    if (provider !== "maps") {
+      const loc = draft.locations[0];
+      if (loc) jobs.push({ terms: draft.terms, loc, n: total, perTerm: total });
+      return jobs;
+    }
+    const allocations = splitAllowance(total, draft.terms.length * draft.locations.length);
+    let index = 0;
+    for (const loc of draft.locations) {
+      const byQuantity = new Map<number, string[]>();
+      for (const term of draft.terms) {
+        const n = allocations[index++] ?? 0;
+        if (!n) continue;
+        if (!manualDiscovery(draft)) {
+          jobs.push({ terms: [term], loc, n, perTerm: n });
+          continue;
+        }
+        const terms = byQuantity.get(n) ?? [];
+        terms.push(term);
+        byQuantity.set(n, terms);
+      }
+      for (const [perTerm, terms] of byQuantity) {
+        jobs.push({ terms, loc, n: perTerm * terms.length, perTerm });
+      }
+    }
+    return jobs;
   }
 
   async function v2Preview(
@@ -1448,7 +1502,7 @@ export function createSourcingService(
     const candidates = sourceCandidates(draft);
     const failures: string[] = [];
     let selected: Source | undefined;
-    let providerLimit = 100;
+    let providerLimit = COMPANY_LIMIT_MAX;
     if (!rollout.discovery) blockers.push("Company search is not enabled yet.");
     else if (!deps.apify) blockers.push("Ask an admin to connect Apify.");
     else if (!deps.webhookUrl) blockers.push("Ask an admin to finish connecting Apify.");
@@ -1460,12 +1514,15 @@ export function createSourcingService(
       }
       if (
         !hasSourceRights(a, candidate) ||
-        (candidate !== "maps" && (!pricing.enabled || !pricing[candidate].approved))
+        (candidate !== "maps" &&
+          ((!manualDiscovery(draft) && !pricing.enabled) || !pricing[candidate].approved))
       ) {
         failures.push(
           candidate === "maps"
             ? "Google Maps needs approval in Lead Generation settings."
-            : "Ask an admin to enable a company or contact source for these filters.",
+            : draft.source === candidate
+              ? `${sources[candidate].name} needs source approval and confirmed rates in Lead Generation settings.`
+              : "Ask an admin to enable a company or contact source for these filters.",
         );
         continue;
       }
@@ -1490,13 +1547,13 @@ export function createSourcingService(
           );
           continue;
         }
-        if (draft.namedRequired) {
+        if (draft.namedRequired && !manualDiscovery(draft)) {
           failures.push(
             "Named mobiles are unavailable for assignment. Search for business numbers.",
           );
           continue;
         }
-        const cap = candidate === "b2bsearch" && plan === "FREE" ? 25 : 100;
+        const cap = candidate === "b2bsearch" ? (plan === "FREE" ? 25 : 10_000) : COMPANY_LIMIT_MAX;
         const quantity = Math.min(cap, draft.rawLimit ?? draft.companyLimit);
         const maxCharge =
           Math.ceil(
@@ -1505,8 +1562,10 @@ export function createSourcingService(
               rate.start + (quantity * (rate.perThousand + rate.mobilePerThousand)) / 1_000,
             ) * 100,
           ) / 100;
-        if (maxCharge > s.runCapUsd) {
-          failures.push("Reduce the result limit to fit the search budget.");
+        if (!manualDiscovery(draft) && maxCharge > s.runCapUsd) {
+          failures.push(
+            `The estimated charge is $${maxCharge.toFixed(2)}. The configured per-run budget is $${s.runCapUsd.toFixed(2)}. Adjust the quantity or spending limit.`,
+          );
           continue;
         }
         try {
@@ -1514,8 +1573,8 @@ export function createSourcingService(
             providers[candidate],
             structuredInput(candidate, draft, quantity),
           );
-        } catch {
-          failures.push("The source could not accept these filters. Review the search details.");
+        } catch (error) {
+          failures.push("The source rejected these filters. " + apifyErrorMessage(error));
           continue;
         }
         providerLimit = cap;
@@ -1544,7 +1603,7 @@ export function createSourcingService(
       );
     }
     const provider = selected ?? candidates[0];
-    const directMaps = manualMapsOnly(draft, provider);
+    const manual = manualDiscovery(draft);
     const actor = provider === "maps" ? GOOGLE_MAPS_ACTOR : providers[provider];
     const rate = provider === "maps" ? null : pricing[provider];
     if (selected && provider !== "maps")
@@ -1576,8 +1635,6 @@ export function createSourcingService(
         warnings.unshift(
           "Adding results to Prospects is off. Enable it in Lead Generation settings.",
         );
-      if (draft.rawLimit && draft.rawLimit > draft.companyLimit)
-        blockers.push("Listing limit exceeds the requested number.");
     }
     const effectiveWebsite =
       rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
@@ -1599,30 +1656,39 @@ export function createSourcingService(
           minRating: draft.filters.minimumRating ?? null,
         }) *
           Math.max(s.filterPricePer1000Usd, (a?.filterMicro ?? 1000) / 1000);
-    if (!rate && (!s.pricePer1000Usd || (!directMaps && a && ![50, 200].includes(a.startMicro))))
+    if (!rate && (!s.pricePer1000Usd || (!manual && a && ![50, 200].includes(a.startMicro))))
       blockers.push("Review the Maps rate card before starting.");
-    const groups = draft.terms.length * draft.locations.length;
+    const combinations = rate ? 1 : draft.terms.length * draft.locations.length;
+    const wanted = draft.rawLimit ?? draft.companyLimit;
     const effectiveLimit = Math.min(
-      draft.rawLimit ?? draft.companyLimit,
-      rate || directMaps ? providerLimit : maxCompaniesForCap(price, s.runCapUsd) * groups,
-      100,
+      wanted,
+      rate || manual ? providerLimit : maxCompaniesForCap(price, s.runCapUsd) * combinations,
     );
-    if (effectiveLimit < groups) blockers.push("Insufficient raw rows for the selected jobs.");
-    const alloc = splitAllowance(effectiveLimit, groups);
+    if (effectiveLimit < combinations)
+      blockers.push(
+        `Use at least ${combinations} listings to cover every keyword and location combination.`,
+      );
+    if (effectiveLimit < wanted)
+      warnings.push(
+        `The current provider plan or budget allows ${effectiveLimit} of the requested ${wanted} listings.`,
+      );
+    const jobs = discoveryJobs(draft, provider, effectiveLimit);
+    const groups = jobs.length;
     const structuredEstimate = rate
       ? Math.ceil(rate.start * MICRO + effectiveLimit * price * 1000)
       : 0;
     const maximumMicroUsd = rate
       ? Math.ceil(Math.max(rate.minimum * MICRO, structuredEstimate) / 10000) * 10000
-      : alloc.reduce((n, k) => n + Math.round(mapsRunCapUsd(k, price) * MICRO), 0);
-    if (maximumMicroUsd > s.runCapUsd * MICRO && rate)
+      : jobs.reduce((n, job) => n + Math.round(mapsRunCapUsd(job.n, price) * MICRO), 0);
+    if (!manual && maximumMicroUsd > s.runCapUsd * MICRO && rate)
       blockers.push("Reduce the number of leads to fit the spending limit.");
     const estimateMicroUsd = rate
       ? structuredEstimate
-      : alloc.reduce((n, k) => n + mapsRunEstimateMicro(k, price), 0);
-    // Manual Maps runs send the quoted charge cap to Apify, which enforces its account limits.
-    const real = selected && !directMaps ? await realUsage() : null;
-    const sp = directMaps ? null : await spend(prisma, now, real);
+      : jobs.reduce((n, job) => n + mapsRunEstimateMicro(job.n, price), 0);
+    // Every manually confirmed search sends its quoted maximum to Apify.
+    // CRM automation and verification budgets apply to unattended/extra paid operations.
+    const real = selected && !manual ? await realUsage() : null;
+    const sp = manual ? null : await spend(prisma, now, real);
     const funds = sp
       ? await allowance(
           prisma,
@@ -1635,8 +1701,7 @@ export function createSourcingService(
           sp.heldMicro,
         )
       : null;
-    const card =
-      funds?.card ?? digest(stableStringify({ maps: a?.maps, retentionDays: a?.retentionDays }));
+    const card = funds?.card ?? (await manualSourceCard(prisma, provider));
     const verification =
       draft.verifyMobiles &&
       draft.policyVersion === 3 &&
@@ -1713,7 +1778,7 @@ export function createSourcingService(
         : "Some listings may have no phone or already be in Prospects.",
     );
     const filters = [
-      "Local operating address. Target " +
+      (provider === "maps" ? "Business location. Target " : "Employer location. Target ") +
         String(draft.companyLimit) +
         " new qualified companies. " +
         String(effectiveLimit) +
@@ -1755,7 +1820,7 @@ export function createSourcingService(
       lineId: line.id,
       teamId,
       price,
-      cap: directMaps ? maximumMicroUsd / MICRO : s.runCapUsd,
+      cap: manual ? maximumMicroUsd / MICRO : s.runCapUsd,
       card,
       rollout,
       user: auth.user.id,
@@ -1830,23 +1895,12 @@ export function createSourcingService(
     const preview = await v2Preview(auth, draft, now, input.quoteFingerprint);
     if (preview.blockers.length || preview.quoteFingerprint !== input.quoteFingerprint)
       heldBack(preview.blockers[0] ?? "The plan changed. Preview again.");
-    const directMaps = manualMapsOnly(draft, preview.provider);
+    const manual = manualDiscovery(draft);
     const { s, line, rule, teamId } = await v2Context(auth, draft);
     const effectiveWebsite =
       rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
-    const groups: { term: string; loc: CompanyLocation; n: number }[] = [];
-    const alloc = splitAllowance(
-      preview.effectiveLimit,
-      draft.terms.length * draft.locations.length,
-    );
-    let gi = 0;
-    for (const loc of draft.locations)
-      for (const term of draft.terms) {
-        const n = alloc[gi] ?? 0;
-        gi += 1;
-        if (n > 0) groups.push({ term, loc, n });
-      }
-    const real = directMaps ? null : await realUsage();
+    const groups = discoveryJobs(draft, preview.provider, preview.effectiveLimit);
+    const real = manual ? null : await realUsage();
     const created = await prisma.$transaction(
       async (tx) => {
         await v2Lock(tx);
@@ -1881,15 +1935,13 @@ export function createSourcingService(
         )
           heldBack("Line or automation settings changed.");
         if (!liveFlags.discovery) heldBack("Lead search is off.");
-        if (directMaps) {
+        if (manual) {
           const approval = await rights(tx);
           if (
-            !approval?.maps ||
-            digest(
-              stableStringify({ maps: approval.maps, retentionDays: approval.retentionDays }),
-            ) !== preview.card
+            !hasSourceRights(approval, preview.provider) ||
+            (await manualSourceCard(tx, preview.provider)) !== preview.card
           )
-            heldBack("Maps source approval changed. Preview again.");
+            heldBack("Source approval or rates changed. Preview again.");
         } else {
           const sp = await spend(tx, now, real);
           const funds = await allowance(
@@ -1999,8 +2051,8 @@ export function createSourcingService(
               ? structuredInput(preview.provider, draft, g.n)
               : actorInput(
                   {
-                    searchTerms: [g.term],
-                    maxPlaces: g.n,
+                    searchTerms: g.terms,
+                    maxPlaces: g.perTerm,
                     categories: draft.filters.categories,
                     website: effectiveWebsite === "listed" ? "with" : effectiveWebsite,
                     skipClosed: false,
@@ -2100,7 +2152,7 @@ export function createSourcingService(
       const snapshot = (
         await prisma.searchVersion.findUniqueOrThrow({ where: { id: run.versionId ?? "" } })
       ).snapshot as unknown as {
-        groups: { term: string; loc: CompanyLocation; n: number }[];
+        groups: ReturnType<typeof discoveryJobs>;
         effectiveWebsite: string;
         draft: CompanySearchDraft;
       };
@@ -2111,8 +2163,8 @@ export function createSourcingService(
           ? structuredInput(preview.provider, snapshot.draft, g.n)
           : actorInput(
               {
-                searchTerms: [g.term],
-                maxPlaces: g.n,
+                searchTerms: g.terms,
+                maxPlaces: g.perTerm,
                 categories: snapshot.draft.filters.categories,
                 website:
                   snapshot.effectiveWebsite === "listed" ? "with" : snapshot.effectiveWebsite,
@@ -2218,6 +2270,7 @@ export function createSourcingService(
     let offset = run.cursor;
     let diagnostics = 0;
     let delivered = 0;
+    let seenData = run.deliveredRows;
     let excluded = 0;
     const reasons = { ...(run.rejectionCounts as Record<string, number>) };
     let duplicates = 0;
@@ -2232,8 +2285,8 @@ export function createSourcingService(
     let outcome: string | null = null;
     let outcomeNote: string | null = null;
     const PAGE = 50;
-    const MAX_PAGES = 40;
     const allowance = Math.max(run.requested * 4, run.requested + 100);
+    const MAX_PAGES = Math.ceil(allowance / PAGE) + 1;
     try {
       if (!datasetId) throw Error("No dataset for this run.");
       let pages = 0;
@@ -2262,10 +2315,14 @@ export function createSourcingService(
           );
           if (d.kind === "data") {
             const place = source === "maps" ? (listing ?? asMapsPlace(item)) : employer(item, d);
-            if (place && offset + i >= run.requested) unsupported++;
             if (place) {
-              places.push({ row: offset + i, place });
               delivered += 1;
+              seenData += 1;
+              if (seenData <= run.requested) places.push({ row: offset + i, place });
+              else {
+                excluded++;
+                reasons["Over requested quantity"] = (reasons["Over requested quantity"] ?? 0) + 1;
+              }
             } else malformed += 1;
           } else if (d.kind === "diagnostic") {
             diagnostics += 1;
@@ -2296,8 +2353,7 @@ export function createSourcingService(
                   : !a?.structured ||
                     !a.discoverySources.includes(source) ||
                     !p[source].approved) ||
-                expiresAt <= now ||
-                row >= run.requested
+                expiresAt <= now
               ) {
                 excluded++;
                 reasons["Outside authorized scope"] =
@@ -3965,7 +4021,7 @@ export function createSourcingService(
     async exportCompanies(auth: AuthContext, id: string, meta: AuditMeta, filter?: unknown) {
       if (!can(auth.permissions, "data.export"))
         throw new AppError("forbidden", "Export permission required.");
-      const detail = await this.companyRun(auth, id, { cursor: 0, limit: 100 });
+      const detail = await this.companyRun(auth, id, { cursor: 0, limit: COMPANY_LIMIT_MAX });
       const selection = z
         .object({ ids: z.string().max(7000).optional() })
         .parse(filter ?? {})
@@ -4634,6 +4690,201 @@ export function createSourcingService(
     async directoryImport(auth: AuthContext, input: unknown, meta: AuditMeta) {
       return directory(prisma, auth.user.id, input, (d) => v2Context(auth, d), meta);
     },
+    /** Preview or import a manager's own file directly into the prospect pool. */
+    async uploadProspects(auth: AuthContext, body: unknown, meta: AuditMeta) {
+      const input = prospectUploadSchema.parse(body);
+      const scope = manageScope(auth);
+      if (!scope || (scope !== "all" && !scope.teamId))
+        throw new AppError("forbidden", "You need prospect management access to upload leads.");
+      const teamId = scope === "all" ? (input.teamId ?? null) : scope.teamId;
+      if (input.teamId && input.teamId !== teamId)
+        throw new AppError("forbidden", "Choose your own team.");
+      const lines = await searchLines(auth);
+      if (lines && !lines.includes(input.businessLineId))
+        throw new AppError("forbidden", "Choose a business line your team works.");
+      const now = new Date();
+      const day =
+        input.assignment === "pool"
+          ? null
+          : assignmentDay(now, await settings.hours(), input.workDay);
+      if (input.assignment !== "pool" && !day) heldBack("Choose today or an upcoming working day.");
+      if (input.assignment === "single" && !input.agentId) heldBack("Choose a team member.");
+      const file = await readProspectUpload(input);
+      const hash = digest(stableStringify({ ...input, user: auth.user.id }));
+      async function prepare(tx: Tx) {
+        const line = await tx.businessLine.findUnique({ where: { id: input.businessLineId } });
+        if (!line?.active) heldBack("Choose an active business line.");
+        if (teamId && !(await tx.team.findUnique({ where: { id: teamId } })))
+          heldBack("Choose an existing team.");
+        const phones = [...new Set(file.rows.map((row) => row.e164))];
+        const [existing, contacts, suppressed] = await Promise.all([
+          tx.prospect.findMany({
+            where: { businessLineId: input.businessLineId, e164: { in: phones } },
+            select: { e164: true },
+          }),
+          tx.contactPhone.findMany({ where: { e164: { in: phones } }, select: { e164: true } }),
+          tx.suppression.findMany({ where: { e164: { in: phones } }, select: { e164: true } }),
+        ]);
+        const seen = new Set([...existing, ...contacts].map((row) => row.e164));
+        const blocked = new Set(suppressed.map((row) => row.e164));
+        let duplicates = 0;
+        let suppressedCount = 0;
+        const rows = file.rows.filter((row) => {
+          if (blocked.has(row.e164)) {
+            suppressedCount++;
+            return false;
+          }
+          if (seen.has(row.e164)) {
+            duplicates++;
+            return false;
+          }
+          seen.add(row.e164);
+          return true;
+        });
+        const config = await settings.sourcing();
+        const strictTeams = (await policy(tx)).strictTeams;
+        const members = day
+          ? await tx.user.findMany({
+              where: {
+                status: "active",
+                sourcingPaused: false,
+                isBreakGlass: false,
+                roleRef: agentRole,
+                ...(teamId ? { teamId } : {}),
+                ...(input.assignment === "single" ? { id: input.agentId } : {}),
+              },
+              select: {
+                id: true,
+                teamId: true,
+                businessLineIds: true,
+                dailyLimitOverride: true,
+                roleRef: { select: { name: true } },
+              },
+            })
+          : [];
+        const eligible = members.filter(
+          (member) =>
+            linesOf(member, config).includes(input.businessLineId) &&
+            !strictTeams.includes(member.teamId ?? ""),
+        );
+        if (input.assignment === "single" && !eligible.length)
+          heldBack(
+            "Choose an active member who accepts uploaded prospects for this business line.",
+          );
+        const agents = day
+          ? await Promise.all(
+              eligible.map(async (member) => ({
+                id: member.id,
+                lines: [input.businessLineId],
+                untouched: 0,
+                limit: (await workloadFor(tx, member, config, day, istDay(now))).room,
+              })),
+            )
+          : [];
+        const assignable = Math.min(
+          rows.length,
+          agents.reduce((sum, agent) => sum + agent.limit, 0),
+        );
+        return {
+          rows,
+          agents,
+          summary: {
+            total: file.total,
+            phoneColumns: file.phoneColumns,
+            invalid: file.invalid,
+            duplicates,
+            suppressed: suppressedCount,
+            added: rows.length,
+            assigned: assignable,
+            unassigned: rows.length - assignable,
+            workDay: day,
+          },
+        };
+      }
+      if (!input.requestKey) return (await prepare(prisma)).summary;
+      const key = "prospect-upload:" + input.requestKey;
+      return prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+          await v2Lock(tx);
+          const receipt = await tx.assignmentReceipt.findUnique({ where: { key } });
+          if (receipt) {
+            if (receipt.hash !== hash) heldBack("Upload request changed. Preview the file again.");
+            return receipt.outcomes;
+          }
+          const { rows, agents, summary } = await prepare(tx);
+          const created = await tx.prospect.createManyAndReturn({
+            data: rows.map((row) => ({
+              businessLineId: input.businessLineId,
+              strictTeamId: teamId,
+              name: row.name,
+              contactName: row.contactName,
+              jobTitle: row.jobTitle,
+              e164: row.e164,
+              phoneRaw: row.phoneRaw,
+              phoneType: phoneType(row.e164),
+              website: row.website,
+              domain: websiteDomain(row.website),
+              businessCity: row.city,
+              stateCode: stateCode(row.state, row.address),
+              address: row.address,
+              area: row.city,
+              category: row.category,
+              categories: [],
+              status: "pool",
+            })),
+            select: { id: true, businessLineId: true, recycled: true, previousOwnerIds: true },
+          });
+          if (created.length)
+            await tx.prospectEvent.createMany({
+              data: created.map((row) => ({
+                prospectId: row.id,
+                actorId: auth.user.id,
+                kind: "imported",
+                detail: input.fileName,
+              })),
+            });
+          const plan = planDistribution(agents, created);
+          let assigned = 0;
+          for (const [prospectId, agentId] of plan) {
+            try {
+              await assignTo(
+                tx,
+                [prospectId],
+                agentId,
+                "manual",
+                auth.user.id,
+                now,
+                day ?? undefined,
+              );
+              assigned++;
+            } catch (error) {
+              if (!(error instanceof TransitionError) || error.code !== "capacity") throw error;
+            }
+          }
+          const result = {
+            ...summary,
+            added: created.length,
+            assigned,
+            unassigned: created.length - assigned,
+          };
+          await tx.assignmentReceipt.create({ data: { key, hash, outcomes: result } });
+          await writeAudit(tx, {
+            ...meta,
+            action: "sourcing.prospect_upload",
+            entity: "prospect",
+            after: {
+              fileName: input.fileName,
+              businessLineId: input.businessLineId,
+              teamId,
+              ...result,
+            },
+          });
+          return result;
+        },
+        { timeout: 120000 },
+      );
+    },
     async networkCheck(auth: AuthContext, id: string, input: unknown) {
       const batch = await v2BatchOf(id);
       const v = await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } });
@@ -4704,8 +4955,23 @@ export function createSourcingService(
         addToProspects: !!a && !!rollout.manualAssignment,
         rollout,
         sourceApproval:
-          auth.user.roleName === "Admin" && can(auth.permissions, "sourcing.settings") && a
-            ? sourceApprovalSchema.parse(a)
+          auth.user.roleName === "Admin" && can(auth.permissions, "sourcing.settings")
+            ? {
+                ...(a
+                  ? sourceApprovalSchema.parse(a)
+                  : {
+                      approval: "",
+                      rateDate: "",
+                      retentionDays: p.retentionDays,
+                      maps: false,
+                      discoverySources: [],
+                    }),
+                allowCalls: p.enabled && p.outreach,
+              }
+            : null,
+        sourceRates:
+          auth.user.roleName === "Admin" && can(auth.permissions, "sourcing.settings")
+            ? { crafter: p.crafter, b2bsearch: p.b2bsearch }
             : null,
         spending: {
           monthlyBudgetUsd: s.monthlyBudgetUsd,
@@ -4765,13 +5031,27 @@ export function createSourcingService(
     },
 
     async setSourceApproval(input: unknown, meta: AuditMeta) {
-      const approval = sourceApprovalSchema.parse(input);
+      const { rates, allowCalls, ...approval } = sourceApprovalSchema
+        .extend({
+          rates: z
+            .object({
+              crafter: policySchema.shape.crafter,
+              b2bsearch: policySchema.shape.b2bsearch,
+            })
+            .optional(),
+          allowCalls: z.boolean().optional(),
+        })
+        .parse(input);
       if (!fresh(approval.rateDate, new Date()))
         heldBack("Enter a prices-checked date within the last 30 days.");
       return prisma.$transaction(async (tx) => {
         await v2Lock(tx);
         const before = await rights(tx);
-        const value = rightsSchema.parse({ ...before, ...approval });
+        const value = rightsSchema.parse({
+          ...before,
+          ...approval,
+          structured: before?.structured || !!approval.discoverySources?.length,
+        });
         await tx.setting.upsert({
           where: { key: "sourcing.v2.rights" },
           create: { key: "sourcing.v2.rights", value },
@@ -4785,6 +5065,45 @@ export function createSourcingService(
           before,
           after: value,
         });
+        if (approval.discoverySources !== undefined || rates || allowCalls !== undefined) {
+          const existing = await policy(tx);
+          const next = policySchema.parse({
+            ...existing,
+            rateDate: approval.rateDate,
+            ...(allowCalls !== undefined
+              ? {
+                  enabled: existing.enabled || allowCalls,
+                  outreach: allowCalls,
+                  approval: existing.approval || approval.approval,
+                }
+              : {}),
+            crafter: {
+              ...(rates?.crafter ?? existing.crafter),
+              approved:
+                value.discoverySources.includes("crafter") ||
+                (!before?.discoverySources.includes("crafter") && existing.crafter.approved),
+            },
+            b2bsearch: {
+              ...(rates?.b2bsearch ?? existing.b2bsearch),
+              approved:
+                value.discoverySources.includes("b2bsearch") ||
+                (!before?.discoverySources.includes("b2bsearch") && existing.b2bsearch.approved),
+            },
+          });
+          await tx.setting.upsert({
+            where: { key: B2B_POLICY_KEY },
+            create: { key: B2B_POLICY_KEY, value: next },
+            update: { value: next },
+          });
+          await writeAudit(tx, {
+            ...meta,
+            action: "sourcing.source_rates",
+            entity: "setting",
+            entityId: B2B_POLICY_KEY,
+            before: existing,
+            after: next,
+          });
+        }
         return { sourceApproval: sourceApprovalSchema.parse(value) };
       });
     },
@@ -4964,6 +5283,7 @@ export function createSourcingService(
           }
           const out: Outcome[] = [];
           let released = 0;
+          const assignedThisRequest = new Map<string, number>();
           await v2Lock(tx);
           const line = await tx.businessLine.findUniqueOrThrow({ where: { id: snapshot.lineId } });
           const search = await tx.savedSearch.findUniqueOrThrow({
@@ -5077,7 +5397,7 @@ export function createSourcingService(
               remaining <= 0 ||
               !phone?.e164 ||
               !(direct ? internallyAssignable : permitted)(phone, result.namedRequired, now) ||
-              !(await allowedSource(tx, result, phone)) ||
+              !(await allowedSource(tx, result, phone, direct)) ||
               (phone.source === "B2BSearch" && !current.b2bsearch.approved) ||
               (await sharedNumber(tx, result, phone.e164, now)) ||
               result.sourceRefs === null ||
@@ -5176,11 +5496,15 @@ export function createSourcingService(
             });
             let assigned = false;
             if (assignment && day) {
-              const target = (await eligible(tx, prospect, config, now, false, day, true)).find(
-                (a) => a.room > 0 && (!assignment.agentId || a.id === assignment.agentId),
-              );
+              const target = (await eligible(tx, prospect, config, now, false, day, true))
+                .filter((a) => a.room > 0 && (!assignment.agentId || a.id === assignment.agentId))
+                .sort(
+                  (a, b) =>
+                    (assignedThisRequest.get(a.id) ?? 0) - (assignedThisRequest.get(b.id) ?? 0),
+                )[0];
               if (target) {
                 await assignTo(tx, [prospect.id], target.id, "manual", auth.user.id, now, day);
+                assignedThisRequest.set(target.id, (assignedThisRequest.get(target.id) ?? 0) + 1);
                 assigned = true;
               }
             }
@@ -5848,6 +6172,7 @@ export function createSourcingService(
                 select: {
                   id: true,
                   businessLineId: true,
+                  strictTeamId: true,
                   recycled: true,
                   previousOwnerIds: true,
                   createdAt: true,
@@ -5949,6 +6274,7 @@ export function createSourcingService(
         where: { id: auth.user.id },
         select: {
           businessLineIds: true,
+          teamId: true,
           sourcingPaused: true,
           dailyLimitOverride: true,
           roleRef: { select: { name: true } },
@@ -5963,7 +6289,10 @@ export function createSourcingService(
           await workloadFor(tx, { ...user, id: auth.user.id }, s, istDay(now), istDay(now))
         ).room;
         if (!take)
-          throw new AppError("conflict", "You have no remaining daily or holding capacity.");
+          throw new AppError(
+            "conflict",
+            "Your new-prospect allowance for today is full, or the optional untouched queue limit is reached.",
+          );
         // Split evenly across the agent's lines, as distribution does (11 Dec 2026).
         const rules = await lineRules(tx);
         const perLine = await Promise.all(
@@ -5973,6 +6302,7 @@ export function createSourcingService(
                 where: {
                   status: "pool",
                   candidateId: null,
+                  OR: [{ strictTeamId: null }, { strictTeamId: user.teamId }],
                   e164: { not: null },
                   businessLineId: lineId,
                   ...websiteRuleWhere(rules.get(lineId) ?? "any"),
@@ -6027,7 +6357,7 @@ export function createSourcingService(
       });
       if (!person) throw notFound("Agent");
       const day = await this.assignmentDate(requested);
-      const { limit, holdingLimit, open, room, used } = await workloadFor(
+      const { limit, holdingLimit, open, untouched, room, used } = await workloadFor(
         prisma,
         person,
         await settings.sourcing(),
@@ -6037,6 +6367,7 @@ export function createSourcingService(
         day,
         limit,
         holdingLimit,
+        untouched,
         open,
         room,
         used: used.size,

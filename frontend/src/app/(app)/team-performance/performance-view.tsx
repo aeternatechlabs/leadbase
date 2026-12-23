@@ -949,9 +949,10 @@ export function PerformanceView() {
                 <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   {rows.map((r) => {
                     const worked = `${r.today.worked} worked today`;
-                    const held = `${r.today.open} of ${r.today.holdingLimit} open prospects`;
+                    const held = `${r.today.open} open · ${r.today.untouched} untouched${r.today.holdingLimit === null ? "" : " of " + r.today.holdingLimit}`;
                     const over =
-                      r.today.open > r.today.holdingLimit || r.today.slotsUsed > r.today.limit;
+                      (r.today.holdingLimit !== null && r.today.untouched > r.today.holdingLimit) ||
+                      r.today.slotsUsed > r.today.limit;
                     return (
                       <li
                         key={r.agent.id}
@@ -970,9 +971,12 @@ export function PerformanceView() {
                           ) : null}
                           {over ? <Badge tone="warning">Over limit</Badge> : null}
                         </div>
-                        <p className="text-lg font-semibold tabular-nums text-text">{worked}</p>
-                        <p className="text-13 tabular-nums text-text-muted">
-                          {r.today.slotsUsed} of {r.today.limit} daily slots used
+                        <p className="text-lg font-semibold tabular-nums text-text">
+                          {r.today.slotsUsed} / {r.today.limit}
+                        </p>
+                        <p className="text-13 text-text-muted">New prospects assigned today</p>
+                        <p className="mt-2 text-13 tabular-nums text-text-muted">
+                          {worked} including retries and follow-ups
                         </p>
                         <p className="text-13 tabular-nums text-text-muted">{held}</p>
                       </li>

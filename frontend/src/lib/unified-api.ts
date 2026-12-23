@@ -182,7 +182,9 @@ export type DayPlanResponse = {
     frozenAt: string | null;
   };
   openOwnership: number;
-  holdingLimit: number;
+  workTotal: number;
+  untouched: number;
+  holdingLimit: number | null;
   futureDayDue: number;
   completed: number;
   removed: number;

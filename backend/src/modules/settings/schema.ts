@@ -67,8 +67,8 @@ export const defaultCompliance: ComplianceSettings = {
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
 export const sourcingSchema = z.object({
-  dailyLimit: z.number().int().min(0).max(500),
-  holdingLimit: z.number().int().min(0).max(1000).nullable().optional(),
+  dailyLimit: z.number().int().min(0).max(10000),
+  holdingLimit: z.number().int().min(0).max(10000).nullable().optional(),
   getMoreMax: z.number().int().min(0).max(500),
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
@@ -100,7 +100,7 @@ export const sourcingSchema = z.object({
   /** The line new agents get, and new searches start on */
   defaultLineId: z.string().min(1).max(64).default("bl_study_abroad"),
   /** Daily limit for a Lead gen team lead, who also coaches */
-  teamLeadDailyLimit: z.number().int().min(0).max(500).default(10),
+  teamLeadDailyLimit: z.number().int().min(0).max(10000).default(10),
   /** Automatic refill keeps this many days of supply in each line's pool */
   refillDays: z.number().int().min(1).max(14).default(2),
   /** An area is searched again only after this many days */

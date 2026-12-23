@@ -68,7 +68,13 @@ describe("company search v2 draft", () => {
   it("rejects bad quantities, locations and ranges with field messages", () => {
     expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 0 }).success).toBe(false);
     expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 1.5 }).success).toBe(false);
-    expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 101 }).success).toBe(false);
+    expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 100_000 }).success).toBe(
+      true,
+    );
+    expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 100_001 }).success).toBe(
+      false,
+    );
+    expect(companySearchDraftSchema.safeParse({ ...base, companyLimit: 500 }).success).toBe(true);
     expect(companySearchDraftSchema.safeParse({ ...base, locations: [] }).success).toBe(false);
     expect(
       companySearchDraftSchema.safeParse({
@@ -117,7 +123,7 @@ describe("company search v2 draft", () => {
     expect(r).toMatchObject({
       businessLineId: "bl_tech",
       term: "cafe, bakery",
-      limit: 100,
+      limit: 250,
       website: "without",
       categories: ["Cafe"],
       minimumRating: 4,
@@ -126,7 +132,7 @@ describe("company search v2 draft", () => {
     expect(r.removed.join(" ")).toContain("Schedule and automatic refill are off");
     expect(r.removed.join(" ")).toContain("needs a state check");
     expect(r.removed.join(" ")).toContain("bad area");
-    expect(r.removed.join(" ")).toContain("reduced from 250");
+    expect(r.removed.join(" ")).not.toContain("reduced from 250");
     expect(r.removed.join(" ")).toContain("People enrichment");
   });
 
@@ -189,7 +195,7 @@ it("preserves qualified targets independently from raw bounds, PINs and disjoint
     filters: draft.filters,
   });
   expect(d.locations).toHaveLength(2);
-  expect(companySearchDraftSchema.safeParse({ ...draft, rawLimit: 101 }).success).toBe(false);
+  expect(companySearchDraftSchema.safeParse({ ...draft, rawLimit: 100_001 }).success).toBe(false);
   expect(companySearchDraftSchema.safeParse({ ...draft, geography: "residence" }).success).toBe(
     false,
   );

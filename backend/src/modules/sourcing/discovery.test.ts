@@ -62,7 +62,14 @@ it("keeps listing-only filters on Maps and explains incompatible mixed filters",
     locations: [{ country: "IN", state: "Karnataka", city: "" }],
   };
   expect(sourceBlock("maps", statewide, "any")).toBeNull();
-  expect(sourceBlock("crafter", statewide, "any")).toContain("one city in India");
+  const statewideCompany = {
+    ...draft,
+    locations: [{ country: "IN", state: "Karnataka", city: "" }],
+  };
+  expect(sourceBlock("crafter", statewideCompany, "any")).toBeNull();
+  expect(structuredInput("crafter", statewideCompany, 10)).toMatchObject({
+    contact_location: ["karnataka, india"],
+  });
 });
 it.each([
   [

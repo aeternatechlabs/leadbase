@@ -420,6 +420,7 @@ export function createPerformanceService(
               worked: todayWorked.get(a.id)?.size ?? 0,
               limit: work.limit,
               slotsUsed: work.used.size,
+              untouched: work.untouched,
               open: work.open,
               holdingLimit: work.holdingLimit,
             },

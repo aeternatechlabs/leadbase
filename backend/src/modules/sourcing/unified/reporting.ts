@@ -366,14 +366,21 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
               create: { userId, day, limit: work.limit, policyVersion: POLICY_VERSION },
               update: {},
             })));
-      const completed = new Set([
+      const completedIds = new Set([
         ...work.completed,
         ...work.items.filter((item) => item.state === "completed").map((item) => item.prospectId),
-      ]).size;
+      ]);
+      const completed = completedIds.size;
       const removed = work.items.filter(
-        (item) => item.state === "removed" && !work.completed.has(item.prospectId),
+        (item) => item.state === "removed" && !completedIds.has(item.prospectId),
       ).length;
       const current = day >= today;
+      const workTotal = new Set([
+        ...work.used,
+        ...(current ? work.due : []),
+        ...work.completed,
+        ...work.items.map((item) => item.prospectId),
+      ]).size;
       const reserved = current ? work.used.size : plan.reserved;
       const fresh = current ? work.room : plan.fresh;
       return {
@@ -388,12 +395,14 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           planned: current ? reserved + fresh : plan.planned,
           overflow: current ? Math.max(0, reserved - work.limit) : plan.overflow,
         },
+        workTotal,
+        untouched: work.untouched,
         openOwnership: work.open,
         holdingLimit: work.holdingLimit,
         futureDayDue: work.future,
         completed,
         removed,
-        remaining: Math.max(0, (current ? reserved : plan.planned) - completed - removed),
+        remaining: Math.max(0, workTotal - completed - removed),
         items: work.items,
       };
     },
@@ -650,6 +659,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           );
           const allocation = allocateLineSlots({
             limit,
+            freshCap: work.room,
+            independentDue: true,
             lines: eligibleLines.map((l) => ({
               lineId: l.id,
               target: latest.get(l.id)?.target ?? null,

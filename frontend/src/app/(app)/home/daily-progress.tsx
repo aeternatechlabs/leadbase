@@ -61,8 +61,8 @@ export function DailyProgress() {
     );
   }
 
-  const completed = Math.min(p.completed, p.plan.reserved);
-  const pct = p.plan.reserved > 0 ? Math.round((completed / p.plan.reserved) * 100) : 0;
+  const completed = Math.min(p.completed, p.workTotal);
+  const pct = p.workTotal > 0 ? Math.round((completed / p.workTotal) * 100) : 0;
   const rows = daily.data?.rows ?? [];
   const chartRows = rows.map((r) => ({
     day: shortDay(r.day),
@@ -84,8 +84,8 @@ export function DailyProgress() {
                 Today&apos;s plan
               </h2>
               <p className="mt-1.5 text-sm text-text-muted">
-                {p.plan.reserved} of {p.plan.limit} daily slots used ? {p.openOwnership} of{" "}
-                {p.holdingLimit} open prospects
+                {p.plan.reserved} of {p.plan.limit} new prospects assigned · {p.openOwnership} open
+                in total
               </p>
             </div>
             <Link
@@ -97,15 +97,15 @@ export function DailyProgress() {
             </Link>
           </div>
 
-          {p.plan.reserved > 0 ? (
+          {p.workTotal > 0 ? (
             <div className="mt-3">
               <div
                 role="progressbar"
                 aria-labelledby="home-plan-title"
                 aria-valuemin={0}
-                aria-valuemax={p.plan.reserved}
+                aria-valuemax={p.workTotal}
                 aria-valuenow={completed}
-                aria-valuetext={`${completed} of ${p.plan.reserved} planned items completed`}
+                aria-valuetext={`${completed} of ${p.workTotal} planned items completed`}
                 className="h-2.5 overflow-hidden rounded-full bg-muted"
               >
                 <span
@@ -132,13 +132,13 @@ export function DailyProgress() {
             ))}
           </dl>
           <p className="mt-2 text-13 text-text-muted">
-            Owned now: <span className="tabular-nums">{p.openOwnership}</span>. Completed work does
-            not trigger new additions.
+            {p.plan.fresh} new prospects can still be assigned today. Follow-ups and retries have
+            their own work count.
           </p>
           {p.plan.overflow > 0 ? (
             <p className="mt-2 text-13 text-danger">
-              {p.plan.overflow} due item{p.plan.overflow === 1 ? "" : "s"} above today&apos;s limit.
-              Promised work is kept; fresh work waits.
+              {p.plan.overflow} new prospect{p.plan.overflow === 1 ? "" : "s"} above today&apos;s
+              allowance.
             </p>
           ) : null}
         </div>
