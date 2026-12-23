@@ -751,6 +751,7 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
 
 describe("distribution (§11.5 step 5)", () => {
   it("tops each agent up to their limit with prospects from their lines only", async () => {
+    openWorkShift();
     await setSourcing({ dailyLimit: 3 });
     const a = await member("a.tech@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
@@ -811,6 +812,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("keeps a retry in the daily allowance and closes as Unreachable", async () => {
+    openWorkShift();
     await setSourcing({ dailyLimit: 1, unansweredBeforeClose: 2 });
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(3);
@@ -861,6 +863,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("closes for good on Not interested and suppresses on Do not contact", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(2);
     await services.sourcing.distribute();
@@ -882,6 +885,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("recycles inactive prospects to the pool, then never back to their previous owner", async () => {
+    openWorkShift();
     await setSourcing({ dailyLimit: 1, recycleDays: 7 });
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     const [id] = await prospects(1);
@@ -1003,6 +1007,7 @@ describe("who works prospects (owner decision, 2 Dec 2026)", () => {
 
 describe("convert to lead (§11.5 step 6)", () => {
   it("is allowed only after Interested, and keeps the line, owner and Apify source", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [STUDY] });
     await prospects(1, STUDY);
     await services.sourcing.distribute();
@@ -1154,6 +1159,7 @@ describe("inbound match to the owner (§11.4 step 8)", () => {
 
 describe("team performance scope (§11.5 step 8)", () => {
   it("shows an agent their own row, a manager their team, an admin everyone", async () => {
+    openWorkShift();
     const team = await prisma.team.create({ data: { name: "Blr" } });
     const mgr = await member("mgr@aeternatechlabs.com", "Manager", { teamId: team.id });
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
@@ -1352,6 +1358,7 @@ describe("team performance daily limit", () => {
 
 describe("team lead and default line", () => {
   it("gives a new agent the default line and a team lead the lower limit", async () => {
+    openWorkShift();
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
     const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead");
     await prospects(40, STUDY);
