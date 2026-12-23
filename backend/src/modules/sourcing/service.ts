@@ -1619,9 +1619,11 @@ export function createSourcingService(
       prisma,
       now,
       real,
-      sp.spentMicro,
+      sp.ledgerMicro,
       s.monthlyBudgetUsd,
       maximumMicroUsd,
+      false,
+      sp.heldMicro,
     );
     const verification =
       draft.verifyMobiles &&
@@ -1645,10 +1647,11 @@ export function createSourcingService(
         prisma,
         now,
         real,
-        sp.spentMicro + maximumMicroUsd,
+        sp.ledgerMicro + maximumMicroUsd,
         s.monthlyBudgetUsd,
         verification.maximum,
         true,
+        sp.heldMicro,
       );
       blockers.push(...networkFunds.blockers);
       funds.maximumInr = networkFunds.maximumInr;
@@ -1861,19 +1864,22 @@ export function createSourcingService(
           tx,
           now,
           real,
-          sp.spentMicro,
+          sp.ledgerMicro,
           s.monthlyBudgetUsd,
           preview.maximumMicroUsd,
+          false,
+          sp.heldMicro,
         );
         if (preview.verification) {
           const net = await allowance(
             tx,
             now,
             real,
-            sp.spentMicro + preview.maximumMicroUsd,
+            sp.ledgerMicro + preview.maximumMicroUsd,
             s.monthlyBudgetUsd,
             preview.verification.maximum,
             true,
+            sp.heldMicro,
           );
           if (net.blockers.length) heldBack("Verification budget changed.");
         }
@@ -1888,7 +1894,14 @@ export function createSourcingService(
           heldBack("Line or automation settings changed.");
         if (funds.blockers.length || funds.card !== preview.card || !liveFlags.discovery)
           heldBack("Budget or approval changed. Preview again.");
-        await budget(tx, real, sp.spentMicro / MICRO, preview.maximumMicroUsd / MICRO, now);
+        await budget(
+          tx,
+          real,
+          sp.spentMicro / MICRO,
+          preview.maximumMicroUsd / MICRO,
+          now,
+          sp.heldMicro / MICRO,
+        );
         const label = `${draft.terms[0] ?? "Companies"} · ${draft.locations[0] ? locLabel(draft.locations[0]) : ""}`;
         const search = await tx.savedSearch.create({
           data: {
@@ -2542,9 +2555,11 @@ export function createSourcingService(
       prisma,
       now,
       real,
-      sp.spentMicro,
+      sp.ledgerMicro,
       s.monthlyBudgetUsd,
       maximumMicroUsd,
+      false,
+      sp.heldMicro,
     );
     const availableMicroUsd = funds.available;
     blockers.push(...funds.blockers);
@@ -2624,9 +2639,11 @@ export function createSourcingService(
         tx,
         now,
         real,
-        sp.spentMicro,
+        sp.ledgerMicro,
         (await settings.sourcing()).monthlyBudgetUsd,
         preview.maximumMicroUsd,
+        false,
+        sp.heldMicro,
       );
       if (
         funds.card !== preview.card ||
@@ -2637,7 +2654,14 @@ export function createSourcingService(
         ) !== stableStringify(preview.targets)
       )
         heldBack("Selection, budget or permissions changed.");
-      await budget(tx, real, sp.spentMicro / MICRO, preview.maximumMicroUsd / MICRO, now);
+      await budget(
+        tx,
+        real,
+        sp.spentMicro / MICRO,
+        preview.maximumMicroUsd / MICRO,
+        now,
+        sp.heldMicro / MICRO,
+      );
       const count = await tx.sourcingRun.count({ where: { batchId: batch.id } });
       const run = await tx.sourcingRun.create({
         data: {
@@ -4078,8 +4102,9 @@ export function createSourcingService(
         if (!search) throw notFound("Search");
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
         if (search.versionId) heldBack("Reload campaign.");
-        const meter = (await spend(tx, now, real)).spentMicro;
-        await budget(tx, real, meter / MICRO, capMicro / MICRO, now);
+        const accounting = await spend(tx, now, real);
+        const meter = accounting.spentMicro;
+        await budget(tx, real, meter / MICRO, capMicro / MICRO, now, accounting.heldMicro / MICRO);
         const block = runBlock(meter, s);
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
@@ -4673,7 +4698,13 @@ export function createSourcingService(
           pendingMicroUsd: sp.heldMicro,
           availableMicroUsd: !real
             ? null
-            : Math.max(0, Math.min(monthly, Math.floor(real.maxUsd * MICRO)) - sp.spentMicro),
+            : Math.max(
+                0,
+                Math.min(
+                  monthly - sp.ledgerMicro,
+                  Math.floor(real.maxUsd * MICRO) - Math.round(real.usedUsd * MICRO) - sp.heldMicro,
+                ),
+              ),
         },
         canManage: Boolean(auth.permissions["sourcing.settings"]),
       };

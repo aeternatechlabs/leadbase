@@ -25,6 +25,7 @@ export async function allowance(
   monthly: number,
   hold: number,
   external = false,
+  providerHeld = 0,
 ) {
   const p = await policy(tx),
     a = await rights(tx);
@@ -51,21 +52,29 @@ export async function allowance(
       })
     )._sum.amount ?? 0,
   );
-  const available = Math.max(
+  const workspaceAvailable = Math.max(0, Math.floor(monthly * 1e6) - spent);
+  const apifyAvailable = Math.max(
     0,
-    external ? (a?.networkBudgetMicro ?? 0) - network : Math.floor(limit * 1e6) - spent,
+    Math.floor((real?.maxUsd ?? 0) * 1e6) - Math.round((real?.usedUsd ?? 0) * 1e6) - providerHeld,
   );
-  if (hold > available && real?.maxUsd)
-    blockers.push(
-      external
-        ? "The mobile-check budget has insufficient funds."
-        : real.maxUsd <= monthly
-          ? "The search exceeds the remaining Apify monthly allowance. Check Apify usage and pending searches."
-          : "The search exceeds the remaining Leadbase monthly budget. Check Sources & spending.",
-    );
+  const available = external
+    ? Math.max(0, (a?.networkBudgetMicro ?? 0) - network)
+    : Math.min(workspaceAvailable, apifyAvailable);
+  if (hold > available && real?.maxUsd) {
+    if (external) blockers.push("The mobile-check budget has insufficient funds.");
+    else if (hold > apifyAvailable)
+      blockers.push(
+        "The search exceeds the remaining Apify monthly allowance. Check Apify usage and pending searches.",
+      );
+    else if (hold > workspaceAvailable)
+      blockers.push(
+        "The search exceeds the remaining Leadbase monthly budget. Check Sources & spending.",
+      );
+  }
   const factor = p.fx * (1 + p.tax / 100) * (1 + p.buffer / 100);
+  const measuredSpend = Math.max(spent, Math.round((real?.usedUsd ?? 0) * 1e6) + providerHeld);
   const total =
-    cost(p, (spent + (external ? 0 : hold)) / 1e6) +
+    cost(p, (measuredSpend + (external ? 0 : hold)) / 1e6) +
     ((network + (external ? hold : 0)) / 1e6) * factor +
     (a?.directoryMonthlyInr ?? 0);
   const maximumInr = Math.ceil(total * 100) / 100;
