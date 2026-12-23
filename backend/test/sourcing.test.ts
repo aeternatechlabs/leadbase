@@ -3841,6 +3841,45 @@ it("keeps Leadbase and Apify monthly balances separate when quoting a search", a
   expect(startedSearch.status, JSON.stringify(startedSearch.body)).toBe(202);
 });
 
+it("submits a manual Maps search without a CRM budget or an Apify usage response", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, manualAssignment: true, release: false, enrichment: false });
+  await setSourcing({ monthlyBudgetUsd: 0, runCapUsd: 0.5 });
+  apifyUsed = null;
+  await prisma.setting.update({
+    where: { key: "sourcing.v2.rights" },
+    data: { value: { ...fixtureRights, rateDate: "2026-10-01" } },
+  });
+  const path = "/api/sourcing/company-searches";
+  const draft = {
+    ...v2Draft,
+    locations: [{ country: "IN", state: "Karnataka" }],
+    terms: ["Kindergarten", "Play School"],
+    companyLimit: 100,
+    source: "auto",
+    policyVersion: 3,
+  };
+  const preview = await post(admin, path + "/preview", draft);
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+  expect(preview.body).toMatchObject({
+    provider: "maps",
+    blockers: [],
+    effectiveLimit: 100,
+    maximumMicroUsd: 1_000_000,
+    maximumInr: null,
+  });
+  const created = await post(admin, path, {
+    ...draft,
+    quoteFingerprint: (preview.body as { quoteFingerprint: string }).quoteFingerprint,
+    idempotencyKey: "manual-maps-no-budget-precheck",
+  });
+  expect(created.status, JSON.stringify(created.body)).toBe(202);
+  expect(started.map(({ cap, input }) => [cap, input.locationQuery])).toEqual([
+    [0.5, "Karnataka, IN"],
+    [0.5, "Karnataka, IN"],
+  ]);
+});
+
 it("routes a Free-plan search only to a compatible approved actor without starting a paid run", async () => {
   await v2Policy();
   await setRollout({ discovery: true, manualAssignment: true, release: false, enrichment: false });

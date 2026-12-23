@@ -423,7 +423,8 @@ export type CompanySearchPreview = {
   request: CompanySearchDraft;
   /** Human-readable effective filters, in order */
   filters: string[];
-  maximumInr: number;
+  /** Monthly cost projection when Leadbase enforces a monthly budget for the search. */
+  maximumInr: number | null;
   rateDate: string;
   plan: string;
   steps: { label: string; detail: string }[];
