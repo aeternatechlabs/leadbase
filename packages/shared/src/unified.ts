@@ -286,6 +286,7 @@ export function allocateLineSlots(input: {
   lines: LineAllocationInput[];
   /** Due commitments per line today. */
   dueByLine: Record<string, number>;
+  independentDue?: boolean;
   /** Optional cap on fresh assignments (defaults to the limit). */
   freshCap?: number;
   /** Extra capacity available for fresh work (e.g. limited team members). */
@@ -311,7 +312,10 @@ export function allocateLineSlots(input: {
     };
   }
   // Fresh capacity after due work; an overflow of due work leaves no fresh room.
-  const cap = Math.max(0, Math.min(input.limit, input.capacity ?? input.limit) - dueTotal);
+  const cap = Math.max(
+    0,
+    Math.min(input.limit, input.capacity ?? input.limit) - (input.independentDue ? 0 : dueTotal),
+  );
   const freshCap = Math.max(0, Math.min(cap, input.freshCap ?? input.limit));
   const fixedByLine = new Map<string, number>();
   const withTarget = lines.filter((l) => l.target !== null);
@@ -337,7 +341,12 @@ export function allocateLineSlots(input: {
   for (const l of withTarget) {
     needOf.set(
       l.lineId,
-      Math.max(0, (l.target ?? 0) - (input.dueByLine[l.lineId] ?? 0) - (fresh.get(l.lineId) ?? 0)),
+      Math.max(
+        0,
+        (l.target ?? 0) -
+          (input.independentDue ? 0 : (input.dueByLine[l.lineId] ?? 0)) -
+          (fresh.get(l.lineId) ?? 0),
+      ),
     );
   }
 
@@ -433,7 +442,7 @@ export function allocateLineSlots(input: {
     const due = input.dueByLine[l.lineId] ?? 0;
     const fixed = fixedByLine.get(l.lineId) ?? 0;
     const f = fresh.get(l.lineId) ?? 0;
-    const target = l.target ?? due + f;
+    const target = l.target ?? (input.independentDue ? f : due + f);
     return {
       lineId: l.lineId,
       target,
@@ -441,7 +450,8 @@ export function allocateLineSlots(input: {
       fixed,
       fresh: f,
       planned: due + f,
-      shortfall: l.target === null ? 0 : Math.max(0, l.target - due - f),
+      shortfall:
+        l.target === null ? 0 : Math.max(0, l.target - (input.independentDue ? 0 : due) - f),
     };
   });
   return {

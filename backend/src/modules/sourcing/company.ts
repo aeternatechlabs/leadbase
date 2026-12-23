@@ -12,16 +12,15 @@ import {
 } from "@leadbase/shared";
 import { toE164, phoneType } from "../../lib/phone.js";
 import {
-  allowedSource,
   rights,
   hasSourceRights,
-  conflictOf,
   day,
   digest,
   internallyAssignable,
   permitted,
   score,
-  sharedNumber,
+  resultReadChecks,
+  allowedPersonEvidence,
 } from "./research.js";
 import { sizeDecision, norm } from "./strict.js";
 import { websiteDomain } from "./rules.js";
@@ -282,7 +281,9 @@ export function qualify(place: MapsPlace, d: CompanySearchDraft, rule: "any" | "
   if (d.jobTitle)
     facts.position = !place.role
       ? "unknown"
-      : norm(place.role).includes(norm(d.jobTitle))
+      : d.jobTitle
+            .split(",")
+            .some((title) => title.trim() && norm(place.role ?? "").includes(norm(title)))
         ? "supported"
         : "contradicted";
   const f = d.filters;
@@ -589,76 +590,89 @@ export async function shapeRows(
   const rows: CompanyResultRow[] = [];
   const access = await rights(db);
   const filteredRunIds = opts.filteredRunIds ?? (await filteredMapsRuns(db, batchId));
-  for (const r of all) {
-    if (!hasSourceRights(access, r.sourceKey)) continue;
-    const conflict = await conflictOf(db, r);
-    if (conflict === "Suppressed") continue;
-    const phones: CompanyResultRow["phones"] = [];
-    let best = null;
-    for (const p of r.phones) {
-      if (!p.e164 || p.expiresAt <= now || p.suppressed) continue;
-      const shared = await sharedNumber(db, r, p.e164, now);
-      const person = shared ? undefined : r.people.find((x) => x.id === p.personId);
-      const ok =
-        !shared &&
-        (opts.internal ? internallyAssignable : permitted)(p, r.namedRequired, now) &&
-        (await allowedSource(db, r, p));
-      if (ok && (!best || p.personId)) best = p;
-      phones.push({
-        id: p.id,
-        display: p.e164,
-        type: p.phoneType,
-        attribution: shared
-          ? "shared"
-          : (p.attribution as CompanyResultRow["phones"][number]["attribution"]),
-        verification: p.verification as CompanyResultRow["phones"][number]["verification"],
-        personName: person?.name ?? null,
-        personRole: person?.role ?? null,
-        source: p.source,
-        observedAt: p.observedAt?.toISOString() ?? null,
-        permitted: ok,
-        network: p.network,
-        checkedAt: p.checkedAt?.toISOString() ?? null,
-        validUntil: p.validUntil?.toISOString() ?? null,
+  for (let offset = 0; offset < all.length; offset += 500) {
+    const group = all.slice(offset, offset + 500);
+    const checks = await resultReadChecks(db, group, now);
+    for (const r of group) {
+      if (!hasSourceRights(access, r.sourceKey)) continue;
+      const conflict = checks.conflict(r);
+      if (conflict === "Suppressed") continue;
+      const phones: CompanyResultRow["phones"] = [];
+      let best = null;
+      for (const p of r.phones) {
+        if (!p.e164 || p.expiresAt <= now || p.suppressed) continue;
+        const shared = checks.shared(r, p.e164);
+        const person = shared ? undefined : r.people.find((x) => x.id === p.personId);
+        const ok =
+          !shared &&
+          (opts.internal ? internallyAssignable : permitted)(p, r.namedRequired, now) &&
+          allowedPersonEvidence(person, p, !!opts.internal);
+        if (ok && (!best || p.personId)) best = p;
+        phones.push({
+          id: p.id,
+          display: p.e164,
+          type: p.phoneType,
+          attribution: shared
+            ? "shared"
+            : (p.attribution as CompanyResultRow["phones"][number]["attribution"]),
+          verification: p.verification as CompanyResultRow["phones"][number]["verification"],
+          personName: person?.name ?? null,
+          personRole: person?.role ?? null,
+          source: p.source,
+          observedAt: p.observedAt?.toISOString() ?? null,
+          permitted: ok,
+          network: p.network,
+          checkedAt: p.checkedAt?.toISOString() ?? null,
+          validUntil: p.validUntil?.toISOString() ?? null,
+        });
+      }
+      const inferred = filteredNoWebsite(r, filteredRunIds);
+      const match = r.matchState === "match" || inferred;
+      const eligible = !!best && !conflict && match;
+      rows.push({
+        id: r.id,
+        name: r.displayName || "Business name unavailable",
+        city: r.businessCity,
+        stateCode: r.stateCode,
+        assigned: r.existingProspectIds.length > 0,
+        locations: r.locations as string[],
+        website: r.website,
+        websiteEvidence: (inferred ? "no_own_site_listed" : r.websiteEvidence) as WebsiteEvidence,
+        size: r.sizeLow
+          ? String(r.sizeLow) +
+            "–" +
+            String(r.sizeHigh ?? "+") +
+            " (" +
+            String(r.sizeEvidence) +
+            ")"
+          : null,
+        state: match ? "match" : "review",
+        reasons: [
+          ...r.reasons.filter((reason) => !inferred || reason !== "website"),
+          ...(conflict
+            ? [conflict]
+            : !best
+              ? [
+                  phones.length
+                    ? "Confirm association and mobile status"
+                    : "Awaiting phone recovery",
+                ]
+              : []),
+        ],
+        evidence: (r.sourceRefs as CompanyResultRow["evidence"]).filter((x) => x.fact),
+        score: eligible ? score(r, best) : null,
+        eligible,
+        expanded: false,
+        revision: r.revision,
+        existing: !!conflict,
+        phones,
+        people: r.people
+          .filter((x) =>
+            r.phones.some((p) => p.personId === x.id && p.expiresAt > now && !p.suppressed),
+          )
+          .map((p) => ({ id: p.id, name: p.name, role: p.role })),
       });
     }
-    const inferred = filteredNoWebsite(r, filteredRunIds);
-    const match = r.matchState === "match" || inferred;
-    const eligible = !!best && !conflict && match;
-    rows.push({
-      id: r.id,
-      name: r.displayName || "Business name unavailable",
-      city: r.businessCity,
-      stateCode: r.stateCode,
-      assigned: r.existingProspectIds.length > 0,
-      locations: r.locations as string[],
-      website: r.website,
-      websiteEvidence: (inferred ? "no_own_site_listed" : r.websiteEvidence) as WebsiteEvidence,
-      size: r.sizeLow
-        ? String(r.sizeLow) + "–" + String(r.sizeHigh ?? "+") + " (" + String(r.sizeEvidence) + ")"
-        : null,
-      state: match ? "match" : "review",
-      reasons: [
-        ...r.reasons.filter((reason) => !inferred || reason !== "website"),
-        ...(conflict
-          ? [conflict]
-          : !best
-            ? [phones.length ? "Confirm association and mobile status" : "Awaiting phone recovery"]
-            : []),
-      ],
-      evidence: (r.sourceRefs as CompanyResultRow["evidence"]).filter((x) => x.fact),
-      score: eligible ? score(r, best) : null,
-      eligible,
-      expanded: false,
-      revision: r.revision,
-      existing: !!conflict,
-      phones,
-      people: r.people
-        .filter((x) =>
-          r.phones.some((p) => p.personId === x.id && p.expiresAt > now && !p.suppressed),
-        )
-        .map((p) => ({ id: p.id, name: p.name, role: p.role })),
-    });
   }
   rows.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
   const start = opts.cursor ?? 0;

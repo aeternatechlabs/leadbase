@@ -273,13 +273,13 @@ async function eligibleV2(
     if (
       !phone ||
       phone.resultId !== result.id ||
-      !(internal && !calling
+      !(internal
         ? internallyAssignable(phone, result.namedRequired, now)
         : permitted(phone, result.namedRequired, now, internal)) ||
       phone.e164 !== p.e164 ||
       !p.e164 ||
       (await sharedNumber(db, result, p.e164, now)) ||
-      !(await allowedSource(db, result, phone)) ||
+      !(await allowedSource(db, result, phone, internal)) ||
       (phone.source === "B2BSearch" && !(await policy(db)).b2bsearch.approved)
     )
       return [];

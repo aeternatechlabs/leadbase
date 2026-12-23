@@ -317,6 +317,13 @@ export function sourcingRoutes({
     }),
   );
   r.post(
+    "/sourcing/prospects/upload",
+    manage,
+    handler(async (req, res) => {
+      res.json(await s.sourcing.uploadProspects(authOf(req), req.body, requestMeta(req)));
+    }),
+  );
+  r.post(
     "/sourcing/company-directory",
     manage,
     handler(async (req, res) => {

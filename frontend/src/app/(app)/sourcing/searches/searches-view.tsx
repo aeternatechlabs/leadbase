@@ -39,6 +39,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { ProspectUpload } from "@/components/prospect-upload";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
@@ -630,6 +631,7 @@ export function SearchesView() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
+            <ProspectUpload />
             <Button asChild variant="secondary">
               <Link href="/sourcing/searches/?tab=plans">Schedules</Link>
             </Button>
@@ -667,7 +669,7 @@ export function SearchesView() {
                           original,
                           draft: {
                             businessLineId: original.businessLineId,
-                            teamId: original.teamId,
+                            teamId: original.teamId ?? undefined,
                             term: original.terms.join(", "),
                             locations: original.locations,
                             limit: original.companyLimit,

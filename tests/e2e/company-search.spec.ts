@@ -91,14 +91,10 @@ test("company search finds companies, corrects evidence and keeps settings reada
   await page.getByLabel("Source approval reference").fill("Synthetic browser Maps approval");
   await page.getByRole("button", { name: "Save source approval" }).click();
   await expect(page.getByText("Search source approval saved")).toBeVisible();
-  const enableSearch = page.getByRole("switch", { name: "Enable lead search" });
+  const enableSearch = page.getByRole("switch", { name: "Enable lead search and assignment" });
   await expect(enableSearch).not.toBeChecked();
   await enableSearch.click();
   await expect(enableSearch).toBeChecked();
-  await page.getByRole("switch", { name: "Allow managers to add results to Prospects" }).click();
-  await expect(
-    page.getByRole("switch", { name: "Allow managers to add results to Prospects" }),
-  ).toBeChecked();
 
   {
     // The default line's rule decides which website option applies.
@@ -132,14 +128,12 @@ test("company search finds companies, corrects evidence and keeps settings reada
     await page.locator("#cs-state").selectOption({ label: "Karnataka" });
     await page.getByLabel("City or area").fill("Bengaluru");
     await page.getByLabel("Number of leads").fill("5");
-    if (rule !== "with") {
+    if (rule === "any") {
       await page.getByRole("combobox", { name: "Website" }).click();
       await page.getByRole("option", { name: "No website listed" }).click();
     }
     await expect(page.getByText("Maximum charge")).toBeVisible();
-    await expect(
-      page.getByText(/Search service: Google Maps \(selected automatically\)/),
-    ).toBeVisible();
+    await expect(page.getByText(/Search service: Google Maps/)).toBeVisible();
     const findButton = page.getByRole("button", { name: "Search leads" });
     await expect(findButton).toBeEnabled();
     if (
@@ -257,11 +251,10 @@ test("company search finds companies, corrects evidence and keeps settings reada
     const sourcesTab = page.getByRole("button", { name: "Sources & spending" });
     await expect(sourcesTab).toBeVisible();
     await sourcesTab.click();
-    await expect(page.getByRole("switch", { name: "Enable lead search" })).toBeChecked();
-    await inspect(page, "settings");
     await expect(
-      page.getByRole("switch", { name: "Allow managers to add results to Prospects" }),
+      page.getByRole("switch", { name: "Enable lead search and assignment" }),
     ).toBeChecked();
+    await inspect(page, "settings");
     await expect(page.getByText("Advanced sourcing controls")).toBeVisible();
     await expect(page.getByRole("link", { name: "Legacy automation administration" })).toHaveCount(
       0,
@@ -288,23 +281,30 @@ for (const width of [390, 768, 1280]) {
     await page.getByLabel("Business type or keywords").fill("machinery manufacturers");
     await page.locator("#cs-state").selectOption({ label: "Karnataka" });
     await page.getByLabel("City or area").fill("Bengaluru");
-    await page.getByLabel("Number of leads").fill("5");
+    const leadLimit = page.getByLabel("Number of leads");
+    await expect(leadLimit).toHaveAttribute("max", "100000");
+    await leadLimit.fill("5");
     await expect(page.getByText("Maximum charge")).toBeVisible();
     await expect(page.getByRole("button", { name: "Search leads" })).toBeEnabled();
     if (width === 390) {
-      await page.getByRole("combobox", { name: "Website" }).click();
-      await page.getByRole("option", { name: "No website listed" }).click();
-      await page.getByLabel("Job title").fill("Buyer");
-      await expect(page.getByRole("combobox", { name: "Website" })).toContainText("Any");
-      await expect(
-        page.getByRole("status").filter({ hasText: "Local filters were cleared" }),
-      ).toBeVisible();
-      await page.getByRole("combobox", { name: "Website" }).click();
-      await expect(page.getByRole("option", { name: "No website listed" })).toBeDisabled();
-      await page.keyboard.press("Escape");
+      const website = page.getByRole("combobox", { name: "Website" });
+      if (await website.isEnabled()) {
+        await website.click();
+        await page.getByRole("option", { name: "No website listed" }).click();
+      }
+      await page.getByLabel("Search service").selectOption("b2bsearch");
+      await expect(leadLimit).toHaveAttribute("max", "10000");
+      await expect(page.getByLabel("Job titles")).toBeVisible();
+      await expect(page.getByLabel("Postal PIN code")).toHaveCount(0);
+      if (await website.isEnabled()) {
+        await expect(website).toContainText("Any");
+        await website.click();
+        await expect(page.getByRole("option", { name: "No website listed" })).toBeDisabled();
+        await page.keyboard.press("Escape");
+      }
       await expect(page.getByRole("button", { name: "Search leads" })).toBeDisabled();
       await inspect(page, "blocked");
-      await page.getByLabel("Job title").clear();
+      await page.getByLabel("Search service").selectOption("maps");
       await expect(page.getByRole("button", { name: "Search leads" })).toBeEnabled();
     }
     expect(

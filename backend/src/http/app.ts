@@ -249,6 +249,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api/import", express.json({ limit: "1mb" }));
   // A call list of up to 1,000 rows, as CSV text or base64 XLSX.
   app.use("/api/ai-calls/campaigns", express.json({ limit: "3mb" }));
+  app.use("/api/sourcing/prospects/upload", express.json({ limit: "12mb" }));
   app.use(express.json({ limit: "100kb" }));
   app.get("/api/csrf", csrf.issue);
   app.use("/api", csrf.verify);

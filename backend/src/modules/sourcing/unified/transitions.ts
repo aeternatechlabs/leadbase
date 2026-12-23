@@ -490,9 +490,12 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         planDay,
         istDate(occurredAt),
       );
+      const ongoing =
+        locked.status === "retry" || locked.status === "follow_up" || locked.tasks.length > 0;
       if (
-        capacity.open >= capacity.holdingLimit ||
-        (capacity.room === 0 && !capacity.used.has(locked.id))
+        !ongoing &&
+        ((capacity.holdingLimit !== null && capacity.untouched >= capacity.holdingLimit) ||
+          (capacity.room === 0 && !capacity.used.has(locked.id)))
       )
         throw new TransitionError("capacity", "This person has no capacity for that work date.");
       const fromOwnerId = locked.ownerId;
@@ -509,13 +512,14 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           assignedAt: occurredAt,
           workDay: planDay,
           assignedBy: method,
-          status: req.preserveStatus
-            ? locked.status === "pool"
-              ? "assigned"
-              : locked.status
-            : locked.tasks.length
-              ? locked.status
-              : "assigned",
+          status:
+            req.preserveStatus || ongoing
+              ? locked.status === "pool"
+                ? "assigned"
+                : locked.status
+              : locked.tasks.length
+                ? locked.status
+                : "assigned",
           businessLineId: lineId,
           previousOwnerIds,
           ...(req.lastActivityAt ? { lastActivityAt: req.lastActivityAt } : {}),
@@ -606,11 +610,19 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           result: locked.tasks.length ? locked.status : "assigned",
         },
       });
-      capacity.used.add(locked.id);
-      capacity.room = Math.max(
-        0,
-        Math.min(capacity.limit - capacity.used.size, capacity.holdingLimit - capacity.open - 1),
-      );
+      const kind = ongoing ? "carryover" : fromOwnerId ? "transfer_in" : "fresh";
+      if (!ongoing) {
+        capacity.used.add(locked.id);
+        capacity.room = Math.max(
+          0,
+          Math.min(
+            capacity.limit - capacity.used.size,
+            capacity.holdingLimit === null
+              ? capacity.limit
+              : capacity.holdingLimit - capacity.untouched - 1,
+          ),
+        );
+      }
       const plan = await recordDayPlan(tx, targetId, planDay, capacity);
       await tx.dayPlanItem.upsert({
         where: { userId_day_prospectId: { userId: targetId, day: planDay, prospectId: locked.id } },
@@ -619,9 +631,9 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           userId: targetId,
           day: planDay,
           prospectId: locked.id,
-          kind: fromOwnerId ? "transfer_in" : "fresh",
+          kind,
         },
-        update: { state: "planned", removedReason: null },
+        update: { ...(!ongoing ? { kind } : {}), state: "planned", removedReason: null },
       });
       return finish({
         action: req.action,

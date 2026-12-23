@@ -1307,6 +1307,50 @@ describe("automatic refill", () => {
 });
 
 describe("team performance daily limit", () => {
+  it("allows the full daily allowance alongside earlier retries and callbacks", async () => {
+    openWorkShift();
+    await setSourcing({ dailyLimit: 2, holdingLimit: 2 });
+    const agent = await member("capacity@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [STUDY],
+    });
+    const yesterday = new Date(Date.now() - 86400000);
+    const [retry] = await prospects(1, STUDY, {
+      ownerId: agent.id,
+      status: "retry",
+      assignedAt: yesterday,
+      workDay: istDate(yesterday),
+    });
+    const [followUp] = await prospects(1, STUDY, {
+      ownerId: agent.id,
+      status: "follow_up",
+      assignedAt: yesterday,
+      workDay: istDate(yesterday),
+    });
+    await prisma.prospectEvent.createMany({
+      data: [retry!, followUp!].map((prospectId) => ({
+        prospectId,
+        userId: agent.id,
+        kind: "outcome",
+        detail: "callback",
+        createdAt: new Date(),
+      })),
+    });
+    const capacity = () => admin.get(`/api/sourcing/agents/${agent.id}/assignment-capacity`);
+    expect((await capacity()).body).toMatchObject({ limit: 2, open: 2, used: 0, room: 2 });
+    const ids = await prospects(3, STUDY);
+    expect(
+      (await post(admin, "/api/sourcing/prospects/assign", { ids, ownerId: agent.id })).body,
+    ).toMatchObject({ updated: 2, skipped: 1 });
+    expect((await capacity()).body).toMatchObject({ open: 4, used: 2, room: 0 });
+    const report = (await admin.get("/api/team-performance")).body as {
+      rows: { agent: { id: string }; today: { worked: number; slotsUsed: number } }[];
+    };
+    expect(report.rows.find((row) => row.agent.id === agent.id)?.today).toMatchObject({
+      worked: 2,
+      slotsUsed: 2,
+    });
+  });
+
   it("shows a team lead's own limit, and an override, as distribution uses them", async () => {
     const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead");
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
@@ -1353,6 +1397,94 @@ describe("team performance daily limit", () => {
     const row = rows.find((r) => r.agent.id === a.id);
     expect(row?.callsMade).toBe(1);
     expect(row?.avgFirstCallMin).toBeNull();
+  });
+});
+
+describe("direct prospect uploads", () => {
+  it("accepts Excel phone columns and assigns valid rows to the selected person", async () => {
+    openWorkShift();
+    const agent = await member("upload.xlsx@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [STUDY],
+    });
+    const { default: writeXlsx } = await import("./xlsx-fixture.js");
+    const content = (
+      await writeXlsx([
+        ["Business", "Phones"],
+        ["Example", "+919845010008 / +919845010009"],
+        ["No contact", ""],
+      ])
+    ).toString("base64");
+    const path = "/api/sourcing/prospects/upload";
+    const input = {
+      fileName: "prospects.xlsx",
+      content,
+      businessLineId: STUDY,
+      assignment: "single",
+      agentId: agent.id,
+    };
+    const preview = await post(admin, path, input);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({ total: 2, invalid: 1, added: 1, assigned: 1 });
+    const imported = await post(admin, path, {
+      ...input,
+      requestKey: "03af4d35-8280-4540-9d34-8d69c2371868",
+    });
+    expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+    expect(await prisma.prospect.findFirst({ where: { ownerId: agent.id } })).toMatchObject({
+      name: "Example",
+      e164: "+919845010008",
+      status: "assigned",
+    });
+  });
+
+  it("previews phone rows, skips duplicates and suppression, and assigns round robin with overflow saved", async () => {
+    openWorkShift();
+    await setSourcing({ dailyLimit: 1 });
+    const team = await prisma.team.create({ data: { name: "Upload team" } });
+    const first = await member("upload.first@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
+      businessLineIds: [STUDY],
+    });
+    const second = await member("upload.second@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
+      businessLineIds: [STUDY],
+    });
+    await prisma.suppression.create({
+      data: { e164: "+919845010004", channels: ["call"], reason: "stop" },
+    });
+    const input = {
+      fileName: "prospects.csv",
+      content:
+        "Company Name,Contact Number,City\nA,9845010001,Mysuru\nB,9845010002,Bengaluru\nC,9845010003,Hubballi\nDuplicate,+919845010001,Mysuru\nMissing,,Mysuru\nInvalid,123,Mysuru\nSuppressed,9845010004,Mysuru",
+      businessLineId: STUDY,
+      teamId: team.id,
+      assignment: "round_robin",
+    };
+    const path = "/api/sourcing/prospects/upload";
+    const summary = {
+      total: 7,
+      invalid: 2,
+      duplicates: 1,
+      suppressed: 1,
+      added: 3,
+      assigned: 2,
+      unassigned: 1,
+    };
+    const preview = await post(admin, path, input);
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject(summary);
+    expect(await prisma.prospect.count()).toBe(0);
+    const commit = { ...input, requestKey: "03af4d35-8280-4540-9d34-8d69c2371867" };
+    const imported = await post(admin, path, commit);
+    expect(imported.status, JSON.stringify(imported.body)).toBe(200);
+    expect(imported.body).toMatchObject(summary);
+    expect((await post(admin, path, commit)).body).toEqual(imported.body);
+    expect(await prisma.prospect.count({ where: { ownerId: first.id } })).toBe(1);
+    expect(await prisma.prospect.count({ where: { ownerId: second.id } })).toBe(1);
+    expect(await prisma.prospect.count({ where: { status: "pool", strictTeamId: team.id } })).toBe(
+      1,
+    );
+    expect((await post(admin, path, input)).body).toMatchObject({ added: 0, duplicates: 4 });
   });
 });
 
@@ -3854,8 +3986,8 @@ it("submits a manual Maps search without a CRM budget or an Apify usage response
   const draft = {
     ...v2Draft,
     locations: [{ country: "IN", state: "Karnataka" }],
-    terms: ["Kindergarten", "Play School"],
-    companyLimit: 100,
+    terms: ["Kindergarten", "Play School", "Preschool"],
+    companyLimit: 600,
     source: "auto",
     policyVersion: 3,
   };
@@ -3864,8 +3996,8 @@ it("submits a manual Maps search without a CRM budget or an Apify usage response
   expect(preview.body).toMatchObject({
     provider: "maps",
     blockers: [],
-    effectiveLimit: 100,
-    maximumMicroUsd: 1_000_000,
+    effectiveLimit: 600,
+    maximumMicroUsd: 3_010_000,
     maximumInr: null,
   });
   const created = await post(admin, path, {
@@ -3874,10 +4006,12 @@ it("submits a manual Maps search without a CRM budget or an Apify usage response
     idempotencyKey: "manual-maps-no-budget-precheck",
   });
   expect(created.status, JSON.stringify(created.body)).toBe(202);
-  expect(started.map(({ cap, input }) => [cap, input.locationQuery])).toEqual([
-    [0.5, "Karnataka, IN"],
-    [0.5, "Karnataka, IN"],
-  ]);
+  expect(started).toHaveLength(1);
+  expect(started[0]?.input).toMatchObject({
+    locationQuery: "Karnataka, IN",
+    searchStringsArray: ["kindergarten", "play school", "preschool"],
+    maxCrawledPlacesPerSearch: 200,
+  });
 });
 
 it("routes a Free-plan search only to a compatible approved actor without starting a paid run", async () => {
@@ -3915,6 +4049,119 @@ it("routes a Free-plan search only to a compatible approved actor without starti
     blockers: ["Leads Finder needs a paid Apify plan for CRM searches."],
   });
   expect(started).toHaveLength(0);
+});
+
+it("approves a structured source in one settings update and quotes a larger manual search", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, manualAssignment: true, release: false, enrichment: false });
+  await setSourcing({ monthlyBudgetUsd: 0, runCapUsd: 0.5 });
+  apifyUsed = null;
+  const approved = await services.sourcing.setSourceApproval(
+    {
+      approval: "Synthetic provider approval",
+      rateDate: new Date().toISOString().slice(0, 10),
+      retentionDays: 30,
+      maps: true,
+      discoverySources: ["b2bsearch", "crafter"],
+      rates: { crafter: defaults.crafter, b2bsearch: defaults.b2bsearch },
+      allowCalls: true,
+    },
+    { actorId: adminId },
+  );
+  expect(approved.sourceApproval.discoverySources).toEqual(["b2bsearch", "crafter"]);
+  const path = "/api/sourcing/company-searches";
+  const draft = {
+    ...v2Draft,
+    policyVersion: 3,
+    source: "b2bsearch",
+    geography: "hq",
+    terms: ["Education", "Financial Services", "Construction"],
+    locations: [
+      { country: "IN", state: "Karnataka" },
+      { country: "IN", state: "Tamil Nadu" },
+    ],
+    companyLimit: 500,
+    filters: { website: "any" },
+  };
+  const preview = await post(admin, path + "/preview", draft);
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+  expect(preview.body).toMatchObject({
+    provider: "b2bsearch",
+    effectiveLimit: 500,
+    blockers: [],
+    maximumMicroUsd: 3_260_000,
+  });
+  const b2bActorCap = await post(admin, path + "/preview", {
+    ...draft,
+    companyLimit: 20_000,
+  });
+  expect(b2bActorCap.body).toMatchObject({
+    provider: "b2bsearch",
+    effectiveLimit: 10_000,
+    blockers: [],
+  });
+  expect((b2bActorCap.body.warnings as string[]).join(" ")).toContain(
+    "allows 10000 of the requested 20000",
+  );
+  const crafterActorCap = await post(admin, path + "/preview", {
+    ...draft,
+    source: "crafter",
+    companyLimit: 100_000,
+  });
+  expect(crafterActorCap.body).toMatchObject({
+    provider: "crafter",
+    effectiveLimit: 100_000,
+    blockers: [],
+  });
+  const result = await post(admin, path, {
+    ...draft,
+    quoteFingerprint: preview.body.quoteFingerprint,
+    idempotencyKey: "manual-structured-source-500",
+  });
+  expect(result.status, JSON.stringify(result.body)).toBe(202);
+  expect(started).toHaveLength(1);
+  expect(started[0]?.input).toMatchObject({
+    cities: ["Karnataka", "Tamil Nadu"],
+    industries: ["education", "financial services", "construction"],
+    maxResults: 500,
+  });
+  const agent = await member("structured.agent@aeternatechlabs.com", "Lead gen agent", {
+    businessLineIds: [TECH],
+  });
+  dataset = [
+    {
+      fullName: "Sample Director",
+      jobTitle: "Director",
+      phone: "+919845010019",
+      companyName: "Example Education",
+      companyDomain: "education.example",
+      companyCity: "Bengaluru",
+      companyRegion: "Karnataka",
+      companyCountry: "IN",
+      companyIndustry: "Education",
+    },
+  ];
+  remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.01 };
+  await webhook(remote.id);
+  const runId = result.body.rootRunId as string;
+  const found = await admin.get(`/api/sourcing/runs/${runId}/companies`);
+  expect(found.body.rows).toHaveLength(1);
+  const row = found.body.rows[0];
+  expect(row).toMatchObject({
+    eligible: true,
+    phones: [{ permitted: true, attribution: "person", verification: "reported" }],
+  });
+  const release = await post(admin, `/api/sourcing/runs/${runId}/release-companies`, {
+    items: [{ resultId: row.id, phoneId: row.phones[0].id, revision: row.revision }],
+    assignment: { key: "03af4d35-8280-4540-9d34-8d69c2371869", agentId: agent.id },
+  });
+  expect(release.status, JSON.stringify(release.body)).toBe(200);
+  expect(release.body.outcomes).toMatchObject([{ status: "added", assigned: true }]);
+  expect(await prisma.prospect.findFirst({ where: { e164: "+919845010019" } })).toMatchObject({
+    ownerId: agent.id,
+    contactName: "Sample Director",
+    status: "assigned",
+  });
 });
 
 it("company search v2 previews, starts once, stores company rows and releases a permitted number", async () => {

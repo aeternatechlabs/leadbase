@@ -27,7 +27,6 @@ export function sourceBlock(
   draft: CompanySearchDraft,
   websiteRule: "any" | "with" | "without",
 ): string | null {
-  const location = draft.locations[0];
   if (source === "maps") {
     if (draft.filters.employeeRanges.length)
       return "Employee size requires an available company or contact source.";
@@ -41,31 +40,65 @@ export function sourceBlock(
       return "Local business search cannot apply the selected company or contact filters.";
     return null;
   }
+  const useRegions = source === "b2bsearch" && draft.source === "b2bsearch";
   if (
-    draft.locations.length !== 1 ||
-    location?.country !== "IN" ||
-    !location.city ||
-    draft.terms.length !== 1 ||
     draft.geography !== "hq" ||
-    location.pin ||
-    location.locality
+    draft.locations.some(
+      (location) =>
+        location.country !== "IN" ||
+        (!useRegions && source !== "crafter" && !location.city) ||
+        location.pin ||
+        location.locality,
+    )
   )
-    return "Company filters need one search term and one city in India. Remove postal PIN or area filters.";
+    return useRegions
+      ? "Choose locations in India. This source supports cities and regions."
+      : "Company searches need a city in India for each location. Remove postal PIN or locality filters.";
   if (draft.filters.website === "without")
     return "Company search cannot use the no-website filter. Choose Any or Website listed.";
   if (websiteRule === "without")
     return "This search’s business line requires businesses without a website. Ask an admin to change that rule before using company filters.";
   if (draft.filters.categories.length || draft.filters.minimumRating != null)
     return "Company search cannot use Google categories or ratings. Clear those local filters to continue.";
-  if (source === "b2bsearch" && mergeBands(draft.filters.employeeRanges).length > 1)
-    return "This source supports one continuous employee range.";
+  if (source === "b2bsearch") {
+    if (mergeBands(draft.filters.employeeRanges).length > 1)
+      return "B2B Leads supports one continuous employee range.";
+    const locations = new Set(draft.locations.map((location) => location.city || location.state));
+    if (locations.size > 10) return "Apify B2B Leads accepts up to 10 cities or regions per run.";
+    const industries = draft.filters.industries.length ? draft.filters.industries : draft.terms;
+    if (industries.length > 20) return "Apify B2B Leads accepts up to 20 industries per run.";
+    if ((draft.jobTitle?.split(",").filter((title) => title.trim()).length ?? 0) > 10)
+      return "Apify B2B Leads accepts up to 10 job titles per run.";
+  }
   return null;
 }
 
 export function structuredInput(source: Exclude<Source, "maps">, d: CompanySearchDraft, n: number) {
   const bands = mergeBands(d.filters.employeeRanges);
   const industries = d.filters.industries.length ? d.filters.industries : d.terms;
-  const city = d.locations[0]?.city ?? "";
+  const cities = [
+    ...new Set(
+      d.locations.flatMap((location) => {
+        const value = location.city || (source === "b2bsearch" ? location.state : "");
+        return value ? [value] : [];
+      }),
+    ),
+  ];
+  const regions =
+    source === "crafter"
+      ? [
+          ...new Set(
+            d.locations
+              .filter((location) => !location.city)
+              .map((location) => `${location.state.toLowerCase()}, india`),
+          ),
+        ]
+      : [];
+  const titles =
+    d.jobTitle
+      ?.split(",")
+      .map((title) => title.trim())
+      .filter(Boolean) ?? [];
   if (source === "crafter") {
     const size = [
       "1-10",
@@ -82,10 +115,16 @@ export function structuredInput(source: Exclude<Source, "maps">, d: CompanySearc
     ].filter((x) => sizeDecision(bands, parseBand(x)) !== "SIZE_OUTSIDE");
     return {
       fetch_count: n,
-      company_industry: industries,
-      contact_city: [city],
+      ...(d.source === "crafter"
+        ? {
+            company_keywords: d.terms,
+            ...(d.filters.industries.length ? { company_industry: d.filters.industries } : {}),
+          }
+        : { company_industry: industries }),
+      ...(cities.length ? { contact_city: cities } : {}),
+      ...(regions.length ? { contact_location: regions } : {}),
       ...(size.length ? { size } : {}),
-      ...(d.jobTitle ? { contact_job_title: [d.jobTitle] } : {}),
+      ...(titles.length ? { contact_job_title: titles } : {}),
     };
   }
   if (bands.length > 1) throw Error("Select one continuous range");
@@ -96,11 +135,11 @@ export function structuredInput(source: Exclude<Source, "maps">, d: CompanySearc
     maxPerCompany: 1,
     includeSocialLinks: false,
     countries: ["in"],
-    cities: [city],
+    cities,
     industries,
     ...(b ? { companySizeMin: b.min } : {}),
     ...(b?.max ? { companySizeMax: b.max } : {}),
-    ...(d.jobTitle ? { jobTitles: [d.jobTitle], titleMatch: "word" } : {}),
+    ...(titles.length ? { jobTitles: titles, titleMatch: "word" } : {}),
   };
 }
 export function employer(item: unknown, row: Extract<DecodedRow, { kind: "data" }>): MapsPlace {

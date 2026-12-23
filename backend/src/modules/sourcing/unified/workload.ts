@@ -43,12 +43,24 @@ export async function workloadFor(
     (agent.roleRef.name === "Lead gen team lead"
       ? settings.teamLeadDailyLimit
       : settings.dailyLimit);
-  const holdingLimit = settings.holdingLimit ?? limit * 2;
+  const holdingLimit = settings.holdingLimit ?? null;
   const start = istDayStart(day);
   const end = istNextDayStart(day);
-  const [owned, items, outcomes] = await Promise.all([
+  const activeStatuses = ["assigned", "retry", "follow_up"];
+  const [records, items, outcomes] = await Promise.all([
     tx.prospect.findMany({
-      where: { ownerId: agent.id, status: { in: ["assigned", "retry", "follow_up"] } },
+      where: {
+        ownerId: agent.id,
+        OR: [
+          { status: { in: activeStatuses } },
+          { status: { in: ["closed", "converted"] }, workDay: day },
+          {
+            status: { in: ["closed", "converted"] },
+            workDay: null,
+            assignedAt: { gte: start, lt: end },
+          },
+        ],
+      },
       select: {
         id: true,
         status: true,
@@ -72,6 +84,7 @@ export async function workloadFor(
         })
       : [],
   ]);
+  const owned = records.filter((prospect) => activeStatuses.includes(prospect.status));
   const due = new Set(
     owned
       .filter(
@@ -85,10 +98,28 @@ export async function workloadFor(
       )
       .map((p) => p.id),
   );
+  // An issuance stays charged once even if it is worked, closed or retried today.
+  // Carryover and tasks appear in the work list but never consume new assignments.
   const used = new Set(
-    items.filter((item) => day <= today || item.state !== "removed").map((item) => item.prospectId),
+    items
+      .filter(
+        (item) =>
+          (item.kind === "fresh" || item.kind === "transfer_in") &&
+          (day <= today || item.state !== "removed"),
+      )
+      .map((item) => item.prospectId),
   );
-  for (const id of due) used.add(id);
+  const itemByProspect = new Map(items.map((item) => [item.prospectId, item]));
+  for (const p of records) {
+    const item = itemByProspect.get(p.id);
+    // Old prospects may have an assignment date but no day-plan item.
+    if (
+      (p.workDay ?? (p.assignedAt && istDate(p.assignedAt))) === day &&
+      (!item || (item.kind === "carryover" && p.status === "assigned")) &&
+      (day <= today || activeStatuses.includes(p.status))
+    )
+      used.add(p.id);
+  }
   const completed = new Set(
     outcomes
       .filter(({ data }) => {
@@ -98,7 +129,7 @@ export async function workloadFor(
       })
       .map((outcome) => outcome.prospectId),
   );
-  for (const id of completed) used.add(id);
+  const untouched = owned.filter((p) => p.status === "assigned").length;
   const open = owned.length;
   return {
     limit,
@@ -108,10 +139,13 @@ export async function workloadFor(
     due,
     used,
     completed,
-    untouched: owned.filter((p) => p.status === "assigned").length,
+    untouched,
     future: owned.filter((p) => !due.has(p.id) && (p.tasks.length > 0 || (p.workDay ?? "") > day))
       .length,
-    room: Math.max(0, Math.min(limit - used.size, holdingLimit - open)),
+    room: Math.max(
+      0,
+      Math.min(limit - used.size, holdingLimit === null ? limit : holdingLimit - untouched),
+    ),
   };
 }
 
@@ -134,14 +168,16 @@ export async function recordDayPlan(
     create: { userId, day, ...values, policyVersion: POLICY_VERSION },
     update: values,
   });
-  if (work.due.size)
+  const existingItems = new Set(work.items.map((item) => item.prospectId));
+  const missing = [...new Set([...work.due, ...work.used])].filter((id) => !existingItems.has(id));
+  if (missing.length)
     await tx.dayPlanItem.createMany({
-      data: [...work.due].map((prospectId) => ({
+      data: missing.map((prospectId) => ({
         userId,
         day,
         planId: plan.id,
         prospectId,
-        kind: "carryover",
+        kind: work.used.has(prospectId) ? "fresh" : "carryover",
       })),
       skipDuplicates: true,
     });

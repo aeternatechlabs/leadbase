@@ -2,6 +2,9 @@
 
 import {
   bands,
+  COMPANY_LIMIT_MAX,
+  COMPANY_TERMS_MAX,
+  COMPANY_LOCATIONS_MAX,
   can,
   states,
   phoneAttributionLabels,
@@ -81,16 +84,23 @@ function parseLocations(
     .map((x) => x.trim())
     .filter(Boolean);
   if (!selectedStates.length) return { ok: false, error: "Enter a state, for example Karnataka." };
-  if (selectedStates.length > 5) return { ok: false, error: "Choose up to five states." };
+  if (selectedStates.length > COMPANY_LOCATIONS_MAX)
+    return { ok: false, error: "Choose up to 50 states." };
+  const cities = [
+    ...new Set(
+      cityText
+        .split(",")
+        .map((city) => city.trim())
+        .filter(Boolean),
+    ),
+  ];
   const country = COUNTRIES.find((item) => item.code === countryText)?.code;
   if (!country) return { ok: false, error: "Choose a supported country." };
   return {
     ok: true,
-    value: selectedStates.map((state) => ({
-      country,
-      state,
-      city: cityText.trim(),
-    })),
+    value: selectedStates.flatMap((state) =>
+      (cities.length ? cities : [""]).map((city) => ({ country, state, city })),
+    ),
   };
 }
 
@@ -112,19 +122,23 @@ export function CompanySearchForm({
       original.filters.employeeRanges.length ||
       original.sizeMode === "confirmed"),
   );
-  const originalLocalFilters = Boolean(
-    originalCompanySearch &&
-    (d?.website === "without" ||
-      d?.categories.length ||
-      d?.minimumRating != null ||
-      original?.locations[0]?.pin),
+  const [source, setSource] = useState<"maps" | "crafter" | "b2bsearch">(
+    original?.source === "crafter" || original?.source === "b2bsearch"
+      ? original.source
+      : originalCompanySearch
+        ? "b2bsearch"
+        : "maps",
   );
   const [term, setTerm] = useState(d?.term ?? "");
-  const [city, setCity] = useState(d?.locations[0]?.city ?? "");
-  const [state, setState] = useState(d?.locations.map((loc) => loc.state).join(", ") ?? "");
+  const [city, setCity] = useState(
+    [...new Set(d?.locations.flatMap((loc) => (loc.city ? [loc.city] : [])) ?? [])].join(", "),
+  );
+  const [state, setState] = useState(
+    [...new Set(d?.locations.map((loc) => loc.state) ?? [])].join(", "),
+  );
   const [country, setCountry] = useState(d?.locations[0]?.country ?? "IN");
   const [lineId, setLineId] = useState(d?.businessLineId ?? "");
-  const [teamId, setTeamId] = useState(d?.teamId ?? "");
+  const [teamId, setTeamId] = useState<string | null>(d?.teamId ?? null);
   const [limit, setLimit] = useState(d ? String(d.limit) : "10");
   const [website, setWebsite] = useState<"any" | "listed" | "without">(() =>
     originalCompanySearch && d?.website === "without" ? "any" : (d?.website ?? "any"),
@@ -143,11 +157,6 @@ export function CompanySearchForm({
     ),
   );
   const [busy, setBusy] = useState(false);
-  const [filterNotice, setFilterNotice] = useState(
-    originalLocalFilters
-      ? "Some local filters were cleared because they do not work with company filters."
-      : "",
-  );
   const notes = d?.removed ?? [];
   const settings = useSourcingSettings();
   const capabilities = settings.data?.capabilities;
@@ -173,13 +182,19 @@ export function CompanySearchForm({
     .filter(Boolean);
   const defaultLineId = settings.data?.sourcing.defaultLineId ?? "";
   const selectedLineId = lineId || d?.businessLineId || defaultLineId;
-  const selectedTeamId = teamId || d?.teamId || me.data?.user.teamId || "";
+  const lineRule =
+    lines.data?.lines.find((item) => item.id === selectedLineId)?.websiteRule ?? "any";
+  const selectedTeamId =
+    me.data?.user.role.name === "Lead gen team lead"
+      ? (me.data.user.teamId ?? "")
+      : (teamId ?? me.data?.user.teamId ?? "");
   const allowedTeams =
     me.data?.user.role.name === "Lead gen team lead" && me.data.user.teamId
       ? (teams.data?.teams ?? []).filter((item) => item.id === me.data?.user.teamId)
       : (teams.data?.teams ?? []);
+  const limitMax = source === "b2bsearch" ? 10_000 : COMPANY_LIMIT_MAX;
   const limitNumber = Number(limit);
-  const limitOk = Number.isInteger(limitNumber) && limitNumber >= 1 && limitNumber <= 100;
+  const limitOk = Number.isInteger(limitNumber) && limitNumber >= 1 && limitNumber <= limitMax;
   const terms = term
     .split(",")
     .map((x) => x.trim())
@@ -191,78 +206,71 @@ export function CompanySearchForm({
   const categoryList = categories
     .split(",")
     .map((x) => x.trim())
-    .filter(Boolean)
-    .slice(0, 10);
+    .filter(Boolean);
   const ratingNumber = Number(minRating);
   const ratingOk =
     !minRating.trim() || (Number.isFinite(ratingNumber) && ratingNumber >= 1 && ratingNumber <= 5);
-  const companyFiltersActive = Boolean(
-    jobTitle.trim() ||
-    industry.trim() ||
-    size.trim() ||
-    named ||
-    confirmed ||
-    originalCompanySearch,
-  );
+  const companyFiltersActive = source !== "maps";
   const companyLocationError =
     companyFiltersActive && country !== "IN"
-      ? "Company filters currently need an Indian city."
-      : companyFiltersActive && selectedStates.length !== 1
-        ? "Company filters need one state and one city."
+      ? "Choose India for this source."
+      : source === "crafter" && !city.trim()
+        ? "Enter at least one city."
         : undefined;
-  const hq = companyFiltersActive || original?.geography === "hq";
-
-  function activateCompanyFilters(update: () => void) {
-    if (!companyFiltersActive) {
-      const cleared =
-        website === "without" || Boolean(pin.trim() || categoryList.length || minRating.trim());
-      setWebsite((current) => (current === "without" ? "any" : current));
-      setPin("");
-      setCategories("");
-      setMinRating("");
-      setFilterNotice(cleared ? "Switched to company search. Local filters were cleared." : "");
-    }
-    update();
-  }
+  const hq = companyFiltersActive;
+  const termsMax = source === "b2bsearch" ? 20 : COMPANY_TERMS_MAX;
+  const sizeValid = source !== "b2bsearch" || !size.trim() || /^\d+(?:-\d+|\+)$/.test(size.trim());
 
   const draft: CompanySearchDraft | null =
     terms.length &&
-    terms.length <= 10 &&
-    (!companyFiltersActive || terms.length === 1) &&
+    terms.length <= termsMax &&
     !companyLocationError &&
     parsed.ok &&
+    parsed.value.length <= COMPANY_LOCATIONS_MAX &&
     limitOk &&
-    ratingOk
+    sizeValid &&
+    (hq || ratingOk)
       ? {
           terms,
-          locations: parsed.value.map((location) => ({ ...location, pin: pin || undefined })),
+          locations: parsed.value.map((location) => ({
+            ...location,
+            pin: hq ? undefined : pin || undefined,
+          })),
           ...(selectedLineId ? { businessLineId: selectedLineId } : {}),
-          ...(selectedTeamId ? { teamId: selectedTeamId } : {}),
+          teamId: selectedTeamId || null,
           policyVersion: 3,
-          source: "auto",
-          jobTitle,
-          namedRequired: named,
+          source,
+          jobTitle: hq ? jobTitle : "",
+          namedRequired: hq && named,
           geography: hq ? "hq" : "local",
-          sizeMode: confirmed ? "confirmed" : "reported",
+          sizeMode: hq && confirmed ? "confirmed" : "reported",
           companyLimit: limitNumber,
           filters: {
-            website,
-            employeeRanges: size.trim()
-              ? size.split(",").map((x) => {
-                  const [lo, hi] = x.trim().split("-");
-                  return {
-                    min: Number(lo?.replace("+", "")),
-                    max: x.endsWith("+") ? null : Number(hi ?? lo),
-                  };
-                })
-              : [],
-            industries: industry
+            website:
+              lineRule === "with"
+                ? "listed"
+                : lineRule === "without"
+                  ? "without"
+                  : hq && website === "without"
+                    ? "any"
+                    : website,
+            employeeRanges:
+              hq && size.trim()
+                ? size.split(",").map((x) => {
+                    const [lo, hi] = x.trim().split("-");
+                    return {
+                      min: Number(lo?.replace("+", "")),
+                      max: x.endsWith("+") ? null : Number(hi ?? lo),
+                    };
+                  })
+                : [],
+            industries: (source === "crafter" ? industry : "")
               .split(",")
               .map((x) => x.trim())
               .filter(Boolean),
             exclude: excludeList,
-            minimumRating: minRating.trim() ? ratingNumber : null,
-            categories: categoryList,
+            minimumRating: !hq && minRating.trim() ? ratingNumber : null,
+            categories: hq ? [] : categoryList,
           },
         }
       : null;
@@ -285,7 +293,7 @@ export function CompanySearchForm({
   const blocked = !pv || pv.blockers.length > 0 || preview.isError;
   const canOpenSettings = me.data && can(me.data.permissions, "sourcing.settings");
   const setupBlocker = pv?.blockers[0]?.match(
-    /not enabled yet|Apify|source approval|needs approval|monthly budget|INR budget|enable one/i,
+    /not enabled yet|Apify|source approval|needs approval|rates|budget|enable one/i,
   );
 
   async function find() {
@@ -332,29 +340,54 @@ export function CompanySearchForm({
         <Building2 aria-hidden className="size-5 text-primary" />
         Search criteria
       </h2>
+      <div className="mb-5 max-w-md">
+        <Field id="cs-source" label="Search service">
+          <select
+            id="cs-source"
+            className={cn(controlClass, "w-full")}
+            value={source}
+            onChange={(event) => {
+              const next = event.target.value as typeof source;
+              setSource(next);
+              setMore(next !== "maps");
+              if (next !== source) setSize("");
+              if (next !== "maps") {
+                setCountry("IN");
+                setWebsite((current) => (current === "without" ? "any" : current));
+              }
+            }}
+          >
+            <option value="maps">Google Maps · local businesses</option>
+            <option value="crafter">Leads Finder · company contacts</option>
+            <option value="b2bsearch">B2B Leads · contacts with phones</option>
+          </select>
+        </Field>
+      </div>
       <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-[1.45fr_1fr_1fr]">
         <Field
           id="cs-term"
-          label="Business type or keywords"
+          label={source === "b2bsearch" ? "Industries" : "Business type or keywords"}
           error={
-            companyFiltersActive && terms.length > 1
-              ? "Use one business type or keyword with these filters."
-              : terms.length > 10
-                ? "Use up to ten business types or keywords."
-                : term && !terms.length
-                  ? "Enter at least two letters."
-                  : undefined
+            terms.length > termsMax
+              ? `Use up to ${termsMax} ${source === "b2bsearch" ? "industries (Apify limit)" : "keywords"}.`
+              : term && !terms.length
+                ? "Enter at least two letters."
+                : undefined
           }
         >
           <Input
             id="cs-term"
             value={term}
             onChange={(e) => setTerm(e.target.value)}
-            placeholder="Machinery manufacturers"
+            placeholder={
+              source === "b2bsearch"
+                ? "Hospitals and Health Care, Education"
+                : "Machinery manufacturers"
+            }
             autoComplete="off"
           />
           <p className="mt-1 text-13 text-text-muted">
-            Separate multiple business types with commas.
+            Separate multiple {source === "b2bsearch" ? "industries" : "keywords"} with commas.
           </p>
         </Field>
         <Field id="cs-line" label="Business line">
@@ -433,7 +466,9 @@ export function CompanySearchForm({
                 <option
                   key={item}
                   value={item}
-                  disabled={selectedStates.includes(item) || selectedStates.length >= 5}
+                  disabled={
+                    selectedStates.includes(item) || selectedStates.length >= COMPANY_LOCATIONS_MAX
+                  }
                 >
                   {item}
                 </option>
@@ -466,16 +501,14 @@ export function CompanySearchForm({
             </ul>
           ) : null}
           <p className="mt-1 text-13 text-text-muted">
-            {country === "IN"
-              ? "Choose up to five states. Karnataka is searched within India."
-              : "Enter up to five states for the selected country, separated by commas."}
+            {country === "IN" ? "Select one or more states." : "Separate states with commas."}
           </p>
         </Field>
         <Field
           id="cs-location"
-          label={companyFiltersActive ? "City or area" : "City or area (optional)"}
+          label={source === "crafter" ? "City or area" : "City or area (optional)"}
           error={
-            companyFiltersActive && !city.trim()
+            source === "crafter" && !city.trim()
               ? "Choose a city when using company filters."
               : undefined
           }
@@ -484,32 +517,43 @@ export function CompanySearchForm({
             id="cs-location"
             value={city}
             onChange={(e) => setCity(e.target.value)}
-            placeholder={companyFiltersActive ? "Bengaluru" : "Leave blank for all cities"}
+            placeholder={source === "crafter" ? "Bengaluru, Mysuru" : "Leave blank for all cities"}
           />
           <p className="mt-1 text-13 text-text-muted">
-            {companyFiltersActive
-              ? "Required for company filters."
-              : "Leave blank to search across every city in the selected states."}
+            {source === "crafter"
+              ? "Separate city names with commas."
+              : source === "b2bsearch"
+                ? "Apify accepts up to 10 cities or regions. Leave blank to use the selected states."
+                : "Leave blank to search the selected states, or separate cities with commas."}
           </p>
         </Field>
         <Field
           id="cs-limit"
           label="Number of leads"
 
-          error={limit && !limitOk ? "Use 1 to 100." : undefined}
+          hint="Total requested listings across this search."
+          error={limit && !limitOk ? `Use 1 to ${limitMax.toLocaleString()}.` : undefined}
         >
           <Input
             id="cs-limit"
             type="number"
             min={1}
-            max={100}
+            max={limitMax}
             value={limit}
             onChange={(e) => setLimit(e.target.value)}
             className="tabular-nums"
           />
         </Field>
-        <Field id="cs-website" label="Website">
-          <Select value={website} onValueChange={(v) => setWebsite(v as typeof website)}>
+        <Field
+          id="cs-website"
+          label="Website"
+          hint={lineRule !== "any" ? "Required by the selected business line." : undefined}
+        >
+          <Select
+            value={lineRule === "with" ? "listed" : lineRule === "without" ? "without" : website}
+            disabled={lineRule !== "any"}
+            onValueChange={(v) => setWebsite(v as typeof website)}
+          >
             <SelectTrigger id="cs-website" aria-label="Website">
               <SelectValue />
             </SelectTrigger>
@@ -524,9 +568,7 @@ export function CompanySearchForm({
         </Field>
         {companyFiltersActive ? (
           <p role="status" className="text-13 text-text-muted sm:col-span-2">
-            Company detail filters match each business’s main office. The search service is picked
-            automatically to support those filters.
-            {filterNotice ? ` ${filterNotice}` : ""}
+            Company sources search contact locations. Employer details are checked after delivery.
           </p>
         ) : null}
       </div>
@@ -571,7 +613,6 @@ export function CompanySearchForm({
                 setNamed(false);
                 setConfirmed(false);
                 setWebsite("any");
-                setFilterNotice("");
               }}
             >
               Reset options
@@ -580,117 +621,160 @@ export function CompanySearchForm({
         </div>
         <Collapse open={more} id="cs-advanced-filters" className="scroll-mt-20">
           <div className="rounded-input bg-subtle/60 px-4 sm:px-6">
-            {
+            {hq ? (
               <fieldset className="min-w-0 border-b border-border py-6">
                 <legend className="float-left mb-4 w-full text-base font-semibold">
                   Company information
                 </legend>
                 <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
-                  <Field id="cs-title" label="Job title">
+                  <Field
+                    id="cs-title"
+                    label="Job titles"
+                    optional
+                    hint={
+                      source === "b2bsearch"
+                        ? "Comma separated, up to 10 per Apify run."
+                        : "Comma separated."
+                    }
+                  >
                     <Input
                       id="cs-title"
                       value={jobTitle}
-                      onChange={(e) => activateCompanyFilters(() => setJobTitle(e.target.value))}
+                      onChange={(e) => setJobTitle(e.target.value)}
                     />
                   </Field>
-                  <Field id="cs-industry" label="Industry">
-                    <Input
-                      id="cs-industry"
-                      value={industry}
-                      onChange={(e) => activateCompanyFilters(() => setIndustry(e.target.value))}
-                    />
-                  </Field>
-                  <fieldset className="min-w-0 sm:col-span-2">
-                    <legend className="text-sm font-medium">Employee count</legend>
-                    <div className="mt-3 grid grid-cols-1 gap-3 min-[410px]:grid-cols-2 lg:grid-cols-4">
-                      {bands.map((b) => (
-                        <CheckLabel
-                          key={b}
-                          className="border border-border-strong bg-surface px-3 tabular-nums hover:border-primary has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary-tint"
-                        >
-                          <Checkbox
-                            checked={size.split(",").includes(b)}
-                            onCheckedChange={(checked) =>
-                              activateCompanyFilters(() =>
+                  {source === "crafter" ? (
+                    <Field id="cs-industry" label="Industries" optional hint="Comma separated.">
+                      <Input
+                        id="cs-industry"
+                        value={industry}
+                        onChange={(e) => setIndustry(e.target.value)}
+                      />
+                    </Field>
+                  ) : null}
+                  {source === "b2bsearch" ? (
+                    <Field
+                      id="cs-size"
+                      label="Employee count"
+                      optional
+                      hint="One range, for example 51-200 or 5001+."
+                      error={!sizeValid ? "Enter a single range." : undefined}
+                    >
+                      <Input
+                        id="cs-size"
+                        value={size}
+                        onChange={(event) => setSize(event.target.value)}
+                        placeholder="51-200"
+                      />
+                    </Field>
+                  ) : (
+                    <fieldset className="min-w-0 sm:col-span-2">
+                      <legend className="text-sm font-medium">Employee count</legend>
+                      <div className="mt-3 grid grid-cols-1 gap-3 min-[410px]:grid-cols-2 lg:grid-cols-4">
+                        {bands.map((b) => (
+                          <CheckLabel
+                            key={b}
+                            className="border border-border-strong bg-surface px-3 tabular-nums hover:border-primary has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-primary-tint"
+                          >
+                            <Checkbox
+                              checked={size.split(",").includes(b)}
+                              onCheckedChange={(checked) =>
                                 setSize(
                                   [
                                     ...size.split(",").filter((x) => x && x !== b),
                                     ...(checked === true ? [b] : []),
                                   ].join(","),
-                                ),
-                              )
-                            }
-                          />
-                          {b}
-                        </CheckLabel>
-                      ))}
-                    </div>
-                  </fieldset>
+                                )
+                              }
+                            />
+                            {b}
+                          </CheckLabel>
+                        ))}
+                      </div>
+                    </fieldset>
+                  )}
+                  <Field
+                    id="cs-company-exclude"
+                    label="Exclude words"
+                    optional
+                    hint="Comma separated"
+                  >
+                    <Input
+                      id="cs-company-exclude"
+                      value={exclude}
+                      onChange={(event) => setExclude(event.target.value)}
+                    />
+                  </Field>
                   <CheckLabel>
                     <Checkbox
                       checked={confirmed}
-                      onCheckedChange={(checked) =>
-                        activateCompanyFilters(() => setConfirmed(checked === true))
-                      }
+                      onCheckedChange={(checked) => setConfirmed(checked === true)}
                     />
                     Only include independently confirmed employee counts
                   </CheckLabel>
                 </div>
               </fieldset>
-            }
-            <fieldset className="min-w-0 border-b border-border py-6">
-              <legend className="float-left mb-4 w-full text-base font-semibold">
-                Local filters
-              </legend>
-              <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
-                <Field id="cs-pin" label="Postal PIN code" optional>
-                  <Input
-                    id="cs-pin"
-                    value={pin}
-                    onChange={(e) => setPin(e.target.value)}
-                    disabled={hq}
-                  />
-                </Field>
-                <Field id="cs-exclude" label="Exclude words" optional hint="Comma separated">
-                  <Input
-                    id="cs-exclude"
-                    value={exclude}
-                    onChange={(e) => setExclude(e.target.value)}
-                    placeholder="franchise, wholesale"
-                  />
-                </Field>
+            ) : null}
+            {!hq ? (
+              <fieldset className="min-w-0 border-b border-border py-6">
+                <legend className="float-left mb-4 w-full text-base font-semibold">
+                  Local filters
+                </legend>
+                <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
+                  <Field id="cs-pin" label="Postal PIN code" optional>
+                    <Input
+                      id="cs-pin"
+                      value={pin}
+                      onChange={(e) => setPin(e.target.value)}
+                      disabled={hq}
+                    />
+                  </Field>
+                  <Field id="cs-exclude" label="Exclude words" optional hint="Comma separated">
+                    <Input
+                      id="cs-exclude"
+                      value={exclude}
+                      onChange={(e) => setExclude(e.target.value)}
+                      placeholder="franchise, wholesale"
+                    />
+                  </Field>
 
-                <Field id="cs-categories" label="Business category" optional hint="Comma separated">
-                  <Input
+                  <Field
                     id="cs-categories"
-                    value={categories}
-                    onChange={(e) => setCategories(e.target.value)}
-                    placeholder="Cafe, Bakery"
-                    disabled={hq}
-                  />
-                </Field>
-                <Field
-                  id="cs-rating"
-                  label="Minimum rating"
-                  optional
-                  hint="From 1 to 5. Leave blank for any rating."
-                  error={minRating && !ratingOk ? "Use a number from 1 to 5." : undefined}
-                >
-                  <Input
+                    label="Business category"
+                    optional
+                    hint="Comma separated"
+                  >
+                    <Input
+                      id="cs-categories"
+                      value={categories}
+                      onChange={(e) => setCategories(e.target.value)}
+                      placeholder="Cafe, Bakery"
+                      disabled={hq}
+                    />
+                  </Field>
+                  <Field
                     id="cs-rating"
-                    type="number"
-                    min={1}
-                    max={5}
-                    step="0.1"
-                    value={minRating}
-                    onChange={(e) => setMinRating(e.target.value)}
-                    className="tabular-nums"
-                    disabled={hq}
-                  />
-                </Field>
-              </div>
-            </fieldset>
-            {original?.namedRequired ? (
+                    label="Minimum rating"
+                    optional
+                    hint="From 1 to 5. Leave blank for any rating."
+                    error={minRating && !ratingOk ? "Use a number from 1 to 5." : undefined}
+                  >
+                    <Input
+                      id="cs-rating"
+                      type="number"
+                      min={1}
+                      max={5}
+                      step="0.1"
+                      value={minRating}
+                      onChange={(e) => setMinRating(e.target.value)}
+                      className="tabular-nums"
+                      disabled={hq}
+                    />
+                  </Field>
+                </div>
+              </fieldset>
+            ) : null}
+            {hq && original?.namedRequired ? (
               <CheckLabel>
                 <Checkbox
                   checked={named}
@@ -717,7 +801,7 @@ export function CompanySearchForm({
                 Search service:{" "}
                 {pv.plan === "No source available"
                   ? "Unavailable for this search."
-                  : `${searchServiceNames[pv.provider]} (selected automatically).`}
+                  : `${searchServiceNames[pv.provider]}.`}
               </p>
               <p className="mt-1 text-13 text-text-muted">
                 Business line: {pv.line?.name ?? "Choose an active business line"} · Receiving team:{" "}
@@ -882,9 +966,9 @@ export function CompanySearchForm({
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
           <p className="text-13 text-text-muted">
-            {companyFiltersActive && terms.length > 1
-              ? "Use one business type or keyword with these filters."
-              : "Enter a business type and location to preview the cost."}
+            {parsed.ok && parsed.value.length > COMPANY_LOCATIONS_MAX
+              ? "Use up to 50 city and state combinations per search."
+              : "Enter keywords and a location to preview the cost."}
           </p>
           <Button disabled>
             <Search aria-hidden />
@@ -1203,7 +1287,8 @@ export function CompanyResults({ id }: { id: string }) {
   const [agent, setAgent] = useState("");
   const [workDay, setWorkDay] = useState("");
   const agents = useSourcingAgents(!!q.data?.batch.unified);
-  const request = useRef<{ key: string; sig: string } | null>(null);
+  const request = useRef<{ keys: string[]; sig: string } | null>(null);
+  const [visibleCount, setVisibleCount] = useState(50);
   const qc = useQueryClient();
   const [primary, setPrimary] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -1319,26 +1404,33 @@ export function CompanyResults({ id }: { id: string }) {
         workDay,
         eligible.map((r) => [r.id, r.revision, primary[r.id]]),
       ]);
-      if (request.current?.sig !== sig) request.current = { sig, key: crypto.randomUUID() };
-      const res = await companySearchApi.release(
-        id,
-        eligible.map((r) => ({
-          resultId: r.id,
-          phoneId: primary[r.id] ?? r.phones.find((x) => x.permitted)?.id,
-          revision: r.revision,
-        })),
-        assign && d.batch.unified
-          ? {
-              teamId: d.batch.teamId ?? undefined,
-              key: request.current.key,
-              agentId: agent || undefined,
-              workDay: workDay || undefined,
-            }
-          : undefined,
-      );
-      const added = res.outcomes.filter((o) => o.status === "added").length;
-      const held = res.outcomes.filter((o) => o.status !== "added");
-      const assigned = res.outcomes.filter((o) => o.assigned).length;
+      if (request.current?.sig !== sig) request.current = { sig, keys: [] };
+      const outcomes: Awaited<ReturnType<typeof companySearchApi.release>>["outcomes"] = [];
+      for (let offset = 0; offset < eligible.length; offset += 100) {
+        const index = offset / 100;
+        const key = request.current.keys[index] ?? crypto.randomUUID();
+        request.current.keys[index] = key;
+        const res = await companySearchApi.release(
+          id,
+          eligible.slice(offset, offset + 100).map((r) => ({
+            resultId: r.id,
+            phoneId: primary[r.id] ?? r.phones.find((x) => x.permitted)?.id,
+            revision: r.revision,
+          })),
+          assign && d.batch.unified
+            ? {
+                teamId: d.batch.teamId ?? undefined,
+                key,
+                agentId: agent || undefined,
+                workDay: workDay || undefined,
+              }
+            : undefined,
+        );
+        outcomes.push(...res.outcomes);
+      }
+      const added = outcomes.filter((o) => o.status === "added").length;
+      const held = outcomes.filter((o) => o.status !== "added");
+      const assigned = outcomes.filter((o) => o.assigned).length;
       const routed = assign ? ` ? ${assigned} assigned ? ${added - assigned} in Unassigned` : "";
       toast.success(
         `${String(added)} added to Prospects${routed}${held.length ? `, ${String(held.length)} held: ${held[0]?.reason ?? ""}` : ""}`,
@@ -1346,10 +1438,10 @@ export function CompanyResults({ id }: { id: string }) {
       dialog.current?.close();
       request.current = null;
       setSelected(new Set(held.map((o) => o.resultId)));
-      await qc.invalidateQueries({ queryKey: ["sourcing"] });
     } catch (err) {
       toastError(err);
     } finally {
+      await qc.invalidateQueries({ queryKey: ["sourcing"] });
       setBusy(false);
     }
   }
@@ -1398,6 +1490,7 @@ export function CompanyResults({ id }: { id: string }) {
                 active={tab === name}
                 onClick={() => {
                   setTab(name);
+                  setVisibleCount(50);
                   setEnrichOpen(false);
                   setSelected(new Set());
                 }}
@@ -1412,6 +1505,7 @@ export function CompanyResults({ id }: { id: string }) {
             value={region}
             onChange={(e) => {
               setRegion(e.target.value);
+              setVisibleCount(50);
               setEnrichOpen(false);
               setSelected(new Set());
             }}
@@ -1486,9 +1580,7 @@ export function CompanyResults({ id }: { id: string }) {
                     <Checkbox
                       checked={allVisibleSelected}
                       aria-label={
-                        allVisibleSelected
-                          ? "Clear visible selection"
-                          : "Select all visible companies"
+                        allVisibleSelected ? "Clear selection" : "Select all matching companies"
                       }
                       onCheckedChange={(checked) => {
                         setEnrichOpen(false);
@@ -1497,7 +1589,7 @@ export function CompanyResults({ id }: { id: string }) {
                         );
                       }}
                     />
-                    Select all visible ({selectable.length})
+                    Select all matching ({selectable.length})
                   </label>
                 ) : null}
                 <Button
@@ -1607,7 +1699,7 @@ export function CompanyResults({ id }: { id: string }) {
               </div>
             ) : null}
             <ul>
-              {matches.map((r) => (
+              {matches.slice(0, visibleCount).map((r) => (
                 <CompanyRow
                   key={r.id}
                   row={r}
@@ -1662,7 +1754,7 @@ export function CompanyResults({ id }: { id: string }) {
               </p>
             </div>
             <ul>
-              {review.map((r) => (
+              {review.slice(0, visibleCount).map((r) => (
                 <CompanyRow
                   key={r.id}
                   row={r}
@@ -1675,6 +1767,11 @@ export function CompanyResults({ id }: { id: string }) {
               ))}
             </ul>
           </section>
+        ) : null}
+        {Math.max(matches.length, review.length) > visibleCount ? (
+          <Button variant="secondary" onClick={() => setVisibleCount((count) => count + 50)}>
+            Show more results
+          </Button>
         ) : null}
         <details className="rounded-card border border-border bg-surface px-5 py-3 text-13 shadow-xs">
           <summary className="cursor-pointer font-medium">Quality and costs</summary>

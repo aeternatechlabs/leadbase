@@ -55,6 +55,7 @@ import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
 import { WorkDateField } from "@/components/work-date-field";
+import { ProspectUpload } from "@/components/prospect-upload";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
@@ -381,9 +382,10 @@ export function ProspectsView() {
     <>
       <PageHeader
         title="Prospects"
-        description="Places found on Google Maps, for your team to call. Human outreach only: no WhatsApp, email or AI calls."
+        description="Leads from searches and uploads, ready for your team to call."
         actions={
           <>
+            {canManage ? <ProspectUpload /> : null}
             {canWork ? (
               // The calling queue: due callbacks first, then untouched, retries and follow-ups.
               <Button asChild>
@@ -406,7 +408,8 @@ export function ProspectsView() {
             ) : null}
             {canWork && !shiftClosed && atCapacity ? (
               <p className="w-full text-13 text-text-muted sm:w-auto" role="status">
-                No daily or holding capacity available.
+                Today’s new-prospect allowance is full, or the optional untouched queue limit is
+                reached.
               </p>
             ) : null}
             {shiftClosed ? (
@@ -479,7 +482,7 @@ export function ProspectsView() {
             filtered
               ? "Try removing a filter."
               : canManage
-                ? "Run a saved search to fill the pool. New prospects are shared out to agents by business line."
+                ? "Search for leads or upload a file, then assign prospects to your team."
                 : "Prospects assigned to you appear here. When you have worked them, use Get more."
           }
         />
