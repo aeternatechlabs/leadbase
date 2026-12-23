@@ -62,6 +62,7 @@ let validationFailure: Error | null = null;
 let runN = 0;
 /** Apify's real account usage this cycle (GET /users/me/limits); null makes the call fail */
 let apifyUsed: number | null = 0;
+let apifyLimit = 5;
 let apifyPlan = "STARTER";
 const fakeApify: ApifyClient = {
   validateInput: () => (validationFailure ? Promise.reject(validationFailure) : Promise.resolve()),
@@ -88,7 +89,7 @@ const fakeApify: ApifyClient = {
           cycleStart: "2026-12-01T00:00:00.000Z",
           cycleEnd: "2026-12-31T23:59:59.999Z",
           usedUsd: apifyUsed,
-          maxUsd: 5,
+          maxUsd: apifyLimit,
         }),
 };
 
@@ -324,6 +325,7 @@ beforeEach(async () => {
   refuse = null;
   validationFailure = null;
   apifyUsed = 0;
+  apifyLimit = 5;
   apifyPlan = "STARTER";
   mailer.sent.length = 0;
   await seedAdmins(prisma, ["arun.s@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
@@ -3785,6 +3787,52 @@ async function v2Policy() {
     { actorId: adminId },
   );
 }
+
+it("keeps Leadbase and Apify monthly balances separate when quoting a search", async () => {
+  await v2Policy();
+  await setRollout({ discovery: true, manualAssignment: true, release: false, enrichment: false });
+  await services.sourcing.configure(
+    {
+      ...defaults,
+      enabled: true,
+      approval: "Synthetic pilot only",
+      release: true,
+      outreach: true,
+      rateDate: "2026-12-01",
+      territories: [],
+      inr: 20_000,
+    },
+    { actorId: adminId },
+  );
+  await setSourcing({ monthlyBudgetUsd: 100, runCapUsd: 5 });
+  apifyLimit = 10;
+  apifyUsed = 5.68;
+  await prisma.budgetLedger.create({
+    data: {
+      provider: "apify",
+      day: new Date().toISOString().slice(0, 10),
+      amount: 88_730_000n,
+    },
+  });
+
+  const settings = await admin.get("/api/settings/sourcing");
+  expect(settings.body.capabilities.spending).toMatchObject({
+    monthlyBudgetUsd: 100,
+    providerLimitUsd: 10,
+    providerUsedUsd: 5.68,
+    availableMicroUsd: 4_320_000,
+  });
+
+  const preview = await post(admin, "/api/sourcing/company-searches/preview", v2Draft);
+  expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+  expect(preview.body).toMatchObject({ blockers: [], availableMicroUsd: 4_320_000 });
+  const startedSearch = await post(admin, "/api/sourcing/company-searches", {
+    ...v2Draft,
+    quoteFingerprint: (preview.body as { quoteFingerprint: string }).quoteFingerprint,
+    idempotencyKey: "separate-monthly-balances",
+  });
+  expect(startedSearch.status, JSON.stringify(startedSearch.body)).toBe(202);
+});
 
 it("routes a Free-plan search only to a compatible approved actor without starting a paid run", async () => {
   await v2Policy();

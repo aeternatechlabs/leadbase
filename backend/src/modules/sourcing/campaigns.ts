@@ -47,6 +47,7 @@ export async function budget(
   spent: number,
   reserve: number,
   now: Date,
+  providerHeld = 0,
 ) {
   const p = await policy(tx);
   if (!p.enabled) return;
@@ -67,7 +68,7 @@ export async function budget(
     )._sum.amount ?? 0,
   );
   if (
-    spent + reserve > real.maxUsd ||
+    real.usedUsd + providerHeld + reserve > real.maxUsd ||
     cost(p, spent + reserve) +
       (a?.directoryMonthlyInr ?? 0) +
       (other / 1e6) * p.fx * (1 + p.tax / 100) * (1 + p.buffer / 100) >
