@@ -847,18 +847,22 @@ export function CompanySearchForm({
                         )}
                       </dd>
                     </div>
-                    <div>
-                      <dt className="font-medium text-text">Available account credit</dt>
-                      <dd className="mt-1 text-text-muted">
-                        {pv.availableMicroUsd === null ? "Unknown" : usd(pv.availableMicroUsd)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt className="font-medium text-text">Monthly estimate</dt>
-                      <dd className="mt-1 text-text-muted">
-                        ₹{pv.maximumInr} · Rates {pv.rateDate || "pending approval"}
-                      </dd>
-                    </div>
+                    {pv.maximumInr !== null ? (
+                      <>
+                        <div>
+                          <dt className="font-medium text-text">Available account credit</dt>
+                          <dd className="mt-1 text-text-muted">
+                            {pv.availableMicroUsd === null ? "Unknown" : usd(pv.availableMicroUsd)}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="font-medium text-text">Monthly estimate</dt>
+                          <dd className="mt-1 text-text-muted">
+                            ₹{pv.maximumInr} · Rates {pv.rateDate || "pending approval"}
+                          </dd>
+                        </div>
+                      </>
+                    ) : null}
                   </dl>
                 </details>
               ) : null}

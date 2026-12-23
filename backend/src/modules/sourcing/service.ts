@@ -1394,6 +1394,12 @@ export function createSourcingService(
   const v2Lock = (tx: Tx) =>
     tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
 
+  function manualMapsOnly(draft: CompanySearchDraft, provider: Source) {
+    return (
+      provider === "maps" && draft.policyVersion === 3 && !draft.refillBelow && !draft.verifyMobiles
+    );
+  }
+
   async function v2Context(auth: AuthContext, draft: CompanySearchDraft) {
     const s = await settings.sourcing();
     const lines = await searchLines(auth);
@@ -1538,6 +1544,7 @@ export function createSourcingService(
       );
     }
     const provider = selected ?? candidates[0];
+    const directMaps = manualMapsOnly(draft, provider);
     const actor = provider === "maps" ? GOOGLE_MAPS_ACTOR : providers[provider];
     const rate = provider === "maps" ? null : pricing[provider];
     if (selected && provider !== "maps")
@@ -1592,12 +1599,12 @@ export function createSourcingService(
           minRating: draft.filters.minimumRating ?? null,
         }) *
           Math.max(s.filterPricePer1000Usd, (a?.filterMicro ?? 1000) / 1000);
-    if (!rate && (!s.pricePer1000Usd || (a && ![50, 200].includes(a.startMicro))))
+    if (!rate && (!s.pricePer1000Usd || (!directMaps && a && ![50, 200].includes(a.startMicro))))
       blockers.push("Review the Maps rate card before starting.");
     const groups = draft.terms.length * draft.locations.length;
     const effectiveLimit = Math.min(
       draft.rawLimit ?? draft.companyLimit,
-      rate ? providerLimit : maxCompaniesForCap(price, s.runCapUsd) * groups,
+      rate || directMaps ? providerLimit : maxCompaniesForCap(price, s.runCapUsd) * groups,
       100,
     );
     if (effectiveLimit < groups) blockers.push("Insufficient raw rows for the selected jobs.");
@@ -1613,18 +1620,23 @@ export function createSourcingService(
     const estimateMicroUsd = rate
       ? structuredEstimate
       : alloc.reduce((n, k) => n + mapsRunEstimateMicro(k, price), 0);
-    const real = selected ? await realUsage() : null;
-    const sp = await spend(prisma, now, real);
-    const funds = await allowance(
-      prisma,
-      now,
-      real,
-      sp.ledgerMicro,
-      s.monthlyBudgetUsd,
-      maximumMicroUsd,
-      false,
-      sp.heldMicro,
-    );
+    // Manual Maps runs send the quoted charge cap to Apify, which enforces its account limits.
+    const real = selected && !directMaps ? await realUsage() : null;
+    const sp = directMaps ? null : await spend(prisma, now, real);
+    const funds = sp
+      ? await allowance(
+          prisma,
+          now,
+          real,
+          sp.ledgerMicro,
+          s.monthlyBudgetUsd,
+          maximumMicroUsd,
+          false,
+          sp.heldMicro,
+        )
+      : null;
+    const card =
+      funds?.card ?? digest(stableStringify({ maps: a?.maps, retentionDays: a?.retentionDays }));
     const verification =
       draft.verifyMobiles &&
       draft.policyVersion === 3 &&
@@ -1642,7 +1654,7 @@ export function createSourcingService(
         : undefined;
     if (draft.verifyMobiles && !verification)
       blockers.push("Mobile checks are unavailable. Turn them off to search.");
-    if (verification) {
+    if (verification && sp && funds) {
       const networkFunds = await allowance(
         prisma,
         now,
@@ -1661,8 +1673,7 @@ export function createSourcingService(
           " individual mobile checks. A network check does not confirm ownership.",
       );
     }
-    const availableMicro = real ? funds.available : null;
-    if (selected) blockers.push(...funds.blockers);
+    if (selected && funds) blockers.push(...funds.blockers);
     const prior = await prisma.savedSearch.findMany({
       where: {
         kind: "company_v2",
@@ -1744,8 +1755,8 @@ export function createSourcingService(
       lineId: line.id,
       teamId,
       price,
-      cap: s.runCapUsd,
-      card: funds.card,
+      cap: directMaps ? maximumMicroUsd / MICRO : s.runCapUsd,
+      card,
       rollout,
       user: auth.user.id,
     });
@@ -1754,8 +1765,8 @@ export function createSourcingService(
       provider,
       actor,
       price,
-      card: funds.card,
-      maximumInr: funds.maximumInr,
+      card,
+      maximumInr: funds?.maximumInr ?? null,
       rateDate: a?.rateDate ?? "",
       request: draft,
       filters,
@@ -1775,7 +1786,7 @@ export function createSourcingService(
       blockers,
       estimateMicroUsd,
       maximumMicroUsd,
-      availableMicroUsd: availableMicro,
+      availableMicroUsd: real ? (funds?.available ?? null) : null,
       effectiveLimit,
       requestedLimit: draft.companyLimit,
       quoteFingerprint,
@@ -1819,6 +1830,7 @@ export function createSourcingService(
     const preview = await v2Preview(auth, draft, now, input.quoteFingerprint);
     if (preview.blockers.length || preview.quoteFingerprint !== input.quoteFingerprint)
       heldBack(preview.blockers[0] ?? "The plan changed. Preview again.");
+    const directMaps = manualMapsOnly(draft, preview.provider);
     const { s, line, rule, teamId } = await v2Context(auth, draft);
     const effectiveWebsite =
       rule === "without" ? "without" : rule === "with" ? "listed" : draft.filters.website;
@@ -1834,7 +1846,7 @@ export function createSourcingService(
         gi += 1;
         if (n > 0) groups.push({ term, loc, n });
       }
-    const real = await realUsage();
+    const real = directMaps ? null : await realUsage();
     const created = await prisma.$transaction(
       async (tx) => {
         await v2Lock(tx);
@@ -1859,30 +1871,6 @@ export function createSourcingService(
         if (again && again.requestHash !== requestHash) heldBack("Request key already used.");
         if (again)
           return { batchId: again.id, rootRunId: again.rootRunId ?? "", runs: [] as never[] };
-        const sp = await spend(tx, now, real);
-        const funds = await allowance(
-          tx,
-          now,
-          real,
-          sp.ledgerMicro,
-          s.monthlyBudgetUsd,
-          preview.maximumMicroUsd,
-          false,
-          sp.heldMicro,
-        );
-        if (preview.verification) {
-          const net = await allowance(
-            tx,
-            now,
-            real,
-            sp.ledgerMicro + preview.maximumMicroUsd,
-            s.monthlyBudgetUsd,
-            preview.verification.maximum,
-            true,
-            sp.heldMicro,
-          );
-          if (net.blockers.length) heldBack("Verification budget changed.");
-        }
         const currentLine = await tx.businessLine.findUnique({ where: { id: line.id } });
         const liveFlags = await rolloutOf(tx);
         if (
@@ -1892,16 +1880,52 @@ export function createSourcingService(
           (draft.refillBelow && !liveFlags.refill)
         )
           heldBack("Line or automation settings changed.");
-        if (funds.blockers.length || funds.card !== preview.card || !liveFlags.discovery)
-          heldBack("Budget or approval changed. Preview again.");
-        await budget(
-          tx,
-          real,
-          sp.spentMicro / MICRO,
-          preview.maximumMicroUsd / MICRO,
-          now,
-          sp.heldMicro / MICRO,
-        );
+        if (!liveFlags.discovery) heldBack("Lead search is off.");
+        if (directMaps) {
+          const approval = await rights(tx);
+          if (
+            !approval?.maps ||
+            digest(
+              stableStringify({ maps: approval.maps, retentionDays: approval.retentionDays }),
+            ) !== preview.card
+          )
+            heldBack("Maps source approval changed. Preview again.");
+        } else {
+          const sp = await spend(tx, now, real);
+          const funds = await allowance(
+            tx,
+            now,
+            real,
+            sp.ledgerMicro,
+            s.monthlyBudgetUsd,
+            preview.maximumMicroUsd,
+            false,
+            sp.heldMicro,
+          );
+          if (preview.verification) {
+            const net = await allowance(
+              tx,
+              now,
+              real,
+              sp.ledgerMicro + preview.maximumMicroUsd,
+              s.monthlyBudgetUsd,
+              preview.verification.maximum,
+              true,
+              sp.heldMicro,
+            );
+            if (net.blockers.length) heldBack("Verification budget changed.");
+          }
+          if (funds.blockers.length || funds.card !== preview.card)
+            heldBack("Budget or approval changed. Preview again.");
+          await budget(
+            tx,
+            real,
+            sp.spentMicro / MICRO,
+            preview.maximumMicroUsd / MICRO,
+            now,
+            sp.heldMicro / MICRO,
+          );
+        }
         const label = `${draft.terms[0] ?? "Companies"} · ${draft.locations[0] ? locLabel(draft.locations[0]) : ""}`;
         const search = await tx.savedSearch.create({
           data: {
@@ -4663,13 +4687,7 @@ export function createSourcingService(
           : "plan_unavailable";
       return {
         sources: {
-          maps: !apify
-            ? "not_connected"
-            : !a?.maps
-              ? "needs_approval"
-              : !fresh(a.rateDate, now)
-                ? "rates_out_of_date"
-                : "ready",
+          maps: !apify ? "not_connected" : !a?.maps ? "needs_approval" : "ready",
           crafter:
             crafter === "ready"
               ? state(p.crafter.approved && hasSourceRights(a, "crafter"))
