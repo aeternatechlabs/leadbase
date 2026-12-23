@@ -169,6 +169,7 @@ export type Agent = { id: string; name: string; onDuty: boolean };
 export type Hours = {
   support: { days: number[]; start: string; end: string };
   outbound: { days: number[]; start: string; end: string };
+  staffShift: { days: number[]; start: string; end: string };
   holidays: string[];
 };
 

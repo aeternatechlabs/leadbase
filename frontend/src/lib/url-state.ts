@@ -110,12 +110,13 @@ export function useUrlState() {
   return useMemo(
     () => ({
       query,
+      isBare: !actual,
       get: (key: string) => current.get(key) ?? "",
       list: (key: string) => (current.get(key) ?? "").split(",").filter(Boolean),
       set,
       replaceAll: go,
     }),
-    [current, query, set, go],
+    [current, query, actual, set, go],
   );
 }
 

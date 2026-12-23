@@ -79,8 +79,9 @@ export function createSettingsService(prisma: PrismaClient) {
     dialer: (db: Db = prisma): Promise<DialerSettings> =>
       read(db, settingKeys.dialer, dialerSchema, defaultDialer),
 
-    async setHours(input: HoursSettings, meta: AuditMeta) {
-      return write(settingKeys.hours, input, meta, await this.hours());
+    async setHours(input: z.input<typeof hoursSchema>, meta: AuditMeta) {
+      const before = await this.hours();
+      return write(settingKeys.hours, hoursSchema.parse({ ...before, ...input }), meta, before);
     },
     async setCompliance(input: ComplianceSettings, meta: AuditMeta) {
       return write(settingKeys.compliance, input, meta, await this.compliance());

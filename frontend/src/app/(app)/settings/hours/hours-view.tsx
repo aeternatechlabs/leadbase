@@ -120,6 +120,7 @@ function HoursForm({ initial }: { initial: Hours }) {
     for (const [name, w] of [
       ["Support hours", hours.support],
       ["Outbound calling hours", hours.outbound],
+      ["Staff shift", hours.staffShift],
     ] as const) {
       if (!w.days.length) return setError(`${name}: choose at least one day.`);
       if (w.start >= w.end) return setError(`${name}: the end time must be after the start time.`);
@@ -165,7 +166,17 @@ function HoursForm({ initial }: { initial: Hours }) {
         value={hours.outbound}
         onChange={(outbound) => setHours({ ...hours, outbound })}
       />
-      <SettingsCard title="Holidays" description="No outbound calls are placed on these days.">
+      <WindowCard
+        id="staff-shift"
+        title="Staff shift"
+        hint="When lead generation is available, including Get more. Managers can prepare assignments anytime."
+        value={hours.staffShift}
+        onChange={(staffShift) => setHours({ ...hours, staffShift })}
+      />
+      <SettingsCard
+        title="Holidays"
+        description="No outbound calls or lead sourcing are scheduled on these days."
+      >
         <div className="flex flex-col gap-3 px-5 py-4">
           <div className="flex items-end gap-2">
             <Field id="holiday-date" label="Add a date">

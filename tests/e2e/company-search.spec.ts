@@ -122,13 +122,24 @@ test("company search finds companies, corrects evidence and keeps settings reada
     // 1. One compact form above the list.
     await page.goto("/sourcing/searches/");
     await expect(page.getByRole("heading", { name: "Find leads" })).toBeVisible();
+    const searchForm = page.getByRole("region", { name: "Business search" });
+    await expect(searchForm.getByRole("alert")).toHaveCount(0);
+    await expect(searchForm.getByRole("button", { name: /More filters/ })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
     await expectAccessible(page);
     await inspect(page, "empty");
     await page.getByLabel("Business type or keywords").fill("cafe");
+    await page.locator("#cs-state").focus();
+    await page.locator("#cs-state").blur();
+    await expect(page.locator("#cs-state-error")).toBeVisible();
     await page.locator("#cs-state").selectOption({ label: "Karnataka" });
+    await expect(page.locator("#cs-state-error")).toHaveCount(0);
     await page.getByLabel("City or area").fill("Bengaluru");
     await page.getByLabel("Number of leads").fill("5");
     if (rule === "any") {
+      await searchForm.getByRole("button", { name: /More filters/ }).click();
       await page.getByRole("combobox", { name: "Website" }).click();
       await page.getByRole("option", { name: "No website listed" }).click();
     }
@@ -248,7 +259,7 @@ test("company search finds companies, corrects evidence and keeps settings reada
 
     // 7. Settings: capability summary and advanced controls in the main settings page.
     await page.goto("/settings/sourcing/");
-    const sourcesTab = page.getByRole("button", { name: "Sources & spending" });
+    const sourcesTab = page.getByRole("button", { name: "Find leads" });
     await expect(sourcesTab).toBeVisible();
     await sourcesTab.click();
     await expect(
@@ -288,15 +299,16 @@ for (const width of [390, 768, 1280]) {
     await expect(page.getByRole("button", { name: "Search leads" })).toBeEnabled();
     if (width === 390) {
       const website = page.getByRole("combobox", { name: "Website" });
-      if (await website.isEnabled()) {
+      if (await website.isVisible()) {
         await website.click();
         await page.getByRole("option", { name: "No website listed" }).click();
       }
-      await page.getByLabel("Search service").selectOption("b2bsearch");
+      const source = page.getByLabel("What do you want to find?");
+      await source.selectOption("b2bsearch");
       await expect(leadLimit).toHaveAttribute("max", "10000");
       await expect(page.getByLabel("Job titles")).toBeVisible();
-      await expect(page.getByLabel("Postal PIN code")).toHaveCount(0);
-      if (await website.isEnabled()) {
+      await expect(page.getByLabel("PIN code")).toHaveCount(0);
+      if (await website.isVisible()) {
         await expect(website).toContainText("Any");
         await website.click();
         await expect(page.getByRole("option", { name: "No website listed" })).toBeDisabled();
@@ -304,7 +316,7 @@ for (const width of [390, 768, 1280]) {
       }
       await expect(page.getByRole("button", { name: "Search leads" })).toBeDisabled();
       await inspect(page, "blocked");
-      await page.getByLabel("Search service").selectOption("maps");
+      await source.selectOption("maps");
       await expect(page.getByRole("button", { name: "Search leads" })).toBeEnabled();
     }
     expect(

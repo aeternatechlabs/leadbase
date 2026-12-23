@@ -17,7 +17,7 @@ import type { Prisma } from "@leadbase/db";
 import type { ApifyPlace } from "../../integrations/apify.js";
 import { toE164 } from "../../lib/phone.js";
 import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
-import { isWithinOutboundHours } from "../ai-calls/rules.js";
+import { isWithinHours } from "../whatsapp/rules.js";
 
 // Lead sourcing rules (MASTER-PLAN §3.1, §11.5; owner decision 1 Dec 2026). Pure functions,
 // unit-tested without a database; the sourcing service gathers the facts and applies them.
@@ -420,13 +420,20 @@ export function isStale(
 
 // ---------- Prospect calls (§3.1) ----------
 
-/** Prospect calls stay within 09:00–21:00 IST and the outbound hours, whichever is narrower. */
+/** The overlap of configured staff and outbound hours, within 09:00-21:00 IST. */
+export function prospectCallingWindow(hours: HoursSettings) {
+  const { staffShift, outbound } = hours;
+  return {
+    days: outbound.days.filter((day) => staffShift.days.includes(day)),
+    start: [staffShift.start, outbound.start, "09:00"].reduce((a, b) => (a > b ? a : b)),
+    end: [staffShift.end, outbound.end, "21:00"].reduce((a, b) => (a < b ? a : b)),
+  };
+}
+
 export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean {
-  if (!isWithinOutboundHours(hours, now)) return false;
-  const ist = new Date(now.getTime() + IST_OFFSET_MS);
-  const hhmm = `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")}`;
-  // Effective prospect calling window (§5.1): 09:00–17:00 IST, narrowed by outbound hours.
-  return hhmm >= "09:00" && hhmm < "17:00";
+  return (
+    !hours.holidays.includes(istDayOf(now)) && isWithinHours(prospectCallingWindow(hours), now)
+  );
 }
 
 export type ProspectCallFacts = {

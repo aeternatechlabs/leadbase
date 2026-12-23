@@ -51,6 +51,7 @@ import {
   manualCallBlock,
   manualCallStatus,
   prospectCallBlock,
+  prospectCallingWindow,
 } from "../sourcing/rules.js";
 import {
   callBlock,
@@ -411,8 +412,14 @@ export function createDialerService(
 
   /** The text for a block; the hours blocks quote the hours saved in Settings → Hours. */
   async function blockText(block: TeamCallBlock): Promise<string> {
-    if (block === "outside_hours" || block === "outside_prospect_hours")
-      return outsideHoursReason(block, (await settings.hours()).outbound);
+    if (block === "outside_hours" || block === "outside_prospect_hours") {
+      const hours = await settings.hours();
+      const window =
+        block === "outside_prospect_hours" ? prospectCallingWindow(hours) : hours.outbound;
+      if (!window.days.length || window.start >= window.end)
+        return "No prospect calling hours overlap with the staff shift. Check Settings → Hours.";
+      return outsideHoursReason(block, window);
+    }
     return teamCallBlockLabels[block];
   }
 

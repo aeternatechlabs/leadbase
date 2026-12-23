@@ -1,5 +1,7 @@
 "use client";
 
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
+
 import {
   states,
   phoneTypeLabels,
@@ -313,6 +315,9 @@ export function ProspectFilterBar({
   lines,
   linesTotal,
   canManage,
+  playerCoach,
+  startsInPersonalQueue,
+  personalView,
   agents,
   searches,
   end,
@@ -337,13 +342,19 @@ export function ProspectFilterBar({
   lines: LineChip[];
   linesTotal: number | undefined;
   canManage: boolean;
+  playerCoach: boolean;
+  startsInPersonalQueue: boolean;
+  personalView: boolean;
   agents: { id: string; name: string }[];
   searches: { id: string; name: string }[];
   /** Sort, Views and Columns */
   end: ReactNode;
 }) {
   const id = useId();
-  const tab = url.get("tab") || (canManage ? "" : "my_work");
+  const tab =
+    playerCoach && startsInPersonalQueue
+      ? "my_work"
+      : url.get("tab") || (canManage && !playerCoach ? "" : "my_work");
   const line = url.get("line");
   const q = url.get("q");
   const [search, setSearch] = useState(q);
@@ -449,31 +460,66 @@ export function ProspectFilterBar({
     url.set({ q: search.trim() || null });
   }
 
-  // Managers see the whole line: All, Unassigned, Awaiting first action, Retry, Follow-up,
-  // Converted, Closed. Agents default to My work with a separate History (§7).
-  const workTabs: readonly (readonly [string, string, number | null | undefined])[] = canManage
-    ? [
-        ["", "All", tabs.all],
-        ["unassigned", "Unassigned", tabs.unassigned],
-        ["awaiting", "Awaiting first action", tabs.awaiting],
-        ["retry", "Retry", tabs.retry],
-        ["follow_ups", "Follow-up", tabs.follow_ups],
-        ["converted", "Converted", tabs.converted],
-        ["closed", "Closed", tabs.closed],
-      ]
-    : [
-        ["my_work", "My work", tabs.my_work],
-        ["to_call", "To call", tabs.to_call],
-        ["awaiting", "Awaiting first action", tabs.awaiting],
-        ["retry", "Retry", tabs.retry],
-        ["follow_ups", "Follow-up", tabs.follow_ups],
-        ["history", "History", tabs.history],
-      ];
+  const personalTabs: readonly (readonly [string, string, number | null | undefined])[] = [
+    ["my_work", "My prospects", tabs.my_work],
+    ["awaiting", "Untouched", tabs.awaiting],
+    ["retry", "Retry", tabs.retry],
+    ["follow_ups", "Follow-up", tabs.follow_ups],
+    ["history", "History", tabs.history],
+  ];
+  const teamTabs: readonly (readonly [string, string, number | null | undefined])[] = [
+    ["", "All", tabs.all],
+    ["unassigned", "Unassigned", tabs.unassigned],
+    ["awaiting", "Untouched", tabs.awaiting],
+    ["retry", "Retry", tabs.retry],
+    ["follow_ups", "Follow-up", tabs.follow_ups],
+    ["converted", "Converted", tabs.converted],
+    ["closed", "Closed", tabs.closed],
+  ];
+  const workTabs = canManage
+    ? playerCoach && personalView
+      ? personalTabs
+      : teamTabs
+    : personalTabs;
 
   return (
     <div className="@container mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
       {/* Use one work selector whenever the full tab row would compete with the line picker. */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 @min-[880px]:pb-0">
+        {playerCoach ? (
+          <div
+            className="flex rounded-input border border-border p-1"
+            role="group"
+            aria-label="Prospect scope"
+          >
+            <button
+              type="button"
+              aria-pressed={personalView}
+              onClick={() => url.set({ view: "mine", tab: "my_work", status: null, page: null })}
+              className={cn(
+                "rounded-sm px-3 py-1.5 text-13 font-medium",
+                personalView
+                  ? "bg-primary text-primary-foreground"
+                  : "text-text-muted hover:text-text",
+              )}
+            >
+              My prospects
+            </button>
+            <button
+              type="button"
+              aria-pressed={!personalView}
+              onClick={() => url.set({ view: "team", tab: null, status: null, page: null })}
+              className={cn(
+                "rounded-sm px-3 py-1.5 text-13 font-medium",
+                !personalView
+                  ? "bg-primary text-primary-foreground"
+                  : "text-text-muted hover:text-text",
+              )}
+            >
+              Team prospects
+            </button>
+          </div>
+        ) : null}
         <div className="min-w-0 flex-[1_1_9rem] @min-[880px]:hidden">
           <Select
             value={tab || "all"}
@@ -586,16 +632,18 @@ export function ProspectFilterBar({
               expanded ? "contents" : "hidden",
             )}
           >
-            <PinnedSelect
-              label="Source"
-              value={url.get("sourceMode")}
-              options={[
-                { value: "maps", label: "Maps" },
-                { value: "strict", label: "Strict B2B" },
-                { value: "confirmed", label: "Confirmed B2B" },
-              ]}
-              onChange={(v) => url.set({ sourceMode: v })}
-            />
+            {advancedSourcingEnabled ? (
+              <PinnedSelect
+                label="Source"
+                value={url.get("sourceMode")}
+                options={[
+                  { value: "maps", label: "Maps" },
+                  { value: "strict", label: "Strict B2B" },
+                  { value: "confirmed", label: "Confirmed B2B" },
+                ]}
+                onChange={(v) => url.set({ sourceMode: v })}
+              />
+            ) : null}
             <PinnedSelect
               label="Own website"
               value={url.get("website")}

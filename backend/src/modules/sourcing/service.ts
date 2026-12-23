@@ -6,7 +6,14 @@ import {
   employer,
   type Source,
 } from "./discovery.js";
-import { istMinutes, parseClock, stateCode } from "@leadbase/shared";
+import {
+  istDate,
+  istMinutes,
+  istNextDayStart,
+  nextWorkingDay,
+  parseClock,
+  stateCode,
+} from "@leadbase/shared";
 import { createHash } from "node:crypto";
 import { allowance, issued, quote } from "./pricing.js";
 import {
@@ -116,6 +123,7 @@ import {
   runCostMicroUsd,
   istMonth,
   istTime,
+  istWeekday,
   isStale,
   isWorkingDay,
   workingDaysBetween,
@@ -127,6 +135,7 @@ import {
   placePhone,
   planDistribution,
   planSplit,
+  prospectCallingWindow,
   runBlock,
   websiteDomain,
   websiteRuleWhere,
@@ -299,7 +308,7 @@ export const prospectQuerySchema = z.object({
   outcome: z.string().max(40).optional(),
   reason: z.string().max(40).optional(),
   sourceMode: z.enum(["strict", "maps", "confirmed"]).optional(),
-  view: z.enum(["mine", "pool", "follow_ups"]).optional(),
+  view: z.enum(["mine", "team", "pool", "follow_ups"]).optional(),
   /** List tabs with counts (owner decision, 5 Dec 2026); follow-ups sort by the next step's date */
   tab: z
     .enum([
@@ -798,15 +807,26 @@ export function createSourcingService(
     return teamLines(m.teamId, await settings.sourcing());
   }
 
-  /** True when now is inside the lead generation shift (§5.1): 09:00–17:00 IST on a working day. */
+  /** True when now is inside the configured lead generation staff shift. */
   async function workShiftStatus(now: Date) {
     const hours = await settings.hours();
     const minutes = istMinutes(now);
-    const working = isWorkingDay(hours, now);
-    const start = parseClock("09:00");
-    const end = parseClock("17:00");
+    const day = istDay(now);
+    const working =
+      hours.staffShift.days.includes(istWeekday(now)) && !hours.holidays.includes(day);
+    const start = parseClock(hours.staffShift.start);
+    const end = parseClock(hours.staffShift.end);
     const open = working && start < end && minutes >= start && minutes < end;
-    return { open, working, minutes, start, end, day: istDay(now) };
+    return {
+      open,
+      working,
+      minutes,
+      start,
+      end,
+      startTime: hours.staffShift.start,
+      endTime: hours.staffShift.end,
+      day,
+    };
   }
 
   /** Blocks new ordinary assignments outside the shift; transfer and removal stay allowed. */
@@ -815,7 +835,7 @@ export function createSourcingService(
     if (!status.open) {
       throw new AppError(
         "conflict",
-        "Outside working hours (09:00–17:00 IST on working days). Get more is available during the next shift.",
+        `Outside staff shift (${status.startTime}–${status.endTime} IST on configured days). Get more is available during the next shift.`,
       );
     }
   }
@@ -1237,13 +1257,17 @@ export function createSourcingService(
     if (q.status?.length) and.push({ status: { in: q.status } });
     if (q.outcome) and.push({ lastOutcome: q.outcome });
     if (q.reason) and.push({ closedReason: q.reason });
-    if (q.view === "mine")
-      and.push({ ownerId: auth.user.id, status: { in: ["assigned", "follow_up", "retry"] } });
+    if (q.view === "mine") and.push({ ownerId: auth.user.id });
+    if (q.view === "team" && !manageScope(auth))
+      throw new AppError("forbidden", "You do not have permission to view team prospects.");
     if (q.view === "pool") and.push({ status: "pool" });
     if (q.assignedBefore) and.push({ assignedAt: { lt: istDayStart(q.assignedBefore) } });
     if (ownAct) and.push(ownAct);
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
-    if (q.tab) and.push(tabWhere(q.tab));
+    if (q.tab)
+      and.push(
+        q.tab === "my_work" ? { ...tabWhere(q.tab), ownerId: auth.user.id } : tabWhere(q.tab),
+      );
     if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
     if (q.next) {
       const today = istDay(new Date());
@@ -1611,7 +1635,12 @@ export function createSourcingService(
         "The source searches contact locations. Employer headquarters are checked after delivery.",
       );
     if (draft.refillBelow || draft.autoAssign) {
-      if (!team || draft.policyVersion !== 3 || !pricing.enabled || !rollout.manualAssignment)
+      if (
+        !team ||
+        draft.policyVersion !== 3 ||
+        (provider !== "maps" && !pricing.enabled) ||
+        !rollout.manualAssignment
+      )
         blockers.push("Choose a team and enable internal assignment first.");
       if (draft.refillBelow && !rollout.refill)
         blockers.push("Automatic refill is off in Lead Generation settings.");
@@ -3648,6 +3677,7 @@ export function createSourcingService(
         to?: string;
         page?: number;
         pageSize?: number;
+        mapsOnly?: boolean;
       },
     ) {
       const lines = await searchLines(auth);
@@ -3664,6 +3694,15 @@ export function createSourcingService(
       const where: Prisma.SourcingRunWhereInput = {
         parentRunId: null,
         search: searchWhere,
+        ...(q.mapsOnly
+          ? {
+              OR: [
+                { provider: "maps" },
+                { provider: null, kind: "maps_v1" },
+                { provider: null, kind: null, search: { kind: "maps_v1" } },
+              ],
+            }
+          : {}),
       };
       const statuses = [
         "starting",
@@ -5247,7 +5286,8 @@ export function createSourcingService(
         : null;
       if (assignment && !day) heldBack("Choose today or an upcoming working day.");
       const disabled = direct
-        ? !rollout.manualAssignment || (!meta.actorId && !p.enabled)
+        ? !rollout.manualAssignment ||
+          (!meta.actorId && snapshot.draft.source !== "maps" && !p.enabled)
         : !p.enabled || !rollout.release || !p.release;
       type Outcome = {
         resultId: string;
@@ -5308,7 +5348,7 @@ export function createSourcingService(
             (!meta.actorId &&
               direct &&
               (!(await rolloutOf(tx)).autoAssign || !snapshot.draft.autoAssign)) ||
-            ((!direct || !meta.actorId) && !current.enabled) ||
+            ((!direct || (!meta.actorId && root.provider !== "maps")) && !current.enabled) ||
             (direct
               ? !(await rolloutOf(tx)).manualAssignment
               : !current.release || !(await rolloutOf(tx)).release) ||
@@ -5882,6 +5922,11 @@ export function createSourcingService(
           title: `${String(result.assigned)} prospect${result.assigned === 1 ? "" : "s"} assigned to you`,
           link: "/sourcing/prospects/?view=mine",
         });
+      if (input.action === "release" && result.prospects) {
+        const scope = manageScope(auth);
+        if (scope === "all") await this.distribute(now);
+        else if (scope?.teamId) await this.distribute(now, { teamId: scope.teamId });
+      }
 
       return {
         prospects: result.prospects,
@@ -6997,7 +7042,16 @@ export function createSourcingService(
         prisma.prospect.count({ where }),
         prisma.prospect.count({ where: base }),
         prisma.prospect.groupBy({ by: ["businessLineId"], where: lineBase, _count: true }),
-        ...tabKeys.map((t) => prisma.prospect.count({ where: { AND: [base, tabWhere(t)] } })),
+        ...tabKeys.map((t) =>
+          prisma.prospect.count({
+            where: {
+              AND: [
+                base,
+                t === "my_work" ? { ...tabWhere(t), ownerId: auth.user.id } : tabWhere(t),
+              ],
+            },
+          }),
+        ),
       ]);
       const numbers = await businessPhones(rows);
       const lines = Object.fromEntries(byLine.map((g) => [g.businessLineId, g._count]));
@@ -7547,11 +7601,7 @@ export function createSourcingService(
 
     // ---------- The worker's tick (every minute) ----------
 
-    /**
-     * Scheduled searches at the scheduled-search time, recycling and distribution at the
-     * distribution time, and the "Needs attention" alerts at their time, each once a day (IST).
-     * A time missed while the worker was down runs at the next tick that day.
-     */
+    /** Scheduled searches, recycling and distribution run once at their configured times (IST). */
     async unifiedSchedules(now = new Date()) {
       const flags = await rolloutOf(prisma);
       if (!flags.discovery || !flags.manualAssignment || (!flags.refill && !flags.autoAssign))
@@ -7706,13 +7756,17 @@ export function createSourcingService(
     async workShift(now = new Date()) {
       const status = await workShiftStatus(now);
       const hours = await settings.hours();
-      const nextDay = assignmentDay(
-        now,
-        hours,
-        status.working && status.minutes >= status.end ? "next" : undefined,
-      );
+      const nextDay = status.open
+        ? null
+        : status.working && status.minutes < status.start
+          ? status.day
+          : nextWorkingDay(
+              istDate(istNextDayStart(status.day)),
+              hours.staffShift.days,
+              hours.holidays,
+            );
       return {
-        nextOpen: !status.open && nextDay ? `${nextDay}T09:00:00+05:30` : null,
+        nextOpen: nextDay ? `${nextDay}T${hours.staffShift.start}:00+05:30` : null,
         asOf: now.toISOString(),
         day: status.day,
         workingDay: status.working,
@@ -7722,7 +7776,8 @@ export function createSourcingService(
         effectiveStart: `${String(Math.floor(status.start / 60)).padStart(2, "0")}:${String(status.start % 60).padStart(2, "0")}`,
         effectiveEnd: `${String(Math.floor(status.end / 60)).padStart(2, "0")}:${String(status.end % 60).padStart(2, "0")}`,
         window: hours.outbound,
-        shift: { start: "09:00", end: "17:00" },
+        prospectWindow: prospectCallingWindow(hours),
+        shift: { start: hours.staffShift.start, end: hours.staffShift.end },
         holiday: hours.holidays.includes(status.day),
       };
     },
@@ -7745,7 +7800,7 @@ export function createSourcingService(
         (await prisma.prospect.count({ where: { status: "pool", search: { kind: "strict_v1" } } }))
       )
         await this.distribute(now, { strictOnly: true });
-      // Refill, recycling, distribution and the attention alerts run on working days only
+      // Refill, recycling and distribution run on working days only
       // (owner decision, 11 Dec 2026). Each is still marked done, so a non-working day is skipped,
       // not carried to the next tick.
       const working = isWorkingDay(await settings.hours(), now);
@@ -7762,68 +7817,6 @@ export function createSourcingService(
           if (autoAssign) await this.distribute(now);
           await markDone("sourcing.done.distribution", day);
         }
-      }
-      if (time >= s.attentionTime && !(await doneToday("sourcing.done.attention", day))) {
-        await markDone("sourcing.done.attention", day);
-        if (working) await this.attentionAlerts(now);
-      }
-    },
-
-    /** "Needs attention" alerts to each manager about their team (§11.5 step 8). */
-    async attentionAlerts(now = new Date()) {
-      const managers = await prisma.user.findMany({
-        where: {
-          status: "active",
-          isBreakGlass: false,
-          roleRef: { permissions: { some: { permission: "sourcing.manage" } } },
-        },
-        select: {
-          id: true,
-          teamId: true,
-          roleRef: {
-            select: {
-              name: true,
-              permissions: { where: { permission: "sourcing.manage" }, select: { scope: true } },
-            },
-          },
-        },
-      });
-      for (const m of managers) {
-        // A team lead with no team has no team to watch.
-        if (m.roleRef.permissions[0]?.scope === "team" && !m.teamId) continue;
-        const list = await this.needsAttention(
-          m.roleRef.name === "Admin" || !m.teamId ? null : m.teamId,
-          now,
-        );
-        const n =
-          list.noActivity.length +
-          list.oldUntouched +
-          list.recycledThisWeek +
-          list.overdueFollowUps;
-        if (!n) continue;
-        await notifications.notify(prisma, {
-          userId: m.id,
-          kind: "sourcing",
-          title: "Lead sourcing needs attention",
-          body: [
-            // The same wording as the Team performance banner (§3.9 of the 11 Dec fixes).
-            list.overdueFollowUps
-              ? `${String(list.overdueFollowUps)} prospects with a next step overdue since before today.`
-              : "",
-            list.noActivity.length
-              ? `No outcome saved today by: ${list.noActivity.map((a) => a.name).join(", ")} (checked after ${list.attentionTime} IST on working days).`
-              : "",
-            list.oldUntouched
-              ? `${String(list.oldUntouched)} prospects assigned more than ${String(list.oldUntouchedDays)} working days ago and not called yet.`
-              : "",
-            list.recycledThisWeek
-              ? `${String(list.recycledThisWeek)} prospects taken back to the pool in the last 7 days.`
-              : "",
-          ]
-            .filter(Boolean)
-            .join(" "),
-          link: "/team-performance/",
-        });
       }
     },
 
@@ -8135,6 +8128,7 @@ function runView(r: {
   diagnosticRows?: number;
   deliveredRows?: number;
   providerRunId: string | null;
+  provider?: string | null;
   area: string;
   trigger: string;
   status: string;
@@ -8159,6 +8153,7 @@ function runView(r: {
     id: r.id,
     /** Apify's run id, for support with Apify */
     providerRunId: r.providerRunId,
+    provider: r.provider ?? null,
     area: r.area,
     trigger: r.trigger,
     status: r.status,

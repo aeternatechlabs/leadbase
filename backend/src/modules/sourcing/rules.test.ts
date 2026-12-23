@@ -487,6 +487,23 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
     // The narrower outbound hours still apply: 19:30 IST is outside the default 10:00–19:00.
     expect(isWithinProspectHours(defaultHours, new Date("2026-12-01T14:00:00Z"))).toBe(false);
   });
+
+  it("allows prospect calls after 17:00 when the staff shift extends to 19:00", () => {
+    const hours = {
+      ...defaultHours,
+      staffShift: { ...defaultHours.staffShift, end: "19:00" },
+    };
+    expect(isWithinProspectHours(hours, new Date("2026-12-23T18:20:00+05:30"))).toBe(true);
+    expect(isWithinProspectHours(hours, new Date("2026-12-23T19:00:00+05:30"))).toBe(false);
+    expect(isWithinProspectHours(hours, new Date("2026-12-23T09:59:00+05:30"))).toBe(false);
+    expect(isWithinProspectHours(hours, new Date("2026-12-27T18:20:00+05:30"))).toBe(false);
+    expect(
+      isWithinProspectHours(
+        { ...hours, holidays: ["2026-12-23"] },
+        new Date("2026-12-23T18:20:00+05:30"),
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("call modes (§11.5 step 11, §8)", () => {

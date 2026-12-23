@@ -51,7 +51,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Download, Phone, Sparkles, Store } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
 import { WorkDateField } from "@/components/work-date-field";
@@ -280,14 +280,36 @@ export function ProspectsView() {
   // All and Done tabs, where it is shown; a tab click keeps it for when the user comes back.
   const tabNow = url.get("tab");
   const canManage = me ? can(me.permissions, "sourcing.manage") : false;
-  const baseQuery = withoutPanel(url.query, tabNow === "" || tabNow === "closed" ? [] : ["status"]);
-  // Agents default to My work; their closed and converted records sit in History.
-  const query =
-    !canManage && !tabNow ? (baseQuery ? `${baseQuery}&tab=my_work` : "tab=my_work") : baseQuery;
-  const prospects = useProspects(query);
+  const canWork = me ? worksProspects(me.permissions, me.user.role.name) : false;
+  const playerCoach = canManage && canWork;
+  const startsInPersonalQueue = playerCoach && url.isBare;
+  // Opening Prospects from navigation starts with personal work even if this tab last showed team inventory.
+  useEffect(() => {
+    if (playerCoach && url.isBare && url.get("view") !== "mine")
+      url.set({ view: "mine", tab: "my_work", status: null });
+  }, [playerCoach, url]);
+  const activeTab = startsInPersonalQueue ? "my_work" : tabNow;
+  const baseQuery = withoutPanel(
+    url.query,
+    activeTab === "" || activeTab === "closed" ? [] : ["status"],
+  );
+  const params = new URLSearchParams(baseQuery);
+  if (startsInPersonalQueue) {
+    params.set("view", "mine");
+    params.set("tab", "my_work");
+    params.delete("status");
+  }
+  // A Team Lead works their own queue by default. Team inventory is an explicit scope switch.
+  if (playerCoach && !startsInPersonalQueue && !params.has("view")) params.set("view", "mine");
+  if (playerCoach && params.get("view") === "mine" && !activeTab) params.set("tab", "my_work");
+  // Agents always start with their own open work. Managers see the team inventory by default.
+  if (!canManage && !activeTab) params.set("tab", "my_work");
+  const query = params.toString();
+  // Wait for the viewer role before asking for rows; a remembered team URL must never flash the
+  // whole team inventory while a Team Lead's personal default is being established.
+  const prospects = useProspects(query, Boolean(me));
   const linesQ = useBusinessLines();
   // Only agents receive prospects; admins and managers assign them (owner decision, 2 Dec 2026).
-  const canWork = me ? worksProspects(me.permissions, me.user.role.name) : false;
   const clock = useUnifiedClock(canWork);
   const shiftClosed = clock.data ? !clock.data.open : false;
   const work = useUnifiedDayPlan(clock.data?.day, canWork);
@@ -310,7 +332,12 @@ export function ProspectsView() {
   const page = Number(url.get("page") || "1");
   const rows = prospects.data?.prospects ?? [];
   const total = prospects.data?.total ?? 0;
-  const filtered = query.replace(/(^|&)(sort|page)=[^&]*/g, "").length > 0;
+  const emptyStateFilters = new URLSearchParams(query);
+  emptyStateFilters.delete("sort");
+  emptyStateFilters.delete("page");
+  emptyStateFilters.delete("view");
+  if (emptyStateFilters.get("tab") === "my_work") emptyStateFilters.delete("tab");
+  const filtered = emptyStateFilters.size > 0;
   const allIds = rows.map((p) => p.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
@@ -440,6 +467,11 @@ export function ProspectsView() {
         }))}
         linesTotal={prospects.data?.linesTotal}
         canManage={canManage}
+        playerCoach={playerCoach}
+        startsInPersonalQueue={startsInPersonalQueue}
+        personalView={
+          startsInPersonalQueue || (url.get("view") !== "team" && url.get("view") !== "pool")
+        }
         agents={agents.data?.agents ?? []}
         searches={searches.data?.searches ?? []}
         end={
@@ -529,12 +561,12 @@ export function ProspectsView() {
               </Button>
             </div>
           ) : null}
-          {/* While a new filter loads, the last rows stay, dimmed, instead of a skeleton. */}
+          {/* Only dim rows during a refresh of this exact query. A different filter gets a loader. */}
           <div
-            aria-busy={prospects.isPlaceholderData}
+            aria-busy={prospects.isFetching}
             className={cn(
               "overflow-hidden rounded-card border border-border bg-surface shadow-xs transition-opacity duration-150",
-              prospects.isPlaceholderData && "pointer-events-none opacity-60",
+              prospects.isFetching && "pointer-events-none opacity-60",
             )}
           >
             {wideList ? (

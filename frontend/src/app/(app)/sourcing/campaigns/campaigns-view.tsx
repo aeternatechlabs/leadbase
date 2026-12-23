@@ -1,5 +1,7 @@
 "use client";
 
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
+
 import {
   Badge,
   Tabs,
@@ -244,9 +246,10 @@ export function CampaignHistoryView({ embedded = false }: { embedded?: boolean }
   const filtered = RUN_FILTERS.some((key) => url.get(key) !== "");
   const showHistory =
     url.get("tab") === "runs" || (!url.get("tab") && (filtered || Boolean(url.get("page"))));
-  const tab = showHistory ? "runs" : "plans";
+  const tab = showHistory || !advancedSourcingEnabled ? "runs" : "plans";
   const runParams = new URLSearchParams(url.query);
   runParams.delete("tab");
+  if (!advancedSourcingEnabled) runParams.set("mapsOnly", "true");
   const runs = useRunHistory(runParams.toString(), tab === "runs");
   const lines = useBusinessLines().data?.lines ?? [];
   const q = url.get("search");
@@ -290,18 +293,22 @@ export function CampaignHistoryView({ embedded = false }: { embedded?: boolean }
         onValueChange={(value) => url.replaceAll(value === "runs" ? "tab=runs" : "tab=plans")}
       >
         <TabsList aria-label="Campaigns views" className="mb-2 flex-wrap gap-x-6">
-          <TabsTrigger value="plans">
-            <Megaphone aria-hidden className="size-4" />
-            Campaign plans
-          </TabsTrigger>
+          {advancedSourcingEnabled ? (
+            <TabsTrigger value="plans">
+              <Megaphone aria-hidden className="size-4" />
+              Campaign plans
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="runs">
             <History aria-hidden className="size-4" />
             Run history
           </TabsTrigger>
         </TabsList>
-        <TabsContent value="plans">
-          <CampaignPlans />
-        </TabsContent>
+        {advancedSourcingEnabled ? (
+          <TabsContent value="plans">
+            <CampaignPlans />
+          </TabsContent>
+        ) : null}
         <TabsContent value="runs">
           <div className="mb-4 rounded-card border border-border bg-surface p-4">
             <form role="search" onSubmit={onSearch} className="flex flex-wrap items-end gap-3">

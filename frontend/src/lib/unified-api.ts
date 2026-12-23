@@ -203,6 +203,7 @@ export type ClockResponse = {
   effectiveStart: string;
   effectiveEnd: string;
   window: { days: number[]; start: string; end: string };
+  prospectWindow: { days: number[]; start: string; end: string };
   shift: { start: string; end: string };
   holiday: boolean;
 };

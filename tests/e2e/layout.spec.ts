@@ -116,7 +116,7 @@ test("prospect controls fit narrow screens and the last filter stays reachable",
 test("company search choices stay separate, keyboard operable and readable", async ({ page }) => {
   await signInAsAdmin(page);
   await page.goto("/sourcing/searches/");
-  await page.getByRole("button", { name: /Advanced filters/ }).click();
+  await page.getByRole("button", { name: /More filters/ }).click();
   const options = page.getByRole("group", { name: "Employee count" }).getByRole("checkbox");
   await expect(options).toHaveCount(7);
   for (const width of [320, 390, 768, 1024, 1280, 1440]) {

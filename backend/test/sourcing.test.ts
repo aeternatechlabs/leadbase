@@ -1546,6 +1546,49 @@ describe("team lead and default line", () => {
     expect(outside.status).toBe(403);
   });
 
+  it("keeps a team lead's personal queue separate from team inventory", async () => {
+    const team = await prisma.team.create({ data: { name: "Player coaches" } });
+    const lead = await member("player-coach@aeternatechlabs.com", "Lead gen team lead", {
+      teamId: team.id,
+      businessLineIds: [TECH],
+    });
+    const teammate = await member("player-coach-agent@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
+      businessLineIds: [TECH],
+    });
+    const outside = await member("outside-player-coach@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const mine = await prospects(1, TECH, { ownerId: lead.id, status: "assigned" });
+    const mineClosed = await prospects(1, TECH, { ownerId: lead.id, status: "closed" });
+    const theirs = await prospects(1, TECH, { ownerId: teammate.id, status: "assigned" });
+    const outsideId = await prospects(1, TECH, { ownerId: outside.id, status: "assigned" });
+
+    const personal = (await lead.agent.get("/api/sourcing/prospects?view=mine")).body as {
+      prospects: { id: string }[];
+    };
+    expect(personal.prospects.map((p) => p.id)).toEqual(
+      expect.arrayContaining([...mine, ...mineClosed]),
+    );
+    expect(personal.prospects.map((p) => p.id)).not.toContain(theirs[0]);
+
+    const work = (await lead.agent.get("/api/sourcing/prospects?tab=my_work")).body as {
+      prospects: { id: string }[];
+    };
+    expect(work.prospects.map((p) => p.id)).toContain(mine[0]);
+    expect(work.prospects.map((p) => p.id)).not.toContain(theirs[0]);
+
+    const teamView = (await lead.agent.get("/api/sourcing/prospects?view=team")).body as {
+      prospects: { id: string }[];
+    };
+    expect(teamView.prospects.map((p) => p.id)).toEqual(
+      expect.arrayContaining([...mine, ...theirs]),
+    );
+    expect(teamView.prospects.map((p) => p.id)).not.toContain(outsideId[0]);
+
+    expect((await outside.agent.get("/api/sourcing/prospects?view=team")).status).toBe(403);
+  });
+
   it("limits a team lead's manual distribution to their own team", async () => {
     const ownTeam = await prisma.team.create({ data: { name: "Own team" } });
     const otherTeam = await prisma.team.create({ data: { name: "Other team" } });
@@ -2263,10 +2306,9 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
       (await post(admin, `/api/sourcing/runs/${r1}/review`, { action: "release" })).status,
     ).toBe(200);
     expect(
-      await prisma.prospect.count({ where: { runId: r1, status: "pool", ownerId: null } }),
+      await prisma.prospect.count({ where: { runId: r1, status: "assigned", ownerId: a.id } }),
     ).toBe(2);
-    await services.sourcing.distribute(new Date(), { force: true });
-    expect(await prisma.prospect.count({ where: { ownerId: a.id, status: "assigned" } })).toBe(2);
+    expect((await services.sourcing.distribute(new Date(), { force: true })).assigned).toBe(0);
     expect(
       (await post(admin, `/api/sourcing/runs/${r1}/review`, { action: "release" })).status,
     ).toBe(409);

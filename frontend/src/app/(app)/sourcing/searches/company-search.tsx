@@ -1,5 +1,7 @@
 "use client";
 
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
+
 import {
   bands,
   COMPANY_LIMIT_MAX,
@@ -33,7 +35,7 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Building2, ChevronDown, ChevronRight, Loader2, Search } from "lucide-react";
+import { ArrowLeft, Building2, ChevronDown, ChevronRight, Loader2, Search, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -63,6 +65,25 @@ const searchServiceNames = {
   crafter: "Leads Finder",
   b2bsearch: "B2B Leads",
 } as const;
+const sourceStatusNames = {
+  ready: "Ready",
+  plan_unavailable: "Not available on the current plan",
+  needs_approval: "Approval is needed",
+  rates_out_of_date: "Rates need review",
+  not_connected: "Provider not connected",
+  unavailable: "Unavailable for this workspace",
+} as const;
+const phoneNetworkLabels: Record<string, string> = {
+  unchecked: "Not checked",
+  reachable: "Reachable",
+  active: "Active",
+  inactive: "Inactive",
+  invalid: "Invalid number",
+  temporary: "Temporary check issue",
+  unknown: "Validity unknown",
+  timeout: "Check timed out",
+  unsupported: "Check unsupported",
+};
 
 const COUNTRIES = [
   { code: "IN", name: "India" },
@@ -83,7 +104,7 @@ function parseLocations(
     .split(",")
     .map((x) => x.trim())
     .filter(Boolean);
-  if (!selectedStates.length) return { ok: false, error: "Enter a state, for example Karnataka." };
+  if (!selectedStates.length) return { ok: false, error: "Choose at least one state or region." };
   if (selectedStates.length > COMPANY_LOCATIONS_MAX)
     return { ok: false, error: "Choose up to 50 states." };
   const cities = [
@@ -114,6 +135,7 @@ export function CompanySearchForm({
   const d = prefill?.draft;
   const original = prefill?.original;
   const originalCompanySearch = Boolean(
+    advancedSourcingEnabled &&
     original &&
     (original.jobTitle ||
       original.namedRequired ||
@@ -123,7 +145,7 @@ export function CompanySearchForm({
       original.sizeMode === "confirmed"),
   );
   const [source, setSource] = useState<"maps" | "crafter" | "b2bsearch">(
-    original?.source === "crafter" || original?.source === "b2bsearch"
+    advancedSourcingEnabled && (original?.source === "crafter" || original?.source === "b2bsearch")
       ? original.source
       : originalCompanySearch
         ? "b2bsearch"
@@ -139,7 +161,7 @@ export function CompanySearchForm({
   const [country, setCountry] = useState(d?.locations[0]?.country ?? "IN");
   const [lineId, setLineId] = useState(d?.businessLineId ?? "");
   const [teamId, setTeamId] = useState<string | null>(d?.teamId ?? null);
-  const [limit, setLimit] = useState(d ? String(d.limit) : "10");
+  const [limitInput, setLimit] = useState<string | null>(d ? String(d.limit) : null);
   const [website, setWebsite] = useState<"any" | "listed" | "without">(() =>
     originalCompanySearch && d?.website === "without" ? "any" : (d?.website ?? "any"),
   );
@@ -153,10 +175,12 @@ export function CompanySearchForm({
   const [more, setMore] = useState(
     Boolean(
       originalCompanySearch ||
+      original?.locations[0]?.pin ||
       (d && (d.exclude.length || d.categories.length || d.minimumRating !== null)),
     ),
   );
   const [busy, setBusy] = useState(false);
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
   const notes = d?.removed ?? [];
   const settings = useSourcingSettings();
   const capabilities = settings.data?.capabilities;
@@ -193,12 +217,14 @@ export function CompanySearchForm({
       ? (teams.data?.teams ?? []).filter((item) => item.id === me.data?.user.teamId)
       : (teams.data?.teams ?? []);
   const limitMax = source === "b2bsearch" ? 10_000 : COMPANY_LIMIT_MAX;
+  const limit =
+    limitInput ?? String(Math.min(limitMax, settings.data?.sourcing.defaultMaxPlaces ?? 10));
   const limitNumber = Number(limit);
   const limitOk = Number.isInteger(limitNumber) && limitNumber >= 1 && limitNumber <= limitMax;
   const terms = term
     .split(",")
     .map((x) => x.trim())
-    .filter((x) => x.length >= 2);
+    .filter(Boolean);
   const excludeList = exclude
     .split(",")
     .map((x) => x.trim())
@@ -220,10 +246,43 @@ export function CompanySearchForm({
   const hq = companyFiltersActive;
   const termsMax = source === "b2bsearch" ? 20 : COMPANY_TERMS_MAX;
   const sizeValid = source !== "b2bsearch" || !size.trim() || /^\d+(?:-\d+|\+)$/.test(size.trim());
+  const termError = !terms.length
+    ? "Enter at least one search keyword."
+    : terms.length > termsMax
+      ? `Use up to ${termsMax} ${source === "b2bsearch" ? "industries" : "keywords"}.`
+      : terms.some((value) => value.length < 2 || value.length > 80)
+        ? "Use 2 to 80 characters per keyword."
+        : undefined;
+  const stateError = !parsed.ok ? parsed.error : undefined;
+  const locationLimitError =
+    parsed.ok && parsed.value.length > COMPANY_LOCATIONS_MAX
+      ? `Use up to ${COMPANY_LOCATIONS_MAX} city and state combinations.`
+      : undefined;
+  const cityError =
+    source === "crafter" && !city.trim() ? "Enter at least one city." : locationLimitError;
+  const countryError =
+    companyFiltersActive && country !== "IN" ? "Choose India for this source." : undefined;
+  const limitError = !limitOk
+    ? `Enter a whole number from 1 to ${limitMax.toLocaleString()}.`
+    : undefined;
+  const ratingError = !ratingOk ? "Enter a rating from 1 to 5." : undefined;
+  const sizeError = !sizeValid ? "Enter a single range, such as 51-200 or 5001+." : undefined;
+
+  function fieldError(id: string, error?: string) {
+    return touched[id] ? error : undefined;
+  }
+
+  function validationProps(id: string, error?: string, hint = true) {
+    const visibleError = fieldError(id, error);
+    return {
+      onBlur: () => setTouched((current) => ({ ...current, [id]: true })),
+      "aria-invalid": Boolean(visibleError),
+      "aria-describedby": visibleError ? `${id}-error` : hint ? `${id}-hint` : undefined,
+    };
+  }
 
   const draft: CompanySearchDraft | null =
-    terms.length &&
-    terms.length <= termsMax &&
+    !termError &&
     !companyLocationError &&
     parsed.ok &&
     parsed.value.length <= COMPANY_LOCATIONS_MAX &&
@@ -290,7 +349,30 @@ export function CompanySearchForm({
   });
 
   const pv = ready ? preview.data : undefined;
-  const blocked = !pv || pv.blockers.length > 0 || preview.isError;
+  const blocked = !pv || pv.blockers.length > 0 || preview.isError || preview.isFetching;
+  const filterCount = [
+    industry,
+    size,
+    jobTitle,
+    minRating,
+    exclude,
+    categories,
+    pin,
+    named,
+    confirmed,
+    lineRule === "any" && website !== "any",
+  ].filter(Boolean).length;
+  const previewMessage = termError
+    ? "Enter keywords to get started."
+    : stateError
+      ? "Select a search location."
+      : countryError || cityError || limitError
+        ? "Complete your search criteria."
+        : sizeError || (!hq && ratingError)
+          ? "Check your additional filters."
+          : ready && preview.isError
+            ? "Unable to load the cost preview."
+            : "Calculating cost...";
   const canOpenSettings = me.data && can(me.data.permissions, "sourcing.settings");
   const setupBlocker = pv?.blockers[0]?.match(
     /not enabled yet|Apify|source approval|needs approval|rates|budget|enable one/i,
@@ -320,7 +402,7 @@ export function CompanySearchForm({
   return (
     <section
       aria-label="Business search"
-      className="mb-6 rounded-card border border-border bg-surface p-4 sm:p-6"
+      className="@container mb-6 rounded-card border border-border bg-surface p-4 sm:p-6"
     >
       {notes.length ? (
         <div
@@ -336,268 +418,257 @@ export function CompanySearchForm({
           <p className="mt-1">Nothing starts until you click Search leads.</p>
         </div>
       ) : null}
-      <h2 className="mb-5 flex items-center gap-2.5 text-lg font-semibold">
+      <h2 className="mb-5 flex items-center gap-2.5 text-lg font-semibold text-text">
         <Building2 aria-hidden className="size-5 text-primary" />
-        Search criteria
+        {advancedSourcingEnabled ? "Search criteria" : "Google Maps search"}
       </h2>
-      <div className="mb-5 max-w-md">
-        <Field id="cs-source" label="Search service">
-          <select
-            id="cs-source"
-            className={cn(controlClass, "w-full")}
-            value={source}
-            onChange={(event) => {
-              const next = event.target.value as typeof source;
-              setSource(next);
-              setMore(next !== "maps");
-              if (next !== source) setSize("");
-              if (next !== "maps") {
-                setCountry("IN");
-                setWebsite((current) => (current === "without" ? "any" : current));
-              }
-            }}
-          >
-            <option value="maps">Google Maps · local businesses</option>
-            <option value="crafter">Leads Finder · company contacts</option>
-            <option value="b2bsearch">B2B Leads · contacts with phones</option>
-          </select>
-        </Field>
-      </div>
-      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-[1.45fr_1fr_1fr]">
-        <Field
-          id="cs-term"
-          label={source === "b2bsearch" ? "Industries" : "Business type or keywords"}
-          error={
-            terms.length > termsMax
-              ? `Use up to ${termsMax} ${source === "b2bsearch" ? "industries (Apify limit)" : "keywords"}.`
-              : term && !terms.length
-                ? "Enter at least two letters."
-                : undefined
-          }
-        >
-          <Input
-            id="cs-term"
-            value={term}
-            onChange={(e) => setTerm(e.target.value)}
-            placeholder={
-              source === "b2bsearch"
-                ? "Hospitals and Health Care, Education"
-                : "Machinery manufacturers"
-            }
-            autoComplete="off"
-          />
-          <p className="mt-1 text-13 text-text-muted">
-            Separate multiple {source === "b2bsearch" ? "industries" : "keywords"} with commas.
-          </p>
-        </Field>
-        <Field id="cs-line" label="Business line">
-          <select
-            id="cs-line"
-            className={cn(controlClass, "w-full")}
-            value={selectedLineId}
-            onChange={(event) => setLineId(event.target.value)}
-            disabled={lines.isPending || lines.isError}
-          >
-            {!selectedLineId ? <option value="">Choose a business line</option> : null}
-            {(lines.data?.lines ?? [])
-              .filter((item) => item.active)
-              .map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-          </select>
-        </Field>
-        <Field id="cs-team" label="Receiving team">
-          <select
-            id="cs-team"
-            className={cn(controlClass, "w-full")}
-            value={selectedTeamId}
-            onChange={(event) => setTeamId(event.target.value)}
-            disabled={
-              teams.isPending ||
-              teams.isError ||
-              (allowedTeams.length === 1 && selectedTeamId === allowedTeams[0]?.id)
-            }
-          >
-            <option value="">Unassigned pool</option>
-            {allowedTeams.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field id="cs-country" label="Country">
-          <select
-            id="cs-country"
-            className={cn(controlClass, "w-full")}
-            value={country}
-            onChange={(event) => {
-              setCountry(event.target.value);
-              setState("");
-            }}
-          >
-            {COUNTRIES.map((item) => (
-              <option key={item.code} value={item.code}>
-                {item.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field
-          id="cs-state"
-          label="State or states"
-          error={!parsed.ok ? parsed.error : companyLocationError}
-        >
-          {country === "IN" ? (
+      <div
+        className={cn(
+          "max-w-md",
+          (advancedSourcingEnabled || (capabilities && capabilities.sources[source] !== "ready")) &&
+            "mb-5",
+        )}
+      >
+        {advancedSourcingEnabled ? (
+          <Field id="cs-source" label="What do you want to find?">
             <select
-              id="cs-state"
+              id="cs-source"
               className={cn(controlClass, "w-full")}
-              value=""
+              value={source}
               onChange={(event) => {
-                const next = event.target.value;
-                if (next && !selectedStates.includes(next))
-                  setState([...selectedStates, next].join(", "));
+                const next = event.target.value as typeof source;
+                setSource(next);
+                setTouched({});
+                setMore(next !== "maps");
+                if (next !== source) setSize("");
+                if (next !== "maps") {
+                  setCountry("IN");
+                  setWebsite((current) => (current === "without" ? "any" : current));
+                }
               }}
             >
-              <option value="">Choose a state in India</option>
-              {Object.values(states).map((item) => (
-                <option
-                  key={item}
-                  value={item}
-                  disabled={
-                    selectedStates.includes(item) || selectedStates.length >= COMPANY_LOCATIONS_MAX
-                  }
-                >
-                  {item}
-                </option>
-              ))}
+              <option
+                value="maps"
+                disabled={!!capabilities && capabilities.sources.maps !== "ready"}
+              >
+                Local businesses · Google Maps
+              </option>
+              <option
+                value="crafter"
+                disabled={!!capabilities && capabilities.sources.crafter !== "ready"}
+              >
+                Company contacts · Leads Finder
+              </option>
+              <option
+                value="b2bsearch"
+                disabled={!!capabilities && capabilities.sources.b2bsearch !== "ready"}
+              >
+                Phone-ready contacts · B2B Leads
+              </option>
             </select>
-          ) : (
-            <Input
-              id="cs-state"
-              value={state}
-              onChange={(event) => setState(event.target.value)}
-              placeholder="Enter state or states"
-            />
-          )}
-          {selectedStates.length ? (
-            <ul className="mt-2 flex flex-wrap gap-2" aria-label="Selected states">
-              {selectedStates.map((item) => (
-                <li key={item}>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${item}`}
-                    className="rounded-full border border-border px-3 py-1 text-13 hover:border-primary"
-                    onClick={() =>
-                      setState(selectedStates.filter((selected) => selected !== item).join(", "))
-                    }
-                  >
-                    {item} <span aria-hidden="true">×</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <p className="mt-1 text-13 text-text-muted">
-            {country === "IN" ? "Select one or more states." : "Separate states with commas."}
-          </p>
-        </Field>
-        <Field
-          id="cs-location"
-          label={source === "crafter" ? "City or area" : "City or area (optional)"}
-          error={
-            source === "crafter" && !city.trim()
-              ? "Choose a city when using company filters."
-              : undefined
-          }
-        >
-          <Input
-            id="cs-location"
-            value={city}
-            onChange={(e) => setCity(e.target.value)}
-            placeholder={source === "crafter" ? "Bengaluru, Mysuru" : "Leave blank for all cities"}
-          />
-          <p className="mt-1 text-13 text-text-muted">
-            {source === "crafter"
-              ? "Separate city names with commas."
-              : source === "b2bsearch"
-                ? "Apify accepts up to 10 cities or regions. Leave blank to use the selected states."
-                : "Leave blank to search the selected states, or separate cities with commas."}
-          </p>
-        </Field>
-        <Field
-          id="cs-limit"
-          label="Number of leads"
-
-          hint="Total requested listings across this search."
-          error={limit && !limitOk ? `Use 1 to ${limitMax.toLocaleString()}.` : undefined}
-        >
-          <Input
-            id="cs-limit"
-            type="number"
-            min={1}
-            max={limitMax}
-            value={limit}
-            onChange={(e) => setLimit(e.target.value)}
-            className="tabular-nums"
-          />
-        </Field>
-        <Field
-          id="cs-website"
-          label="Website"
-          hint={lineRule !== "any" ? "Required by the selected business line." : undefined}
-        >
-          <Select
-            value={lineRule === "with" ? "listed" : lineRule === "without" ? "without" : website}
-            disabled={lineRule !== "any"}
-            onValueChange={(v) => setWebsite(v as typeof website)}
-          >
-            <SelectTrigger id="cs-website" aria-label="Website">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="any">Any</SelectItem>
-              <SelectItem value="listed">Website listed</SelectItem>
-              <SelectItem value="without" disabled={companyFiltersActive}>
-                No website listed
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
-        {companyFiltersActive ? (
-          <p role="status" className="text-13 text-text-muted sm:col-span-2">
-            Company sources search contact locations. Employer details are checked after delivery.
+          </Field>
+        ) : null}
+        {capabilities && capabilities.sources[source] !== "ready" ? (
+          <p role="status" className="mt-2 text-13 text-warning">
+            {sourceStatusNames[capabilities.sources[source]]}. Check {searchServiceNames[source]} in
+            settings.{" "}
+            <Link href="/settings/sourcing/?section=sources" className="font-medium underline">
+              Open settings
+            </Link>
           </p>
         ) : null}
       </div>
-      <div className="mt-6 border-t border-border pt-2">
+      <div className="grid grid-cols-2 items-start gap-x-4 gap-y-5 @min-[860px]:grid-cols-4">
+        <div className="min-w-0 col-span-2">
+          <Field
+            id="cs-term"
+            label={source === "b2bsearch" ? "Industries" : "Business type or keywords"}
+            error={fieldError("cs-term", termError)}
+          >
+            <Input
+              id="cs-term"
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              placeholder={
+                source === "b2bsearch"
+                  ? "e.g. Education, Healthcare"
+                  : "e.g. Machinery manufacturers"
+              }
+              autoComplete="off"
+              aria-required="true"
+              {...validationProps("cs-term", termError)}
+            />
+          </Field>
+        </div>
+        <div className="min-w-0 col-span-2 @min-[480px]:col-span-1">
+          <Field id="cs-line" label="Business line">
+            <select
+              id="cs-line"
+              className={controlClass}
+              value={selectedLineId}
+              onChange={(event) => setLineId(event.target.value)}
+              disabled={lines.isPending || lines.isError}
+            >
+              {!selectedLineId ? (
+                <option value="">
+                  {lines.isPending ? "Loading business lines…" : "Select a business line"}
+                </option>
+              ) : null}
+              {(lines.data?.lines ?? [])
+                .filter((item) => item.active)
+                .map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.name}
+                  </option>
+                ))}
+            </select>
+          </Field>
+        </div>
+        <div className="min-w-0">
+          <Field id="cs-limit" label="Number of leads" error={fieldError("cs-limit", limitError)}>
+            <Input
+              id="cs-limit"
+              type="number"
+              min={1}
+              max={limitMax}
+              step={1}
+              value={limit}
+              onChange={(e) => setLimit(e.target.value)}
+              className="tabular-nums"
+              aria-required="true"
+              {...validationProps("cs-limit", limitError, false)}
+            />
+          </Field>
+        </div>
+        <div className="min-w-0">
+          <Field id="cs-country" label="Country" error={fieldError("cs-country", countryError)}>
+            <select
+              id="cs-country"
+              className={cn(controlClass, "w-full")}
+              value={country}
+              onChange={(event) => {
+                setCountry(event.target.value);
+                setState("");
+                setTouched((current) => ({ ...current, "cs-state": false, "cs-country": true }));
+              }}
+              {...validationProps("cs-country", countryError, false)}
+            >
+              {COUNTRIES.map((item) => (
+                <option key={item.code} value={item.code}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <div className="min-w-0 col-span-2 @min-[480px]:col-span-1 @min-[860px]:col-span-2">
+          <Field
+            id="cs-state"
+            label={country === "IN" ? "States / territories" : "States / regions"}
+            error={fieldError("cs-state", stateError)}
+          >
+            {country === "IN" ? (
+              <select
+                id="cs-state"
+                className={cn(controlClass, !selectedStates.length && "text-text-muted")}
+                value=""
+                aria-required="true"
+                {...validationProps("cs-state", stateError, false)}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  if (next && !selectedStates.includes(next))
+                    setState([...selectedStates, next].join(", "));
+                }}
+              >
+                <option value="">
+                  {selectedStates.length ? "Add another state" : "Select states"}
+                </option>
+                {Object.values(states).map((item) => (
+                  <option
+                    key={item}
+                    value={item}
+                    disabled={
+                      selectedStates.includes(item) ||
+                      selectedStates.length >= COMPANY_LOCATIONS_MAX
+                    }
+                  >
+                    {item}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <Input
+                id="cs-state"
+                value={state}
+                onChange={(event) => setState(event.target.value)}
+                placeholder="e.g. California, Nevada"
+                aria-required="true"
+                {...validationProps("cs-state", stateError, false)}
+              />
+            )}
+            {country === "IN" && selectedStates.length ? (
+              <ul className="flex flex-wrap gap-1.5" aria-label="Selected states">
+                {[...new Set(selectedStates)].map((item) => (
+                  <li key={item}>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item}`}
+                      className="inline-flex min-h-8 items-center gap-1.5 rounded-input border border-primary/25 bg-primary-tint px-2.5 text-13 font-medium text-primary-ink hover:border-primary focus-visible:outline-2 focus-visible:outline-primary"
+                      onClick={() => {
+                        setState(selectedStates.filter((selected) => selected !== item).join(", "));
+                        setTouched((current) => ({ ...current, "cs-state": true }));
+                      }}
+                    >
+                      {item} <X aria-hidden className="size-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </Field>
+        </div>
+        <div className="min-w-0 col-span-2 @min-[860px]:col-span-1">
+          <Field
+            id="cs-location"
+            label="City or area"
+            optional={source !== "crafter"}
+            error={fieldError("cs-location", cityError)}
+          >
+            <Input
+              id="cs-location"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder={source !== "crafter" ? "All cities" : undefined}
+              aria-required={source === "crafter"}
+              {...validationProps("cs-location", cityError, false)}
+            />
+          </Field>
+        </div>
+      </div>
+      <div className="mt-5 border-t border-border">
         <div className="flex flex-wrap items-center justify-between gap-x-3">
           <button
             type="button"
             onClick={() => setMore((v) => !v)}
             aria-expanded={more}
             aria-controls="cs-advanced-filters"
-            className="inline-flex min-h-12 items-center gap-2 rounded-input text-sm font-semibold text-primary hover:underline"
+            className="inline-flex min-h-12 items-center gap-2 rounded-input text-sm font-medium text-text hover:text-primary focus-visible:outline-2 focus-visible:outline-primary"
           >
             <ChevronRight
               aria-hidden
               className={cn("size-4 motion-safe:transition-transform", more && "rotate-90")}
             />
-            More filters{" "}
-            {[
-              industry,
-              size,
-              jobTitle,
-              minRating,
-              exclude,
-              categories,
-              pin,
-              named,
-              confirmed,
-            ].filter(Boolean).length || ""}
+            More filters & settings{" "}
+            {filterCount > 0 ? <Badge tone="neutral">{filterCount}</Badge> : null}
           </button>
+          {!more ? (
+            <span className="text-13 text-text-muted">
+              Team:{" "}
+              {selectedTeamId
+                ? (allowedTeams.find((item) => item.id === selectedTeamId)?.name ?? "Assigned team")
+                : "Unassigned"}
+            </span>
+          ) : null}
           {more ? (
             <Button
               variant="ghost"
@@ -613,42 +684,78 @@ export function CompanySearchForm({
                 setNamed(false);
                 setConfirmed(false);
                 setWebsite("any");
+                setTouched((current) => ({ ...current, "cs-rating": false, "cs-size": false }));
               }}
             >
-              Reset options
+              Clear filters
             </Button>
           ) : null}
         </div>
         <Collapse open={more} id="cs-advanced-filters" className="scroll-mt-20">
-          <div className="rounded-input bg-subtle/60 px-4 sm:px-6">
+          <div className="rounded-input bg-subtle/60 p-4">
+            <div className="grid items-start gap-x-4 gap-y-4 @min-[480px]:grid-cols-2">
+              <div className="min-w-0">
+                <Field id="cs-team" label="Assign leads to">
+                  <select
+                    id="cs-team"
+                    className={cn(controlClass, "w-full")}
+                    value={selectedTeamId}
+                    onChange={(event) => setTeamId(event.target.value)}
+                    disabled={
+                      teams.isPending ||
+                      teams.isError ||
+                      (allowedTeams.length === 1 && selectedTeamId === allowedTeams[0]?.id)
+                    }
+                  >
+                    <option value="">Unassigned</option>
+                    {allowedTeams.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              {lineRule === "any" ? (
+                <div className="min-w-0">
+                  <Field id="cs-website" label="Website">
+                    <Select value={website} onValueChange={(v) => setWebsite(v as typeof website)}>
+                      <SelectTrigger id="cs-website">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="any">Any website status</SelectItem>
+                        <SelectItem value="listed">Website listed</SelectItem>
+                        <SelectItem value="without" disabled={companyFiltersActive}>
+                          No website listed
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                </div>
+              ) : null}
+            </div>
             {hq ? (
               <fieldset className="min-w-0 border-b border-border py-6">
                 <legend className="float-left mb-4 w-full text-base font-semibold">
                   Company information
                 </legend>
                 <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
-                  <Field
-                    id="cs-title"
-                    label="Job titles"
-                    optional
-                    hint={
-                      source === "b2bsearch"
-                        ? "Comma separated, up to 10 per Apify run."
-                        : "Comma separated."
-                    }
-                  >
+                  <Field id="cs-title" label="Job titles" optional>
                     <Input
                       id="cs-title"
                       value={jobTitle}
                       onChange={(e) => setJobTitle(e.target.value)}
+                      placeholder="e.g. Operations Manager, Founder"
                     />
                   </Field>
                   {source === "crafter" ? (
-                    <Field id="cs-industry" label="Industries" optional hint="Comma separated.">
+                    <Field id="cs-industry" label="Industries" optional>
                       <Input
                         id="cs-industry"
                         value={industry}
                         onChange={(e) => setIndustry(e.target.value)}
+                        placeholder="e.g. Healthcare, Education"
                       />
                     </Field>
                   ) : null}
@@ -657,14 +764,14 @@ export function CompanySearchForm({
                       id="cs-size"
                       label="Employee count"
                       optional
-                      hint="One range, for example 51-200 or 5001+."
-                      error={!sizeValid ? "Enter a single range." : undefined}
+                      error={fieldError("cs-size", sizeError)}
                     >
                       <Input
                         id="cs-size"
                         value={size}
                         onChange={(event) => setSize(event.target.value)}
-                        placeholder="51-200"
+                        placeholder="e.g. 51-200"
+                        {...validationProps("cs-size", sizeError)}
                       />
                     </Field>
                   ) : (
@@ -693,16 +800,12 @@ export function CompanySearchForm({
                       </div>
                     </fieldset>
                   )}
-                  <Field
-                    id="cs-company-exclude"
-                    label="Exclude words"
-                    optional
-                    hint="Comma separated"
-                  >
+                  <Field id="cs-company-exclude" label="Exclude words" optional>
                     <Input
                       id="cs-company-exclude"
                       value={exclude}
                       onChange={(event) => setExclude(event.target.value)}
+                      placeholder="e.g. franchise, wholesale"
                     />
                   </Field>
                   <CheckLabel>
@@ -716,63 +819,52 @@ export function CompanySearchForm({
               </fieldset>
             ) : null}
             {!hq ? (
-              <fieldset className="min-w-0 border-b border-border py-6">
-                <legend className="float-left mb-4 w-full text-base font-semibold">
-                  Local filters
-                </legend>
-                <div className="grid clear-both gap-x-6 gap-y-5 sm:grid-cols-2">
-                  <Field id="cs-pin" label="Postal PIN code" optional>
-                    <Input
-                      id="cs-pin"
-                      value={pin}
-                      onChange={(e) => setPin(e.target.value)}
-                      disabled={hq}
-                    />
-                  </Field>
-                  <Field id="cs-exclude" label="Exclude words" optional hint="Comma separated">
-                    <Input
-                      id="cs-exclude"
-                      value={exclude}
-                      onChange={(e) => setExclude(e.target.value)}
-                      placeholder="franchise, wholesale"
-                    />
-                  </Field>
-
-                  <Field
+              <div className="mt-4 grid items-start gap-x-4 gap-y-4 @min-[480px]:grid-cols-2 @min-[860px]:grid-cols-4">
+                <Field id="cs-pin" label={country === "IN" ? "PIN code" : "Postal code"}>
+                  <Input
+                    id="cs-pin"
+                    value={pin}
+                    onChange={(e) => setPin(e.target.value)}
+                    disabled={hq}
+                  />
+                </Field>
+                <Field id="cs-categories" label="Google Maps categories">
+                  <Input
                     id="cs-categories"
-                    label="Business category"
-                    optional
-                    hint="Comma separated"
-                  >
-                    <Input
-                      id="cs-categories"
-                      value={categories}
-                      onChange={(e) => setCategories(e.target.value)}
-                      placeholder="Cafe, Bakery"
-                      disabled={hq}
-                    />
-                  </Field>
-                  <Field
+                    value={categories}
+                    onChange={(e) => setCategories(e.target.value)}
+                    placeholder="e.g. Cafe, Bakery"
+                    disabled={hq}
+                  />
+                </Field>
+                <Field id="cs-exclude" label="Exclude keywords">
+                  <Input
+                    id="cs-exclude"
+                    value={exclude}
+                    onChange={(e) => setExclude(e.target.value)}
+                    placeholder="e.g. franchise, wholesale"
+                  />
+                </Field>
+                <Field
+                  id="cs-rating"
+                  label="Minimum rating"
+                  error={fieldError("cs-rating", ratingError)}
+                >
+                  <Input
                     id="cs-rating"
-                    label="Minimum rating"
-                    optional
-                    hint="From 1 to 5. Leave blank for any rating."
-                    error={minRating && !ratingOk ? "Use a number from 1 to 5." : undefined}
-                  >
-                    <Input
-                      id="cs-rating"
-                      type="number"
-                      min={1}
-                      max={5}
-                      step="0.1"
-                      value={minRating}
-                      onChange={(e) => setMinRating(e.target.value)}
-                      className="tabular-nums"
-                      disabled={hq}
-                    />
-                  </Field>
-                </div>
-              </fieldset>
+                    type="number"
+                    min={1}
+                    max={5}
+                    step="0.1"
+                    value={minRating}
+                    onChange={(e) => setMinRating(e.target.value)}
+                    placeholder="1–5"
+                    className="tabular-nums"
+                    disabled={hq}
+                    {...validationProps("cs-rating", ratingError)}
+                  />
+                </Field>
+              </div>
             ) : null}
             {hq && original?.namedRequired ? (
               <CheckLabel>
@@ -788,24 +880,15 @@ export function CompanySearchForm({
       </div>
 
       {pv ? (
-        <div className="mt-4 rounded-card border border-border bg-subtle/70 p-4 sm:p-5">
+        <div className="mt-2 border-t border-border pt-4">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div className="min-w-0">
               <h3 className="text-sm font-semibold text-text">Search preview</h3>
-              <p className="mt-1 text-13 text-text-muted">
-                {pv.blockers.length
-                  ? "Search is paused until the issue below is resolved."
-                  : "Ready to search."}
-              </p>
               <p className="mt-1 text-13 text-text-muted">
                 Search service:{" "}
                 {pv.plan === "No source available"
                   ? "Unavailable for this search."
                   : `${searchServiceNames[pv.provider]}.`}
-              </p>
-              <p className="mt-1 text-13 text-text-muted">
-                Business line: {pv.line?.name ?? "Choose an active business line"} · Receiving team:{" "}
-                {pv.team?.name ?? "Unassigned pool · assign later"}
               </p>
             </div>
             <Button onClick={() => void find()} disabled={blocked || busy}>
@@ -825,7 +908,7 @@ export function CompanySearchForm({
                     className="font-medium underline"
                     href="/settings/sourcing/?section=sources"
                   >
-                    Open Sources &amp; spending
+                    Open Find leads settings
                   </Link>
                 </>
               ) : null}
@@ -833,7 +916,7 @@ export function CompanySearchForm({
           ) : null}
           {pv.plan !== "No source available" ? (
             <>
-              <dl className="mt-4 grid gap-3 border-y border-border py-3 sm:grid-cols-3">
+              <dl className="mt-3 grid grid-cols-2 gap-3 rounded-input bg-subtle px-3 py-3 sm:grid-cols-3">
                 <div>
                   <dt className="text-xs font-medium text-text-muted">Search limit</dt>
                   <dd className="mt-0.5 text-sm font-semibold text-text">
@@ -964,25 +1047,31 @@ export function CompanySearchForm({
             ))}
         </div>
       ) : (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
-          <p className="text-13 text-text-muted">
-            {parsed.ok && parsed.value.length > COMPANY_LOCATIONS_MAX
-              ? "Use up to 50 city and state combinations per search."
-              : "Enter keywords and a location to preview the cost."}
-          </p>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4">
+          <div className="flex flex-wrap items-center gap-2 text-13 text-text-muted" role="status">
+            {draft && (!ready || preview.isFetching) ? (
+              <Loader2 className="size-4 animate-spin" aria-hidden />
+            ) : null}
+            <span>{previewMessage}</span>
+            {ready && preview.isError ? (
+              <Button size="sm" variant="ghost" onClick={() => void preview.refetch()}>
+                Retry
+              </Button>
+            ) : null}
+          </div>
           <Button disabled>
             <Search aria-hidden />
             Search leads
           </Button>
         </div>
       )}
-      {draft && capabilities?.canManage ? (
+      {advancedSourcingEnabled && draft && capabilities?.canManage ? (
         <details className="mt-3 text-13">
           <summary>Admin tools</summary>
           <DirectoryImport key={draftKey} draft={draft} />
         </details>
       ) : null}
-      {preview.isError ? (
+      {ready && preview.isError ? (
         <div className="mt-3">
           <InlineAlert tone="danger">{preview.error.message}</InlineAlert>
         </div>
@@ -1012,11 +1101,17 @@ function PhoneLine({
       ) : null}
       {phone.verification !== "reported" ? (
         <Badge tone={phone.verification === "conflict" ? "danger" : "success"}>
-          {phone.verification === "conflict" ? "Needs review" : "Confirmed"}
+          {phone.verification === "conflict" ? "Association conflict" : "Association confirmed"}
         </Badge>
       ) : null}
       <span className="text-xs text-text-muted">
-        {[phone.type, phone.network, phone.source].filter(Boolean).join(" · ")}
+        {[
+          phone.type,
+          `Number check: ${phoneNetworkLabels[phone.network] ?? "Unknown status"}`,
+          phone.source,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         {phone.observedAt ? ` · ${formatDateTime(phone.observedAt)}` : ""}
         {phone.checkedAt ? ` · Checked ${formatDateTime(phone.checkedAt)}` : ""}
       </span>
@@ -1280,7 +1375,8 @@ export function CompanyResults({ id }: { id: string }) {
   const q = useCompanyRun(id);
   const settings = useSourcingSettings();
   const me = useMe();
-  const allowNetworkCheck = settings.data?.capabilities?.networkCheck === true;
+  const allowNetworkCheck =
+    advancedSourcingEnabled && settings.data?.capabilities?.networkCheck === true;
   const [tab, setTab] = useState("Ready");
   const [region, setRegion] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
@@ -1565,7 +1661,7 @@ export function CompanyResults({ id }: { id: string }) {
           ))}
         {d.batch.unified && !d.batch.manualEnabled ? (
           <InlineAlert tone="info">
-            Adding results to Prospects is off. Enable it in Lead Generation settings.
+            Adding results to Prospects is off. Enable it in Lead sourcing settings.
           </InlineAlert>
         ) : null}
         {matches.length ? (
@@ -1592,15 +1688,19 @@ export function CompanyResults({ id }: { id: string }) {
                     Select all matching ({selectable.length})
                   </label>
                 ) : null}
-                <Button
-                  variant="secondary"
-                  onClick={() => setEnrichOpen((v) => !v)}
-                  aria-expanded={enrichOpen}
-                  aria-describedby={lookupNeedsWebsite ? "contact-lookup-website-hint" : undefined}
-                  disabled={!chosen.length || !hasUniqueLookupDomain || running}
-                >
-                  Find named contacts
-                </Button>
+                {advancedSourcingEnabled ? (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setEnrichOpen((v) => !v)}
+                    aria-expanded={enrichOpen}
+                    aria-describedby={
+                      lookupNeedsWebsite ? "contact-lookup-website-hint" : undefined
+                    }
+                    disabled={!chosen.length || !hasUniqueLookupDomain || running}
+                  >
+                    Find named contacts
+                  </Button>
+                ) : null}
                 <Button
                   onClick={() => void release()}
                   disabled={
@@ -1624,7 +1724,7 @@ export function CompanyResults({ id }: { id: string }) {
                 ) : null}
               </div>
             </div>
-            {lookupNeedsWebsite ? (
+            {advancedSourcingEnabled && lookupNeedsWebsite ? (
               <p
                 id="contact-lookup-website-hint"
                 role="status"
@@ -1634,7 +1734,7 @@ export function CompanyResults({ id }: { id: string }) {
                 businesses using the number shown.
               </p>
             ) : null}
-            {enrichOpen ? (
+            {advancedSourcingEnabled && enrichOpen ? (
               <div className="border-b border-border bg-subtle/40 px-5 py-4 text-13">
                 {enrichPreview.isPending ? (
                   <span className="text-text-muted">Checking eligible companies…</span>

@@ -38,9 +38,11 @@ export function createNotificationService(prisma: PrismaClient) {
     },
 
     async list(userId: string, limit = 30) {
+      // Retired scheduled sourcing alerts may still be stored from before the flow was simplified.
+      const where = { userId, title: { not: "Lead sourcing needs attention" } };
       const [items, unread] = await Promise.all([
         prisma.notification.findMany({
-          where: { userId },
+          where,
           orderBy: { createdAt: "desc" },
           take: limit,
           select: {
@@ -53,7 +55,7 @@ export function createNotificationService(prisma: PrismaClient) {
             createdAt: true,
           },
         }),
-        prisma.notification.count({ where: { userId, readAt: null } }),
+        prisma.notification.count({ where: { ...where, readAt: null } }),
       ]);
       return { notifications: items, unread };
     },

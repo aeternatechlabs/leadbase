@@ -114,10 +114,10 @@ export function TeamTrend({ team }: { team: boolean }) {
           </p>
         )}
         <Link
-          href="/sourcing/overview/"
+          href="/team-performance/"
           className="mt-4 inline-flex items-center gap-1.5 font-medium text-primary hover:underline"
         >
-          View sourcing overview <ArrowUpRight aria-hidden className="size-4" />
+          View team performance <ArrowUpRight aria-hidden className="size-4" />
         </Link>
       </div>
     </Card>

@@ -5,7 +5,6 @@ import {
   Building2,
   CalendarCheck,
   ChartColumn,
-  ChartPie,
   Target,
   ScanSearch,
   CalendarClock,
@@ -58,12 +57,6 @@ export const navSections: NavSection[] = [
   {
     label: "Lead sourcing",
     items: [
-      {
-        href: "/sourcing/overview/",
-        label: "Overview",
-        icon: ChartPie,
-        permission: "sourcing.manage",
-      },
       {
         href: "/sourcing/searches/",
         label: "Find leads",
@@ -147,7 +140,7 @@ export const settingsSections: NavSection[] = [
       },
       {
         href: "/settings/sourcing/",
-        label: "Lead Generation",
+        label: "Lead sourcing",
         icon: Target,
         // Admins edit the settings; managers and team leads manage their agents here.
         anyPermission: ["sourcing.settings", "sourcing.manage"],
