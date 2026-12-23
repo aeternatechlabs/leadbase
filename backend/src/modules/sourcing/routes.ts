@@ -460,6 +460,7 @@ export function sourcingRoutes({
           to: str(req.query.to),
           page: num(req.query.page),
           pageSize: num(req.query.pageSize),
+          mapsOnly: req.query.mapsOnly === "true",
         }),
       );
     }),

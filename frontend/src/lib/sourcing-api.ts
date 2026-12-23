@@ -16,7 +16,7 @@ import type {
   WebsiteRule,
 } from "@leadbase/shared";
 import { useQuery } from "@tanstack/react-query";
-import { api } from "./api";
+import { ApiError, api } from "./api";
 import type { Ref } from "./crm-api";
 
 // Types and calls for the Phase 8A lead sourcing API (MASTER-PLAN §11.5).
@@ -35,6 +35,7 @@ export type BusinessLine = {
 
 export type Run = {
   id: string;
+  provider?: string | null;
   area: string;
   trigger: string;
   status: string;
@@ -606,9 +607,10 @@ export const useEstimate = (id: string | null) =>
     enabled: Boolean(id),
   });
 
-export const useProspects = (q: string) =>
+export const useProspects = (q: string, enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.prospects(q),
+    enabled,
     queryFn: () =>
       api<{
         prospects: ProspectRow[];
@@ -618,8 +620,6 @@ export const useProspects = (q: string) =>
         lines?: Record<string, number>;
         linesTotal?: number;
       }>(withQuery("/api/sourcing/prospects", q)),
-    // The last rows and counts stay up while a new filter loads, so the page keeps its shape.
-    placeholderData: (prev) => prev,
   });
 
 export const useProspect = (id: string) =>
@@ -634,6 +634,10 @@ export const useProspectCheck = (id: string | null) =>
     queryKey: sourcingKeys.check(id ?? ""),
     queryFn: () => api<ProspectCheck>(`/api/sourcing/prospects/${id ?? ""}/call-check`),
     enabled: Boolean(id),
+    retry: (failureCount, error) => {
+      if (error instanceof ApiError && error.status > 0 && error.status < 500) return false;
+      return failureCount < 1;
+    },
   });
 
 export type SourceStatus =

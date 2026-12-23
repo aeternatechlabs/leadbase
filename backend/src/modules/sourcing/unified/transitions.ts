@@ -51,8 +51,8 @@ export type OwnershipRequest = {
   /** Authorized explicit cancellation reason when returning with open tasks. */
   cancelOpenTasksReason?: string;
   /**
-   * Set by callers that do not enforce the work clock themselves. Assign outside the
-   * 09:00–17:00 IST shift is rejected; transfer and removal stay allowed.
+   * Assignments outside the configured staff shift are rejected; transfers and removals stay
+   * allowed.
    */
   enforceShift?: { open: boolean };
   /** Keep retry/follow_up status on assignment instead of resetting to assigned (legacy intent). */
@@ -473,7 +473,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       if (req.action === "assign" && req.enforceShift && !req.enforceShift.open) {
         throw new TransitionError(
           "outside_shift",
-          "Outside working hours (09:00–17:00 IST on working days). New assignments wait for the next shift.",
+          "Outside the configured staff shift. New assignments wait for the next shift.",
         );
       }
       if (locked.status === "closed" || locked.status === "converted") {

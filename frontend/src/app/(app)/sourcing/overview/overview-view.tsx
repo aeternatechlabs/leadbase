@@ -1,5 +1,7 @@
 ﻿"use client";
 
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
+
 import { istDate, weekStart } from "@leadbase/shared";
 import {
   Badge,
@@ -66,14 +68,14 @@ export function OverviewView() {
       <PageHeader
         title="Sourcing overview"
         description="Spot queues that need attention and see how new prospects move through sourcing."
-        actions={
+        actions={advancedSourcingEnabled ? (
           <Button asChild variant="secondary">
             <Link href="/sourcing/campaigns/?tab=plans">
               <Layers3 aria-hidden />
               Campaign plans
             </Link>
           </Button>
-        }
+        ) : undefined}
       />
       {q.isPending ? (
         <ListSkeleton label="Loading overview" rows={4} />

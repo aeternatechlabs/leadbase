@@ -1,4 +1,6 @@
 "use client";
+
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
 import {
   companyDraftFromLegacySearch,
   type CompanySearchDraft,
@@ -79,7 +81,7 @@ const historyStatus: Record<
 
 /** The newest three runs across this person's searches; full history lives on its own page. */
 function RecentRuns() {
-  const history = useRunHistory("pageSize=3");
+  const history = useRunHistory(advancedSourcingEnabled ? "pageSize=3" : "pageSize=3&mapsOnly=true");
   if (history.isPending || history.isError) return null;
   const runs = history.data.runs;
   if (!runs.length) return null;
@@ -577,8 +579,8 @@ export function SearchesView() {
   }
 
   const allSearches = searches.data?.searches ?? [];
-  const companySearches = allSearches.filter((s) => s.kind === "company_v2");
-  const legacySearches = allSearches.filter((s) => s.kind !== "company_v2");
+  const companySearches = allSearches.filter((s) => s.kind === "company_v2" && (advancedSourcingEnabled || !s.lastRun?.provider || s.lastRun.provider === "maps"));
+  const legacySearches = allSearches.filter((s) => s.kind !== "company_v2" && (advancedSourcingEnabled || !s.strict));
 
   async function remove(s: SavedSearch) {
     setBusy(true);
@@ -631,10 +633,10 @@ export function SearchesView() {
         }
         actions={
           <div className="flex flex-wrap gap-2">
-            <ProspectUpload />
-            <Button asChild variant="secondary">
+            {advancedSourcingEnabled ? <ProspectUpload /> : null}
+            {advancedSourcingEnabled ? <Button asChild variant="secondary">
               <Link href="/sourcing/searches/?tab=plans">Schedules</Link>
-            </Button>
+            </Button> : null}
             <Button asChild variant="secondary">
               <Link href="/sourcing/searches/?tab=runs">Run history</Link>
             </Button>
@@ -750,8 +752,9 @@ export function SearchesView() {
         }}
       >
         <summary className="cursor-pointer py-3 text-13 font-medium text-primary">
-          More search options, schedules and run history
+          {advancedSourcingEnabled ? "More search options, schedules and run history" : "Run history"}
         </summary>
+        {advancedSourcingEnabled ? <>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[15px] font-semibold text-text">Older saved searches</h2>
           <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
@@ -785,6 +788,7 @@ export function SearchesView() {
             ))}
           </ul>
         )}
+        </> : null}
         <div className="mt-5 border-t border-border pt-4">
           <CampaignHistoryView embedded />
         </div>

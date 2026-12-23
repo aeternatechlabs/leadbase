@@ -136,9 +136,9 @@ test("prospect filters survive opening a prospect and coming back", async ({ pag
 
   // Away through the sidebar and back.
   const nav = page.getByRole("navigation", { name: "Main" });
-  await nav.getByRole("link", { name: "Leads" }).click();
+  await nav.getByRole("link", { name: "Leads", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Leads", level: 1 })).toBeVisible();
-  await nav.getByRole("link", { name: "Prospects" }).click();
+  await nav.getByRole("link", { name: "Prospects", exact: true }).click();
   await expectFiltersKept();
 
   // A link that carries its own filters wins, and becomes the one remembered.

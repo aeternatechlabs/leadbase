@@ -1,5 +1,6 @@
 "use client";
 import { Languages, PolicyEditor } from "../../sourcing/b2b";
+import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
 import Link from "next/link";
 
 import {
@@ -42,12 +43,10 @@ import {
   Layers3,
   Loader2,
   Network,
-  PhoneForwarded,
   Plus,
   Trash2,
   Users,
   Wallet,
-  Workflow,
 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -79,11 +78,11 @@ import {
 type NumKey = {
   [K in keyof SourcingSettings]-?: SourcingSettings[K] extends number ? K : never;
 }[keyof SourcingSettings];
-type SettingsSection = "sources" | "distribution" | "calling" | "agents" | "lines";
+type SettingsSection = "sources" | "agents" | "lines";
 
 const spendingKeys: NumKey[] = ["pricePer1000Usd", "filterPricePer1000Usd"];
 
-type TimeKey = "distributionTime" | "searchTime" | "attentionTime";
+type TimeKey = "distributionTime" | "searchTime";
 
 const numbers: {
   key: NumKey;
@@ -97,49 +96,49 @@ const numbers: {
   // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
   {
     key: "dailyLimit",
-    label: "New prospects per agent per day",
-    hint: "Across all business lines. Follow-ups and retries are separate.",
+    label: "Agent daily limit",
+    hint: "New prospects only.",
     min: 0,
   },
-  { key: "teamLeadDailyLimit", label: "New prospects per team lead per day", min: 0 },
+  { key: "teamLeadDailyLimit", label: "Team lead daily limit", min: 0 },
   {
     key: "refillDays",
-    label: "Reserve stock (days)",
-    hint: "Automatic refill tops each line's pool up to this many days for the team.",
+    label: "Refill stock (days)",
+    hint: "Target unassigned stock.",
     min: 1,
   },
   {
     key: "areaCooldownDays",
-    label: "Days before an area is searched again",
+    label: "Search area cooldown (days)",
     min: 1,
   },
   // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
   {
     key: "recycleDays",
     label: "Recycle after (working days)",
-    hint: "With no activity and no open next step. Days off and holidays don't count.",
+    hint: "Untouched, with no open next step.",
     min: 1,
   },
-  { key: "unansweredBeforeClose", label: "Unanswered calls before closing", min: 1 },
+  { key: "unansweredBeforeClose", label: "Unanswered call limit", min: 1 },
   {
     key: "attentionAgeDays",
     label: "Flag untouched after (working days)",
     hint: "Shown in Needs attention. Days off and holidays don't count.",
     min: 1,
   },
-  { key: "defaultMaxPlaces", label: "Default places to search for, per run", min: 1 },
+  { key: "defaultMaxPlaces", label: "Default places per search", min: 1 },
   { key: "pricePer1000Usd", label: "Price per 1,000 places (USD)", step: "0.01", min: 0 },
   {
     key: "filterPricePer1000Usd",
-    label: "Filter price per 1,000 places (USD)",
-    hint: "Apify's add-on per filter used (category, rating, website, skip closed).",
+    label: "Filter add-on per 1,000 (USD)",
+    hint: "Per filter applied.",
     step: "0.01",
     min: 0,
   },
   {
     key: "runCapUsd",
-    label: "Automatic search charge cap (USD)",
-    hint: "Minimum $0.50. Manual searches use their quoted charge.",
+    label: "Automatic search cap (USD)",
+    hint: "Manual searches use quoted costs.",
     step: "0.01",
     min: 0.5,
   },
@@ -147,8 +146,7 @@ const numbers: {
 ];
 const times: { key: TimeKey; label: string }[] = [
   { key: "distributionTime", label: "Distribution time (IST)" },
-  { key: "searchTime", label: "Pool refill time (IST)" },
-  { key: "attentionTime", label: "Needs-attention time (IST)" },
+  { key: "searchTime", label: "Refill time (IST)" },
 ];
 
 /** Shown wherever Automatic is greyed out (§11.5 step 11). */
@@ -158,14 +156,16 @@ function SettingsForm({
   initial,
   section,
   onSectionChange,
-  isAdmin,
   automaticCalling,
+  capabilities,
+  canChangeAutomation,
 }: {
   initial: SourcingSettings;
   section: SettingsSection;
   onSectionChange: (section: SettingsSection) => void;
-  isAdmin: boolean;
   automaticCalling: boolean;
+  capabilities?: SourcingCapabilities;
+  canChangeAutomation: boolean;
 }) {
   const qc = useQueryClient();
   const lines = useBusinessLines().data?.lines ?? [];
@@ -206,15 +206,20 @@ function SettingsForm({
         const number = numbers.find((n) => n.key === field);
         if (number)
           onSectionChange(
-            spendingKeys.includes(number.key)
+            spendingKeys.includes(number.key) ||
+              [
+                "runCapUsd",
+                "monthlyBudgetUsd",
+                "defaultMaxPlaces",
+                "refillDays",
+                "areaCooldownDays",
+              ].includes(number.key)
               ? "sources"
-              : ["dailyLimit", "teamLeadDailyLimit"].includes(number.key)
-                ? "agents"
-                : "distribution",
+              : "agents",
           );
-        else if (times.some((t) => t.key === field)) onSectionChange("distribution");
-        else if (field === "callerId140" || field === "plivoCallerId140")
-          onSectionChange("calling");
+        else if (times.some((t) => t.key === field))
+          onSectionChange(field === "searchTime" ? "sources" : "agents");
+        else if (field === "callerId140" || field === "plivoCallerId140") onSectionChange("agents");
       }
       toastError(err);
     } finally {
@@ -222,125 +227,59 @@ function SettingsForm({
     }
   }
 
-  return (
-    <form
-      onSubmit={(e) => void submit(e)}
-      noValidate
-
-      className="max-w-4xl space-y-5"
-    >
-      {section === "sources" || section === "distribution" || section === "agents" ? (
-        <>
-          {(section === "sources"
-            ? [{ title: "Maps pricing", fields: spendingKeys }]
-            : section === "agents"
-              ? [
-                  {
-                    title: "Daily new prospects",
-                    fields: ["dailyLimit", "teamLeadDailyLimit"] as NumKey[],
-                  },
-                ]
-              : [
-                  {
-                    title: "Automatic refill and spending",
-                    fields: [
-                      "runCapUsd",
-                      "monthlyBudgetUsd",
-                      "refillDays",
-                      "defaultMaxPlaces",
-                      "areaCooldownDays",
-                    ] as NumKey[],
-                  },
-                  {
-                    title: "Prospect follow-up",
-                    fields: [
-                      "recycleDays",
-                      "unansweredBeforeClose",
-                      "attentionAgeDays",
-                    ] as NumKey[],
-                  },
-                ]
-          ).map(({ title, fields }) => (
-            <FieldsetCard key={title} title={title}>
-              <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-                {numbers
-                  .filter((n) => fields.includes(n.key))
-                  .map((n) => (
-                    <Field
-                      key={n.key}
-                      id={`ss-${n.key}`}
-                      label={typeof n.label === "function" ? n.label(s[n.key]) : n.label}
-                      hint={typeof n.hint === "function" ? n.hint(s) : n.hint}
-                      error={errors[n.key]?.[0]}
-                    >
-                      <Input
-                        id={`ss-${n.key}`}
-                        type="number"
-                        min={n.min}
-                        step={n.step ?? "1"}
-                        value={s[n.key]}
-                        onChange={(e) => setS({ ...s, [n.key]: Number(e.target.value) })}
-                        aria-describedby={n.hint ? `ss-${n.key}-hint` : undefined}
-                        className="w-36"
-                      />
-                    </Field>
-                  ))}
-                {fields.includes("dailyLimit") ? (
-                  <Field
-                    id="ss-holdingLimit"
-                    label="Optional maximum untouched queue"
-                    hint="Leave blank for no queue limit. Follow-ups and retries are excluded."
-                    error={errors.holdingLimit?.[0]}
-                  >
-                    <Input
-                      id="ss-holdingLimit"
-                      type="number"
-                      min={0}
-                      max={10000}
-                      placeholder="No limit"
-                      value={s.holdingLimit ?? ""}
-                      onChange={(event) =>
-                        setS({
-                          ...s,
-                          holdingLimit:
-                            event.target.value === "" ? null : Number(event.target.value),
-                        })
-                      }
-                    />
-                  </Field>
-                ) : null}
-              </div>
-            </FieldsetCard>
-          ))}
-          {section === "distribution" ? (
-            <FieldsetCard title="Schedules" description="All times are in IST.">
-              <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2">
-                {times.map((t) => (
-                  <Field key={t.key} id={`ss-${t.key}`} label={t.label} error={errors[t.key]?.[0]}>
-                    <Input
-                      id={`ss-${t.key}`}
-                      type="time"
-                      value={s[t.key]}
-                      onChange={(e) => setS({ ...s, [t.key]: e.target.value })}
-                      className="w-36"
-                    />
-                  </Field>
-                ))}
-              </div>
-            </FieldsetCard>
-          ) : null}
-        </>
-      ) : null}
-      {section === "lines" ? (
-        <FieldsetCard
-          id="default-line"
-          title="Business line for agents"
-          description="Where an agent without a line of their own gets prospects."
+  function numericFields(keys: NumKey[]) {
+    return keys.map((key) => {
+      const n = numbers.find((item) => item.key === key);
+      if (!n) return null;
+      const hint = typeof n.hint === "function" ? n.hint(s) : n.hint;
+      return (
+        <Field
+          key={key}
+          id={`ss-${key}`}
+          label={typeof n.label === "function" ? n.label(s[key]) : n.label}
+          hint={hint}
+          error={errors[key]?.[0]}
         >
+          <Input
+            id={`ss-${key}`}
+            type="number"
+            min={n.min}
+            step={n.step ?? "1"}
+            value={s[key]}
+            onChange={(e) => setS({ ...s, [key]: Number(e.target.value) })}
+            aria-describedby={
+              errors[key]?.[0] ? `ss-${key}-error` : hint ? `ss-${key}-hint` : undefined
+            }
+            className="w-full max-w-44"
+          />
+        </Field>
+      );
+    });
+  }
+
+  function timeField(key: TimeKey) {
+    const t = times.find((item) => item.key === key)!;
+    return (
+      <Field id={`ss-${key}`} label={t.label} error={errors[key]?.[0]}>
+        <Input
+          id={`ss-${key}`}
+          type="time"
+          value={s[key]}
+          onChange={(e) => setS({ ...s, [key]: e.target.value })}
+          className="w-full max-w-44"
+        />
+      </Field>
+    );
+  }
+
+  return (
+    <form onSubmit={(e) => void submit(e)} noValidate className="max-w-4xl space-y-5">
+      {section === "lines" ? (
+        <FieldsetCard id="default-line" title="Default business line">
           <Field
             id="ss-line"
-            label="Default business line"
-            hint="Agents with no line of their own get prospects from this line, and new searches start on it."
+            label="Business line"
+            hint="Used for new searches and agents without an assigned line."
             error={errors.defaultLineId?.[0]}
           >
             <Select value={s.defaultLineId} onValueChange={(v) => setS({ ...s, defaultLineId: v })}>
@@ -362,130 +301,201 @@ function SettingsForm({
           </Field>
         </FieldsetCard>
       ) : null}
-      {section === "calling" ? (
+      {section === "agents" ? (
         <>
-          <FieldsetCard
-            id="prospect-calls"
-            title="Prospect calls"
-            description="Optional promotional caller IDs. Regular customer calls use the selected provider’s ordinary number."
-          >
-            <Field
-              id="ss-140"
-              label="Vobiz 140-series caller ID"
-              hint="Leave empty until you have a 140-series number from Vobiz."
-              error={errors.callerId140?.[0]}
-            >
-              <Input
-                id="ss-140"
-                type="tel"
-                value={caller}
-                onChange={(e) => setCaller(e.target.value)}
-                placeholder="+91140XXXXXXX"
-                aria-describedby="ss-140-hint"
-                className="w-full max-w-56 font-mono"
-              />
-            </Field>
-            <Field
-              id="ss-plivo-140"
-              label="Plivo 140-series caller ID"
-              hint="Leave empty until you have a 140-series number from Plivo."
-              error={errors.plivoCallerId140?.[0]}
-            >
-              <Input
-                id="ss-plivo-140"
-                type="tel"
-                value={plivoCaller}
-                onChange={(e) => setPlivoCaller(e.target.value)}
-                placeholder="+91140XXXXXXX"
-                aria-describedby="ss-plivo-140-hint"
-                className="w-full max-w-56 font-mono"
-              />
-            </Field>
-            <p className="text-13 text-text-muted">
-              The “Prospect calls” switch is in Settings → Compliance and can be turned on once this
-              number is set.
-            </p>
-          </FieldsetCard>
-          <FieldsetCard
-            id="call-modes"
-            title="Call modes"
-            description="How agents place calls by default, and what happens when calling is down."
-          >
-            <Field
-              id="ss-mode"
-              label="Default call mode"
-              hint={
-                automaticCalling
-                  ? "Agents with no mode of their own work in this mode. A manager or team lead can set each agent’s mode below."
-                  : `${LOCKED} Every agent works in Manual until a calling provider is connected.`
-              }
-              error={errors.defaultCallMode?.[0]}
-            >
-              <Select
-                value={s.defaultCallMode}
-                onValueChange={(v) => setS({ ...s, defaultCallMode: v as CallMode })}
+          <FieldsetCard title="Assignment & follow-up rules">
+            <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
+              {numericFields(["dailyLimit", "teamLeadDailyLimit"])}
+              <Field
+                id="ss-holdingLimit"
+                label="Untouched queue limit"
+                hint="Blank means unlimited."
+                error={errors.holdingLimit?.[0]}
               >
-                <SelectTrigger
-                  id="ss-mode"
-                  className="w-full max-w-56"
-                  aria-describedby="ss-mode-hint"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {callModes.map((m) => (
-                    <SelectItem key={m} value={m} disabled={m === "automatic" && !automaticCalling}>
-                      {callModeLabels[m]}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </Field>
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-medium text-text">
-                  Allow manual calls when automatic calling is unavailable
-                </p>
-                <p className="text-13 text-text-muted">
-                  When the provider isn’t set up or a call can’t be placed, an agent in Automatic
-                  can call that prospect from their own phone. Manual prospect calls must be on in
-                  Settings → Compliance.
-                </p>
-              </div>
-              <Switch
-                checked={s.manualFallback}
-                aria-label="Allow manual calls when automatic calling is unavailable"
-                onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
-              />
+                <Input
+                  id="ss-holdingLimit"
+                  type="number"
+                  min={0}
+                  max={10000}
+                  placeholder="No limit"
+                  value={s.holdingLimit ?? ""}
+                  onChange={(event) =>
+                    setS({
+                      ...s,
+                      holdingLimit: event.target.value === "" ? null : Number(event.target.value),
+                    })
+                  }
+                  className="w-full max-w-44"
+                />
+              </Field>
+              {numericFields(["recycleDays", "unansweredBeforeClose"])}
             </div>
+            <div className="grid items-start gap-4 border-t border-border pt-4 sm:grid-cols-2">
+              {capabilities && canChangeAutomation ? (
+                <AssignmentAutomation c={capabilities} />
+              ) : null}
+              {timeField("distributionTime")}
+            </div>
+          </FieldsetCard>
+          <FieldsetCard title="Calling">
+            <div className="max-w-md">
+              <Field
+                id="ss-mode"
+                label="Default call mode"
+                hint={
+                  !automaticCalling ? "Connect a calling provider to use Automatic." : undefined
+                }
+                error={errors.defaultCallMode?.[0]}
+              >
+                <Select
+                  value={s.defaultCallMode}
+                  onValueChange={(v) => setS({ ...s, defaultCallMode: v as CallMode })}
+                >
+                  <SelectTrigger id="ss-mode" className="w-full max-w-56">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {callModes.map((m) => (
+                      <SelectItem
+                        key={m}
+                        value={m}
+                        disabled={m === "automatic" && !automaticCalling}
+                      >
+                        {m === "manual" ? "Manual (own phone)" : "Automatic (dialer)"}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+            <Link
+              href="/settings/compliance/"
+              className="text-13 font-medium text-primary hover:underline"
+            >
+              Calling permissions
+            </Link>
+            <details
+              className="border-t border-border pt-3"
+              open={errors.callerId140 || errors.plivoCallerId140 ? true : undefined}
+            >
+              <summary className="cursor-pointer py-1 text-sm font-medium text-text">
+                Automatic calling setup
+              </summary>
+              <label className="flex min-h-12 items-start justify-between gap-4">
+                <span>
+                  <span className="block text-sm font-medium text-text">Fallback to manual</span>
+                  <span className="mt-1 block text-13 text-text-muted">
+                    Use the agent's phone if the dialer fails.
+                  </span>
+                </span>
+                <Switch
+                  checked={s.manualFallback}
+                  aria-label="Allow manual calls when automatic calling is unavailable"
+                  onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
+                />
+              </label>
+              <div className="mt-4 grid gap-5 sm:grid-cols-2">
+                <Field
+                  id="ss-140"
+                  label="Vobiz 140-series"
+                  optional
+                  error={errors.callerId140?.[0]}
+                >
+                  <Input
+                    id="ss-140"
+                    type="tel"
+                    placeholder="+91140XXXXXXX"
+                    value={caller}
+                    onChange={(e) => setCaller(e.target.value)}
+                    className="w-full max-w-56"
+                  />
+                </Field>
+                <Field
+                  id="ss-plivo-140"
+                  label="Plivo 140-series"
+                  optional
+                  error={errors.plivoCallerId140?.[0]}
+                >
+                  <Input
+                    id="ss-plivo-140"
+                    type="tel"
+                    placeholder="+91140XXXXXXX"
+                    value={plivoCaller}
+                    onChange={(e) => setPlivoCaller(e.target.value)}
+                    className="w-full max-w-56"
+                  />
+                </Field>
+              </div>
+            </details>
           </FieldsetCard>
         </>
       ) : null}
-      {section === "sources" && isAdmin ? (
-        <FieldsetCard
-          id="enrichment"
-          title="Company-size enrichment"
-          description="Adds company size to imported businesses for an additional provider charge."
-        >
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <p className="text-sm font-medium text-text">Company-size enrichment</p>
-            </div>
-            <Switch
-              checked={s.companySizeEnrichment}
-              aria-label="Company-size enrichment"
-              onCheckedChange={(v) => setS({ ...s, companySizeEnrichment: v === true })}
-            />
-          </div>
-        </FieldsetCard>
+      {section === "sources" ? (
+        <>
+          <FieldsetCard title="Manual search">
+            {numericFields(["defaultMaxPlaces"])}
+            <p className="text-13 text-text-muted">
+              Each search shows its estimated charge before you start.
+            </p>
+            {advancedSourcingEnabled ? (
+              <details
+                className="border-t border-border pt-3"
+                open={
+                  errors.refillDays ||
+                  errors.areaCooldownDays ||
+                  errors.searchTime ||
+                  errors.monthlyBudgetUsd ||
+                  errors.runCapUsd
+                    ? true
+                    : undefined
+                }
+              >
+                <summary className="cursor-pointer py-1 text-sm font-medium text-text">
+                  Automatic search & budget
+                </summary>
+                <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                  {numericFields([
+                    "monthlyBudgetUsd",
+                    "runCapUsd",
+                    "refillDays",
+                    "areaCooldownDays",
+                  ])}
+                  {timeField("searchTime")}
+                </div>
+              </details>
+            ) : null}
+            <details
+              className="border-t border-border pt-3"
+              open={errors.pricePer1000Usd || errors.filterPricePer1000Usd ? true : undefined}
+            >
+              <summary className="cursor-pointer py-1 text-sm font-medium text-text">
+                Google Maps pricing
+              </summary>
+              <div className="mt-4 grid gap-5 sm:grid-cols-2">{numericFields(spendingKeys)}</div>
+            </details>
+          </FieldsetCard>
+        </>
       ) : null}
       {dirty ? (
-        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 rounded-card border border-border bg-surface px-4 py-3 shadow-xs">
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center justify-end gap-3 rounded-card border border-border bg-surface px-4 py-3 shadow-xs">
+          <p className="mr-auto text-13 text-text-muted">Unsaved changes</p>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={pending}
+            onClick={() => {
+              setS(saved);
+              setCaller(saved.callerId140 ?? "");
+              setPlivoCaller(saved.plivoCallerId140 ?? "");
+              setErrors({});
+            }}
+          >
+            Discard
+          </Button>
           <Button type="submit" disabled={pending}>
             {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
             Save changes
           </Button>
-          <p className="text-13 text-text-muted">Unsaved changes</p>
         </div>
       ) : null}
     </form>
@@ -521,8 +531,14 @@ function AgentRow({
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-text">{a.name}</span>
         <span className="text-13 text-text-muted">{a.role}</span>
-        {a.sourcingPaused ? <Badge tone="warning">Paused</Badge> : null}
-        {!a.mobileE164 ? <Badge tone="danger">No mobile set</Badge> : null}
+        {a.sourcingPaused ? (
+          <Badge tone="warning">Paused</Badge>
+        ) : (
+          <Badge tone={a.onDuty ? "success" : "neutral"}>{a.onDuty ? "On duty" : "Off duty"}</Badge>
+        )}
+        {!a.mobileE164 && a.effectiveCallMode === "automatic" ? (
+          <Badge tone="warning">Mobile needed</Badge>
+        ) : null}
         <Badge tone={a.effectiveCallMode === "manual" ? "neutral" : "primary"}>
           {callModeLabels[a.effectiveCallMode]}
         </Badge>
@@ -540,12 +556,14 @@ function AgentRow({
             <DialogTitle>{a.name}</DialogTitle>
             <p className="text-13 text-text-muted">Changes save as you edit.</p>
             <div className="space-y-4">
-              <Languages
-                value={a.workingLanguages ?? []}
-                on={(workingLanguages) =>
-                  void update({ workingLanguages }, "Working languages saved")
-                }
-              />
+              {advancedSourcingEnabled ? (
+                <Languages
+                  value={a.workingLanguages ?? []}
+                  on={(workingLanguages) =>
+                    void update({ workingLanguages }, "Working languages saved")
+                  }
+                />
+              ) : null}
               <fieldset className="flex flex-wrap gap-2">
                 <legend className="mb-2 text-sm font-medium">Business lines</legend>
                 {lines.map((l) => {
@@ -595,7 +613,7 @@ function AgentRow({
                 Pause sourcing
               </label>
               <div className="flex items-center gap-2">
-                <Label htmlFor={`ao-${a.id}`}>Daily new-prospect override</Label>
+                <Label htmlFor={`ao-${a.id}`}>Daily limit override</Label>
                 <Input
                   id={`ao-${a.id}`}
                   type="number"
@@ -672,7 +690,7 @@ function AgentRow({
                 </Select>
                 <span id={`am-${a.id}-hint`} className="text-13 text-text-muted">
                   {!a.canSetCallMode
-                    ? "Your manager or team lead sets your call mode."
+                    ? "Set by your manager."
                     : !automaticCalling
                       ? `Automatic is greyed out: ${LOCKED}`
                       : null}
@@ -690,15 +708,12 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
   const agents = useSourcingAgents();
   const lines = useBusinessLines();
   return (
-    <section aria-labelledby="agents-title" className="mt-8 max-w-4xl">
+    <section aria-labelledby="agents-title" className="mt-6 max-w-4xl">
       <h2 id="agents-title" className="mb-1 text-base font-semibold text-text">
         Agents
       </h2>
       <p className="mb-3 text-13 text-text-muted">
-        Business lines are what each person sells and decide which prospects they receive; a person
-        can have several and sees them in one list with a tab per line. Their reporting team
-        (Settings → Users) only decides which team lead manages them. Prospects go out while on duty
-        and not paused. Mobile numbers are set in Settings → Calls and dialer.
+        Manage business lines, availability and call mode.
       </p>
       {agents.isPending || lines.isPending ? (
         <ListSkeleton label="Loading agents" rows={3} />
@@ -812,8 +827,8 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
       </Field>
       <Field
         id={`lw-${line?.id ?? "new"}`}
-        label="Prospects handed out automatically"
-        hint="Distribution, Get more, Rebalance and the automatic refill only use prospects that match. Managers can still assign any prospect by hand."
+        label="Website filter"
+        hint="Applies to search and automatic assignment."
       >
         <Select value={websiteRule} onValueChange={(v) => setWebsiteRule(v as WebsiteRule)}>
           <SelectTrigger
@@ -881,7 +896,7 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
       <Field
         id={`lr-${line?.id ?? "new"}`}
         label="Reasons for Not interested"
-        hint="One per line. Agents pick one when a prospect says no, for example: Already uses PagarBook."
+        hint="One reason per line."
       >
         <textarea
           id={`lr-${line?.id ?? "new"}`}
@@ -925,17 +940,14 @@ function Lines() {
     <section aria-labelledby="lines-title" className="mt-8 max-w-4xl">
       <div className="mb-1 flex items-center justify-between">
         <h2 id="lines-title" className="text-base font-semibold text-text">
-          Business lines and their stages
+          Business lines
         </h2>
         <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
           <Plus aria-hidden />
-          New line
+          Add line
         </Button>
       </div>
-      <p className="mb-3 text-13 text-text-muted">
-        A required field on searches, prospects and leads. A stage that leads still use cannot be
-        removed.
-      </p>
+      <p className="mb-3 text-13 text-text-muted">Manage pipeline stages and prospect rules.</p>
       {lines.isPending ? (
         <ListSkeleton label="Loading business lines" rows={2} />
       ) : lines.isError ? (
@@ -953,12 +965,19 @@ function Lines() {
                 <LineEditor line={l} onDone={() => setEditing(null)} />
               </li>
             ) : (
-              <li key={l.id} className="flex flex-wrap items-center gap-2 px-4 py-3">
-                <span className="font-medium text-text">{l.name}</span>
-                <span className="text-13 text-text-muted">
-                  {l.stages.map((s) => s.label).join(" → ")}
-                </span>
-                {l.websiteRule !== "any" ? <Badge>{websiteRuleLabels[l.websiteRule]}</Badge> : null}
+              <li
+                key={l.id}
+                className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2 px-5 py-4"
+              >
+                <div className="min-w-0 space-y-2">
+                  <span className="block font-medium text-text">{l.name}</span>
+                  <span className="block break-words text-13 text-text-muted">
+                    {l.stages.map((s) => s.label).join(" → ")}
+                  </span>
+                  {l.websiteRule !== "any" ? (
+                    <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
+                  ) : null}
+                </div>
                 <Button
                   variant="ghost"
                   size="sm"
@@ -1014,7 +1033,14 @@ function SourceApprovalForm({
     try {
       await api("/api/sourcing/v2/source-approval", {
         method: "PUT",
-        body: { ...value, discoverySources: selected, rates },
+        body: advancedSourcingEnabled
+          ? { ...value, discoverySources: selected, rates }
+          : {
+              approval: value.approval,
+              rateDate: value.rateDate,
+              retentionDays: value.retentionDays,
+              maps: value.maps,
+            },
       });
       await Promise.all([
         client.invalidateQueries({ queryKey: sourcingKeys.settings }),
@@ -1029,11 +1055,7 @@ function SourceApprovalForm({
   }
   return (
     <form onSubmit={(event) => void save(event)} className="mt-3 space-y-4">
-      <p className="text-13 text-text-muted">
-        Record your workspace approval to collect, store and use business data. Use the verified
-        rates and the approved retention period.
-      </p>
-      <Field id="source-approval" label="Source approval reference">
+      <Field id="source-approval" label="Approval reference">
         <Input
           id="source-approval"
           required
@@ -1043,7 +1065,7 @@ function SourceApprovalForm({
         />
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
-        <Field id="source-rate-date" label="Prices checked">
+        <Field id="source-rate-date" label="Pricing checked on">
           <Input
             id="source-rate-date"
             type="date"
@@ -1052,7 +1074,7 @@ function SourceApprovalForm({
             onChange={(e) => setValue({ ...value, rateDate: e.target.value })}
           />
         </Field>
-        <Field id="source-retention" label="Retention days">
+        <Field id="source-retention" label="Retention (days)">
           <Input
             id="source-retention"
             type="number"
@@ -1065,67 +1087,72 @@ function SourceApprovalForm({
         </Field>
       </div>
       <label className="flex items-center justify-between gap-3 text-sm">
-        Approve Google Maps business searches
+        Google Maps approved
         <Switch checked={value.maps} onCheckedChange={(maps) => setValue({ ...value, maps })} />
       </label>
-      {(["crafter", "b2bsearch"] as const).map((provider) => (
-        <div key={provider} className="space-y-2">
-          <label className="flex items-center justify-between gap-3 text-sm">
-            {provider === "crafter" ? "Approve Leads Finder" : "Approve B2B Leads"}
-            <Switch
-              checked={selected.includes(provider)}
-              onCheckedChange={(checked) =>
-                setValue({
-                  ...value,
-                  discoverySources: checked
-                    ? [...selected, provider]
-                    : selected.filter((item) => item !== provider),
-                })
-              }
-            />
-          </label>
-          {selected.includes(provider) ? (
-            <details className="rounded-input border border-border p-3">
-              <summary className="cursor-pointer text-13 font-medium">Provider rates (USD)</summary>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                {(
-                  [
-                    ["perThousand", "Per 1,000 results"],
-                    ["mobilePerThousand", "Phone add-on per 1,000"],
-                    ["start", "Run start fee"],
-                    ["minimum", "Minimum charge"],
-                  ] as const
-                ).map(([key, label]) => (
-                  <Field key={key} id={provider + "-" + key} label={label}>
-                    <Input
-                      id={provider + "-" + key}
-                      type="number"
-                      min={key === "minimum" ? 0.01 : 0}
-                      step="any"
-                      value={rates[provider][key]}
-                      onChange={(event) =>
-                        setRates({
-                          ...rates,
-                          [provider]: { ...rates[provider], [key]: Number(event.target.value) },
-                        })
-                      }
-                    />
-                  </Field>
-                ))}
-              </div>
-            </details>
-          ) : null}
-        </div>
-      ))}
-      <label className="flex items-center justify-between gap-3 text-sm">
-        Allow approved sourced prospects to be called
-        <Switch
-          checked={value.allowCalls ?? false}
-          onCheckedChange={(allowCalls) => setValue({ ...value, allowCalls })}
-        />
-      </label>
+      {advancedSourcingEnabled &&
+        (["crafter", "b2bsearch"] as const).map((provider) => (
+          <div key={provider} className="space-y-2">
+            <label className="flex items-center justify-between gap-3 text-sm">
+              {provider === "crafter" ? "Approve Leads Finder" : "Approve B2B Leads"}
+              <Switch
+                checked={selected.includes(provider)}
+                onCheckedChange={(checked) =>
+                  setValue({
+                    ...value,
+                    discoverySources: checked
+                      ? [...selected, provider]
+                      : selected.filter((item) => item !== provider),
+                  })
+                }
+              />
+            </label>
+            {selected.includes(provider) ? (
+              <details className="rounded-input border border-border p-3">
+                <summary className="cursor-pointer text-13 font-medium">
+                  Provider rates (USD)
+                </summary>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  {(
+                    [
+                      ["perThousand", "Per 1,000 results"],
+                      ["mobilePerThousand", "Phone add-on per 1,000"],
+                      ["start", "Run start fee"],
+                      ["minimum", "Minimum charge"],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <Field key={key} id={provider + "-" + key} label={label}>
+                      <Input
+                        id={provider + "-" + key}
+                        type="number"
+                        min={key === "minimum" ? 0.01 : 0}
+                        step="any"
+                        value={rates[provider][key]}
+                        onChange={(event) =>
+                          setRates({
+                            ...rates,
+                            [provider]: { ...rates[provider], [key]: Number(event.target.value) },
+                          })
+                        }
+                      />
+                    </Field>
+                  ))}
+                </div>
+              </details>
+            ) : null}
+          </div>
+        ))}
+      {advancedSourcingEnabled ? (
+        <label className="flex items-center justify-between gap-3 text-sm">
+          Allow approved sourced prospects to be called
+          <Switch
+            checked={value.allowCalls ?? false}
+            onCheckedChange={(allowCalls) => setValue({ ...value, allowCalls })}
+          />
+        </label>
+      ) : null}
       <Button type="submit" disabled={busy}>
-        Save source approval
+        Save approval
       </Button>
     </form>
   );
@@ -1159,154 +1186,140 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
       setBusy(false);
     }
   }
-  const sources: { name: string; status: SourceStatus; note?: string }[] = [
-    { name: "Local business search (Maps)", status: c.sources.maps },
-    { name: "Leads Finder", status: c.sources.crafter },
-    { name: "B2B Leads", status: c.sources.b2bsearch },
-    {
-      name: "Company directory (size and HQ filters)",
-      status: c.sources.companyDirectory,
-      note:
-        c.sources.companyDirectory === "ready"
-          ? "Authorized file staging only."
-          : "Not available on this workspace.",
-    },
+  const sources: { name: string; status: SourceStatus }[] = [
+    { name: "Google Maps · local businesses", status: c.sources.maps },
+    ...(advancedSourcingEnabled
+      ? [
+          { name: "Leads Finder · company contacts", status: c.sources.crafter },
+          { name: "B2B Leads · phone contacts", status: c.sources.b2bsearch },
+        ]
+      : []),
   ];
-  const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(2)}`;
+  const usd = (value: number | null) => (value == null ? "Unavailable" : "$" + value.toFixed(2));
+  const spending = c.spending;
   return (
     <section
       aria-labelledby="cap-title"
-      className="mb-5 max-w-4xl rounded-card border border-border bg-surface p-6"
+      className="mb-5 max-w-4xl rounded-card border border-border bg-surface"
     >
-      <h2 id="cap-title" className="text-base font-semibold text-text">
-        Sources and spending
-      </h2>
-      <ul className="mt-2 divide-y divide-border text-13">
-        {sources.map((s) => (
-          <li
-            key={s.name}
-            className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 py-3"
-          >
-            <span className="font-medium text-text">{s.name}</span>
-            <Badge tone={s.status === "ready" ? "success" : "neutral"}>
-              {sourceLabels[s.status]}
-            </Badge>
-            {s.note ? <span className="col-start-1 text-text-muted">{s.note}</span> : null}
-          </li>
-        ))}
-      </ul>
-      <details className="my-3 rounded-input border border-border p-3">
-        <summary className="cursor-pointer text-sm font-medium">
-          Usage and automation budgets
-        </summary>
-        <dl className="my-4 grid gap-4 border-y border-border py-4 text-sm sm:grid-cols-2">
-          {[
-            ["Monthly automation budget", usd(c.spending.monthlyBudgetUsd * 1_000_000)],
-            ["Automatic run cap", usd(c.spending.runCapUsd * 1_000_000)],
-            ["Used or reserved this month", usd(c.spending.spentThisMonthMicroUsd)],
-            [
-              "Apify monthly limit",
-              c.spending.providerLimitUsd == null
-                ? "Unknown"
-                : usd(c.spending.providerLimitUsd * 1_000_000),
-            ],
-            [
-              "Apify usage",
-              c.spending.providerUsedUsd == null
-                ? "Unknown"
-                : usd(c.spending.providerUsedUsd * 1_000_000),
-            ],
-            ["Reserved for pending searches", usd(c.spending.pendingMicroUsd)],
-            [
-              "Available for automation",
-              c.spending.availableMicroUsd == null ? "Unknown" : usd(c.spending.availableMicroUsd),
-            ],
-          ].map(([label, value]) => (
-            <div key={label}>
-              <dt className="text-text-muted">{label}</dt>
-              <dd className="font-semibold tabular-nums">{value}</dd>
+      <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-4">
+        <h2 id="cap-title" className="text-base font-semibold text-text">
+          Google Maps
+        </h2>
+        <Badge tone={c.sources.maps === "ready" ? "success" : "neutral"}>
+          {sourceLabels[c.sources.maps]}
+        </Badge>
+      </div>
+      <div className="space-y-4 p-5">
+        {advancedSourcingEnabled ? (
+          <ul className="divide-y divide-border text-13">
+            {sources.slice(1).map((source) => (
+              <li key={source.name} className="flex justify-between gap-3 py-2">
+                {source.name}
+                <Badge>{sourceLabels[source.status]}</Badge>
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <dl className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <dt className="text-13 text-text-muted">Apify monthly usage</dt>
+            <dd className="mt-1 font-semibold tabular-nums text-text">
+              {usd(spending.providerUsedUsd)}
+              {spending.providerLimitUsd != null ? " / " + usd(spending.providerLimitUsd) : ""}
+            </dd>
+          </div>
+          {spending.pendingMicroUsd > 0 ? (
+            <div>
+              <dt className="text-13 text-text-muted">Pending charges</dt>
+              <dd className="mt-1 font-semibold tabular-nums text-text">
+                {usd(spending.pendingMicroUsd / 1_000_000)}
+              </dd>
             </div>
-          ))}
+          ) : null}
         </dl>
-        {c.spending.availableMicroUsd === 0 ? (
-          <InlineAlert tone="info" className="mb-4">
-            The automatic search budget has been reached.{" "}
-            {c.spending.providerLimitUsd != null &&
-            c.spending.providerLimitUsd <= c.spending.monthlyBudgetUsd
-              ? "Check the monthly usage limit in Apify."
-              : "Check the Leadbase monthly budget below."}{" "}
-            Pending search reservations also count toward the limit.
+        {spending.providerLimitUsd != null && spending.providerUsedUsd != null ? (
+          <BudgetMeter
+            label="Apify monthly usage"
+            spent={spending.providerUsedUsd}
+            cap={spending.providerLimitUsd}
+          />
+        ) : null}
+        {advancedSourcingEnabled && spending.availableMicroUsd === 0 ? (
+          <InlineAlert tone="info">
+            Automation budget reached. Review your budget and Apify limit.
           </InlineAlert>
         ) : null}
-        <div className="mb-5">
-          <BudgetMeter
-            label="Monthly sourcing spend"
-            spent={c.spending.spentThisMonthMicroUsd}
-            cap={c.spending.monthlyBudgetUsd * 1_000_000}
-          />
-        </div>
-      </details>
-      <section className="my-3 text-sm" aria-labelledby="search-permissions">
-        <h3 id="search-permissions" className="font-medium">
-          Search and assignment permissions
-        </h3>
-        {admin ? (
-          <FreshSessionFields>
-            <div className="mt-3 grid gap-3">
-              <label className="flex items-center justify-between gap-3">
-                Enable lead search and assignment
-                <Switch
-                  aria-label="Enable lead search and assignment"
-                  checked={!!c.rollout.discovery && !!c.rollout.manualAssignment}
-                  disabled={busy}
-                  onCheckedChange={() => void toggle("manual")}
-                />
-              </label>
-              <p className="text-13 text-text-muted">
-                Manual searches show a maximum charge before starting. Apify applies its account
-                limits.
-              </p>
+        <div className="border-t border-border pt-3">
+          {admin ? (
+            <FreshSessionFields>
+              <div className="divide-y divide-border">
+                <label className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm font-medium">
+                  Allow Google Maps searches
+                  <Switch
+                    aria-label="Enable lead search and assignment"
+                    checked={!!c.rollout.discovery && !!c.rollout.manualAssignment}
+                    disabled={busy}
+                    onCheckedChange={() => void toggle("manual")}
+                  />
+                </label>
+                <label className="flex min-h-11 items-center justify-between gap-3 py-2 text-sm font-medium">
+                  Automatic refill
+                  <Switch
+                    aria-label="Automatic Google Maps refill"
+                    checked={!!c.rollout.refill}
+                    disabled={busy}
+                    onCheckedChange={() => void toggle("refill")}
+                  />
+                </label>
+              </div>
               {c.rollout.manualAssignment && !c.addToProspects ? (
-                <p className="text-text-muted">
-                  Save a search source approval to add results to Prospects.
-                </p>
+                <p className="mt-2 text-13 text-text-muted">Complete source approval below.</p>
               ) : null}
-              <details>
-                <summary className="cursor-pointer font-medium">
-                  Contact lookup and automation
-                </summary>
-                <div className="mt-3 grid gap-3">
-                  {(
-                    [
-                      ["enrichment", "Enable named contact lookup"],
-                      ["refill", "Allow scheduled searches and refill"],
-                      ["autoAssign", "Assign prospects automatically"],
-                    ] as const
-                  ).map(([key, label]) => (
-                    <label key={key} className="flex items-center justify-between gap-3">
-                      {label}
-                      <Switch
-                        aria-label={label}
-                        checked={!!c.rollout[key]}
-                        disabled={busy}
-                        onCheckedChange={() => void toggle(key)}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </details>
-            </div>
-          </FreshSessionFields>
-        ) : (
-          <p className="mt-2 text-text-muted">
-            Lead search is {c.rollout.discovery ? "on" : "off"}. Adding results to Prospects is{" "}
-            {c.addToProspects ? "on" : "off"}.
-          </p>
-        )}
-      </section>
-      {admin ? (
-        <details className="my-4 rounded-lg border border-border p-4">
-          <summary className="cursor-pointer font-medium text-sm">Search source approval</summary>
+            </FreshSessionFields>
+          ) : (
+            <p className="text-13 text-text-muted">
+              Search {c.rollout.discovery ? "enabled" : "disabled"}.
+            </p>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function MapsApproval({ c }: { c: SourcingCapabilities }) {
+  const approved = !!c.sourceApproval?.maps;
+  const [editing, setEditing] = useState(!approved);
+  return (
+    <section className="mt-5 max-w-4xl rounded-card border border-border bg-surface">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-text">Source approval</h2>
+            <Badge tone={approved ? "success" : "neutral"}>
+              {approved ? "Approved" : "Needs approval"}
+            </Badge>
+          </div>
+          {approved && c.sourceApproval ? (
+            <p className="mt-1 text-13 text-text-muted">
+              Listing retention: {c.sourceApproval.retentionDays} days
+            </p>
+          ) : null}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          aria-expanded={editing}
+          aria-controls="maps-approval-details"
+          onClick={() => setEditing((value) => !value)}
+        >
+          {editing ? "Close" : "Edit approval"}
+        </Button>
+      </div>
+      {editing ? (
+        <div id="maps-approval-details" className="border-t border-border px-5 pb-5">
           <FreshSessionFields>
             <SourceApprovalForm
               key={JSON.stringify([c.sourceApproval, c.sourceRates])}
@@ -1314,73 +1327,116 @@ function Capabilities({ c, admin }: { c: SourcingCapabilities; admin: boolean })
               initialRates={c.sourceRates}
             />
           </FreshSessionFields>
-        </details>
+        </div>
       ) : null}
-      {c.canManage ? <PolicyEditor /> : null}
     </section>
+  );
+}
+
+function AssignmentAutomation({ c }: { c: SourcingCapabilities }) {
+  const client = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  async function setAutomatic(enabled: boolean) {
+    setBusy(true);
+    try {
+      await api("/api/sourcing/v2/rollout", {
+        method: "PUT",
+        body: { ...c.rollout, autoAssign: enabled },
+      });
+      await client.invalidateQueries({ queryKey: ["sourcing"] });
+      toast.success("Assignment preference saved");
+    } catch (error) {
+      toastError(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <label className="flex items-start justify-between gap-3">
+      <span>
+        <span className="block text-sm font-medium text-text">Automatic assignment</span>
+        <span className="mt-1 block text-13 text-text-muted">
+          Distribute available prospects daily.
+        </span>
+      </span>
+      <Switch
+        checked={!!c.rollout.autoAssign}
+        disabled={busy}
+        aria-label="Automatic assignment"
+        onCheckedChange={(value) => void setAutomatic(value)}
+      />
+    </label>
   );
 }
 
 function WorkClock() {
   const clock = useUnifiedClock();
   const permissions = useMe().data?.permissions;
-  if (clock.isPending || clock.isError || !clock.data) return null;
   const c = clock.data;
-  const callStart = c.window.start > c.shift.start ? c.window.start : c.shift.start;
-  const callEnd = c.window.end < c.shift.end ? c.window.end : c.shift.end;
-  const state = c.open
-    ? "Get more open"
-    : c.holiday
-      ? "Holiday"
-      : !c.workingDay
-        ? "Non-working day"
-        : "Get more closed";
   const canHours = permissions && can(permissions, "users.manage");
-  const canCompliance = permissions && can(permissions, "compliance.manage");
+  const state = c?.open
+    ? "Get more open"
+    : c?.holiday
+      ? "Holiday"
+      : c && !c.workingDay
+        ? "Day off"
+        : "Get more closed";
+  const callWindow = c?.prospectWindow;
   return (
     <section
       aria-labelledby="lg-clock"
-      className="mb-5 max-w-4xl rounded-card border border-border bg-surface p-5 sm:p-6"
+      className="mb-5 max-w-4xl rounded-card border border-border bg-surface px-5 py-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 id="lg-clock" className="flex items-center gap-2.5 text-base font-semibold text-text">
-          <CalendarClock aria-hidden className="size-5 text-primary" /> Work clock
+        <h2 id="lg-clock" className="flex items-center gap-2 text-sm font-semibold text-text">
+          <CalendarClock aria-hidden className="size-4 text-primary" /> Work clock
         </h2>
-        <Badge tone={c.open ? "success" : "neutral"}>{state}</Badge>
+        <div className="flex flex-wrap items-center gap-3">
+          {c ? <Badge tone={c.open ? "success" : "neutral"}>{state}</Badge> : null}
+          {canHours ? (
+            <Link
+              href="/settings/hours/"
+              className="text-13 font-medium text-primary hover:underline"
+            >
+              Edit hours
+            </Link>
+          ) : null}
+        </div>
       </div>
-      <dl className="mt-5 grid gap-4 sm:grid-cols-2">
-        <div className="min-w-0">
-          <dt className="text-sm text-text-muted">Staff shift (IST)</dt>
-          <dd className="mt-1 text-lg font-semibold tabular-nums">
-            {c.shift.start}–{c.shift.end}
-          </dd>
-        </div>
-        <div className="min-w-0">
-          <dt className="text-sm text-text-muted">Prospect calling hours (IST)</dt>
-          <dd className="mt-1 text-lg font-semibold tabular-nums">
-            {callStart < callEnd ? `${callStart} to ${callEnd}` : "None scheduled"}
-          </dd>
-        </div>
-      </dl>
-      <div className="mt-5 border-t border-border pt-4">
-        <p className="text-sm leading-6 text-text-muted">
-          Managers can prepare assignments anytime. Get more follows the staff shift.
-        </p>
-        {canHours || canCompliance ? (
-          <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2 text-sm font-medium text-primary">
-            {canHours ? (
-              <Link href="/settings/hours/" className="hover:underline">
-                Business hours
-              </Link>
-            ) : null}
-            {canCompliance ? (
-              <Link href="/settings/compliance/" className="hover:underline">
-                Calling restrictions
-              </Link>
-            ) : null}
+      {c ? (
+        <dl className="mt-3 grid grid-cols-2 gap-3">
+          <div>
+            <dt className="text-13 text-text-muted">Staff shift (IST)</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums text-text">
+              {c.shift.start}–{c.shift.end}
+            </dd>
           </div>
-        ) : null}
-      </div>
+          <div>
+            <dt className="text-13 text-text-muted">Calling hours (IST)</dt>
+            <dd className="mt-1 text-base font-semibold tabular-nums text-text">
+              {callWindow && callWindow.days.length && callWindow.start < callWindow.end
+                ? callWindow.start + "–" + callWindow.end
+                : "None scheduled"}
+            </dd>
+          </div>
+        </dl>
+      ) : clock.isError ? (
+        <p className="mt-3 text-13 text-text-muted">
+          Work clock unavailable.{" "}
+          <button
+            type="button"
+            onClick={() => void clock.refetch()}
+            className="font-medium text-primary hover:underline"
+          >
+            Retry
+          </button>
+        </p>
+      ) : (
+        <div
+          className="mt-3 h-10 animate-pulse rounded-input bg-subtle"
+          aria-label="Loading work clock"
+        />
+      )}
     </section>
   );
 }
@@ -1391,39 +1447,27 @@ export function SourcingSettingsView() {
   const me = useMe().data;
   const canSettings = me ? can(me.permissions, "sourcing.settings") : false;
   const [selected, setSelected] = useState<SettingsSection | null>(null);
-  // Grouped as §7 asks: Business lines, Team & capacity, Automation, Sources & spending, Calling.
+  // Group the controls around the work: lines, team and calling, and lead search.
   const sections: [SettingsSection, string][] = [
     ...(canSettings ? ([["lines", "Business lines"]] as [SettingsSection, string][]) : []),
-    ["agents", "Team & capacity"],
-    ...(canSettings
-      ? ([
-          ["distribution", "Automation"],
-          ["sources", "Sources & spending"],
-          ["calling", "Calling"],
-        ] as [SettingsSection, string][])
-      : []),
+    ["agents", "Team & calling"],
+    ...(canSettings ? ([["sources", "Google Maps"]] as [SettingsSection, string][]) : []),
   ];
   const sectionIcons = {
     lines: Layers3,
     agents: Network,
-    distribution: Workflow,
     sources: Wallet,
-    calling: PhoneForwarded,
   };
-  const requestedSection = url.get("section") as SettingsSection;
+  const requested = url.get("section");
+  const requestedSection: SettingsSection =
+    requested === "lines" ? "lines" : requested === "sources" ? "sources" : "agents";
   const section =
     selected ?? (sections.some(([key]) => key === requestedSection) ? requestedSection : "agents");
   return (
     <>
-      <PageHeader
-        title="Lead Generation"
-        description="Manage lead sources, assignment and calling."
-      />
-      {section === "agents" || section === "calling" || section === "distribution" ? (
-        <WorkClock />
-      ) : null}
+      <PageHeader title="Lead sourcing settings" />
       <nav
-        aria-label="Lead Generation settings"
+        aria-label="Lead sourcing settings"
         className="mb-5 flex max-w-4xl flex-wrap gap-1 border-b border-border"
       >
         {sections.map(([key, label]) => {
@@ -1449,6 +1493,7 @@ export function SourcingSettingsView() {
           );
         })}
       </nav>
+      {section === "agents" ? <WorkClock /> : null}
       {settings.isPending ? (
         <ListSkeleton label="Loading lead sourcing settings" />
       ) : settings.isError ? (
@@ -1478,11 +1523,23 @@ export function SourcingSettingsView() {
                   initial={settings.data.sourcing}
                   section={section}
                   onSectionChange={setSelected}
-                  isAdmin={me?.user.role.name === "Admin"}
                   automaticCalling={settings.data.automaticCalling}
+                  capabilities={settings.data.capabilities}
+                  canChangeAutomation={me?.user.role.name === "Admin"}
                 />
               </FreshSessionFields>
             </>
+          ) : null}
+          {section === "sources" &&
+          canSettings &&
+          me?.user.role.name === "Admin" &&
+          settings.data.capabilities ? (
+            <MapsApproval c={settings.data.capabilities} />
+          ) : null}
+          {advancedSourcingEnabled &&
+          section === "sources" &&
+          settings.data.capabilities?.canManage ? (
+            <PolicyEditor />
           ) : null}
         </>
       )}

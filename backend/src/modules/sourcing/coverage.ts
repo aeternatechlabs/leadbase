@@ -98,9 +98,7 @@ export async function eligible(
   manual = false,
   receivingTeamId?: string,
 ) {
-  const rules = await policy(db);
   if (
-    (calling && (!rules.enabled || !rules.outreach)) ||
     !p.candidateId ||
     !p.expiresAt ||
     p.expiresAt <= now ||
@@ -113,7 +111,6 @@ export async function eligible(
   // Company search v2 release snapshots check their own evidence instead of the strict title
   // and mobile rules (blueprint §7, 17 Dec 2026).
   const internal = candidate?.reasons.includes("INTERNAL_ASSIGNMENT") ?? false;
-  if (!internal && (!rules.enabled || !rules.release)) return [];
   if (candidate?.resultId)
     return eligibleV2(
       db,
@@ -127,7 +124,8 @@ export async function eligible(
       manual,
       receivingTeamId,
     );
-  if (internal) return [];
+  const rules = await policy(db);
+  if (internal || !rules.enabled || !rules.release || (calling && !rules.outreach)) return [];
   if (!p.contactName || !p.jobTitle) return [];
   const search = await db.savedSearch.findUnique({
     where: { id: p.searchId },
@@ -217,6 +215,7 @@ async function eligibleV2(
     where: { id: candidate.resultId ?? "" },
     include: { phones: true },
   });
+  const maps = internal && result?.sourceKey === "maps";
   const version = run?.versionId
     ? await db.searchVersion.findUnique({ where: { id: run.versionId } })
     : null;
@@ -238,12 +237,12 @@ async function eligibleV2(
     !!result && filteredNoWebsite(result, new Set(filteredRuns.map((item) => item.id)));
   if (
     !search ||
-    search.paused ||
+    (!maps && search.paused) ||
     !search.businessLine.active ||
     search.businessLineId !== p.businessLineId ||
     !run ||
     run.status !== "succeeded" ||
-    search.versionId !== run.versionId ||
+    (!maps && search.versionId !== run.versionId) ||
     !result ||
     result.batchId !== run.batchId ||
     (result.matchState !== "match" && !filteredWebsite) ||
@@ -270,6 +269,15 @@ async function eligibleV2(
     return [];
   if (candidate.phoneId) {
     const phone = await db.sourcingPhone.findUnique({ where: { id: candidate.phoneId } });
+    // Maps listings use their own approved source and the ordinary dialer compliance checks.
+    // Named/contact-provider results continue to use strict sourcing approval.
+    if (!(maps && phone?.source === "Google Maps")) {
+      const rules = await policy(db);
+      if (
+        (calling && (!rules.enabled || !rules.outreach)) ||
+        (!internal && (!rules.enabled || !rules.release))
+      ) return [];
+    }
     if (
       !phone ||
       phone.resultId !== result.id ||
@@ -346,6 +354,6 @@ export async function guard(
     !(await eligible(db, p, s, now, calling, workDay, manual)).some((a) => a.id === user)
   )
     block(
-      "Strict prospect held. Check approval, language, hours, capacity, ownership and evidence.",
+      "This prospect is unavailable. Check source approval, ownership, agent availability and listing validity.",
     );
 }

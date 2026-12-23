@@ -17,6 +17,7 @@ import { useState, useSyncExternalStore } from "react";
 import { OutcomeForm } from "@/components/outcome-form";
 import { ReferButton } from "@/components/refer-line";
 import { toastError } from "@/lib/admin-api";
+import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { useCallTypes } from "@/lib/calls-api";
 import { formatDateTime, formatPhone } from "@/lib/format";
@@ -297,7 +298,7 @@ export function ProspectCallButton(props: CallProps) {
   const me = useMe().data;
   const allowed = me ? can(me.permissions, "dialer.use") : false;
   const check = useProspectCheck(allowed ? props.prospectId : null);
-  if (!allowed) return null;
+  if (!allowed || !me) return null;
   if (check.isPending)
     return (
       <Button disabled>
@@ -305,7 +306,42 @@ export function ProspectCallButton(props: CallProps) {
         Call
       </Button>
     );
-  if (check.isError) return <BlockNote reason="Couldn't check this call. Reload the page." />;
+  if (check.isError) {
+    const error = check.error;
+    const managesSourcing = can(me.permissions, "sourcing.manage");
+    const reason =
+      error instanceof ApiError
+        ? error.status === 401
+          ? "Your session has expired. Sign in again, then retry the call check."
+          : error.status === 403
+            ? "Your account doesn't have permission to call prospects. Ask an administrator to check your role."
+            : error.status === 404
+              ? managesSourcing
+                ? "This prospect isn't assigned to you or is no longer available. If it appears under Team prospects, assign it to yourself before calling."
+                : "This prospect isn't assigned to you or is no longer available. Ask your team lead to assign it to you."
+              : error.status === 0
+                ? "Leadbase couldn't reach the call service. Check your connection and retry."
+                : error.message
+        : "Leadbase couldn't check whether this call is allowed. Retry the check.";
+    return (
+      <div
+        role="alert"
+        className="flex flex-wrap items-center gap-3 rounded-input border border-danger/25 bg-danger-tint px-3 py-2 text-13 text-danger"
+      >
+        <Ban aria-hidden className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1">{reason}</span>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={check.isFetching}
+          onClick={() => void check.refetch()}
+        >
+          {check.isFetching ? <Loader2 aria-hidden className="animate-spin" /> : null}
+          Retry check
+        </Button>
+      </div>
+    );
+  }
   const c = check.data;
   return c.mode === "manual" ? (
     <ManualCall {...props} e164={c.e164} reason={c.reason} />

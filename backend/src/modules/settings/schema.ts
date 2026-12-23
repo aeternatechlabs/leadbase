@@ -9,10 +9,12 @@ const window = z
   .object({ days: z.array(weekday).min(1).max(7), start: time, end: time })
   .refine((w) => w.start < w.end, { error: "The end time must be after the start time." });
 
-/** Support and outbound calling hours, in IST (MASTER-PLAN §2, §13). */
+/** Support, outbound calling and lead generation hours, in IST (MASTER-PLAN §2, §13). */
 export const hoursSchema = z.object({
   support: window,
   outbound: window,
+  /** Lead-generation work clock and Get more assignment window. */
+  staffShift: window.default({ days: [1, 2, 3, 4, 5, 6], start: "09:00", end: "17:00" }),
   /** ISO dates (YYYY-MM-DD) when outbound calls stop. */
   holidays: z.array(z.iso.date()).max(100),
 });
@@ -21,6 +23,7 @@ export type HoursSettings = z.infer<typeof hoursSchema>;
 export const defaultHours: HoursSettings = {
   support: { days: [0, 1, 2, 3, 4, 5, 6], start: "09:30", end: "22:00" },
   outbound: { days: [1, 2, 3, 4, 5, 6], start: "10:00", end: "19:00" },
+  staffShift: { days: [1, 2, 3, 4, 5, 6], start: "09:00", end: "17:00" },
   holidays: [],
 };
 

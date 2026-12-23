@@ -3,12 +3,10 @@
 import { can, prospectClosedReasonLabels, type ProspectClosedReason } from "@leadbase/shared";
 import {
   Avatar,
-  Badge,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
   EmptyState,
-  Input,
   Select,
   SelectContent,
   SelectItem,
@@ -23,13 +21,11 @@ import {
   TableHeader,
   TableRow,
 } from "@leadbase/ui";
-import { ChartColumn, TriangleAlert } from "lucide-react";
+import { ChartColumn } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { PageHeader } from "@/components/app-shell";
 import { useMediaQuery } from "@/lib/use-media";
-import { formatDuration } from "@/components/calls";
 import { DateRange, rangeLabel } from "@/components/date-range";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useMe } from "@/lib/auth";
@@ -40,8 +36,7 @@ import {
   type PerformanceRow,
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
-import { useUnifiedDaily, useUnifiedReconciliation, type DailyMetric } from "@/lib/unified-api";
-import { LeaderboardPanel } from "./leaderboard-panel";
+import { useUnifiedDaily, type DailyMetric } from "@/lib/unified-api";
 
 // Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
 // team, an agent only their own row. Three groups (owner decision, 5 Dec 2026): Pending now is
@@ -399,89 +394,6 @@ function MetricTrendChart({
   );
 }
 
-/** Frozen shift reconciliation: opening active + entries − exits = closing active (§7). */
-function ReconciliationPanel({
-  day,
-  onDayChange,
-}: {
-  day: string;
-  onDayChange: (day: string) => void;
-}) {
-  const rec = useUnifiedReconciliation({ day });
-  return (
-    <div
-      id="tp-panel-reconciliation"
-      role="tabpanel"
-      aria-labelledby="tp-tab-reconciliation"
-      className="flex flex-col gap-4"
-    >
-      <div className="flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="tp-rec-day" className="mb-1 block text-13 font-medium text-text">
-            Day (IST)
-          </label>
-          <Input
-            id="tp-rec-day"
-            type="date"
-            value={day}
-            onChange={(e) => onDayChange(e.target.value)}
-            className="w-44"
-          />
-        </div>
-      </div>
-      {!day ? (
-        <p className="text-13 text-text-muted">Choose a day to see its ownership balance.</p>
-      ) : rec.isPending ? (
-        <ListSkeleton label="Loading reconciliation" rows={3} />
-      ) : rec.isError ? (
-        <ListError error={rec.error} onRetry={() => void rec.refetch()} />
-      ) : (
-        <TableCard
-          title="Day reconciliation"
-          description="Opening active ownership plus entries minus exits equals closing active ownership. Built from recorded movements, not recomputed from current owners."
-          labelledBy="tp-rec-heading"
-        >
-          <Table framed={false}>
-            <TableCaption>Ownership balance for {day}</TableCaption>
-            <TableHeader>
-              <TableRow className="hover:bg-transparent">
-                <TableHead pin="lead">Teammate</TableHead>
-                <TableHead className="text-right">Opening active</TableHead>
-                <TableHead className="text-right">Entries</TableHead>
-                <TableHead className="text-right">Exits</TableHead>
-                <TableHead className="text-right">Closing active</TableHead>
-                <TableHead>Status</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {(rec.data?.rows ?? []).map((r) => (
-                <TableRow key={r.userId}>
-                  <TableCell pin="lead" className="font-medium">
-                    {r.name}
-                  </TableCell>
-                  <TableCell className="text-right tabular-nums">{r.openingActive}</TableCell>
-                  <TableCell className="text-right tabular-nums">{r.entries}</TableCell>
-                  <TableCell className="text-right tabular-nums">{r.exits}</TableCell>
-                  <TableCell className="text-right tabular-nums">{r.closingActive}</TableCell>
-                  <TableCell>
-                    <Badge tone={r.balanced ? "success" : "warning"}>
-                      {r.balanced ? "Balanced" : "Check"}
-                    </Badge>
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          <p className="border-t border-border px-4 py-2 text-13 text-text-muted">
-            {rec.data?.rows[0]?.note ??
-              "Opening uses prior ownership; unified movements cover transitions logged from 20 Dec 2026."}
-          </p>
-        </TableCard>
-      )}
-    </div>
-  );
-}
-
 function trendFor(sort: string): DailyMetric {
   if (sort === "assigned") return "assigned";
   if (sort === "interested") return "qualified";
@@ -500,29 +412,18 @@ export function PerformanceView() {
     report.data?.scope === "all" && (me ? can(me.permissions, "sourcing.manage") : false),
   );
   // Ranked by who found interest (owner decision, 4 Dec 2026).
-  const [sort, setSort] = useState<string>("interested");
+  const sort = "interested";
   const from = report.data?.from ?? "";
   const to = report.data?.to ?? "";
   const line = url.get("line");
   const team = url.get("team");
-  // One view shows at a time: Overview (attention and today), Workload (live), Calls, Outcomes.
   const rawView = url.get("view");
-  // Old links: overview is now Today; calls and outcomes are part of Activity & results.
-  const viewParam =
-    rawView === "overview"
-      ? "today"
-      : rawView === "calls" || rawView === "outcomes"
-        ? "activity"
-        : rawView;
-  const tab: "today" | "workload" | "activity" | "reconciliation" | "leaderboard" =
-    viewParam === "workload" ||
-    viewParam === "activity" ||
-    viewParam === "reconciliation" ||
-    viewParam === "leaderboard"
-      ? viewParam
-      : "today";
-  const setTab = (next: typeof tab) => url.set({ view: next === "today" ? null : next });
-  const recDay = url.get("day") || to;
+  // Old call and outcome links resolve to Performance. Other old views resolve to Workload.
+  const tab: "workload" | "activity" =
+    rawView === "activity" || rawView === "calls" || rawView === "outcomes"
+      ? "activity"
+      : "workload";
+  const setTab = (next: typeof tab) => url.set({ view: next });
   const lineQ = line ? `&line=${line}` : "";
   const range = from && to ? rangeLabel(from, to) : "";
 
@@ -534,17 +435,6 @@ export function PerformanceView() {
   // Outbound calls to prospects, as they are counted here.
   const calls = (r: PerformanceRow, q = "") =>
     `/calls/?agent=${r.agent.id}&channel=human&direction=outbound&prospects=yes&from=${from}&to=${to}${lineQ}${q ? `&${q}` : ""}`;
-  // The same team the counts cover: the viewer's team, or the team picked by an admin.
-  const attentionTeam =
-    report.data?.scope === "team"
-      ? (me?.user.teamId ?? "")
-      : report.data?.scope === "all"
-        ? team
-        : "";
-  const attention = (kind: string) =>
-    prospects(`attention=${kind}${attentionTeam ? `&attentionTeam=${attentionTeam}` : ""}`);
-  const untimed = (r: PerformanceRow) => r.callsMade > 0 && r.manualCalls === r.callsMade;
-
   const pendingCols: Col[] = [
     {
       id: "untouched",
@@ -561,22 +451,15 @@ export function PerformanceView() {
       link: (r) => pending(r, "retry"),
     },
     {
-      id: "due",
-      label: "Next step due",
-      meaning: "A callback, meeting or send-info due today or overdue.",
-      value: (r) => r.pending.due,
-      link: (r) => pending(r, "due"),
-    },
-    {
-      id: "later",
-      label: "Next step later",
-      meaning: "A next step booked for a later day.",
-      value: (r) => r.pending.later,
-      link: (r) => pending(r, "later"),
+      id: "followUp",
+      label: "Follow-up",
+      meaning: "Prospects with a scheduled next step, due today or later.",
+      value: (r) => r.pending.due + r.pending.later,
+      link: (r) => prospects(`owner=${r.agent.id}&status=follow_up`),
     },
     {
       id: "pendingTotal",
-      label: "Total",
+      label: "Total open",
       meaning: "All of the above. Each prospect is counted once.",
       value: (r) => r.pending.total,
       link: (r) => pending(r, "total"),
@@ -584,29 +467,6 @@ export function PerformanceView() {
   ];
 
   const resultCols: Col[] = [
-    {
-      id: "assigned",
-      label: "New assigned",
-      meaning: "Prospects given to the agent in these dates, each counted once.",
-      value: (r) => r.assigned,
-      link: (r) => acted(r, "assigned"),
-    },
-    {
-      id: "worked",
-      label: "Worked",
-      meaning:
-        "Prospects with at least one saved outcome in these dates, each counted once. It includes follow-ups and retries from earlier days, so it can be higher than New assigned.",
-      value: (r) => r.worked,
-      link: (r) => acted(r, "worked"),
-    },
-    {
-      id: "carriedOver",
-      label: "Carried over",
-      meaning: "Open prospects the agent holds now that were assigned before these dates.",
-      value: (r) => r.carriedOver,
-      link: (r) =>
-        prospects(`owner=${r.agent.id}&status=assigned,follow_up,retry&assignedBefore=${from}`),
-    },
     {
       id: "interested",
       label: "Interested",
@@ -630,17 +490,10 @@ export function PerformanceView() {
     },
     {
       id: "converted",
-      label: "Converted",
-      meaning: "Prospects converted to a lead in these dates.",
+      label: "CRM conversions",
+      meaning: "Distinct prospects transferred or linked to a CRM lead in these dates.",
       value: (r) => r.converted,
       link: (r) => acted(r, "converted"),
-    },
-    {
-      id: "lostToRecycling",
-      label: "Lost to recycling",
-      meaning: "Prospects taken back to the pool in these dates after days with no activity.",
-      value: (r) => r.lostToRecycling,
-      link: (r) => acted(r, "recycled"),
     },
   ];
 
@@ -659,70 +512,6 @@ export function PerformanceView() {
         "Someone answered. A Manual call counts unless saved as No answer, Busy or Declined.",
       value: (r) => r.connected,
       link: (r) => calls(r, "connected=yes"),
-    },
-    {
-      id: "noAnswer",
-      label: "No answer",
-      meaning: "Rang out with no answer.",
-      value: (r) => r.noAnswer,
-      link: (r) => calls(r, "status=no_answer"),
-    },
-    {
-      id: "busy",
-      label: "Busy",
-      meaning: "The line was busy.",
-      value: (r) => r.busy,
-      link: (r) => calls(r, "status=busy"),
-    },
-    {
-      id: "declined",
-      label: "Declined",
-      meaning: "The person rejected the call.",
-      value: (r) => r.declined,
-      link: (r) => calls(r, "status=declined"),
-    },
-    {
-      id: "dndBlocked",
-      label: "DND blocked",
-      meaning: "The operator refused the call because the number is on DND.",
-      value: (r) => r.dndBlocked,
-      link: (r) => calls(r, "status=dnd_blocked"),
-    },
-    {
-      id: "manualCalls",
-      label: "Manual",
-      meaning: "Calls made from the agent's own phone and saved in Leadbase. They are not timed.",
-      value: (r) => r.manualCalls,
-      link: (r) => calls(r, "manual=yes"),
-    },
-    {
-      id: "recordedCalls",
-      label: "Recorded",
-      meaning: "Dialer calls with a stored recording.",
-      value: (r) => r.recordedCalls,
-      link: (r) => calls(r, "recorded=yes"),
-    },
-    {
-      id: "talkTimeSec",
-      label: "Talk time",
-      meaning: "Total time connected on dialer calls. Manual calls are not timed.",
-      value: (r) => (untimed(r) ? "Not tracked" : formatDuration(r.talkTimeSec)),
-      rank: (r) => r.talkTimeSec,
-    },
-    {
-      id: "avgTalkSec",
-      label: "Average talk",
-      meaning: "Talk time divided by connected dialer calls.",
-      value: (r) => (untimed(r) ? "Not tracked" : formatDuration(r.avgTalkSec)),
-      rank: (r) => r.avgTalkSec,
-    },
-    {
-      id: "avgFirstCallMin",
-      label: "Minutes to first call",
-      meaning:
-        "Average time from assignment to the first call, for prospects first called in these dates.",
-      value: (r) => r.avgFirstCallMin ?? "—",
-      rank: (r) => -(r.avgFirstCallMin ?? Infinity),
     },
   ];
 
@@ -748,9 +537,6 @@ export function PerformanceView() {
     };
     return n(b) - n(a) || a.agent.name.localeCompare(b.agent.name);
   });
-  const att = report.data?.attention;
-  const anyAttention = att && (att.noActivity.length || att.oldUntouched || att.overdueFollowUps);
-
   return (
     <>
       <PageHeader
@@ -768,8 +554,9 @@ export function PerformanceView() {
         aria-label="Dashboard filters"
         className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-3"
       >
-        {/* Shows the dates the report used, so a defaulted end or start is visible. */}
-        <DateRange label="Dates" from={from} to={to} onChange={(r) => url.set(r)} />
+        {tab === "activity" ? (
+          <DateRange label="Dates" from={from} to={to} onChange={(r) => url.set(r)} />
+        ) : null}
 
         <Select
           value={line || "any"}
@@ -805,20 +592,6 @@ export function PerformanceView() {
             </SelectContent>
           </Select>
         ) : null}
-        {report.data && report.data.scope !== "own" ? (
-          <Select value={sort} onValueChange={setSort}>
-            <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Rank by">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {rankable.map((c) => (
-                <SelectItem key={c.id} value={c.id}>
-                  Rank by {c.label.toLowerCase()}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        ) : null}
       </div>
 
       {report.isPending ? (
@@ -841,11 +614,8 @@ export function PerformanceView() {
           >
             {(
               [
-                ["today", "Today"],
                 ["workload", "Workload"],
-                ["activity", "Activity & results"],
-                ["reconciliation", "Reconciliation"],
-                ["leaderboard", "Leaderboard"],
+                ["activity", "Performance"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -866,127 +636,6 @@ export function PerformanceView() {
               </button>
             ))}
           </div>
-          {tab === "today" ? (
-            <div
-              id="tp-panel-today"
-              role="tabpanel"
-              aria-labelledby="tp-tab-today"
-              className="flex flex-col gap-8"
-            >
-              {/* Shown only when something needs attention (owner decision, 4 Dec 2026). */}
-              {att && anyAttention ? (
-                <section
-                  aria-labelledby="attention"
-                  className="rounded-card border border-warning-border bg-warning-tint p-5"
-                >
-                  <h2
-                    id="attention"
-                    className="mb-2 flex items-center gap-2 text-base font-semibold text-text"
-                  >
-                    <TriangleAlert aria-hidden className="size-4 text-warning" />
-                    Needs attention
-                  </h2>
-                  <ul className="flex flex-col gap-1 text-sm">
-                    {att.overdueFollowUps ? (
-                      <li>
-                        <Link href={attention("overdue")} className="text-primary hover:underline">
-                          {att.overdueFollowUps} prospects
-                        </Link>{" "}
-                        with a next step overdue since before today.
-                      </li>
-                    ) : null}
-                    {att.noActivity.length ? (
-                      <li>
-                        No outcome saved today by:{" "}
-                        {att.noActivity.map((a, i) => (
-                          <span key={a.id}>
-                            {i ? ", " : ""}
-                            <Link
-                              href={`/sourcing/prospects/?owner=${a.id}&status=assigned,retry,follow_up`}
-                              className="text-primary hover:underline"
-                            >
-                              {a.name}
-                            </Link>
-                          </span>
-                        ))}{" "}
-                        (checked after {att.attentionTime} IST on working days)
-                      </li>
-                    ) : null}
-                    {att.oldUntouched ? (
-                      <li>
-                        <Link
-                          href={attention("old_untouched")}
-                          className="text-primary hover:underline"
-                        >
-                          {att.oldUntouched} prospects
-                        </Link>{" "}
-                        assigned more than {att.oldUntouchedDays} working days ago and not called
-                        yet.
-                      </li>
-                    ) : null}
-                  </ul>
-                </section>
-              ) : null}
-
-              {att?.recycledThisWeek ? (
-                <p className="rounded-input border border-border bg-surface px-4 py-3 text-sm text-text-muted">
-                  <span className="font-medium text-text">Recently returned to the pool</span>
-                  <span aria-hidden> · </span>
-                  <Link
-                    href={attention("recycled")}
-                    className="font-medium text-primary hover:underline"
-                  >
-                    {att.recycledThisWeek} prospects
-                  </Link>{" "}
-                  in the last 7 days
-                </p>
-              ) : null}
-
-              <section aria-labelledby="today">
-                <h2 id="today" className="mb-3 text-[15px] font-semibold text-text">
-                  Today
-                </h2>
-                <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {rows.map((r) => {
-                    const worked = `${r.today.worked} worked today`;
-                    const held = `${r.today.open} open · ${r.today.untouched} untouched${r.today.holdingLimit === null ? "" : " of " + r.today.holdingLimit}`;
-                    const over =
-                      (r.today.holdingLimit !== null && r.today.untouched > r.today.holdingLimit) ||
-                      r.today.slotsUsed > r.today.limit;
-                    return (
-                      <li
-                        key={r.agent.id}
-                        aria-label={`${r.agent.name}: ${worked}, ${held}`}
-                        className="rounded-card border border-border bg-surface p-4 shadow-xs"
-                      >
-                        <div className="mb-3 flex items-center gap-2">
-                          <Avatar name={r.agent.name} size="sm" />
-                          <span className="truncate font-medium text-text">{r.agent.name}</span>
-                          {r.agent.inactive ? (
-                            <Badge>Inactive</Badge>
-                          ) : r.agent.paused ? (
-                            <Badge tone="warning">Paused</Badge>
-                          ) : !r.agent.onDuty ? (
-                            <Badge>Off duty</Badge>
-                          ) : null}
-                          {over ? <Badge tone="warning">Over limit</Badge> : null}
-                        </div>
-                        <p className="text-lg font-semibold tabular-nums text-text">
-                          {r.today.slotsUsed} / {r.today.limit}
-                        </p>
-                        <p className="text-13 text-text-muted">New prospects assigned today</p>
-                        <p className="mt-2 text-13 tabular-nums text-text-muted">
-                          {worked} including retries and follow-ups
-                        </p>
-                        <p className="text-13 tabular-nums text-text-muted">{held}</p>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </section>
-            </div>
-          ) : null}
-
           {tab === "workload" ? (
             <div id="tp-panel-workload" role="tabpanel" aria-labelledby="tp-tab-workload">
               <WorkloadChart rows={rows} />
@@ -1040,20 +689,6 @@ export function PerformanceView() {
                 rows={rows}
               />
             </div>
-          ) : null}
-          {tab === "reconciliation" ? (
-            <ReconciliationPanel
-              day={recDay}
-              onDayChange={(day) => url.set({ day: day || null })}
-            />
-          ) : null}
-          {tab === "leaderboard" ? (
-            <LeaderboardPanel
-              line={line}
-              team={team}
-              week={url.get("week") ?? undefined}
-              onWeekChange={(week) => url.set({ week })}
-            />
           ) : null}
         </div>
       )}

@@ -1,18 +1,19 @@
-import { Inter, JetBrains_Mono } from "next/font/google";
+import localFont from "next/font/local";
 
-// Self-hosted at build time by next/font, Latin subset only (MASTER-PLAN §9).
+// Keep production fonts local so builds do not depend on Google Fonts access.
 // Inter for all text; optical sizing switches to its display shapes at heading sizes.
-export const inter = Inter({
-  subsets: ["latin"],
-  weight: "variable",
-  axes: ["opsz"],
+export const inter = localFont({
+  src: "./fonts/inter-latin-var.woff2",
+  weight: "100 900",
+  style: "normal",
   variable: "--font-inter",
   display: "swap",
 });
 
-export const jetbrains = JetBrains_Mono({
-  subsets: ["latin"],
-  weight: ["400", "500"],
+export const jetbrains = localFont({
+  src: "./fonts/jetbrains-mono-latin-var.woff2",
+  weight: "400 500",
+  style: "normal",
   variable: "--font-jetbrains",
   display: "swap",
 });

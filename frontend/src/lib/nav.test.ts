@@ -29,7 +29,6 @@ describe("visibleNav", () => {
       "Contacts",
       "Companies",
       "Tasks",
-      "Overview",
       "Find leads",
       "Prospects",
       "Team performance",
@@ -51,7 +50,7 @@ describe("visibleNav", () => {
       "Business hours",
       "Calls and dialer",
       "AI settings",
-      "Lead Generation",
+      "Lead sourcing",
       "Compliance",
       "Audit log",
       "Integrations",
@@ -59,14 +58,13 @@ describe("visibleNav", () => {
     expect(settingsHome(defaultRolePermissions.Admin)).toBe("/settings/users/");
   });
 
-  it("shows managers work modules and Lead Generation settings", () => {
+  it("shows managers work modules and Lead sourcing settings", () => {
     expect(labels(defaultRolePermissions.Manager)).toEqual([
       "Home",
       "Leads",
       "Contacts",
       "Companies",
       "Tasks",
-      "Overview",
       "Find leads",
       "Prospects",
       "Team performance",
@@ -77,7 +75,7 @@ describe("visibleNav", () => {
       "Templates",
       "Knowledge base",
     ]);
-    // Managers manage their agents in Settings → Lead Generation (owner decision, 2 Dec 2026).
+    // Managers manage their agents in Settings → Lead sourcing.
     expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
   });
 

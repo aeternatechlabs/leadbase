@@ -68,7 +68,7 @@ export async function allowance(
       );
     else if (hold > workspaceAvailable)
       blockers.push(
-        "The search exceeds the remaining Leadbase monthly budget. Check Sources & spending.",
+        "The search exceeds the remaining Leadbase monthly budget. Check Find leads settings.",
       );
   }
   const factor = p.fx * (1 + p.tax / 100) * (1 + p.buffer / 100);

@@ -77,11 +77,11 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   // 1. Searches: a new search through the dialog. A unique name keeps the spec repeatable.
   const name = `Koramangala cafes ${Date.now().toString(36)}`;
   await page.goto("/sourcing/searches/");
-  await page.getByText("Earlier campaigns and admin tools").click();
+  await page.getByText("More search options, schedules and run history", { exact: true }).click();
   await expect(page.getByRole("heading", { name: "Find leads", level: 1 })).toBeVisible();
-  await expect(page.getByRole("button", { name: "New legacy search" }).first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "New saved search" }).first()).toBeVisible();
   await expectAccessible(page);
-  await page.getByRole("button", { name: "New legacy search" }).first().click();
+  await page.getByRole("button", { name: "New saved search" }).first().click();
   const dialog = page.getByRole("dialog", { name: "New search" });
   await dialog.getByLabel("Name").fill(name);
   await dialog.getByLabel("Business line").click();
@@ -151,7 +151,7 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await review.getByRole("button", { name: "Release to the pool" }).click();
   await expect(page.getByText("Released to the pool").first()).toBeVisible();
   await page.goto("/sourcing/searches/");
-  await page.getByText("Earlier campaigns and admin tools").click();
+  await page.getByText("More search options, schedules and run history", { exact: true }).click();
   await expect(card.getByText("Released", { exact: true })).toBeVisible();
   await expect(card.getByLabel(/^Skipped 1: 1 no phone, 0 duplicates/)).toBeVisible();
   await expect(card.getByRole("link", { name: "View 2 prospects" })).toBeVisible();
@@ -194,43 +194,28 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   // 7. Team performance lists agents only; the admin supervises.
   await page.goto("/team-performance/");
   await expect(page.getByRole("heading", { name: "Team performance", level: 1 })).toBeVisible();
-  const today = page.getByRole("region", { name: "Today" }).getByRole("listitem");
-  // Worked today and the hold limit are shown apart (owner decision, 11 Dec 2026).
-  await expect(today.filter({ hasText: agentName })).toContainText("0 worked today");
-  await expect(today.filter({ hasText: agentName })).toContainText("2 of 20 held");
-  await expect(today.filter({ hasText: "Ravi M" })).toHaveCount(0);
   // Workload is live: the agent holds two untouched prospects with a phone.
-  await page.getByRole("tab", { name: "Workload" }).click();
   const pendingNow = page.getByRole("region", { name: "Pending now" });
   await expect(pendingNow.getByRole("link", { name: `${agentName}, Untouched: 2` })).toBeVisible();
-  await page.getByRole("tab", { name: "Activity & results" }).click();
+  await expect(pendingNow.getByText("Ravi M", { exact: true })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Performance" }).click();
   await expect(page.getByRole("region", { name: "Results" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Calls" })).toBeVisible();
-  await page.getByRole("tab", { name: "Reconciliation" }).click();
-  await expect(page.getByRole("region", { name: "Day reconciliation" })).toBeVisible();
   await expectAccessible(page);
 
   // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
   await page.goto("/settings/sourcing/");
-  await expect(page.getByRole("heading", { name: "Lead Generation", level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "Automation", exact: true }).click();
-  const limit = page.getByLabel("Agent capacity", { exact: true });
+  await expect(page.getByRole("heading", { name: "Lead sourcing settings", level: 1 })).toBeVisible();
+  await page.getByRole("button", { name: "Team & calling", exact: true }).click();
+  const limit = page.getByLabel("New prospects per agent per day", { exact: true });
   await expect(limit).toHaveValue("20");
   await limit.fill("25");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
-  await page.goto("/team-performance/");
-  // The last view is remembered for the tab, so go back to Today.
-  await page.getByRole("tab", { name: "Today" }).click();
-  await expect(
-    page
-      .getByRole("region", { name: "Today" })
-      .getByRole("listitem")
-      .filter({ hasText: agentName }),
-  ).toContainText("2 of 25 held");
   await page.goto("/settings/sourcing/");
-  await page.getByRole("button", { name: "Automation", exact: true }).click();
-  await page.getByLabel("Agent capacity", { exact: true }).fill("20");
+  await page.getByRole("button", { name: "Team & calling", exact: true }).click();
+  await expect(page.getByLabel("New prospects per agent per day", { exact: true })).toHaveValue("25");
+  await page.getByLabel("New prospects per agent per day", { exact: true }).fill("20");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   await page.getByRole("button", { name: "Business lines", exact: true }).click();
@@ -310,8 +295,10 @@ async function strictJourney(page: Page, agent: Page, agentId: string) {
     });
     expect(setup.ok(), await setup.text()).toBeTruthy();
     await page.goto("/sourcing/searches/");
-    await page.getByText("Earlier campaigns and admin tools").click();
-    await page.getByRole("button", { name: "New legacy search" }).first().click();
+    await page
+      .getByText("More search options, schedules and run history", { exact: true })
+      .click();
+    await page.getByRole("button", { name: "New saved search" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New search" });
     await dialog.getByLabel("Name", { exact: true }).fill(name);
     await dialog.getByLabel("Business line").click();
@@ -396,8 +383,10 @@ for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await signInAsAdmin(page);
     await page.goto("/sourcing/searches/");
-    await page.getByText("Earlier campaigns and admin tools").click();
-    await page.getByRole("button", { name: "New legacy search" }).first().click();
+    await page
+      .getByText("More search options, schedules and run history", { exact: true })
+      .click();
+    await page.getByRole("button", { name: "New saved search" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New search" });
     await dialog.getByLabel("Strict B2B").check();
     await expect(
@@ -450,8 +439,10 @@ test("save, edit and preview a gated Bengaluru campaign", async ({ page }) => {
   });
   expect(response.ok()).toBe(true);
   await page.goto("/sourcing/searches/");
-  await page.getByText("Earlier campaigns and admin tools").click();
-  await page.getByRole("button", { name: "New legacy search" }).first().click();
+  await page
+    .getByText("More search options, schedules and run history", { exact: true })
+    .click();
+  await page.getByRole("button", { name: "New saved search" }).first().click();
   const dialog = page.getByRole("dialog", { name: "New search" });
   await dialog.getByLabel("Name", { exact: true }).fill(name);
   await dialog.getByLabel("Business line").click();
