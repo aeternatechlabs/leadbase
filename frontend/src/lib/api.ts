@@ -1,6 +1,8 @@
 const configuredApiUrl = process.env.NEXT_PUBLIC_API_URL;
 if (process.env.NODE_ENV === "production" && !configuredApiUrl) {
-  throw new Error("Set NEXT_PUBLIC_API_URL to the API origin before building the production frontend.");
+  throw new Error(
+    "Set NEXT_PUBLIC_API_URL to the API origin before building the production frontend.",
+  );
 }
 
 export const API_URL = (configuredApiUrl ?? "http://localhost:4000").replace(/\/$/, "");

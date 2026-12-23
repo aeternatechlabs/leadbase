@@ -293,18 +293,22 @@ export function CampaignHistoryView({ embedded = false }: { embedded?: boolean }
         onValueChange={(value) => url.replaceAll(value === "runs" ? "tab=runs" : "tab=plans")}
       >
         <TabsList aria-label="Campaigns views" className="mb-2 flex-wrap gap-x-6">
-          {advancedSourcingEnabled ? <TabsTrigger value="plans">
-            <Megaphone aria-hidden className="size-4" />
-            Campaign plans
-          </TabsTrigger> : null}
+          {advancedSourcingEnabled ? (
+            <TabsTrigger value="plans">
+              <Megaphone aria-hidden className="size-4" />
+              Campaign plans
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="runs">
             <History aria-hidden className="size-4" />
             Run history
           </TabsTrigger>
         </TabsList>
-        {advancedSourcingEnabled ? <TabsContent value="plans">
-          <CampaignPlans />
-        </TabsContent> : null}
+        {advancedSourcingEnabled ? (
+          <TabsContent value="plans">
+            <CampaignPlans />
+          </TabsContent>
+        ) : null}
         <TabsContent value="runs">
           <div className="mb-4 rounded-card border border-border bg-surface p-4">
             <form role="search" onSubmit={onSearch} className="flex flex-wrap items-end gap-3">

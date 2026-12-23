@@ -1567,7 +1567,9 @@ describe("team lead and default line", () => {
     const personal = (await lead.agent.get("/api/sourcing/prospects?view=mine")).body as {
       prospects: { id: string }[];
     };
-    expect(personal.prospects.map((p) => p.id)).toEqual(expect.arrayContaining([...mine, ...mineClosed]));
+    expect(personal.prospects.map((p) => p.id)).toEqual(
+      expect.arrayContaining([...mine, ...mineClosed]),
+    );
     expect(personal.prospects.map((p) => p.id)).not.toContain(theirs[0]);
 
     const work = (await lead.agent.get("/api/sourcing/prospects?tab=my_work")).body as {
@@ -1579,7 +1581,9 @@ describe("team lead and default line", () => {
     const teamView = (await lead.agent.get("/api/sourcing/prospects?view=team")).body as {
       prospects: { id: string }[];
     };
-    expect(teamView.prospects.map((p) => p.id)).toEqual(expect.arrayContaining([...mine, ...theirs]));
+    expect(teamView.prospects.map((p) => p.id)).toEqual(
+      expect.arrayContaining([...mine, ...theirs]),
+    );
     expect(teamView.prospects.map((p) => p.id)).not.toContain(outsideId[0]);
 
     expect((await outside.agent.get("/api/sourcing/prospects?view=team")).status).toBe(403);

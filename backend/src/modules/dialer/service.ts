@@ -414,7 +414,8 @@ export function createDialerService(
   async function blockText(block: TeamCallBlock): Promise<string> {
     if (block === "outside_hours" || block === "outside_prospect_hours") {
       const hours = await settings.hours();
-      const window = block === "outside_prospect_hours" ? prospectCallingWindow(hours) : hours.outbound;
+      const window =
+        block === "outside_prospect_hours" ? prospectCallingWindow(hours) : hours.outbound;
       if (!window.days.length || window.start >= window.end)
         return "No prospect calling hours overlap with the staff shift. Check Settings → Hours.";
       return outsideHoursReason(block, window);

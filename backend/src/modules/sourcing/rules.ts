@@ -432,8 +432,7 @@ export function prospectCallingWindow(hours: HoursSettings) {
 
 export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean {
   return (
-    !hours.holidays.includes(istDayOf(now)) &&
-    isWithinHours(prospectCallingWindow(hours), now)
+    !hours.holidays.includes(istDayOf(now)) && isWithinHours(prospectCallingWindow(hours), now)
   );
 }
 

@@ -81,7 +81,9 @@ const historyStatus: Record<
 
 /** The newest three runs across this person's searches; full history lives on its own page. */
 function RecentRuns() {
-  const history = useRunHistory(advancedSourcingEnabled ? "pageSize=3" : "pageSize=3&mapsOnly=true");
+  const history = useRunHistory(
+    advancedSourcingEnabled ? "pageSize=3" : "pageSize=3&mapsOnly=true",
+  );
   if (history.isPending || history.isError) return null;
   const runs = history.data.runs;
   if (!runs.length) return null;
@@ -579,8 +581,14 @@ export function SearchesView() {
   }
 
   const allSearches = searches.data?.searches ?? [];
-  const companySearches = allSearches.filter((s) => s.kind === "company_v2" && (advancedSourcingEnabled || !s.lastRun?.provider || s.lastRun.provider === "maps"));
-  const legacySearches = allSearches.filter((s) => s.kind !== "company_v2" && (advancedSourcingEnabled || !s.strict));
+  const companySearches = allSearches.filter(
+    (s) =>
+      s.kind === "company_v2" &&
+      (advancedSourcingEnabled || !s.lastRun?.provider || s.lastRun.provider === "maps"),
+  );
+  const legacySearches = allSearches.filter(
+    (s) => s.kind !== "company_v2" && (advancedSourcingEnabled || !s.strict),
+  );
 
   async function remove(s: SavedSearch) {
     setBusy(true);
@@ -634,9 +642,11 @@ export function SearchesView() {
         actions={
           <div className="flex flex-wrap gap-2">
             {advancedSourcingEnabled ? <ProspectUpload /> : null}
-            {advancedSourcingEnabled ? <Button asChild variant="secondary">
-              <Link href="/sourcing/searches/?tab=plans">Schedules</Link>
-            </Button> : null}
+            {advancedSourcingEnabled ? (
+              <Button asChild variant="secondary">
+                <Link href="/sourcing/searches/?tab=plans">Schedules</Link>
+              </Button>
+            ) : null}
             <Button asChild variant="secondary">
               <Link href="/sourcing/searches/?tab=runs">Run history</Link>
             </Button>
@@ -752,43 +762,47 @@ export function SearchesView() {
         }}
       >
         <summary className="cursor-pointer py-3 text-13 font-medium text-primary">
-          {advancedSourcingEnabled ? "More search options, schedules and run history" : "Run history"}
+          {advancedSourcingEnabled
+            ? "More search options, schedules and run history"
+            : "Run history"}
         </summary>
-        {advancedSourcingEnabled ? <>
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-[15px] font-semibold text-text">Older saved searches</h2>
-          <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
-            <Plus aria-hidden />
-            New saved search
-          </Button>
-        </div>
-        {legacySearches.some((x) => x.strict) && <Comparison />}
-        {searches.isPending ? (
-          <ListSkeleton label="Loading searches" rows={4} />
-        ) : searches.isError ? (
-          <ListError error={searches.error} onRetry={() => void searches.refetch()} />
-        ) : legacySearches.length === 0 ? (
-          <EmptyState
-            icon={MapPinned}
-            title="No older saved searches"
-            description="Saved searches created with earlier sourcing settings appear here. Start a new search with the form above."
-          />
-        ) : (
-          <ul className="flex flex-col gap-3">
-            {legacySearches.map((s) => (
-              <SearchCard
-                key={s.id}
-                s={s}
-                onRun={() => setRunning(s)}
-                onEdit={() => setEditing(s)}
-                onDuplicate={() => void duplicate(s)}
-                onDelete={() => setDeleting(s)}
-                onUseCompanySearch={useAsCompanySearch}
+        {advancedSourcingEnabled ? (
+          <>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[15px] font-semibold text-text">Older saved searches</h2>
+              <Button variant="secondary" size="sm" onClick={() => setEditing("new")}>
+                <Plus aria-hidden />
+                New saved search
+              </Button>
+            </div>
+            {legacySearches.some((x) => x.strict) && <Comparison />}
+            {searches.isPending ? (
+              <ListSkeleton label="Loading searches" rows={4} />
+            ) : searches.isError ? (
+              <ListError error={searches.error} onRetry={() => void searches.refetch()} />
+            ) : legacySearches.length === 0 ? (
+              <EmptyState
+                icon={MapPinned}
+                title="No older saved searches"
+                description="Saved searches created with earlier sourcing settings appear here. Start a new search with the form above."
               />
-            ))}
-          </ul>
-        )}
-        </> : null}
+            ) : (
+              <ul className="flex flex-col gap-3">
+                {legacySearches.map((s) => (
+                  <SearchCard
+                    key={s.id}
+                    s={s}
+                    onRun={() => setRunning(s)}
+                    onEdit={() => setEditing(s)}
+                    onDuplicate={() => void duplicate(s)}
+                    onDelete={() => setDeleting(s)}
+                    onUseCompanySearch={useAsCompanySearch}
+                  />
+                ))}
+              </ul>
+            )}
+          </>
+        ) : null}
         <div className="mt-5 border-t border-border pt-4">
           <CampaignHistoryView embedded />
         </div>

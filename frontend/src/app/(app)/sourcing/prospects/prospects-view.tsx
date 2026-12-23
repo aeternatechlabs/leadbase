@@ -301,8 +301,7 @@ export function ProspectsView() {
   }
   // A Team Lead works their own queue by default. Team inventory is an explicit scope switch.
   if (playerCoach && !startsInPersonalQueue && !params.has("view")) params.set("view", "mine");
-  if (playerCoach && params.get("view") === "mine" && !activeTab)
-    params.set("tab", "my_work");
+  if (playerCoach && params.get("view") === "mine" && !activeTab) params.set("tab", "my_work");
   // Agents always start with their own open work. Managers see the team inventory by default.
   if (!canManage && !activeTab) params.set("tab", "my_work");
   const query = params.toString();

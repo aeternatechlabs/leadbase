@@ -98,14 +98,7 @@ export async function eligible(
   manual = false,
   receivingTeamId?: string,
 ) {
-  if (
-    !p.candidateId ||
-    !p.expiresAt ||
-    p.expiresAt <= now ||
-    !p.e164 ||
-    !p.searchId ||
-    !p.runId
-  )
+  if (!p.candidateId || !p.expiresAt || p.expiresAt <= now || !p.e164 || !p.searchId || !p.runId)
     return [];
   const candidate = await db.sourcingCandidate.findUnique({ where: { id: p.candidateId } });
   // Company search v2 release snapshots check their own evidence instead of the strict title
@@ -276,7 +269,8 @@ async function eligibleV2(
       if (
         (calling && (!rules.enabled || !rules.outreach)) ||
         (!internal && (!rules.enabled || !rules.release))
-      ) return [];
+      )
+        return [];
     }
     if (
       !phone ||

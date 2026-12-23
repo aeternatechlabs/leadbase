@@ -205,7 +205,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
 
   // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
   await page.goto("/settings/sourcing/");
-  await expect(page.getByRole("heading", { name: "Lead sourcing settings", level: 1 })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Lead sourcing settings", level: 1 }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Team & calling", exact: true }).click();
   const limit = page.getByLabel("New prospects per agent per day", { exact: true });
   await expect(limit).toHaveValue("20");
@@ -214,7 +216,9 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
   await page.goto("/settings/sourcing/");
   await page.getByRole("button", { name: "Team & calling", exact: true }).click();
-  await expect(page.getByLabel("New prospects per agent per day", { exact: true })).toHaveValue("25");
+  await expect(page.getByLabel("New prospects per agent per day", { exact: true })).toHaveValue(
+    "25",
+  );
   await page.getByLabel("New prospects per agent per day", { exact: true }).fill("20");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
@@ -295,9 +299,7 @@ async function strictJourney(page: Page, agent: Page, agentId: string) {
     });
     expect(setup.ok(), await setup.text()).toBeTruthy();
     await page.goto("/sourcing/searches/");
-    await page
-      .getByText("More search options, schedules and run history", { exact: true })
-      .click();
+    await page.getByText("More search options, schedules and run history", { exact: true }).click();
     await page.getByRole("button", { name: "New saved search" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New search" });
     await dialog.getByLabel("Name", { exact: true }).fill(name);
@@ -383,9 +385,7 @@ for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
     await signInAsAdmin(page);
     await page.goto("/sourcing/searches/");
-    await page
-      .getByText("More search options, schedules and run history", { exact: true })
-      .click();
+    await page.getByText("More search options, schedules and run history", { exact: true }).click();
     await page.getByRole("button", { name: "New saved search" }).first().click();
     const dialog = page.getByRole("dialog", { name: "New search" });
     await dialog.getByLabel("Strict B2B").check();
@@ -439,9 +439,7 @@ test("save, edit and preview a gated Bengaluru campaign", async ({ page }) => {
   });
   expect(response.ok()).toBe(true);
   await page.goto("/sourcing/searches/");
-  await page
-    .getByText("More search options, schedules and run history", { exact: true })
-    .click();
+  await page.getByText("More search options, schedules and run history", { exact: true }).click();
   await page.getByRole("button", { name: "New saved search" }).first().click();
   const dialog = page.getByRole("dialog", { name: "New search" });
   await dialog.getByLabel("Name", { exact: true }).fill(name);

@@ -476,21 +476,31 @@ export function ProspectFilterBar({
     ["converted", "Converted", tabs.converted],
     ["closed", "Closed", tabs.closed],
   ];
-  const workTabs = canManage ? (playerCoach && personalView ? personalTabs : teamTabs) : personalTabs;
+  const workTabs = canManage
+    ? playerCoach && personalView
+      ? personalTabs
+      : teamTabs
+    : personalTabs;
 
   return (
     <div className="@container mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
       {/* Use one work selector whenever the full tab row would compete with the line picker. */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 @min-[880px]:pb-0">
         {playerCoach ? (
-          <div className="flex rounded-input border border-border p-1" role="group" aria-label="Prospect scope">
+          <div
+            className="flex rounded-input border border-border p-1"
+            role="group"
+            aria-label="Prospect scope"
+          >
             <button
               type="button"
               aria-pressed={personalView}
               onClick={() => url.set({ view: "mine", tab: "my_work", status: null, page: null })}
               className={cn(
                 "rounded-sm px-3 py-1.5 text-13 font-medium",
-                personalView ? "bg-primary text-primary-foreground" : "text-text-muted hover:text-text",
+                personalView
+                  ? "bg-primary text-primary-foreground"
+                  : "text-text-muted hover:text-text",
               )}
             >
               My prospects
@@ -501,7 +511,9 @@ export function ProspectFilterBar({
               onClick={() => url.set({ view: "team", tab: null, status: null, page: null })}
               className={cn(
                 "rounded-sm px-3 py-1.5 text-13 font-medium",
-                !personalView ? "bg-primary text-primary-foreground" : "text-text-muted hover:text-text",
+                !personalView
+                  ? "bg-primary text-primary-foreground"
+                  : "text-text-muted hover:text-text",
               )}
             >
               Team prospects
@@ -620,16 +632,18 @@ export function ProspectFilterBar({
               expanded ? "contents" : "hidden",
             )}
           >
-            {advancedSourcingEnabled ? <PinnedSelect
-              label="Source"
-              value={url.get("sourceMode")}
-              options={[
-                { value: "maps", label: "Maps" },
-                { value: "strict", label: "Strict B2B" },
-                { value: "confirmed", label: "Confirmed B2B" },
-              ]}
-              onChange={(v) => url.set({ sourceMode: v })}
-            /> : null}
+            {advancedSourcingEnabled ? (
+              <PinnedSelect
+                label="Source"
+                value={url.get("sourceMode")}
+                options={[
+                  { value: "maps", label: "Maps" },
+                  { value: "strict", label: "Strict B2B" },
+                  { value: "confirmed", label: "Confirmed B2B" },
+                ]}
+                onChange={(v) => url.set({ sourceMode: v })}
+              />
+            ) : null}
             <PinnedSelect
               label="Own website"
               value={url.get("website")}

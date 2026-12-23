@@ -1266,9 +1266,7 @@ export function createSourcingService(
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
     if (q.tab)
       and.push(
-        q.tab === "my_work"
-          ? { ...tabWhere(q.tab), ownerId: auth.user.id }
-          : tabWhere(q.tab),
+        q.tab === "my_work" ? { ...tabWhere(q.tab), ownerId: auth.user.id } : tabWhere(q.tab),
       );
     if (q.pending && q.pendingBy) and.push(pendingWhere(q.pending, q.pendingBy, new Date()));
     if (q.next) {
@@ -1637,7 +1635,12 @@ export function createSourcingService(
         "The source searches contact locations. Employer headquarters are checked after delivery.",
       );
     if (draft.refillBelow || draft.autoAssign) {
-      if (!team || draft.policyVersion !== 3 || (provider !== "maps" && !pricing.enabled) || !rollout.manualAssignment)
+      if (
+        !team ||
+        draft.policyVersion !== 3 ||
+        (provider !== "maps" && !pricing.enabled) ||
+        !rollout.manualAssignment
+      )
         blockers.push("Choose a team and enable internal assignment first.");
       if (draft.refillBelow && !rollout.refill)
         blockers.push("Automatic refill is off in Lead Generation settings.");
@@ -3691,7 +3694,15 @@ export function createSourcingService(
       const where: Prisma.SourcingRunWhereInput = {
         parentRunId: null,
         search: searchWhere,
-        ...(q.mapsOnly ? { OR: [{ provider: "maps" }, { provider: null, kind: "maps_v1" }, { provider: null, kind: null, search: { kind: "maps_v1" } }] } : {}),
+        ...(q.mapsOnly
+          ? {
+              OR: [
+                { provider: "maps" },
+                { provider: null, kind: "maps_v1" },
+                { provider: null, kind: null, search: { kind: "maps_v1" } },
+              ],
+            }
+          : {}),
       };
       const statuses = [
         "starting",
@@ -5275,7 +5286,8 @@ export function createSourcingService(
         : null;
       if (assignment && !day) heldBack("Choose today or an upcoming working day.");
       const disabled = direct
-        ? !rollout.manualAssignment || (!meta.actorId && snapshot.draft.source !== "maps" && !p.enabled)
+        ? !rollout.manualAssignment ||
+          (!meta.actorId && snapshot.draft.source !== "maps" && !p.enabled)
         : !p.enabled || !rollout.release || !p.release;
       type Outcome = {
         resultId: string;
@@ -7035,9 +7047,7 @@ export function createSourcingService(
             where: {
               AND: [
                 base,
-                t === "my_work"
-                  ? { ...tabWhere(t), ownerId: auth.user.id }
-                  : tabWhere(t),
+                t === "my_work" ? { ...tabWhere(t), ownerId: auth.user.id } : tabWhere(t),
               ],
             },
           }),
