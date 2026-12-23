@@ -84,8 +84,6 @@ export async function allowance(
     available,
     maximumInr,
     blockers,
-    card: digest(
-      stableStringify({ p, a, monthly, limit, spent, providerHeld, realUsed: real?.usedUsd, hold }),
-    ),
+    card: digest(stableStringify({ p, a, monthly, limit })),
   };
 }
