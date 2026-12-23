@@ -425,8 +425,8 @@ export function prospectCallingWindow(hours: HoursSettings) {
   const { staffShift, outbound } = hours;
   return {
     days: outbound.days.filter((day) => staffShift.days.includes(day)),
-    start: [staffShift.start, outbound.start, "09:00"].sort().at(-1)!,
-    end: [staffShift.end, outbound.end, "21:00"].sort()[0]!,
+    start: [staffShift.start, outbound.start, "09:00"].reduce((a, b) => (a > b ? a : b)),
+    end: [staffShift.end, outbound.end, "21:00"].reduce((a, b) => (a < b ? a : b)),
   };
 }
 
