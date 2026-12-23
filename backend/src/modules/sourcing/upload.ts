@@ -73,7 +73,9 @@ export async function readProspectUpload(input: { fileName: string; content: str
     const phone = phoneColumns
       .flatMap((index) =>
         textOf(row[index])
-          .replace(/[\[\]"]/g, "")
+          .replaceAll("[", "")
+          .replaceAll("]", "")
+          .replaceAll('"', "")
           .split(/[;,/\n]/),
       )
       .map((raw) => ({ raw, e164: toE164(raw) }))
