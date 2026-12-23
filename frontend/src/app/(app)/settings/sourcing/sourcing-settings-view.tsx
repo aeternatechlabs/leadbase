@@ -385,7 +385,7 @@ function SettingsForm({
                 <span>
                   <span className="block text-sm font-medium text-text">Fallback to manual</span>
                   <span className="mt-1 block text-13 text-text-muted">
-                    Use the agent's phone if the dialer fails.
+                    Use the agent&apos;s phone if the dialer fails.
                   </span>
                 </span>
                 <Switch
