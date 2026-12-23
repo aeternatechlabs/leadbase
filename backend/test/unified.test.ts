@@ -786,7 +786,7 @@ describe("T09 work clock", () => {
         { actorId: agent.id },
         closed,
       ),
-    ).rejects.toThrow(/Outside working hours/);
+    ).rejects.toThrow(/Outside staff shift/);
     await expect(
       services.sourcing.changeLine(
         authFor(admin, "Admin") as never,
