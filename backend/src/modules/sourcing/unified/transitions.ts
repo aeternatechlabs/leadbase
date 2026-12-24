@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
-import { POLICY_VERSION, istDate } from "@leadbase/shared";
+import { POLICY_VERSION, istDate, unansweredCallStatuses } from "@leadbase/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { assignmentSettings, recordDayPlan, workloadFor } from "./workload.js";
 
@@ -139,6 +139,41 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       });
       const lineId = req.lineId ?? locked.businessLineId;
       const transitionId = randomUUID();
+      // An attempt remains part of the prospect's history even after a line reset clears its
+      // current outcome. Use recorded customer activity, including older records with incomplete
+      // outcome metadata. A dial attempt that never reached the customer is not evidence of work.
+      const previouslyWorked = async () =>
+        locked.status === "retry" ||
+        locked.status === "follow_up" ||
+        locked.lastOutcome !== null ||
+        locked.unansweredAttempts > 0 ||
+        (await tx.prospect.count({
+          where: {
+            id: locked.id,
+            OR: [
+              { events: { some: { kind: "outcome" } } },
+              {
+                events: {
+                  some: {
+                    kind: { in: ["line_changed", "recycled", "unassigned"] },
+                    data: { path: ["previouslyWorked"], equals: true },
+                  },
+                },
+              },
+              {
+                calls: {
+                  some: {
+                    OR: [
+                      { outcome: { not: null } },
+                      { answeredAt: { not: null } },
+                      { status: { in: [...unansweredCallStatuses] } },
+                    ],
+                  },
+                },
+              },
+            ],
+          },
+        })) > 0;
       const finish = async (outcome: TransitionOutcome) => {
         if (req.requestKey) {
           await tx.assignmentReceipt.create({
@@ -193,6 +228,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           });
         }
         const fromOwnerId = locked.ownerId;
+        const worked = openTasks > 0 || (await previouslyWorked());
         const previousOwnerIds = fromOwnerId
           ? [...new Set([...locked.previousOwnerIds, fromOwnerId])]
           : locked.previousOwnerIds;
@@ -200,7 +236,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           where: { id: locked.id },
           data: {
             businessLineId: targetLineId,
-            status: targetId ? "assigned" : "pool",
+            status: targetId ? (worked ? "retry" : "assigned") : "pool",
             ownerId: targetId,
             assignedAt: targetId ? occurredAt : null,
             workDay: targetId ? (req.workDay ?? istDate(occurredAt)) : null,
@@ -296,6 +332,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
               fromLineId: locked.businessLineId,
               toLineId: targetLineId,
               tasksClosed: openTasks,
+              previouslyWorked: worked,
             },
           },
         ];
@@ -413,6 +450,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             kind: req.action === "recycle" ? "recycled" : "unassigned",
             detail: req.reason ?? null,
             result: "pool",
+            data: { previouslyWorked: locked.tasks.length > 0 || (await previouslyWorked()) },
           },
         });
         if (req.cancelOpenTasksReason) {
@@ -490,8 +528,19 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         planDay,
         istDate(occurredAt),
       );
+      // Returning a retry to the pool clears its owner and status, but keeps the outcome and
+      // unanswered-attempt count. Restore Retry on the next assignment so a reissue never becomes
+      // new, untouched work. Also repair records already left assigned by older transitions.
+      const statusToAssign = locked.tasks.length
+        ? "follow_up"
+        : (locked.status === "pool" ||
+              locked.status === "assigned" ||
+              locked.status === "follow_up") &&
+            (await previouslyWorked())
+          ? "retry"
+          : locked.status;
       const ongoing =
-        locked.status === "retry" || locked.status === "follow_up" || locked.tasks.length > 0;
+        statusToAssign === "retry" || statusToAssign === "follow_up" || locked.tasks.length > 0;
       if (
         !ongoing &&
         ((capacity.holdingLimit !== null && capacity.untouched >= capacity.holdingLimit) ||
@@ -514,11 +563,11 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           assignedBy: method,
           status:
             req.preserveStatus || ongoing
-              ? locked.status === "pool"
+              ? statusToAssign === "pool"
                 ? "assigned"
-                : locked.status
+                : statusToAssign
               : locked.tasks.length
-                ? locked.status
+                ? statusToAssign
                 : "assigned",
           businessLineId: lineId,
           previousOwnerIds,
@@ -607,7 +656,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           actorId: req.actorId,
           kind: "assigned",
           detail: fromOwnerId ? "transfer" : method,
-          result: locked.tasks.length ? locked.status : "assigned",
+          result: statusToAssign === "pool" ? "assigned" : statusToAssign,
         },
       });
       const kind = ongoing ? "carryover" : fromOwnerId ? "transfer_in" : "fresh";

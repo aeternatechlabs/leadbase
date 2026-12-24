@@ -129,7 +129,7 @@ export async function workloadFor(
       })
       .map((outcome) => outcome.prospectId),
   );
-  const untouched = owned.filter((p) => p.status === "assigned").length;
+  const untouched = owned.filter((p) => p.status === "assigned" && !p.tasks.length).length;
   const open = owned.length;
   return {
     limit,
