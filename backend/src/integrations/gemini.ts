@@ -85,8 +85,22 @@ export function parseReply(text: string): AiReply {
   };
 }
 
-export function createGeminiModel(apiKey: string, model: string): AiModel {
-  const ai = new GoogleGenAI({ apiKey, httpOptions: { timeout: 20_000 } });
+// Gemini answers 503 ("high demand") or 504 when it is busy: 2 of the first 3 production replies
+// on 24 Dec 2026. The SDK retries 408, 429 and 5xx with backoff; 3 attempts of at most 20 s each
+// keep the wait to about a minute before the conversation goes to a person. fetchImpl is for tests.
+export function createGeminiModel(
+  apiKey: string,
+  model: string,
+  fetchImpl?: typeof fetch,
+): AiModel {
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      timeout: 20_000,
+      retryOptions: { attempts: 3, initialDelay: 1, maxDelay: 4 },
+      ...(fetchImpl ? { fetch: fetchImpl } : {}),
+    },
+  });
   return {
     model,
     async generate({ system, turns }) {
