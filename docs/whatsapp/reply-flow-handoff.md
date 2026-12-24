@@ -10,22 +10,24 @@ Every statement below is one of three kinds, and the labels are used throughout:
 
 ## 1. Status at a glance
 
-| Item                                                                                      | Status                                                                                    |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
-| Flow decisions recorded in MASTER-PLAN §3.5, §11.1 steps 5 to 10, deferred list           | Done, merged in PR #30 (`f3366a0`)                                                        |
-| 20 WhatsApp templates reworded in everyday language                                       | Done, merged in PR #30                                                                    |
-| `seed-whatsapp` refreshes drafts never sent to Meta                                       | Done, merged in PR #30                                                                    |
-| Test fix: AI-call on-start consent check uses the real clock                              | Done, merged in PR #30                                                                    |
-| Native-speaker review of hi, kn, ta, te templates                                         | Owner said "will check later"                                                             |
-| Automatic first WhatsApp reply, clean variables, one follow-up, fallback tasks (Leadbase) | Done locally on `fix/whatsapp-auto-reply`; live setup pending                             |
-| Website change: confirmation email by channel, new updates label, version bump            | Done locally on `feat/leadbase-reply-form`; live setup pending                            |
-| Website repo address                                                                      | Verified: `C:\Workspace\aeterna-tech-labs-7`, `github.com/arun-aeterna/aeterna-tech-labs` |
-| Owner tasks outside the code (Meta, Vobiz, Vercel, lawyer, server)                        | **Pending**, owner (section 6.3)                                                          |
-| MASTER-PLAN §21 and the deferred list updated to record Leadbase completion               | Done locally, 18 Dec 2026                                                                 |
+| Item                                                                                      | Status                                                                                        |
+| ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Flow decisions recorded in MASTER-PLAN §3.5, §11.1 steps 5 to 10, deferred list           | Done, merged in PR #30 (`f3366a0`)                                                            |
+| 20 WhatsApp templates reworded in everyday language                                       | Done, merged in PR #30                                                                        |
+| `seed-whatsapp` refreshes drafts never sent to Meta                                       | Done, merged in PR #30                                                                        |
+| Test fix: AI-call on-start consent check uses the real clock                              | Done, merged in PR #30                                                                        |
+| Native-speaker review of hi, kn, ta, te templates                                         | Owner said "will check later"                                                                 |
+| Automatic first WhatsApp reply, clean variables, one follow-up, fallback tasks (Leadbase) | Live on production (PR #34); the first reply starts once Meta approves the template           |
+| Website change: confirmation email by channel, new updates label, version bump            | Live on the website since 21 Dec 2026 (PR #14), connected to Leadbase 24 Dec 2026             |
+| Website repo address                                                                      | Verified: `C:\Workspace\aeterna-tech-labs-7`, `github.com/arun-aeterna/aeterna-tech-labs`     |
+| Owner tasks outside the code (Meta, Vobiz, Vercel, lawyer, server)                        | Meta, Gemini, server and Vercel done 24 Dec 2026; template approval, Vobiz and lawyer pending |
+| MASTER-PLAN §21 and the deferred list updated to record Leadbase completion               | Done locally, 18 Dec 2026                                                                     |
 
 **Owner instruction, 17 Dec 2026:** there is no waiting for "Phase 9". Code work is complete on the two local branches. Production setup and live acceptance remain owner-only work and are not claimed here.
 
 **Leadbase validation, 18 Dec 2026:** the focused automatic-reply suite passed 31/31; the full repository suite passed 449 backend tests and 30 package tests; format, lint, typecheck and build passed; the final Playwright/axe run passed 38/38. The additive migration `20261218143000_whatsapp_auto_send_budget` was applied to `leadbase_test`. No additional migration was needed for the recovery fixes. An unknown delivery outcome creates one owner task to verify delivery and stops the automatic sequence. Fallback task creation and terminal send status are atomic. No production provider, website host or live customer test was performed.
+
+**Production, 24 Dec 2026:** the flow is live (PR #34, then PRs #46 and #47). The website posts each form to Leadbase. An Email-choice form created the lead, Email consent and owner notification, sent no WhatsApp, and both emails arrived. Inbound WhatsApp gets AI answers in about 2 seconds, laid out as a short answer, one list item per line and one next step, with Gemini retried when it is busy. Knowledge v2 says "within one working day". The payment method is on the "Aeterna Tech Labs" WhatsApp account (1160533353618640), which Leadbase uses; "Aeterna Tech Labs - Make" lists the same number and isn't used. Both enquiry templates (en) are with Meta, in review as Marketing. The automatic first reply and follow-up start once they are approved and synced with "Check status" in Templates, because Meta sends template webhooks only to the app's default (development) callback. Then request a Utility category review in WhatsApp Manager (Business Support → Template category updates): as Marketing, Meta can also refuse delivery under its marketing limits (error 131049), which Leadbase records as failed without an owner task.
 
 ## 2. The final flow (all Decided unless marked)
 
