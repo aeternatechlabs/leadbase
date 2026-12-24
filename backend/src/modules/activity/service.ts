@@ -364,6 +364,16 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
               : {}),
           },
         });
+        if (input.status === "open" && task.prospectId) {
+          await tx.prospect.updateMany({
+            where: {
+              id: task.prospectId,
+              ownerId: { not: null },
+              status: { in: ["assigned", "retry"] },
+            },
+            data: { status: "follow_up" },
+          });
+        }
         await writeAudit(tx, {
           ...meta,
           action: input.status === "done" ? "task.completed" : "task.updated",

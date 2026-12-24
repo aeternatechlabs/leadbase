@@ -455,7 +455,7 @@ export function PerformanceView() {
       label: "Follow-up",
       meaning: "Prospects with a scheduled next step, due today or later.",
       value: (r) => r.pending.due + r.pending.later,
-      link: (r) => prospects(`owner=${r.agent.id}&status=follow_up`),
+      link: (r) => pending(r, "follow_up"),
     },
     {
       id: "pendingTotal",

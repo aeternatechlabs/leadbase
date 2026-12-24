@@ -327,7 +327,7 @@ export const prospectQuerySchema = z.object({
    * Team performance "Pending now" (owner decision, 5 Dec 2026): a person's untouched prospects,
    * retries, or open prospects whose next step is due by today or later. Live, not by dates.
    */
-  pending: z.enum(["untouched", "retry", "due", "later", "total"]).optional(),
+  pending: z.enum(["untouched", "retry", "due", "later", "follow_up", "total"]).optional(),
   pendingBy: z.string().max(64).optional(),
   /** A "Needs attention" item; `attentionTeam` picks the team (admins and managers only) */
   attention: z.enum(["old_untouched", "recycled", "overdue"]).optional(),
@@ -488,6 +488,7 @@ export function attentionWhere(
       return {
         ownerId: { in: ownerIds },
         status: "assigned",
+        tasks: { none: { status: "open" } },
         assignedAt: { lt: new Date(now.getTime() - attentionAgeDays * DAY_MS) },
       };
     case "recycled":
@@ -514,7 +515,7 @@ export function attentionWhere(
 export function tabWhere(tab: NonNullable<ProspectQuery["tab"]>): Prisma.ProspectWhereInput {
   switch (tab) {
     case "to_call":
-      return { status: "assigned" };
+      return { status: "assigned", tasks: { none: { status: "open" } } };
     case "my_work":
       return { status: { in: ["assigned", "retry", "follow_up"] } };
     case "unassigned":
@@ -522,9 +523,12 @@ export function tabWhere(tab: NonNullable<ProspectQuery["tab"]>): Prisma.Prospec
     case "awaiting":
       return { status: "assigned", tasks: { none: { status: "open" } } };
     case "retry":
-      return { status: "retry" };
+      return { status: "retry", tasks: { none: { status: "open" } } };
     case "follow_ups":
-      return { status: "follow_up" };
+      return {
+        status: { in: ["assigned", "retry", "follow_up"] },
+        tasks: { some: { status: "open" } },
+      };
     case "converted":
       return { status: "converted" };
     case "closed":
@@ -549,6 +553,7 @@ export function pendingWhere(
   const groups = {
     untouched: { ownerId: userId, status: "assigned", tasks: { none: { status: "open" } } },
     retry: { ownerId: userId, status: "retry", tasks: { none: { status: "open" } } },
+    follow_up: { ...open, tasks: { some: { status: "open" } } },
     due: { ...open, tasks: { some: { status: "open", dueAt: { lte: endOfToday } } } },
     later: {
       ...open,
@@ -1263,7 +1268,7 @@ export function createSourcingService(
     if (q.view === "pool") and.push({ status: "pool" });
     if (q.assignedBefore) and.push({ assignedAt: { lt: istDayStart(q.assignedBefore) } });
     if (ownAct) and.push(ownAct);
-    if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, status: "follow_up" });
+    if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, ...tabWhere("follow_ups") });
     if (q.tab)
       and.push(
         q.tab === "my_work" ? { ...tabWhere(q.tab), ownerId: auth.user.id } : tabWhere(q.tab),
@@ -3468,7 +3473,7 @@ export function createSourcingService(
       });
       const held = await prisma.prospect.groupBy({
         by: ["ownerId"],
-        where: { status: "assigned", ownerId: { in: users.map((u) => u.id) } },
+        where: { ...tabWhere("awaiting"), ownerId: { in: users.map((u) => u.id) } },
         _count: true,
       });
       return users.map(({ roleRef, teamId, ...u }) => ({
@@ -6616,7 +6621,7 @@ export function createSourcingService(
       const members = users.filter((u) => linesOf(u, s).includes(lineId));
       const held = await prisma.prospect.groupBy({
         by: ["ownerId"],
-        where: { status: "assigned", ownerId: { in: members.map((u) => u.id) } },
+        where: { ...tabWhere("awaiting"), ownerId: { in: members.map((u) => u.id) } },
         _count: true,
       });
       return members.map((u) => ({
@@ -6631,8 +6636,9 @@ export function createSourcingService(
 
     /**
      * Change business line (owner decision, 5 Dec 2026), a bulk action under the distribution
-     * lock. Each moved prospect starts again in the target line: in the pool, or assigned and
-     * untouched, with its outcome, reasons, qualification and first call cleared and its open tasks
+     * lock. Each moved prospect starts again in the target line: in the pool, assigned for a first
+     * attempt, or awaiting a retry if previously worked. Its outcome, reasons, qualification and
+     * first call are cleared and its open tasks
      * closed; its unanswered attempts are kept, since they are about the phone. Prospects with no
      * phone move but stay in the pool. Daily limits are ignored and the distribution turn is not
      * changed.

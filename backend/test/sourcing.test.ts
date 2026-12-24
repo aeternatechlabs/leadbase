@@ -2278,6 +2278,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   });
 
   it("holds a Run now for review: release, assign or discard, and never buys a discarded place again", async () => {
+    await setSourcing({ distributionTime: "00:00" });
     const a = await member("agent@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
     });
@@ -2864,7 +2865,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     const moved = await prisma.prospect.findUniqueOrThrow({ where: { id: worked } });
     expect(moved).toMatchObject({
       businessLineId: STUDY,
-      status: "assigned",
+      status: "retry",
       lastOutcome: null,
       qualifiedAt: null,
       firstCallAt: null,
@@ -3341,23 +3342,113 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
 
   it("shows Pending now and Needs attention numbers that equal the lists they open", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent");
     const now = Date.now();
     await make({ ownerId: a.id, status: "assigned", assignedAt: new Date(now - 10 * 86_400_000) });
-    await make({ ownerId: a.id, status: "retry" });
-    const due = await make({ ownerId: a.id, status: "follow_up" });
+    await make({ ownerId: a.id, status: "retry", assignedAt: new Date(now) });
+
+    // A retry that is recycled and reissued must keep its status. Existing assigned rows with an
+    // unanswered outcome are repaired when they are transferred as well.
+    const recycledRetry = await make({
+      ownerId: a.id,
+      status: "retry",
+      lastOutcome: "busy",
+      unansweredAttempts: 1,
+    });
+    await services.unified.transitions.transition({
+      prospectId: recycledRetry,
+      action: "recycle",
+      actorId: null,
+      occurredAt: new Date(now),
+    });
+    await services.unified.transitions.transition({
+      prospectId: recycledRetry,
+      action: "assign",
+      actorId: adminId,
+      toOwnerId: b.id,
+      method: "distribution",
+      occurredAt: new Date(now),
+    });
+    const staleAssignedRetry = await make({
+      ownerId: a.id,
+      status: "assigned",
+      assignedAt: new Date(now),
+    });
+    await prisma.prospectEvent.create({
+      data: {
+        prospectId: staleAssignedRetry,
+        kind: "outcome",
+        detail: "no_answer",
+        result: "retry",
+      },
+    });
+    await services.unified.transitions.transition({
+      prospectId: staleAssignedRetry,
+      action: "transfer",
+      actorId: adminId,
+      toOwnerId: b.id,
+      occurredAt: new Date(now),
+    });
+    expect(
+      await prisma.prospect.findMany({
+        where: { id: { in: [recycledRetry, staleAssignedRetry] } },
+        select: { status: true, lastOutcome: true },
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        { status: "retry", lastOutcome: "busy" },
+        { status: "retry", lastOutcome: null },
+      ]),
+    );
+
+    const due = await make({ ownerId: a.id, status: "retry", assignedAt: new Date(now) });
     await task(due, a.id, new Date(now - 30 * 3_600_000));
-    const later = await make({ ownerId: a.id, status: "follow_up" });
+    const later = await make({ ownerId: a.id, status: "follow_up", assignedAt: new Date(now) });
     await task(later, a.id, new Date(now + 2 * 86_400_000));
     const gone = await make({ status: "pool" });
     await prisma.prospectEvent.create({
       data: { prospectId: gone, userId: a.id, kind: "recycled" },
     });
     const report = (await admin.get("/api/team-performance")).body as {
-      rows: { agent: { id: string }; pending: Record<string, number> }[];
+      rows: {
+        agent: { id: string };
+        pending: Record<string, number>;
+        today: { untouched: number };
+      }[];
       attention: { oldUntouched: number; recycledThisWeek: number; overdueFollowUps: number };
     };
     const row = report.rows.find((r) => r.agent.id === a.id);
     expect(row?.pending).toEqual({ untouched: 1, retry: 1, due: 1, later: 1, total: 4 });
+    expect(row?.today.untouched).toBe(1);
+    expect(report.rows.find((r) => r.agent.id === b.id)?.pending).toEqual({
+      untouched: 0,
+      retry: 2,
+      due: 0,
+      later: 0,
+      total: 2,
+    });
+    expect(report.rows.find((r) => r.agent.id === b.id)?.today.untouched).toBe(0);
+    const retryList = (await admin.get("/api/sourcing/prospects?tab=retry")).body as {
+      total: number;
+    };
+    const untouchedList = (await admin.get("/api/sourcing/prospects?tab=awaiting")).body as {
+      total: number;
+    };
+    expect(retryList.total).toBe(3);
+    expect(untouchedList.total).toBe(1);
+    const followList = await admin.get("/api/sourcing/prospects?tab=follow_ups");
+    expect(followList.body.total).toBe(2);
+    const followLink = await admin.get(
+      `/api/sourcing/prospects?pending=follow_up&pendingBy=${a.id}`,
+    );
+    expect(followLink.body.total).toBe(2);
+    const inventory = await services.unified.inventory(adminAuth());
+    expect(inventory.counts).toMatchObject({
+      awaiting_first_action: 1,
+      retry: 3,
+      follow_up: 2,
+      activeOwned: 6,
+    });
     for (const [group, n] of Object.entries(row?.pending ?? {})) {
       const list = (await admin.get(`/api/sourcing/prospects?pending=${group}&pendingBy=${a.id}`))
         .body as { total: number };
@@ -3365,7 +3456,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     }
     expect(report.attention).toMatchObject({
       oldUntouched: 1,
-      recycledThisWeek: 1,
+      recycledThisWeek: 2,
       overdueFollowUps: 1,
     });
     const items = [
@@ -3379,6 +3470,27 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       };
       expect(list.total, kind).toBe(n);
     }
+  });
+
+  it("restores retry after returning worked prospects that have no outcome metadata", async () => {
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const b = await member("b@aeternatechlabs.com", "Lead gen agent");
+    const id = await make({ ownerId: a.id, status: "retry", assignedAt: new Date() });
+    await services.unified.transitions.transition({
+      prospectId: id,
+      actorId: adminId,
+      action: "remove",
+    });
+    await services.unified.transitions.transition({
+      prospectId: id,
+      actorId: adminId,
+      action: "assign",
+      toOwnerId: b.id,
+    });
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id } })).toMatchObject({
+      status: "retry",
+      ownerId: b.id,
+    });
   });
 
   it("narrows Needs attention to the chosen line, like the list it opens", async () => {

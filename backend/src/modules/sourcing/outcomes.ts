@@ -180,11 +180,19 @@ export async function applyProspectOutcome(
         reasons: [input.outcome],
       },
     });
+  const hasOpenTask = keepsTask(input.outcome)
+    ? Boolean(
+        await tx.task.findFirst({
+          where: { prospectId: p.id, status: "open" },
+          select: { id: true },
+        }),
+      )
+    : false;
   const r = applyOutcome(
     input.outcome,
     p.unansweredAttempts,
     input.unansweredBeforeClose,
-    p.status as ProspectStatus,
+    (hasOpenTask ? "follow_up" : p.status === "follow_up" ? "retry" : p.status) as ProspectStatus,
   );
   await tx.prospect.update({
     where: { id: p.id },
