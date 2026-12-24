@@ -2278,6 +2278,7 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   });
 
   it("holds a Run now for review: release, assign or discard, and never buys a discarded place again", async () => {
+    await setSourcing({ distributionTime: "00:00" });
     const a = await member("agent@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
     });
