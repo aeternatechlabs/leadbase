@@ -30,7 +30,20 @@ export type AiModel = {
 export const replySchema: Schema = {
   type: Type.OBJECT,
   properties: {
-    reply: { type: Type.STRING, description: "The message to send to the customer." },
+    reply: {
+      type: Type.STRING,
+      description: "The direct answer to the customer: one or two short sentences, plain text.",
+    },
+    points: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description:
+        "Services, steps or options to show as a list, a few words each, with no dash or number. Empty when there are fewer than 3.",
+    },
+    nextStep: {
+      type: Type.STRING,
+      description: "One short closing question or next step, or an empty string.",
+    },
     language: {
       type: Type.STRING,
       description:
@@ -54,8 +67,26 @@ export const replySchema: Schema = {
         "When handoff is true, one of: price, negotiation, complaint, legal, human_request, other. Otherwise null.",
     },
   },
-  required: ["reply", "language", "intent", "confidence", "handoff", "handoffReason"],
-  propertyOrdering: ["reply", "language", "intent", "confidence", "handoff", "handoffReason"],
+  required: [
+    "reply",
+    "points",
+    "nextStep",
+    "language",
+    "intent",
+    "confidence",
+    "handoff",
+    "handoffReason",
+  ],
+  propertyOrdering: [
+    "reply",
+    "points",
+    "nextStep",
+    "language",
+    "intent",
+    "confidence",
+    "handoff",
+    "handoffReason",
+  ],
 };
 
 export function costMicroUsd(u: AiUsage): number {
@@ -66,17 +97,38 @@ export function costMicroUsd(u: AiUsage): number {
   );
 }
 
+// Customers read WhatsApp on a phone and skim. The model gives the answer, the list items and the
+// next step separately, and the layout is fixed here: blank lines between parts, one item per line.
+function layout(answer: string, points: unknown, nextStep: unknown): string {
+  const items = (Array.isArray(points) ? (points as unknown[]) : [])
+    .filter((p): p is string => typeof p === "string")
+    .map((p) =>
+      p
+        .replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "")
+        .replace(/\s+/g, " ")
+        .trim(),
+    )
+    .filter(Boolean);
+  return [
+    answer.trim(),
+    items.map((p) => `- ${p}`).join("\n"),
+    typeof nextStep === "string" ? nextStep.trim() : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 /** Reads the model's JSON, tolerating stray fences. Throws when it is not the expected shape. */
 export function parseReply(text: string): AiReply {
   const raw = text
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/```$/, "");
-  const v = JSON.parse(raw) as Partial<AiReply>;
+  const v = JSON.parse(raw) as Partial<AiReply> & { points?: unknown; nextStep?: unknown };
   if (typeof v.reply !== "string" || typeof v.language !== "string")
     throw new Error("AI reply is missing fields");
   return {
-    reply: v.reply.trim(),
+    reply: layout(v.reply, v.points, v.nextStep),
     language: v.language.trim().toLowerCase().slice(0, 5),
     intent: typeof v.intent === "string" ? v.intent : "other",
     confidence: typeof v.confidence === "number" ? Math.max(0, Math.min(1, v.confidence)) : 0,
