@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createGeminiModel } from "./gemini.js";
+import { createGeminiModel, parseReply } from "./gemini.js";
 
 // Gemini answers 503 or 504 when it is busy. A busy model is retried a few times before the
 // conversation goes to a person; a bad request is not retried.
@@ -55,6 +55,21 @@ function fakeGemini(statuses: number[]) {
     calls: () => calls,
   };
 }
+
+// Customers skim WhatsApp on a phone, so the layout is fixed in code, not left to the model.
+describe("the WhatsApp reply layout", () => {
+  it("puts the answer, one item per line and the next step apart", () => {
+    const text = JSON.stringify({
+      ...answer,
+      reply: "We build software for businesses. ",
+      points: ["- Web development", "2. Mobile  apps", "", "Business automation"],
+      nextStep: "Which one do you need?",
+    });
+    expect(parseReply(text).reply).toBe(
+      "We build software for businesses.\n\n- Web development\n- Mobile apps\n- Business automation\n\nWhich one do you need?",
+    );
+  });
+});
 
 describe("Gemini when it is busy", () => {
   it("retries a 503 and returns the reply", async () => {
