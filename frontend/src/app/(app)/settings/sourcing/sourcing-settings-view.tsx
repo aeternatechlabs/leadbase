@@ -8,6 +8,9 @@ import {
   callModes,
   can,
   defaults,
+  languageLabels,
+  states,
+  type Language,
   teamCallBlockLabels,
   websiteRuleLabels,
   websiteRules,
@@ -93,14 +96,8 @@ const numbers: {
   step?: string;
   min: number;
 }[] = [
-  // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
-  {
-    key: "dailyLimit",
-    label: "Agent daily limit",
-    hint: "New prospects only.",
-    min: 0,
-  },
-  { key: "teamLeadDailyLimit", label: "Team lead daily limit", min: 0 },
+  // The daily allowance and holding capacity are set on teams and employee profiles
+  // (OUTREACH-BLUEPRINT §3.2, §3.4).
   {
     key: "refillDays",
     label: "Refill stock (days)",
@@ -151,6 +148,70 @@ const times: { key: TimeKey; label: string }[] = [
 
 /** Shown wherever Automatic is greyed out (§11.5 step 11). */
 const LOCKED = teamCallBlockLabels.automatic_unavailable;
+
+/** The languages the profile form suggests states for (OUTREACH-BLUEPRINT §3.4). */
+const mapLanguages: Language[] = ["kn", "te", "ta", "hi", "en"];
+
+/**
+ * Language suggestions (§3.4): picking a language on an employee's profile fills in these states
+ * as suggestions. Language is never a matching filter and never stored as a customer's language.
+ */
+function LanguageMap({
+  value,
+  onChange,
+}: {
+  value: Record<string, string[]>;
+  onChange: (next: Record<string, string[]>) => void;
+}) {
+  const stateEntries = Object.entries(states);
+  return (
+    <div className="grid gap-2 border-t border-border pt-4">
+      <p className="text-sm font-medium text-text">Language suggestions</p>
+      <p className="text-13 text-text-muted">
+        States suggested when a manager picks an employee&apos;s language. Never used for matching.
+      </p>
+      <div className="grid gap-1">
+        {mapLanguages.map((lang) => {
+          const picked = value[lang] ?? [];
+          return (
+            <details key={lang} className="rounded-input border border-border px-3 py-2">
+              <summary className="flex min-h-10 cursor-pointer items-center justify-between gap-3 text-sm">
+                <span className="font-medium text-text">{languageLabels[lang]}</span>
+                <span className="text-13 text-text-muted">
+                  {picked.length
+                    ? picked.map((c) => states[c as keyof typeof states] ?? c).join(", ")
+                    : "No suggestion"}
+                </span>
+              </summary>
+              <div
+                className="mt-2 flex flex-wrap gap-1.5"
+                role="group"
+                aria-label={`States suggested for ${languageLabels[lang]}`}
+              >
+                {stateEntries.map(([code, name]) => (
+                  <ChipToggle
+                    key={code}
+                    on={picked.includes(code)}
+                    onClick={() =>
+                      onChange({
+                        ...value,
+                        [lang]: picked.includes(code)
+                          ? picked.filter((x) => x !== code)
+                          : [...picked, code],
+                      })
+                    }
+                  >
+                    {name}
+                  </ChipToggle>
+                ))}
+              </div>
+            </details>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function SettingsForm({
   initial,
@@ -291,32 +352,17 @@ function SettingsForm({
       {section === "agents" ? (
         <>
           <FieldsetCard title="Assignment & follow-up rules">
+            <p className="text-13 text-text-muted">
+              Daily allowance and holding capacity are set per team in Settings → Teams and per
+              employee in Lead sourcing → Employees.
+            </p>
             <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-              {numericFields(["dailyLimit", "teamLeadDailyLimit"])}
-              <Field
-                id="ss-holdingLimit"
-                label="Untouched queue limit"
-                hint="Blank means unlimited."
-                error={errors.holdingLimit?.[0]}
-              >
-                <Input
-                  id="ss-holdingLimit"
-                  type="number"
-                  min={0}
-                  max={10000}
-                  placeholder="No limit"
-                  value={s.holdingLimit ?? ""}
-                  onChange={(event) =>
-                    setS({
-                      ...s,
-                      holdingLimit: event.target.value === "" ? null : Number(event.target.value),
-                    })
-                  }
-                  className="w-full max-w-44"
-                />
-              </Field>
               {numericFields(["recycleDays", "unansweredBeforeClose"])}
             </div>
+            <LanguageMap
+              value={s.languageStates}
+              onChange={(languageStates) => setS({ ...s, languageStates })}
+            />
             <div className="grid items-start gap-4 border-t border-border pt-4 sm:grid-cols-2">
               {capabilities && canChangeAutomation ? (
                 <AssignmentAutomation c={capabilities} />

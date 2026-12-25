@@ -8,8 +8,11 @@ import type {
   CompanySearchCounts,
   CompanySearchDraft,
   CompanySearchPreview,
+  Industry,
+  LineShare,
   LineStage,
   MoveSkipReason,
+  ProfileInput,
   RunPlaceDecision,
   TeamCallBlock,
   TeamCallOutcome,
@@ -31,6 +34,9 @@ export type BusinessLine = {
   lostReasons: string[];
   /** Which prospects are handed out automatically (owner decision, 5 Dec 2026) */
   websiteRule: WebsiteRule;
+  /** The line's catalogue (OUTREACH-BLUEPRINT §3.3) */
+  industries: Industry[];
+  products: string[];
 };
 
 export type Run = {
@@ -324,10 +330,8 @@ export type CallOutcomeBody = {
 };
 
 export type SourcingSettings = {
-  dailyLimit: number;
   recycleDays: number;
   unansweredBeforeClose: number;
-  holdingLimit?: number | null;
   distributionTime: string;
   searchTime: string;
   attentionTime: string;
@@ -339,12 +343,33 @@ export type SourcingSettings = {
   monthlyBudgetUsd: number;
   companySizeEnrichment: boolean;
   defaultLineId: string;
-  teamLeadDailyLimit: number;
+  /** Suggested states per language for the profile form (OUTREACH-BLUEPRINT §3.4) */
+  languageStates: Record<string, string[]>;
   refillDays: number;
   areaCooldownDays: number;
   /** Phase 8A.1 call modes (§11.5 step 11) */
   defaultCallMode: CallMode;
   manualFallback: boolean;
+};
+
+/** An employee's profile in effect (OUTREACH-BLUEPRINT §3.4). */
+export type EffectiveProfile = {
+  allowance: number;
+  holding: number;
+  shiftStart: string;
+  shiftEnd: string;
+  workingDays: number[];
+  leaveDays: string[];
+  teamActive: boolean;
+  automatic: boolean;
+  shares: LineShare[];
+};
+
+/** The employee's own view on their Prospects page, read-only. */
+export type MyProfile = EffectiveProfile & {
+  team: Ref | null;
+  languages: string[];
+  shares: (LineShare & { lineName: string; industries: string[]; websiteRule: string })[];
 };
 
 export type SourcingAgent = {
@@ -359,9 +384,17 @@ export type SourcingAgent = {
   dailyLimitOverride: number | null;
   role: string;
   team: Ref | null;
+  /** Saved profile values; null or empty uses the team's (OUTREACH-BLUEPRINT §3.4) */
+  holdingCapacityOverride: number | null;
+  shiftStart: string | null;
+  shiftEnd: string | null;
+  workingDays: number[];
+  leaveDays: string[];
   /** The lines distribution uses: their own, or the default line */
   effectiveLineIds: string[];
   effectiveLimit: number;
+  /** The values in effect after team defaults */
+  profile: EffectiveProfile;
   /** Untouched prospects held now */
   untouched: number;
   /** The agent's own call mode; null uses the default */
@@ -509,6 +542,7 @@ export const sourcingKeys = {
   check: (id: string) => ["sourcing", "check", id] as const,
   settings: ["settings", "sourcing"] as const,
   agents: ["sourcing", "agents"] as const,
+  myProfile: ["sourcing", "my-profile"] as const,
   performance: (q: string) => ["team-performance", q] as const,
   queue: ["dialer", "prospect-queue"] as const,
   attempt: ["sourcing", "manual-attempt"] as const,
@@ -1187,6 +1221,25 @@ export const sourcingApi = {
       >
     >,
   ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
+  updateProfile: ({ id, ...body }: ProfileInput & { id: string }) =>
+    api<{ profile: EffectiveProfile }>(`/api/sourcing/employees/${id}/profile`, {
+      method: "PUT",
+      body,
+    }),
+  requestChange: (message: string) =>
+    api<{ requested: number }>("/api/sourcing/my-profile/change-request", {
+      method: "POST",
+      body: { message },
+    }),
+  updateCatalogue: ({
+    id,
+    ...body
+  }: {
+    id: string;
+    industries: Industry[];
+    products: string[];
+  }) =>
+    api<{ line: BusinessLine }>(`/api/business-lines/${id}/catalogue`, { method: "PUT", body }),
   createLine: (body: LineBody) =>
     api<{ line: BusinessLine }>("/api/business-lines", { method: "POST", body }),
   updateLine: (id: string, body: LineBody) =>
