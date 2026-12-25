@@ -7,7 +7,7 @@ Date: 25 December 2026. Owner-approved direction from the 25 Dec 2026 discussion
 - **This blueprint is final.** It replaces `docs/OUTREACH-AUTOMATION-FINAL.md` (moved to `docs/archive/` in phase O1). Where `docs/MASTER-PLAN.md` says something different about sourcing, assignment, calling numbers, AI calls, email, WhatsApp, website enquiries or n8n, this blueprint wins.
 - **No n8n.** MASTER-PLAN Phase 7 (n8n) is cancelled. Every scheduled job runs in the existing pg-boss worker (phase O4 moves the §14 jobs there).
 - **Reuse first.** Reuse existing functionality wherever possible and implement only the missing features and necessary fixes. No rebuilding of working integrations (Apify, Sarvam, Meta, Vobiz, Plivo, R2, Microsoft Graph mail). Extend the module, job, page or function listed in §10.1 instead of adding a parallel one. If existing code turns out not to work, fix it in place.
-- Build order: phases O1 to O6 (section 10), one chat per phase, one branch per phase. Phase 8 (Outlook booking) and Phase 9 (go-live) in MASTER-PLAN come after O6.
+- Build order: phases O1 to O6 (section 10), one chat per phase, one branch per phase, each branched from the one before and merged into `main` once, after O6. Phase 8 (Outlook booking) and Phase 9 (go-live) in MASTER-PLAN come after O6.
 - "Code:" marks a fact read in this repository on 25 Dec 2026. "Web:" marks a fact checked in an official or provider source on 25 Dec 2026.
 
 ## 1. Final decisions
@@ -673,7 +673,7 @@ One backend module defines these terms, and every count in the CRM uses it.
 
 ## 10. Phases
 
-Each phase runs in a new chat, on one branch created from `main`. Once its inputs are given, the phase is built end to end without stopping. The order is fixed: each phase starts only after the previous one is merged.
+Each phase runs in a new chat, on its own branch. O1 branches from `main`; each later phase branches from the previous phase's branch, so `phase-o6-ai-calls` holds every phase (owner decision, 25 Dec 2026). Nothing is pushed until O6 is built. Then the owner pushes `phase-o6-ai-calls`, opens one PR into `main` and squash-merges it. If `main` changes meanwhile, merge `main` into the current phase branch before the final push. Once its inputs are given, a phase is built end to end without stopping. The order is fixed: each phase starts only after the previous one is built and committed.
 
 | Phase | Branch                        | Contents                                                                                  | Sections               |
 | ----- | ----------------------------- | ----------------------------------------------------------------------------------------- | ---------------------- |
@@ -943,7 +943,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 | WhatsApp              | Unchanged (Meta daily cap ₹100)                                                                                                                         |
 | 140 number            | Plivo and DLT charges, quoted during KYC                                                                                                                |
 
-### 11.3 Switches to turn on after each phase is deployed
+### 11.3 Switches to turn on after the final deploy, in phase order
 
 | After | Owner does                                                                                                                          |
 | ----- | ----------------------------------------------------------------------------------------------------------------------------------- |
@@ -973,14 +973,15 @@ We are executing Phase O1 of docs/OUTREACH-BLUEPRINT.md §10.
 The blueprint is final. Read docs/MASTER-PLAN.md only for topics the blueprint does
 not cover; where they differ, the blueprint wins. n8n is not used.
 
-1. Run git fetch, then check §13 and git log origin/main. For O2 onward, the previous
-   phase's branch must be merged into origin/main. If it is, set its §13 row to "Done"
-   in this phase's first commit. If it is not, stop and tell me what is missing.
+1. Run git fetch, then check §13 and git log. For O2 onward, the previous phase's §13
+   row must be "Built, merge pending" and its branch must exist locally with a clean
+   working tree. If not, stop and tell me what is missing.
 2. If the phase lists inputs, ask for all of them at once as one numbered list, with
    the exact steps for each and where it goes. Never ask me to paste secrets into
    chat. Write no code until I reply. If the phase has no inputs, start at once.
 3. Check that each input works, without printing secret values.
-4. Create the phase branch from the latest main and build the whole phase end to end
+4. Create the phase branch from the previous phase's branch (O1: from the latest main)
+   and build the whole phase end to end
    in one go. Do not stop for decisions the blueprint already makes. Reuse existing
    functionality wherever possible and implement only the missing features and
    necessary fixes. No rebuilding of working integrations. Start from the code listed
@@ -994,8 +995,9 @@ not cover; where they differ, the blueprint wins. n8n is not used.
    suite.
 6. As the last commit on the branch, set this phase's §13 row to "Built, merge pending"
    with today's date and a one-line note (what was built, test counts). Then report
-   briefly: what was built, the test results, anything I must do, and the branch to
-   push, open one PR for and squash-merge. Never push.
+   briefly: what was built, the test results and anything I must do. Never push.
+   After O6 only, tell me to push phase-o6-ai-calls, open one PR into main and
+   squash-merge it.
 
 If something in the blueprint is impossible or wrong, stop, explain why with sources,
 and wait for my decision.
@@ -1010,8 +1012,8 @@ For O1 only: local `main` holds uncommitted work. Run `git fetch`, then `git sta
 Each row moves through three statuses:
 
 1. **Not started.**
-2. **Built, merge pending:** set by the phase's own last commit.
-3. **Done:** set in the first commit of the next session, once that session confirms the branch is merged into `origin/main`. CLAUDE.md makes every session run this check, so O6 gets marked too.
+2. **Built, merge pending:** set by the phase's own last commit. The branch stays local until O6 is built.
+3. **Done:** set for every O-phase in the first commit of the session after the final merge, once it confirms `phase-o6-ai-calls` is merged into `origin/main`.
 
 | Phase                                                             | Status               | Completed on | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------- | -------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

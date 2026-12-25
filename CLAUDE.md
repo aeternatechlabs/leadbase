@@ -12,7 +12,7 @@ Leadbase is the internal AI CRM for Aeterna Tech Labs. `docs/OUTREACH-BLUEPRINT.
 - Write meaningful tests only for business rules, security and integrations (MASTER-PLAN §16 scope). No tests for simple UI, styling, pass-through code or framework behaviour, no snapshots, no coverage target.
 - A phase is done when format, lint, typecheck, unit and integration tests and build pass, the Playwright specs listed for that phase pass with axe on the pages it changed, and its "Done when" checks pass. Run these once, at the end of the phase. The full e2e suite runs once, before go-live.
 - When a phase is complete, update its tracker row as the last commit on the branch: OUTREACH-BLUEPRINT §13 for O-phases ("Built, merge pending"), MASTER-PLAN §21 for the others.
-- At the start of every session, run `git fetch`. Any OUTREACH-BLUEPRINT §13 row marked "Built, merge pending" whose branch is merged into `origin/main` is set to "Done" in that session's first commit.
+- At the start of every session, run `git fetch`. O-phases are built on stacked branches and merged into `main` once, after O6 (owner decision, 25 Dec 2026). A new O-phase starts when the previous phase's OUTREACH-BLUEPRINT §13 row is "Built, merge pending" and its branch exists locally. After the final merge, the next session sets every merged O-row to "Done" in its first commit.
 
 ## Secrets
 - Never ask for secrets in chat, never print them, never commit them. Secrets live in `backend/.env` locally and `/opt/leadbase/.env` on the server.
@@ -20,10 +20,10 @@ Leadbase is the internal AI CRM for Aeterna Tech Labs. `docs/OUTREACH-BLUEPRINT.
 
 ## Git
 - The owner creates the remote and pushes. Never push.
-- `main` is protected. One branch per phase, created from `main`: `phase-<n>-<topic>` (e.g. `phase-o1-calling-numbers`). Small fixes between phases use one `fix/…` or `docs/…` branch.
+- `main` is protected. One branch per phase: `phase-<n>-<topic>` (e.g. `phase-o1-calling-numbers`). O1 branches from `main`; each later O-phase branches from the previous O-phase branch. Other phases branch from `main`. Small fixes between phases use one `fix/…` or `docs/…` branch.
 - Small commits, one logical change each, Conventional Commits, lowercase imperative, e.g. `feat(api): add whatsapp webhook signature check`.
 - Never add `Co-Authored-By`, "Generated with Claude Code" or any AI attribution to commits or PRs.
-- When the phase is done, tell the owner to push the one branch, open one PR and squash-merge it.
+- When an O-phase is done, do not ask for a push; the next phase continues in a new chat. After O6, tell the owner to push `phase-o6-ai-calls` (it holds every O-phase), open one PR into `main` and squash-merge it. If `main` changed meanwhile, merge `main` into the current phase branch first. For other phases, tell the owner to push the one branch, open one PR and squash-merge it.
 - CI on the PR runs format, lint, typecheck, unit/integration tests and build. The phase's Playwright specs and axe run locally as part of the phase done check, not in CI. If an e2e test is flaky (fails on working code), fix it once; if it stays flaky, delete it.
 
 ## Commands
