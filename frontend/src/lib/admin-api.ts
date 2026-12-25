@@ -15,7 +15,21 @@ export type Role = {
   userCount: number;
   permissions: PermissionMap;
 };
-export type Team = { id: string; name: string; memberCount: number };
+/** A team with its managers and member defaults (OUTREACH-BLUEPRINT §3.2). */
+export type Team = {
+  id: string;
+  name: string;
+  memberCount: number;
+  active: boolean;
+  officeLocation: string | null;
+  managers: { id: string; name: string }[];
+  dailyAllowance: number;
+  holdingCapacity: number;
+  shiftStart: string;
+  shiftEnd: string;
+  workingDays: number[];
+};
+export type TeamFields = Omit<Team, "id" | "memberCount" | "managers"> & { managerIds: string[] };
 export type User = {
   id: string;
   name: string;
@@ -138,10 +152,10 @@ export const adminApi = {
         ),
       },
     }),
-  createTeam: (name: string) =>
-    api<{ team: Team }>("/api/teams", { method: "POST", body: { name } }),
-  renameTeam: ({ id, name }: { id: string; name: string }) =>
-    api<{ team: Team }>(`/api/teams/${id}`, { method: "PATCH", body: { name } }),
+  createTeam: (team: TeamFields) =>
+    api<{ team: Team }>("/api/teams", { method: "POST", body: team }),
+  updateTeam: ({ id, ...team }: TeamFields & { id: string }) =>
+    api<{ team: Team }>(`/api/teams/${id}`, { method: "PATCH", body: team }),
   deleteTeam: (id: string) => api(`/api/teams/${id}`, { method: "DELETE" }),
 };
 
