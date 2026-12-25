@@ -936,6 +936,186 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
   );
 }
 
+type IndustryDraft = { id: string; name: string; keywords: string; categories: string };
+
+const splitList = (text: string) => [
+  ...new Set(
+    text
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean),
+  ),
+];
+
+/**
+ * A line's catalogue (OUTREACH-BLUEPRINT §3.3): industries with search keywords and optional
+ * Google categories, and the products and services the line sells. Employee targeting picks from
+ * these industries.
+ */
+function CatalogueEditor({ line, onDone }: { line: BusinessLine; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [industries, setIndustries] = useState<IndustryDraft[]>(
+    line.industries.map((i) => ({
+      id: i.id,
+      name: i.name,
+      keywords: i.keywords.join(", "),
+      categories: i.categories.join(", "),
+    })),
+  );
+  const [products, setProducts] = useState(line.products.join("\n"));
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const prefix = `cat-${line.id}`;
+
+  function update(i: number, patch: Partial<IndustryDraft>) {
+    setIndustries(industries.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const rows = industries.map((x) => ({
+      id: x.id,
+      name: x.name.trim(),
+      keywords: splitList(x.keywords),
+      categories: splitList(x.categories),
+    }));
+    const bad = rows.findIndex((x) => !x.name || !x.keywords.length);
+    if (bad >= 0) {
+      setError(`Industry ${String(bad + 1)} needs a name and at least one keyword.`);
+      return;
+    }
+    setPending(true);
+    try {
+      await sourcingApi.updateCatalogue({
+        id: line.id,
+        industries: rows,
+        products: [
+          ...new Set(
+            products
+              .split("\n")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          ),
+        ],
+      });
+      await qc.invalidateQueries({ queryKey: ["business-lines"] });
+      toast.success(`${line.name} catalogue saved`);
+      onDone();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? (Object.values(err.details ?? {})[0]?.[0] ?? err.message)
+          : "Could not save.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void save(e)} noValidate className="flex flex-col gap-4 px-4 py-3">
+      <div>
+        <p className="font-medium text-text">{line.name} catalogue</p>
+        <p className="text-13 text-text-muted">
+          Industries employees are targeted by. Keywords are what each search looks for.
+        </p>
+      </div>
+      {error ? <InlineAlert>{error}</InlineAlert> : null}
+      {industries.length ? (
+        <ol className="flex flex-col gap-3">
+          {industries.map((x, i) => (
+            <li
+              key={x.id}
+              className="grid gap-3 rounded-input border border-border p-3 sm:grid-cols-[1fr_1.4fr_1.4fr_auto] sm:items-end"
+            >
+              <Field id={`${prefix}-n-${x.id}`} label="Industry">
+                <Input
+                  id={`${prefix}-n-${x.id}`}
+                  value={x.name}
+                  onChange={(e) => update(i, { name: e.target.value })}
+                />
+              </Field>
+              <Field id={`${prefix}-k-${x.id}`} label="Search keywords" hint="Comma separated">
+                <Input
+                  id={`${prefix}-k-${x.id}`}
+                  value={x.keywords}
+                  onChange={(e) => update(i, { keywords: e.target.value })}
+                  aria-describedby={`${prefix}-k-${x.id}-hint`}
+                />
+              </Field>
+              <Field
+                id={`${prefix}-c-${x.id}`}
+                label="Google categories"
+                optional
+                hint="Comma separated"
+              >
+                <Input
+                  id={`${prefix}-c-${x.id}`}
+                  value={x.categories}
+                  onChange={(e) => update(i, { categories: e.target.value })}
+                  aria-describedby={`${prefix}-c-${x.id}-hint`}
+                />
+              </Field>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove industry ${x.name || String(i + 1)}`}
+                onClick={() => setIndustries(industries.filter((_, j) => j !== i))}
+                className="text-text-muted hover:bg-danger-tint hover:text-danger"
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-13 text-text-muted">
+          No industries yet. Employees in this line receive prospects from all industries.
+        </p>
+      )}
+      <div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() =>
+            setIndustries([
+              ...industries,
+              {
+                id: `ind_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+                name: "",
+                keywords: "",
+                categories: "",
+              },
+            ])
+          }
+        >
+          <Plus aria-hidden />
+          Add industry
+        </Button>
+      </div>
+      <Field id={`${prefix}-products`} label="Products and services" hint="One per line.">
+        <textarea
+          id={`${prefix}-products`}
+          value={products}
+          onChange={(e) => setProducts(e.target.value)}
+          rows={4}
+          aria-describedby={`${prefix}-products-hint`}
+          className="w-full max-w-md rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
+        />
+      </Field>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={pending}>
+          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+          Save catalogue
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function Lines() {
   const lines = useBusinessLines();
   const [editing, setEditing] = useState<string | null>(null);
@@ -967,6 +1147,10 @@ function Lines() {
               <li key={l.id}>
                 <LineEditor line={l} onDone={() => setEditing(null)} />
               </li>
+            ) : editing === `catalogue:${l.id}` ? (
+              <li key={l.id}>
+                <CatalogueEditor line={l} onDone={() => setEditing(null)} />
+              </li>
             ) : (
               <li
                 key={l.id}
@@ -977,18 +1161,39 @@ function Lines() {
                   <span className="block break-words text-13 text-text-muted">
                     {l.stages.map((s) => s.label).join(" → ")}
                   </span>
-                  {l.websiteRule !== "any" ? (
-                    <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
-                  ) : null}
+                  <span className="flex flex-wrap gap-1.5">
+                    {l.websiteRule !== "any" ? (
+                      <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
+                    ) : null}
+                    <Badge>
+                      {l.industries.length}{" "}
+                      {l.industries.length === 1 ? "industry" : "industries"}
+                    </Badge>
+                    {l.products.length ? (
+                      <Badge>
+                        {l.products.length} {l.products.length === 1 ? "product" : "products"}
+                      </Badge>
+                    ) : null}
+                  </span>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="ml-auto"
-                  onClick={() => setEditing(l.id)}
-                >
-                  Edit
-                </Button>
+                <div className="ml-auto flex gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Edit ${l.name} catalogue`}
+                    onClick={() => setEditing(`catalogue:${l.id}`)}
+                  >
+                    Catalogue
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Edit ${l.name}`}
+                    onClick={() => setEditing(l.id)}
+                  >
+                    Edit
+                  </Button>
+                </div>
               </li>
             ),
           )}
