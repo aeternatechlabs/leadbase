@@ -64,6 +64,7 @@ import {
   type ProfileRow,
 } from "./unified/workload.js";
 import { lineQuotas, matchesTargeting, pickByQuota, targetingWhere } from "./allocation.js";
+import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
@@ -506,9 +507,8 @@ export function attentionWhere(
   switch (kind) {
     case "old_untouched":
       return {
+        ...untouchedWhere,
         ownerId: { in: ownerIds },
-        status: "assigned",
-        tasks: { none: { status: "open" } },
         assignedAt: { lt: new Date(now.getTime() - attentionAgeDays * DAY_MS) },
       };
     case "recycled":
@@ -533,22 +533,20 @@ export function attentionWhere(
 
 /** The prospect list tabs (owner decision, 5 Dec 2026). */
 export function tabWhere(tab: NonNullable<ProspectQuery["tab"]>): Prisma.ProspectWhereInput {
+  // One set of definitions (OUTREACH-BLUEPRINT §9.4), shared with Team performance and Home.
   switch (tab) {
     case "to_call":
-      return { status: "assigned", tasks: { none: { status: "open" } } };
+      return untouchedWhere;
     case "my_work":
-      return { status: { in: ["assigned", "retry", "follow_up"] } };
+      return { status: { in: [...ownedStatuses] } };
     case "unassigned":
       return { status: "pool" };
     case "awaiting":
-      return { status: "assigned", tasks: { none: { status: "open" } } };
+      return untouchedWhere;
     case "retry":
-      return { status: "retry", tasks: { none: { status: "open" } } };
+      return retryWhere;
     case "follow_ups":
-      return {
-        status: { in: ["assigned", "retry", "follow_up"] },
-        tasks: { some: { status: "open" } },
-      };
+      return followUpWhere;
     case "converted":
       return { status: "converted" };
     case "closed":
@@ -569,11 +567,11 @@ export function pendingWhere(
   now: Date,
 ): Prisma.ProspectWhereInput {
   const endOfToday = new Date(`${istDay(now)}T23:59:59.999+05:30`);
-  const open = { ownerId: userId, status: { in: ["assigned", "retry", "follow_up"] } };
+  const open = { ownerId: userId, status: { in: [...ownedStatuses] } };
   const groups = {
-    untouched: { ownerId: userId, status: "assigned", tasks: { none: { status: "open" } } },
-    retry: { ownerId: userId, status: "retry", tasks: { none: { status: "open" } } },
-    follow_up: { ...open, tasks: { some: { status: "open" } } },
+    untouched: { ...untouchedWhere, ownerId: userId },
+    retry: { ...retryWhere, ownerId: userId },
+    follow_up: { ...followUpWhere, ownerId: userId },
     due: { ...open, tasks: { some: { status: "open", dueAt: { lte: endOfToday } } } },
     later: {
       ...open,
@@ -8228,7 +8226,7 @@ export function createSourcingService(
         const donors = await tx.prospect.groupBy({
           by: ["ownerId"],
           where: {
-            status: "assigned",
+            ...untouchedWhere,
             ...movable,
             ownerId: { not: target.id },
             ...(m === "all" ? {} : { owner: { teamId: { in: m.teamIds } } }),
@@ -8244,8 +8242,8 @@ export function createSourcingService(
           if (!give) continue;
           const possible = await tx.prospect.findMany({
             where: {
+              ...untouchedWhere,
               ownerId: d.ownerId,
-              status: "assigned",
               candidateId: { not: null },
               AND: [movable],
             },
@@ -8258,9 +8256,9 @@ export function createSourcingService(
             }
           const picked = await tx.prospect.findMany({
             where: {
+              ...untouchedWhere,
               OR: [{ candidateId: null }, { id: { in: strictIds } }],
               ownerId: d.ownerId,
-              status: "assigned",
               AND: [movable, { NOT: { previousOwnerIds: { has: target.id } } }],
             },
             orderBy: { assignedAt: "desc" },

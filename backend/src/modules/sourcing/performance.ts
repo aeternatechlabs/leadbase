@@ -1,4 +1,5 @@
 import { workloadFor } from "./unified/workload.js";
+import { isUntouched } from "./definitions.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { can } from "@leadbase/shared";
 import { z } from "zod";
@@ -317,6 +318,8 @@ export function createPerformanceService(
         select: {
           ownerId: true,
           status: true,
+          lastOutcome: true,
+          unansweredAttempts: true,
           tasks: {
             where: { status: "open" },
             orderBy: { dueAt: "asc" },
@@ -332,8 +335,9 @@ export function createPerformanceService(
           const next = x.tasks[0]?.dueAt;
           if (next && next.getTime() <= endOfToday.getTime()) p.due++;
           else if (next) p.later++;
-          else if (x.status === "assigned") p.untouched++;
-          else if (x.status === "retry") p.retry++;
+          // One set of definitions (OUTREACH-BLUEPRINT §9.4): untouched means no attempt ever.
+          else if (isUntouched({ ...x, openTasks: 0 })) p.untouched++;
+          else if (x.status === "assigned" || x.status === "retry") p.retry++;
           else continue;
           p.total++;
         }

@@ -33,10 +33,15 @@ export const previouslyAttemptedWhere = {
   previousOwnerIds: { isEmpty: false },
 } satisfies Prisma.ProspectWhereInput;
 
-/** Retry: unanswered, waiting for its next attempt. */
+/**
+ * Retry: unanswered, waiting for its next attempt. An assigned prospect that already has an
+ * attempt (older records) counts here, never as untouched, so every owned prospect is in exactly
+ * one of untouched, retry and follow-up.
+ */
 export const retryWhere = {
-  status: "retry",
+  status: { in: ["assigned", "retry"] },
   tasks: { none: { status: "open" } },
+  OR: [{ status: "retry" }, { lastOutcome: { not: null } }, { unansweredAttempts: { gt: 0 } }],
 } satisfies Prisma.ProspectWhereInput;
 
 /** Follow-up: has an open next-step task. */
