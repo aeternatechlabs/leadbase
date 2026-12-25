@@ -51,6 +51,8 @@ packages/db/src/generated/
 # Local development artifacts and generated marketing reviews
 .tmp/
 /.leadbase-prep-check/
+# Raw downloads (the data.gov.in pincode CSV); only generated tables are committed
+data-raw/
 marketing/qa/screenshots/
 
 # Archived private reference assets and locally maintained decisions
