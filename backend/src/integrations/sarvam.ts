@@ -102,6 +102,9 @@ export type SarvamTranscriptMessage = {
 
 export type SarvamClient = {
   readonly appId: string;
+  /** The ordinary number and its connection (SARVAM_AGENT_NUMBER, SARVAM_CONNECTION_ID). */
+  readonly agentNumber?: string;
+  readonly connectionId?: string;
   /**
    * Creates a campaign that starts SARVAM_START_LEAD_SEC after the request, by the real clock.
    * Rows streamed in before then are dialled once it starts.
@@ -165,6 +168,8 @@ export function createSarvamClient(
 
   return {
     appId: cfg.appId,
+    agentNumber: cfg.agentNumber,
+    connectionId: cfg.connectionId,
 
     async createCampaign(input) {
       // Taken here, just before the request, so checks that ran earlier don't eat the margin.

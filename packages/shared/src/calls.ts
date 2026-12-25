@@ -80,6 +80,17 @@ export const STALE_CALL_MS = 2 * 60 * 60 * 1000;
 /** Published Vobiz India 140-series service window (https://www.vobiz.ai/coverage/in/). */
 export const VOBIZ_140_HOURS = { start: "09:00", end: "21:00" } as const;
 
+/**
+ * What a call is for (OUTREACH-BLUEPRINT §2.2). Service calls always use the ordinary number;
+ * promotional calls use the 140-series number, or the ordinary one when an admin allows it.
+ */
+export const callPurposes = ["service", "promotional"] as const;
+export type CallPurpose = (typeof callPurposes)[number];
+export const callPurposeLabels: Record<CallPurpose, string> = {
+  service: "Service",
+  promotional: "Promotional",
+};
+
 /** Why a team call cannot be placed (§11.4 step 2), shown to the agent before they click Call. */
 export const teamCallBlocks = [
   "invalid_number",
@@ -97,6 +108,9 @@ export const teamCallBlocks = [
   "no_140_caller_id",
   "outside_prospect_hours",
   "outside_provider_hours",
+  // OUTREACH-BLUEPRINT §2.3: protecting ordinary numbers
+  "promotional_cap_reached",
+  "promotional_paused",
   // Phase 8A.1: call modes (§11.5 step 11)
   "manual_prospect_calls_off",
   "automatic_unavailable",
@@ -123,7 +137,11 @@ export const teamCallBlockLabels: Record<TeamCallBlock, string> = {
   prospect_calls_off:
     "Prospect calls are off. An admin turns them on in Settings → Compliance once the 140-series number is live.",
   no_140_caller_id:
-    "This call requires a 140-series caller ID. An admin sets the provider number in Settings > Lead sourcing.",
+    "No 140-series number. An admin can allow the ordinary number in Settings → Compliance.",
+  promotional_cap_reached:
+    "This number has made its promotional calls for today. Promotional calls start again tomorrow; service calls continue.",
+  promotional_paused:
+    "Promotional calls on this number are paused until tomorrow because fewer than 5% connected today. Service calls continue.",
   outside_prospect_hours: "Outside the calling hours for prospects set in Settings → Hours.",
   outside_provider_hours: `Vobiz 140-series calls are available only from ${VOBIZ_140_HOURS.start}–${VOBIZ_140_HOURS.end} IST. Your configured calling hours still apply.`,
   manual_prospect_calls_off:
@@ -313,6 +331,7 @@ export const callViews = [
   "unreviewed_lead_calls",
   "failed_ai",
   "over_5_min",
+  "promotional_ordinary",
 ] as const;
 export type CallView = (typeof callViews)[number];
 export const callViewLabels: Record<CallView, string> = {
@@ -320,4 +339,5 @@ export const callViewLabels: Record<CallView, string> = {
   unreviewed_lead_calls: "Unreviewed lead calls",
   failed_ai: "Failed AI calls",
   over_5_min: "Calls over 5 minutes",
+  promotional_ordinary: "Promotional calls from ordinary numbers",
 };

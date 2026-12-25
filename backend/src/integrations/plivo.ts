@@ -4,7 +4,6 @@ import { audioKind } from "./vobiz.js";
 export type PlivoCallAccepted = { requestUuid: string };
 export type PlivoClient = {
   readonly callerId: string;
-  readonly callerId140: string | null;
   makeCall(input: {
     to: string;
     answerUrl: string;
@@ -37,7 +36,6 @@ export type PlivoConfig = {
   authId: string;
   authToken: string;
   callerId: string;
-  callerId140: string | null;
 };
 
 export class PlivoApiError extends Error {
@@ -62,7 +60,6 @@ export function createPlivoClient(
 
   return {
     callerId: cfg.callerId,
-    callerId140: cfg.callerId140,
     async makeCall(input) {
       const response = await request(
         `https://api.plivo.com/v1/Account/${encodeURIComponent(cfg.authId)}/Call/`,

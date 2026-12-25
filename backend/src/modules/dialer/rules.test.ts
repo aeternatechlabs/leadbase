@@ -10,15 +10,99 @@ import { isWithinOutboundHours } from "../ai-calls/rules.js";
 import { defaultHours } from "../settings/schema.js";
 import {
   callBlock,
+  chooseCallerNumber,
   dialStatus,
   hasCallBasis,
   noticeLanguage,
   numberSeries,
+  promotionalNumberBlock,
   recordingPlan,
   teamAttemptAllowed,
   xmlEscape,
   type CallFacts,
 } from "./rules.js";
+
+// Calling numbers (OUTREACH-BLUEPRINT §2.2, §2.3).
+describe("which number a call uses (§2.2)", () => {
+  const ORDINARY = "+918064264631";
+  const N140 = "+911401234567";
+
+  it("blocks a promotional call with no 140 number while the switch is off, with the reason", () => {
+    expect(
+      chooseCallerNumber({
+        purpose: "promotional",
+        ordinary: ORDINARY,
+        number140: null,
+        ordinaryAllowed: false,
+      }),
+    ).toEqual({ callerId: null, series: "140", block: "no_140_caller_id" });
+  });
+
+  it("uses the ordinary number for a promotional call when the switch is on", () => {
+    expect(
+      chooseCallerNumber({
+        purpose: "promotional",
+        ordinary: ORDINARY,
+        number140: null,
+        ordinaryAllowed: true,
+      }),
+    ).toEqual({ callerId: ORDINARY, series: "ordinary", block: null });
+  });
+
+  it("uses the 140 number for a promotional call once one is set, switch on or off", () => {
+    for (const ordinaryAllowed of [false, true])
+      expect(
+        chooseCallerNumber({
+          purpose: "promotional",
+          ordinary: ORDINARY,
+          number140: N140,
+          ordinaryAllowed,
+        }),
+      ).toEqual({ callerId: N140, series: "140", block: null });
+  });
+
+  it("always uses the ordinary number for a service call", () => {
+    for (const number140 of [null, N140])
+      for (const ordinaryAllowed of [false, true])
+        expect(
+          chooseCallerNumber({
+            purpose: "service",
+            ordinary: ORDINARY,
+            number140,
+            ordinaryAllowed,
+          }),
+        ).toEqual({ callerId: ORDINARY, series: "ordinary", block: null });
+    expect(
+      chooseCallerNumber({
+        purpose: "service",
+        ordinary: null,
+        number140: N140,
+        ordinaryAllowed: true,
+      }).block,
+    ).toBe("vobiz_not_configured");
+  });
+});
+
+describe("protecting ordinary numbers (§2.3)", () => {
+  it("stops promotional calls at the daily cap", () => {
+    expect(promotionalNumberBlock({ attempts: 199, connected: 50, cap: 200 })).toBeNull();
+    expect(promotionalNumberBlock({ attempts: 200, connected: 50, cap: 200 })).toBe(
+      "promotional_cap_reached",
+    );
+    expect(promotionalNumberBlock({ attempts: 0, connected: 0, cap: 0 })).toBe(
+      "promotional_cap_reached",
+    );
+  });
+
+  it("pauses after at least 30 attempts with fewer than 5% connected", () => {
+    expect(promotionalNumberBlock({ attempts: 29, connected: 0, cap: 200 })).toBeNull();
+    expect(promotionalNumberBlock({ attempts: 30, connected: 1, cap: 200 })).toBe(
+      "promotional_paused",
+    );
+    // 2 of 40 is exactly 5%, so it is not below the threshold.
+    expect(promotionalNumberBlock({ attempts: 40, connected: 2, cap: 200 })).toBeNull();
+  });
+});
 
 // Team dialer rules (MASTER-PLAN §3.1, §3.4, §11.4, §16): the recording decision, the number
 // series guard, consent and suppression, calling hours and Vobiz signatures.

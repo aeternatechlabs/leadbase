@@ -107,6 +107,9 @@ export function createRecordingService(
     if (q.view === "failed_ai")
       and.push({ channel: "ai", status: { in: ["no_answer", "busy", "failed"] } });
     if (q.view === "over_5_min") and.push({ durationSec: { gt: 300 } });
+    // OUTREACH-BLUEPRINT §2.2: promotional calls made from ordinary numbers.
+    if (q.view === "promotional_ordinary")
+      and.push({ channel: "human", purpose: "promotional", numberSeries: "ordinary" });
     if (q.from) and.push({ createdAt: { gte: istStart(q.from) } });
     if (q.to) and.push({ createdAt: { lt: new Date(istStart(q.to).getTime() + DAY_MS) } });
     if (q.channel) and.push({ channel: q.channel });

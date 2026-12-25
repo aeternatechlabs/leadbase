@@ -16,7 +16,7 @@ Still unverified: live account and number ownership checks, an actual call and r
 
 ## Required environment names
 
-`TEAM_CALL_PROVIDER`, `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN`, `PLIVO_CALLER_ID`, `PLIVO_CALLER_ID_140`, `PLIVO_LIVE_MODE`, `PLIVO_LOCAL_MAX_LEGS`, and `PLIVO_OUTBOUND_CPS`.
+`TEAM_CALL_PROVIDER`, `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN`, `PLIVO_CALLER_ID`, `PLIVO_LIVE_MODE`, `PLIVO_LOCAL_MAX_LEGS`, and `PLIVO_OUTBOUND_CPS`.
 
 Keep credentials in the ignored backend environment and never paste them into chat or logs. `PLIVO_CALLER_ID` is the ordinary DID used for regular live calls. Once a 140 DID is available, enter it in the matching provider's 140 field in **Settings → Lead sourcing → Calling**. `PLIVO_LIVE_MODE=test` restricts calls to allowlisted test numbers; `service` enables ordinary live calls subject to the app's compliance checks. Preserve the configured capacity and CPS limits.
 
@@ -34,7 +34,7 @@ being present, a successful balance test, or this local implementation do not au
    Auth ID and Auth Token from **Account → Account Settings**; obtain the ordinary DID from
    **Phone Numbers → Active Numbers**. Do not enable a 140 number for this pilot.
 2. Fill `PLIVO_AUTH_ID`, `PLIVO_AUTH_TOKEN` and `PLIVO_CALLER_ID` privately in the ignored
-   `backend/.env`. Keep `PLIVO_CALLER_ID_140` empty, `PLIVO_LIVE_MODE=test`,
+   `backend/.env`. Keep `PLIVO_LIVE_MODE=test`,
    `PLIVO_LOCAL_MAX_LEGS=2`, `PLIVO_OUTBOUND_CPS=1`, and leave
    Vobiz selected in Settings → Calls during preparation. Verify
    `WEBHOOK_BASE_URL` is the reachable HTTPS dev API origin, not production.

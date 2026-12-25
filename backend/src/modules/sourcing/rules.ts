@@ -368,16 +368,6 @@ export function pickAcrossLines(lists: string[][], take: number): string[] {
   return out;
 }
 
-/** How many more an agent may pull with "Get more" now (§11.5 step 5). */
-export function getMoreAllowance(input: {
-  untouched: number;
-  pulledToday: number;
-  getMoreMax: number;
-}): number {
-  if (input.untouched > 0) return 0;
-  return Math.max(0, input.getMoreMax - input.pulledToday);
-}
-
 /** The IST calendar day, YYYY-MM-DD. */
 const istDayOf = (d: Date) => new Date(d.getTime() + IST_OFFSET_MS).toISOString().slice(0, 10);
 
@@ -432,7 +422,8 @@ export type ProspectCallFacts = {
   suppressed: boolean;
   isTestNumber: boolean;
   prospectCallsOn: boolean;
-  callerId140: string | null;
+  /** Why no number can make this promotional call (OUTREACH-BLUEPRINT §2.2, §2.3), or null. */
+  numberBlock: "no_140_caller_id" | "promotional_cap_reached" | "promotional_paused" | null;
   withinHours: boolean;
   attemptAllowed: boolean;
   agentHasMobile: boolean;
@@ -444,6 +435,8 @@ export type ProspectCallBlockReason =
   | "suppressed"
   | "prospect_calls_off"
   | "no_140_caller_id"
+  | "promotional_cap_reached"
+  | "promotional_paused"
   | "outside_prospect_hours"
   | "attempt_limit"
   | "no_agent_mobile"
@@ -461,7 +454,7 @@ export function prospectCallBlock(f: ProspectCallFacts): ProspectCallBlockReason
   if (f.suppressed) return "suppressed";
   if (!f.isTestNumber) {
     if (!f.prospectCallsOn) return "prospect_calls_off";
-    if (!f.callerId140) return "no_140_caller_id";
+    if (f.numberBlock) return f.numberBlock;
     if (!f.withinHours) return "outside_prospect_hours";
   }
   if (!f.attemptAllowed) return "attempt_limit";

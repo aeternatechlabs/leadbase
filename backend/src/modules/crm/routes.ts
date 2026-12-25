@@ -450,17 +450,27 @@ export function crmRoutes({
     requireFreshSession,
     handler(async (req, res) => {
       const input = complianceSchema.parse(req.body);
-      // "Prospect calls" can be turned on only once the 140-series caller ID is set (§3.1).
-      const sourcing = await s.settings.sourcing();
+      // "Prospect calls" can be turned on when a 140 number is set, or when the ordinary number
+      // is allowed until one is ready (OUTREACH-BLUEPRINT §2.2).
+      const numbers = await s.settings.numbers();
       const provider = await s.dialer.selectedProvider();
-      const callerId140 = provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
+      const number140 = provider === "plivo" ? numbers.plivo140 : numbers.vobiz140;
       const before = await s.settings.compliance();
-      if (input.prospectCalls && !before.prospectCalls && !callerId140)
+      if (input.prospectCalls && !before.prospectCalls && !number140 && !input.ordinaryUntil140)
         throw new AppError("validation_failed", "Some fields are invalid.", {
           prospectCalls: [
-            "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
+            "Set a 140-series number in Settings → Calls → Numbers, or turn on “Use ordinary number until 140 is ready”, before turning on prospect calls.",
           ],
         });
+      // "Use ordinary number until 140 is ready" is admin only (§2.2).
+      if (
+        input.ordinaryUntil140 !== before.ordinaryUntil140 &&
+        authOf(req).user.roleName !== "Admin"
+      )
+        throw new AppError(
+          "forbidden",
+          "Only an admin can change “Use ordinary number until 140 is ready”.",
+        );
       // "Manual prospect calls" is admin only (§3.1); compliance.manage can be granted to edited
       // roles, so the role is checked too.
       if (
@@ -482,6 +492,15 @@ export function crmRoutes({
             decision:
               "Management decision, 2 Dec 2026: lead generation calls prospects from their own phones",
           },
+        });
+      if (input.ordinaryUntil140 !== before.ordinaryUntil140)
+        await writeAudit(prisma, {
+          ...requestMeta(req),
+          action: "compliance.ordinary_until_140",
+          entity: "setting",
+          entityId: "compliance",
+          before: { ordinaryUntil140: before.ordinaryUntil140 },
+          after: { ordinaryUntil140: input.ordinaryUntil140 },
         });
       // Turning on "Prospect calls" or "Manual prospect calls" fills the pool at once, not at the
       // next 07:00 run (owner decision, 2 Dec 2026).

@@ -1,4 +1,4 @@
-import type { RecordingRule, TeamCallBlock } from "@leadbase/shared";
+import type { CallPurpose, RecordingRule, TeamCallBlock } from "@leadbase/shared";
 import { isActive, type ConsentState } from "../consent/rules.js";
 import type { DialerSettings } from "../settings/schema.js";
 
@@ -99,6 +99,62 @@ export function teamAttemptAllowed(
 ): boolean {
   const since = now.getTime() - rules.hoursBetweenAttempts * HOUR_MS;
   return unansweredAt.filter((d) => d.getTime() > since).length < rules.maxAttempts;
+}
+
+export type CallerChoice =
+  | { callerId: string; series: "ordinary" | "140"; block: null }
+  | {
+      callerId: null;
+      series: "ordinary" | "140";
+      block:
+        | "no_140_caller_id"
+        | "vobiz_not_configured"
+        | "promotional_cap_reached"
+        | "promotional_paused";
+    };
+
+/**
+ * The number a call uses (OUTREACH-BLUEPRINT §2.2). Service calls always use the ordinary number.
+ * Promotional calls use the 140 number when one is set, otherwise the ordinary number when it is
+ * allowed ("Use ordinary number until 140 is ready", or a listed test number), otherwise none.
+ */
+export function chooseCallerNumber(input: {
+  purpose: CallPurpose;
+  ordinary: string | null;
+  number140: string | null;
+  ordinaryAllowed: boolean;
+}): CallerChoice {
+  const ordinary = (): CallerChoice =>
+    input.ordinary
+      ? { callerId: input.ordinary, series: "ordinary", block: null }
+      : { callerId: null, series: "ordinary", block: "vobiz_not_configured" };
+  if (input.purpose === "service") return ordinary();
+  if (input.number140) return { callerId: input.number140, series: "140", block: null };
+  if (input.ordinaryAllowed) return ordinary();
+  return { callerId: null, series: "140", block: "no_140_caller_id" };
+}
+
+/** Auto-pause (§2.3): at least this many promotional attempts today... */
+export const AUTO_PAUSE_MIN_ATTEMPTS = 30;
+/** ...and fewer than this share connected. */
+export const AUTO_PAUSE_MIN_CONNECTED = 0.05;
+
+/**
+ * Whether an ordinary number may make another promotional call today (§2.3): it stops at its
+ * daily cap, and pauses until the next day after 30 attempts with fewer than 5% connected.
+ */
+export function promotionalNumberBlock(today: {
+  attempts: number;
+  connected: number;
+  cap: number;
+}): "promotional_cap_reached" | "promotional_paused" | null {
+  if (
+    today.attempts >= AUTO_PAUSE_MIN_ATTEMPTS &&
+    today.connected < today.attempts * AUTO_PAUSE_MIN_CONNECTED
+  )
+    return "promotional_paused";
+  if (today.attempts >= today.cap) return "promotional_cap_reached";
+  return null;
 }
 
 /** Everything a team call is checked against before Vobiz dials (§11.4 step 2). */

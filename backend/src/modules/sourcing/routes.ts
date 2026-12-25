@@ -107,21 +107,11 @@ export function sourcingRoutes({
       // Company-size enrichment is an admin switch, off until the Phase 9 lawyer review.
       if (input.companySizeEnrichment && authOf(req).user.roleName !== "Admin")
         throw new AppError("forbidden", "Only an admin can turn on company-size enrichment.");
-      const previous = await s.settings.sourcing();
-      if (input.callerId140 && input.callerId140 !== previous.callerId140)
-        await s.dialer.assertOwns140(input.callerId140, "vobiz");
-      if (input.plivoCallerId140 && input.plivoCallerId140 !== previous.plivoCallerId140)
-        await s.dialer.assertOwns140(input.plivoCallerId140, "plivo");
       if (!(await s.sourcing.lines()).some((l) => l.id === input.defaultLineId))
         throw new AppError("validation_failed", "Some fields are invalid.", {
           defaultLineId: ["Business line not found."],
         });
-      const before = await s.settings.compliance();
-      const sourcing = await s.settings.setSourcing(input, requestMeta(req));
-      // Removing the 140 number turns prospect calls off: they cannot run without it (§3.1).
-      if (!input.callerId140 && !input.plivoCallerId140 && before.prospectCalls)
-        await s.settings.setCompliance({ ...before, prospectCalls: false }, requestMeta(req));
-      res.json({ sourcing });
+      res.json({ sourcing: await s.settings.setSourcing(input, requestMeta(req)) });
     }),
   );
   r.get(

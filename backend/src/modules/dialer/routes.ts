@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { recordingRuleSchema } from "@leadbase/shared";
+import { callPurposes, recordingRuleSchema } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
@@ -9,7 +9,7 @@ import type { Services } from "../../services.js";
 import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
 import { callQuerySchema } from "../recordings/service.js";
-import { dialerSchema, recordingSchema } from "../settings/schema.js";
+import { dialerSchema, numbersSchema, recordingSchema } from "../settings/schema.js";
 import { callOutcomeSchema } from "../sourcing/outcomes.js";
 import { idParamSchema } from "../users/schema.js";
 
@@ -22,7 +22,7 @@ const cuid = z.string().min(1).max(64);
 
 const callTypeSchema = z.object({
   name: z.string().trim().min(1, "Name the call type.").max(60),
-  callerIdSeries: z.enum(["ordinary", "140"]).default("ordinary"),
+  purpose: z.enum(callPurposes).default("service"),
   recordingRule: recordingRuleSchema,
   defaultOn: z.boolean().default(false),
 });
@@ -285,7 +285,7 @@ export function dialerRoutes({
         entityId: row.id,
         before: {
           name: before.name,
-          callerIdSeries: before.callerIdSeries,
+          purpose: before.purpose,
           recordingRule: before.recordingRule,
           defaultOn: before.defaultOn,
         },
@@ -338,12 +338,55 @@ export function dialerRoutes({
       res.json({ recording, clips });
     }),
   );
+  /** Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1): ordinary numbers read-only from env. */
+  r.get(
+    "/settings/numbers",
+    requirePermission("integrations.manage"),
+    handler(async (_req, res) => {
+      const dialer = await s.settings.dialer();
+      res.json({
+        numbers: await s.settings.numbers(),
+        ordinary: {
+          vobiz: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
+          plivo: dialer.plivoCallerId ?? s.integrations.plivo?.callerId ?? null,
+          sarvam: s.integrations.sarvam?.agentNumber ?? null,
+          sarvamConnectionId: s.integrations.sarvam?.connectionId ?? null,
+        },
+      });
+    }),
+  );
+  r.put(
+    "/settings/numbers",
+    requirePermission("integrations.manage"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      const input = numbersSchema.parse(req.body);
+      const before = await s.settings.numbers();
+      // A new 140 number must be on the provider's account, as the Vobiz check does today.
+      if (input.vobiz140 && input.vobiz140 !== before.vobiz140)
+        await s.dialer.assertOwns140(input.vobiz140, "vobiz");
+      if (input.plivo140 && input.plivo140 !== before.plivo140)
+        await s.dialer.assertOwns140(input.plivo140, "plivo");
+      if (Boolean(input.sarvam140) !== Boolean(input.sarvam140ConnectionId))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          sarvam140ConnectionId: ["Enter both the Sarvam 140 number and its connection ID."],
+        });
+      const numbers = await s.settings.setNumbers(input, requestMeta(req));
+      // Without a 140 number or the ordinary-number switch, prospect calls cannot run (§2.2).
+      const compliance = await s.settings.compliance();
+      const provider = await s.dialer.selectedProvider();
+      const number140 = provider === "plivo" ? numbers.plivo140 : numbers.vobiz140;
+      if (compliance.prospectCalls && !number140 && !compliance.ordinaryUntil140)
+        await s.settings.setCompliance({ ...compliance, prospectCalls: false }, requestMeta(req));
+      res.json({ numbers });
+    }),
+  );
   r.get(
     "/settings/dialer",
     requirePermission("integrations.manage"),
     handler(async (_req, res) => {
       const dialer = await s.settings.dialer();
-      const sourcing = await s.settings.sourcing();
+      const numbers = await s.settings.numbers();
       const provider = dialer.provider ?? s.integrations.humanCallProvider ?? "vobiz";
       const effectivePlivoMode = dialer.plivoMode ?? s.integrations.plivoMode ?? "test";
       const plivoCallerId = s.integrations.plivo?.callerId ?? null;
@@ -363,14 +406,14 @@ export function dialerRoutes({
         },
         vobiz: s.dialer.providerReady("vobiz"),
         callerId: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
-        has140: Boolean(sourcing.callerId140),
+        has140: Boolean(numbers.vobiz140),
         provider,
         inboundConfigured: provider === "plivo" ? Boolean(plivoBinding) : false,
         plivo: {
           configured: s.integrations.configured.plivo ?? false,
           mode: effectivePlivoMode,
           callerId: dialer.plivoCallerId ?? s.integrations.plivo?.callerId ?? null,
-          has140: Boolean(sourcing.plivoCallerId140),
+          has140: Boolean(numbers.plivo140),
           missingKeys: s.integrations.plivoMissingKeys ?? [],
           automaticCallingReady: s.dialer.providerReady("plivo"),
         },

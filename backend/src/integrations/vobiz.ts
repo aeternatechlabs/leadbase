@@ -57,8 +57,6 @@ export type VobizRecording = { recordingId: string; url: string };
 export type VobizClient = {
   /** Caller ID for enquiry follow-ups and existing clients: the ordinary DID (§3.1). */
   readonly callerId: string;
-  /** The 140-series caller ID, or null until one exists (§3.1). */
-  readonly callerId140: string | null;
   /** Rings `to` with `from` as caller ID; Vobiz fetches answerUrl when it is answered. */
   makeCall(input: {
     to: string;
@@ -93,7 +91,6 @@ export type VobizConfig = {
   authId: string;
   authToken: string;
   callerId: string;
-  callerId140: string | null;
 };
 
 const API = "https://api.vobiz.ai/api/v1";
@@ -128,7 +125,6 @@ export function createVobizClient(cfg: VobizConfig): VobizClient {
 
   return {
     callerId: cfg.callerId,
-    callerId140: cfg.callerId140,
 
     async makeCall(input) {
       // The SDK's request type lists only the required fields; Vobiz accepts the rest as well.

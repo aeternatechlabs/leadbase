@@ -73,7 +73,6 @@ export function integrationsFromEnv(env: Env): Integrations {
           authId: env.VOBIZ_AUTH_ID,
           authToken: env.VOBIZ_AUTH_TOKEN,
           callerId: env.VOBIZ_CALLER_ID,
-          callerId140: env.VOBIZ_CALLER_ID_140 ?? null,
         })
       : null;
   const plivo =
@@ -82,7 +81,6 @@ export function integrationsFromEnv(env: Env): Integrations {
           authId: env.PLIVO_AUTH_ID,
           authToken: env.PLIVO_AUTH_TOKEN,
           callerId: env.PLIVO_CALLER_ID,
-          callerId140: env.PLIVO_CALLER_ID_140 ?? null,
         })
       : null;
   return {

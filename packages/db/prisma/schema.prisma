@@ -933,8 +933,8 @@ model CallType {
   name          String   @unique
   /// "inbound" for the inbound rule; null for the rest
   key           String?  @unique
-  /// "ordinary" for service and enquiry calls; "140" for promotional calls
-  callerIdSeries String  @default("ordinary")
+  /// "service" | "promotional" (OUTREACH-BLUEPRINT §2.2): service calls always use the ordinary number
+  purpose       String   @default("service")
   /// "always" | "never" | "agent"
   recordingRule String
   /// For "agent": whether recording starts on
@@ -964,6 +964,8 @@ model Call {
   memberId          String?
   /// "ordinary" | "140" (Phase 5)
   numberSeries      String?
+  /// "service" | "promotional" (OUTREACH-BLUEPRINT §2.2); null for AI, manual and older calls
+  purpose           String?
   /// Provider owning this automatic human call; null for manual and AI calls.
   telephonyProvider String?
   /// Provider create-call request ID, distinct from the live call UUID.
@@ -1044,6 +1046,7 @@ model Call {
   @@index([agentId, createdAt])
   @@index([prospectId])
   @@index([telephonyProvider, endedAt])
+  @@index([callerId, createdAt])
   @@unique([telephonyProvider, providerRequestId])
   @@unique([telephonyProvider, providerAttemptId])
   @@map("calls")

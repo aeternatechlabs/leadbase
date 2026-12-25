@@ -54,8 +54,42 @@ export const complianceSchema = z.object({
    * §3.1). Admin only, off by default; settings saved before 8A.1 read it as off.
    */
   manualProspectCalls: z.boolean().default(false),
+  /**
+   * OUTREACH-BLUEPRINT §2.2: promotional calls use the ordinary number while no 140-series number
+   * is set. Admin only, off by default, every change audited.
+   */
+  ordinaryUntil140: z.boolean().default(false),
 });
 export type ComplianceSettings = z.infer<typeof complianceSchema>;
+
+const number140 = z
+  .string()
+  .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
+  .nullable()
+  .default(null);
+const promotionalCap = z.number().int().min(0).max(2000);
+
+/** Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1): 140 numbers and promotional caps. */
+export const numbersSchema = z.object({
+  vobiz140: number140,
+  plivo140: number140,
+  /** A Sarvam 140 number comes through a Plivo or SIP connection; used by AI calls (O6). */
+  sarvam140: number140,
+  sarvam140ConnectionId: z.string().trim().min(1).max(100).nullable().default(null),
+  /** Promotional calls per ordinary number per IST day (§2.3). */
+  caps: z
+    .object({ vobiz: promotionalCap, plivo: promotionalCap, sarvam: promotionalCap })
+    .default({ vobiz: 200, plivo: 200, sarvam: 200 }),
+});
+export type NumbersSettings = z.infer<typeof numbersSchema>;
+
+export const defaultNumbers: NumbersSettings = {
+  vobiz140: null,
+  plivo140: null,
+  sarvam140: null,
+  sarvam140ConnectionId: null,
+  caps: { vobiz: 200, plivo: 200, sarvam: 200 },
+};
 
 export const defaultCompliance: ComplianceSettings = {
   enquiryDays: 7,
@@ -66,13 +100,13 @@ export const defaultCompliance: ComplianceSettings = {
   testNumbers: [],
   prospectCalls: false,
   manualProspectCalls: false,
+  ordinaryUntil140: false,
 };
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
 export const sourcingSchema = z.object({
   dailyLimit: z.number().int().min(0).max(10000),
   holdingLimit: z.number().int().min(0).max(10000).nullable().optional(),
-  getMoreMax: z.number().int().min(0).max(500),
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
   distributionTime: time,
@@ -87,16 +121,6 @@ export const sourcingSchema = z.object({
   /** maxTotalChargeUsd on every run. Apify refuses caps under $0.50 for this actor. */
   runCapUsd: z.number().min(0.5).max(100),
   monthlyBudgetUsd: z.number().min(0).max(10_000),
-  /** The 140-series caller ID for prospect calls (§3.1); null until one exists */
-  callerId140: z
-    .string()
-    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
-    .nullable(),
-  plivoCallerId140: z
-    .string()
-    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
-    .nullable()
-    .default(null),
   /** Off and hidden until the Phase 9 lawyer review; enrichment input stays 0 while off */
   companySizeEnrichment: z.boolean(),
   // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
@@ -119,7 +143,6 @@ export type SourcingSettings = z.infer<typeof sourcingSchema>;
 export const defaultSourcing: SourcingSettings = {
   dailyLimit: 20,
   holdingLimit: null,
-  getMoreMax: 20,
   recycleDays: 7,
   unansweredBeforeClose: 3,
   distributionTime: "09:30",
@@ -131,8 +154,6 @@ export const defaultSourcing: SourcingSettings = {
   filterPricePer1000Usd: 1,
   runCapUsd: 1,
   monthlyBudgetUsd: 5,
-  callerId140: null,
-  plivoCallerId140: null,
   companySizeEnrichment: false,
   defaultLineId: "bl_study_abroad",
   teamLeadDailyLimit: 10,
@@ -305,4 +326,5 @@ export const settingKeys = {
   recording: "recording",
   dialer: "dialer",
   sourcing: "sourcing",
+  numbers: "numbers",
 } as const;

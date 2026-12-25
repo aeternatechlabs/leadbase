@@ -98,7 +98,6 @@ const placed: { to: string; from?: string }[] = [];
 let n = 0;
 const fakeVobiz: VobizClient = {
   callerId: "+918064264631",
-  callerId140: null,
   makeCall(input) {
     placed.push({ to: input.to, from: input.from });
     return Promise.resolve({ callUuid: `call-${String(++n)}` });
@@ -201,6 +200,13 @@ async function setHours(over: { days?: number[]; holidays?: string[] } = {}) {
 function openWorkShift() {
   // Assignment tests exercise a working shift at any time of day. Leave real timers running.
   vi.setSystemTime(new Date(`${istDate(new Date())}T12:00:00+05:30`));
+}
+
+async function set140(vobiz140: string | null) {
+  await services.settings.setNumbers(
+    { ...(await services.settings.numbers()), vobiz140 },
+    { actorId: null },
+  );
 }
 
 async function setCompliance(over: Record<string, unknown> = {}) {
@@ -951,7 +957,7 @@ describe("distribution (§11.5 step 5)", () => {
 
   it("uses the same daily allowance for Get more and distribution", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 2, getMoreMax: 3 });
+    await setSourcing({ dailyLimit: 2 });
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
     await prospects(10);
     expect((await post(a.agent, "/api/sourcing/get-more")).body).toEqual({ assigned: 2 });
@@ -1058,14 +1064,14 @@ describe("prospect calls (§3.1 'Prospect calls')", () => {
     };
     expect((await putCompliance()).status).toBe(400);
     // The 140 number must start with +91140 and be on the Vobiz account.
-    const s = await services.settings.sourcing();
-    const putSourcing = async (callerId140: string) => {
+    const s = await services.settings.numbers();
+    const putSourcing = async (vobiz140: string) => {
       const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
       return admin
-        .put("/api/settings/sourcing")
+        .put("/api/settings/numbers")
         .set("origin", "http://localhost:3000")
         .set("x-csrf-token", token)
-        .send({ ...s, callerId140 });
+        .send({ ...s, vobiz140 });
     };
     expect((await putSourcing("+918064264631")).status).toBe(400);
     expect((await putSourcing("+911409999999")).status).toBe(400);
@@ -1082,7 +1088,7 @@ describe("prospect calls (§3.1 'Prospect calls')", () => {
   });
 
   it("blocks a suppressed prospect number", async () => {
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     const id = await ownedProspect("+919845012345");
     await prisma.suppression.create({
@@ -1105,14 +1111,14 @@ describe("prospect calls (§3.1 'Prospect calls')", () => {
 
   it("uses the 140 number as caller ID once it is set", async () => {
     openWorkShift();
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     const id = await ownedProspect(TESTER);
     await post(admin, `/api/sourcing/prospects/${id}/call`, { callTypeId: await callType() });
     expect(placed[0]?.from).toBe(NUMBER_140);
   });
 
   it("blocks Vobiz 140-series prospect calls outside the provider hours even when workspace hours are wider", async () => {
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     const hours = await services.settings.hours();
     const meta = { actorId: adminId, ip: null, userAgent: null };
@@ -1273,7 +1279,7 @@ describe("automatic refill", () => {
     await member("a@aeternatechlabs.com", "Lead gen agent", { onDuty: false });
     await refillSearch(["Jayanagar, Bengaluru, India", "HSR Layout, Bengaluru, India"]);
     expect((await services.sourcing.refill()).started).toBe(0);
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     // An off-duty agent still counts: the pool is filled before they come in.
     expect((await services.sourcing.refill()).started).toBe(1);
@@ -1287,7 +1293,7 @@ describe("automatic refill", () => {
   it("runs while Manual prospect calls is on, with no 140 number, and at once when it is turned on", async () => {
     await member("a@aeternatechlabs.com", "Lead gen agent");
     await refillSearch(["Jayanagar, Bengaluru, India"]);
-    expect((await services.settings.sourcing()).callerId140).toBeNull();
+    expect((await services.settings.numbers()).vobiz140).toBeNull();
     // Turning the switch on through Settings → Compliance starts a refill straight away.
     const c = await services.settings.compliance();
     const token = ((await admin.get("/api/csrf")).body as { token: string }).token;
@@ -1308,7 +1314,7 @@ describe("automatic refill", () => {
   it("does not run when the pool already holds two days for the team", async () => {
     await member("a@aeternatechlabs.com", "Lead gen agent");
     await refillSearch(["Jayanagar, Bengaluru, India"]);
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     await prospects(40, STUDY);
     expect((await services.sourcing.refill()).started).toBe(0);
@@ -1317,7 +1323,7 @@ describe("automatic refill", () => {
   it("retries an area stopped at the cap and waits out the cooldown after a full run", async () => {
     await member("a@aeternatechlabs.com", "Lead gen agent");
     const id = await refillSearch(["Jayanagar, Bengaluru, India"]);
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     await services.sourcing.refill();
     remote = { ...remote, status: "ABORTED", usageTotalUsd: 1 };
@@ -2819,7 +2825,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       maxPlaces: 20,
     });
     expect(s.status).toBe(201);
-    await setSourcing({ callerId140: NUMBER_140 });
+    await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
     expect((await services.sourcing.refill()).started).toBe(1);
 

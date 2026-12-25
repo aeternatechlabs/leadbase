@@ -19,7 +19,7 @@ import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
 import { createServices, jobHandlers } from "../src/services.js";
-import { csrfToken, del, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
+import { APP, csrfToken, del, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
@@ -58,7 +58,6 @@ const MP3 = Buffer.from([0xff, 0xe3, 0x18, 0xc4, 0x00, 0x00]);
 
 const fakeVobiz: VobizClient = {
   callerId: DID,
-  callerId140: null,
   makeCall(input) {
     const uuid = `call-${String(++n)}`;
     placed.push({ to: input.to, answerUrl: input.answerUrl, uuid });
@@ -87,7 +86,6 @@ const fakeVobiz: VobizClient = {
 };
 const fakePlivo: PlivoClient = {
   callerId: DID,
-  callerId140: null,
   makeCall(input) {
     plivoPlaced.push({ to: input.to, from: input.from, answerUrl: input.answerUrl });
     return Promise.resolve({ requestUuid: `plivo-request-${String(plivoPlaced.length)}` });
@@ -222,7 +220,7 @@ async function plivoPost(
 }
 
 async function setCompliance(
-  over: { teamCallsToCustomers?: boolean; testNumbers?: string[] } = {},
+  over: { teamCallsToCustomers?: boolean; testNumbers?: string[]; ordinaryUntil140?: boolean } = {},
 ) {
   const value = {
     enquiryDays: 7,
@@ -231,6 +229,7 @@ async function setCompliance(
     aiCallsToCustomers: false,
     teamCallsToCustomers: over.teamCallsToCustomers ?? false,
     testNumbers: over.testNumbers ?? [TESTER, AGENT_MOBILE],
+    ordinaryUntil140: over.ordinaryUntil140 ?? false,
   };
   await prisma.setting.upsert({
     where: { key: "compliance" },
@@ -407,17 +406,24 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
       evidence: "Customer opted into promotional phone calls on the test form.",
     });
     expect(permission.status).toBe(201);
-    expect((await admin.get(path)).body).toMatchObject({ block: "no_140_caller_id" });
-    expect((await place(contactId, "Sales outreach")).status).toBe(409);
-    await services.settings.setSourcing(
+    // A listed test number may use the ordinary number before a 140 number exists.
+    expect((await admin.get(path)).body).toMatchObject({
+      block: null,
+      callerId: DID,
+      series: "ordinary",
+    });
+    await services.settings.setNumbers(
       {
-        ...(await services.settings.sourcing()),
-        callerId140: "+911401234567",
-        plivoCallerId140: "+911407654321",
+        ...(await services.settings.numbers()),
+        vobiz140: "+911401234567",
+        plivo140: "+911407654321",
       },
       { actorId: adminId },
     );
-    expect((await admin.get(path)).body).toMatchObject({ callerId: "+911401234567", series: "140" });
+    expect((await admin.get(path)).body).toMatchObject({
+      callerId: "+911401234567",
+      series: "140",
+    });
     const plivoAdmin = (
       await signInWithMicrosoft(plivoApp, idp, {
         email: "arun.s@aeternatechlabs.com",
@@ -425,8 +431,13 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
         tid: env.MS_TENANT_ID,
       })
     ).agent;
-    expect((await plivoAdmin.get(path)).body).toMatchObject({ callerId: "+911407654321", block: null });
-    expect((await post(plivoAdmin, "/api/dialer/calls", { contactId, callTypeId })).status).toBe(201);
+    expect((await plivoAdmin.get(path)).body).toMatchObject({
+      callerId: "+911407654321",
+      block: null,
+    });
+    expect((await post(plivoAdmin, "/api/dialer/calls", { contactId, callTypeId })).status).toBe(
+      201,
+    );
     expect(plivoPlaced[0]?.from).toBe("+911407654321");
     const routed = await prisma.call.findFirstOrThrow({ where: { contactId } });
     expect(routed).toMatchObject({ callerId: "+911407654321", numberSeries: "140" });
@@ -463,6 +474,141 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
       callTypeId: await typeId("Lead call"),
     });
     expect(res.status).toBe(403);
+  });
+});
+
+describe("calling numbers (OUTREACH-BLUEPRINT §2)", () => {
+  const salesCheck = async (contactId: string) =>
+    (
+      await admin.get(
+        `/api/dialer/check?contactId=${contactId}&callTypeId=${await typeId("Sales outreach")}`,
+      )
+    ).body as { block: string | null; callerId: string | null; series: string; reason: string };
+  const serviceCheck = async (contactId: string) =>
+    (await admin.get(`/api/dialer/check?contactId=${contactId}`)).body as {
+      block: string | null;
+      callerId: string | null;
+    };
+  const alerts = () =>
+    prisma.notification.findMany({
+      where: { userId: adminId, title: { startsWith: "Promotional" } },
+    });
+
+  async function promotionalConsent(contactId: string) {
+    await prisma.consent.create({
+      data: {
+        contactId,
+        channel: "call",
+        purpose: "promotional",
+        wordingVersion: "test",
+        wordingText: "test wording",
+        source: "manual",
+        grantedAt: new Date(),
+      },
+    });
+  }
+
+  /** Promotional calls already made from the ordinary number today. */
+  async function promotionalCalls(n: number, answered: boolean) {
+    await prisma.call.createMany({
+      data: Array.from({ length: n }, (_, i) => ({
+        channel: "human",
+        direction: "outbound",
+        purpose: "promotional",
+        numberSeries: "ordinary",
+        telephonyProvider: "vobiz",
+        callerId: DID,
+        e164: `+9198450${String(10_000 + i)}`,
+        providerCallId: `seed-promotional-${String(i)}`,
+        status: answered ? "completed" : "no_answer",
+        startedAt: new Date(),
+        answeredAt: answered ? new Date() : null,
+        endedAt: new Date(),
+      })),
+    });
+  }
+
+  it("blocks a promotional call with no 140 number until the ordinary number is allowed", async () => {
+    // Calling hours all day, so the real customer is not blocked by the clock.
+    await services.settings.setHours(
+      {
+        ...(await services.settings.hours()),
+        outbound: { days: [0, 1, 2, 3, 4, 5, 6], start: "00:00", end: "23:59" },
+      },
+      { actorId: adminId },
+    );
+    await setCompliance({ teamCallsToCustomers: true });
+    const { contactId } = await contact("Customer", CUSTOMER);
+    await promotionalConsent(contactId);
+    const blocked = await salesCheck(contactId);
+    expect(blocked).toMatchObject({ block: "no_140_caller_id", callerId: null });
+    expect(blocked.reason).toMatch(/Settings → Compliance/);
+    expect((await place(contactId, "Sales outreach")).status).toBe(409);
+    // A service call never needs a 140 number.
+    expect(await serviceCheck(contactId)).toMatchObject({ block: null, callerId: DID });
+
+    await setCompliance({ teamCallsToCustomers: true, ordinaryUntil140: true });
+    expect(await salesCheck(contactId)).toMatchObject({
+      block: null,
+      callerId: DID,
+      series: "ordinary",
+    });
+    expect((await place(contactId, "Sales outreach")).status).toBe(201);
+    expect(await prisma.call.findFirstOrThrow({ where: { contactId } })).toMatchObject({
+      purpose: "promotional",
+      numberSeries: "ordinary",
+      callerId: DID,
+    });
+  });
+
+  it("lets an admin turn on Prospect calls with the switch on and no 140 number", async () => {
+    const putCompliance = async (over: Record<string, unknown>) => {
+      const token = await csrfToken(admin);
+      const body = { ...(await services.settings.compliance()), ...over };
+      return admin
+        .put("/api/settings/compliance")
+        .set("origin", APP)
+        .set("x-csrf-token", token)
+        .send(body);
+    };
+    expect((await putCompliance({ prospectCalls: true })).status).toBe(400);
+    expect((await putCompliance({ ordinaryUntil140: true, prospectCalls: true })).status).toBe(200);
+    expect(await services.settings.compliance()).toMatchObject({
+      ordinaryUntil140: true,
+      prospectCalls: true,
+    });
+    expect(
+      await prisma.auditLog.count({ where: { action: "compliance.ordinary_until_140" } }),
+    ).toBe(1);
+  });
+
+  it("stops promotional calls on a number at its daily cap and alerts admins once; service calls continue", async () => {
+    const { contactId } = await contact("Tester", TESTER);
+    await promotionalConsent(contactId);
+    await services.settings.setNumbers(
+      { ...(await services.settings.numbers()), caps: { vobiz: 2, plivo: 200, sarvam: 200 } },
+      { actorId: adminId },
+    );
+    await promotionalCalls(2, true);
+    expect(await salesCheck(contactId)).toMatchObject({
+      block: "promotional_cap_reached",
+      callerId: null,
+    });
+    expect((await place(contactId, "Sales outreach")).status).toBe(409);
+    expect(await alerts()).toHaveLength(1);
+    expect(await serviceCheck(contactId)).toMatchObject({ block: null, callerId: DID });
+    expect((await place(contactId, "Lead call")).status).toBe(201);
+  });
+
+  it("pauses promotional calls after 30 attempts with fewer than 5% connected; service calls continue", async () => {
+    const { contactId } = await contact("Tester", TESTER);
+    await promotionalConsent(contactId);
+    await promotionalCalls(30, false);
+    expect(await salesCheck(contactId)).toMatchObject({ block: "promotional_paused" });
+    const sent = await alerts();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.title).toMatch(/paused/);
+    expect(await serviceCheck(contactId)).toMatchObject({ block: null, callerId: DID });
   });
 });
 

@@ -666,7 +666,6 @@ SARVAM_WEBHOOK_TOKEN=
 VOBIZ_AUTH_ID=
 VOBIZ_AUTH_TOKEN=
 VOBIZ_CALLER_ID=          # ordinary DID
-VOBIZ_CALLER_ID_140=      # empty until a 140-series number exists
 WEBHOOK_BASE_URL=         # public base Vobiz calls back: https://dev-api.aeternatechlabs.com locally, https://leadbase-api.aeternatechlabs.com in production
 SARVAM_TTS_API_KEY=       # Sarvam Model API key for the recording notice audio (EN/HI/KN), added in Phase 5
 # Apify

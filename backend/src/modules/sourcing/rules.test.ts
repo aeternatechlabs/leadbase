@@ -10,7 +10,6 @@ import {
   effectiveCapMicroUsd,
   estimateMicroUsd,
   fitPlacesPerTerm,
-  getMoreAllowance,
   maxPlacesForCap,
   runCostMicroUsd,
   isStale,
@@ -397,12 +396,6 @@ describe("distribution (§11.5 step 5)", () => {
     ).toHaveLength(5);
     expect(pickAcrossLines([t], 3)).toEqual(["t0", "t1", "t2"]);
   });
-
-  it("allows Get more only with no untouched prospects, up to the daily maximum", () => {
-    expect(getMoreAllowance({ untouched: 1, pulledToday: 0, getMoreMax: 20 })).toBe(0);
-    expect(getMoreAllowance({ untouched: 0, pulledToday: 5, getMoreMax: 20 })).toBe(15);
-    expect(getMoreAllowance({ untouched: 0, pulledToday: 20, getMoreMax: 20 })).toBe(0);
-  });
 });
 
 describe("working days (owner decision, 11 Dec 2026)", () => {
@@ -440,7 +433,7 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
     suppressed: false,
     isTestNumber: false,
     prospectCallsOn: true,
-    callerId140: "+911401234567",
+    numberBlock: null,
     withinHours: true,
     attemptAllowed: true,
     agentHasMobile: true,
@@ -453,7 +446,7 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
 
   it("blocks while the switch is off, without the 140 caller ID, or outside hours", () => {
     expect(prospectCallBlock({ ...ok, prospectCallsOn: false })).toBe("prospect_calls_off");
-    expect(prospectCallBlock({ ...ok, callerId140: null })).toBe("no_140_caller_id");
+    expect(prospectCallBlock({ ...ok, numberBlock: "no_140_caller_id" })).toBe("no_140_caller_id");
     expect(prospectCallBlock({ ...ok, withinHours: false })).toBe("outside_prospect_hours");
   });
 
@@ -468,7 +461,7 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
         ...ok,
         isTestNumber: true,
         prospectCallsOn: false,
-        callerId140: null,
+        numberBlock: "no_140_caller_id",
         withinHours: false,
       }),
     ).toBeNull();

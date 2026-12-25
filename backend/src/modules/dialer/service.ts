@@ -13,6 +13,7 @@ import {
   outsideHoursReason,
   unansweredCallStatuses,
   type CallMode,
+  type CallPurpose,
   teamCallBlockLabels,
   teamCallOutcomeLabels,
   type RecordingRule,
@@ -58,13 +59,16 @@ import {
 } from "../sourcing/rules.js";
 import {
   callBlock,
+  chooseCallerNumber,
   dialStatus,
   hasCallBasis,
   noticeLanguage,
   numberSeries,
+  promotionalNumberBlock,
   recordingPlan,
   teamAttemptAllowed,
   xmlEscape,
+  type CallerChoice,
   type RecordingPlan,
 } from "./rules.js";
 
@@ -166,16 +170,94 @@ export function createDialerService(
 
   async function callerIdFor(provider: "vobiz" | "plivo") {
     const dialer = await settings.dialer();
-    const ordinary = provider === "plivo"
-      ? (dialer.plivoCallerId ?? deps.plivo?.callerId ?? null)
-      : (dialer.vobizCallerId ?? deps.vobiz?.callerId ?? null);
+    const ordinary =
+      provider === "plivo"
+        ? (dialer.plivoCallerId ?? deps.plivo?.callerId ?? null)
+        : (dialer.vobizCallerId ?? deps.vobiz?.callerId ?? null);
     return isVobiz140(ordinary) ? null : ordinary;
   }
 
-  async function callerIdForSeries(provider: "vobiz" | "plivo", series: "ordinary" | "140") {
-    if (series === "ordinary") return callerIdFor(provider);
-    const sourcing = await settings.sourcing();
-    return provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
+  /** Promotional attempts and connected calls from one number today, IST (§2.3). */
+  async function promotionalToday(callerId: string, now: Date) {
+    const where = {
+      channel: "human",
+      direction: "outbound",
+      manual: false,
+      purpose: "promotional",
+      callerId,
+      createdAt: { gte: new Date(`${istDay(now)}T00:00:00+05:30`) },
+      // The agent's own phone not answering never reached the customer.
+      status: { not: "agent_no_answer" },
+    } satisfies Prisma.CallWhereInput;
+    const [attempts, connected] = await Promise.all([
+      prisma.call.count({ where }),
+      prisma.call.count({ where: { ...where, answeredAt: { not: null } } }),
+    ]);
+    return { attempts, connected };
+  }
+
+  /** Alerts the admins once a day per number when its promotional calls stop (§2.3). */
+  async function alertNumberStop(
+    callerId: string,
+    block: "promotional_cap_reached" | "promotional_paused",
+    now: Date,
+  ) {
+    const key = `calls.number_stop.${istDay(now)}.${callerId}.${block}`;
+    const { count } = await prisma.setting.createMany({
+      data: [{ key, value: { block } }],
+      skipDuplicates: true,
+    });
+    if (!count) return;
+    const admins = await prisma.user.findMany({
+      where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+      select: { id: true },
+    });
+    const title =
+      block === "promotional_paused"
+        ? `Promotional calls paused on ${callerId}`
+        : `Promotional call cap reached on ${callerId}`;
+    for (const a of admins)
+      await notifications.notify(prisma, {
+        userId: a.id,
+        kind: "system",
+        title,
+        body: teamCallBlockLabels[block],
+        link: "/settings/calls/",
+      });
+    logger.warn({ callerId, block }, "promotional calls stopped on a number");
+  }
+
+  /**
+   * The number a call uses (OUTREACH-BLUEPRINT §2.2): service calls the ordinary number;
+   * promotional calls the 140 number, else the ordinary number when "Use ordinary number until
+   * 140 is ready" is on (or the number is a listed test number), within its daily cap (§2.3).
+   */
+  async function chooseNumber(
+    provider: "vobiz" | "plivo",
+    purpose: CallPurpose,
+    e164: string | null,
+    now: Date,
+  ): Promise<CallerChoice> {
+    const [numbers, compliance, ordinary] = await Promise.all([
+      settings.numbers(),
+      settings.compliance(),
+      callerIdFor(provider),
+    ]);
+    const choice = chooseCallerNumber({
+      purpose,
+      ordinary,
+      number140: provider === "plivo" ? numbers.plivo140 : numbers.vobiz140,
+      ordinaryAllowed:
+        compliance.ordinaryUntil140 || (e164 !== null && compliance.testNumbers.includes(e164)),
+    });
+    if (choice.block || purpose !== "promotional" || choice.series !== "ordinary") return choice;
+    const block = promotionalNumberBlock({
+      ...(await promotionalToday(choice.callerId, now)),
+      cap: numbers.caps[provider],
+    });
+    if (!block) return choice;
+    await alertNumberStop(choice.callerId, block, now);
+    return { callerId: null, series: "ordinary", block };
   }
 
   async function plivoMode() {
@@ -460,34 +542,30 @@ export function createDialerService(
     lineId: string | null = null,
     providerOverride?: "vobiz" | "plivo",
   ): Promise<TeamCallBlock | null> {
-    const [compliance, hours, dialer, sourcing, unanswered, suppressed, today] = await Promise.all([
+    const [compliance, hours, dialer, unanswered, suppressed, today] = await Promise.all([
       settings.compliance(),
       settings.hours(),
       settings.dialer(),
-      settings.sourcing(),
       e164 ? unansweredAt(e164, now) : Promise.resolve([]),
       e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
       calledToday(e164, lineId, now),
     ]);
     const isTest = e164 ? compliance.testNumbers.includes(e164) : false;
     const provider = providerOverride ?? (await selectedProvider());
-    const callerId140 = provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
+    // Automatic prospect calls are promotional (OUTREACH-BLUEPRINT §2.2).
+    const choice = await chooseNumber(provider, "promotional", e164, now);
     const base = prospectCallBlock({
       e164,
       suppressed,
       isTestNumber: isTest,
       prospectCallsOn: compliance.prospectCalls,
-      callerId140,
+      numberBlock: choice.block === "vobiz_not_configured" ? null : choice.block,
       withinHours: isWithinProspectHours(hours, now),
       attemptAllowed: teamAttemptAllowed(unanswered, now, dialer),
       agentHasMobile: Boolean(agentMobile),
-      vobizConfigured: providerReady(provider),
+      vobizConfigured: providerReady(provider) && choice.block !== "vobiz_not_configured",
     });
-    if (
-      !base &&
-      provider === "vobiz" &&
-      outsideVobiz140(callerId140 ?? (isTest ? await callerIdFor("vobiz") : null), now)
-    )
+    if (!base && provider === "vobiz" && outsideVobiz140(choice.callerId, now))
       return "outside_provider_hours";
     // Listed test numbers are exempt from the one-call-a-day rule (5 Dec 2026).
     return base ?? (today && !isTest ? "called_today" : null);
@@ -1270,7 +1348,9 @@ export function createDialerService(
     async assertOwnsNumber(e164: string, provider: "vobiz" | "plivo", field: string) {
       if (isVobiz140(e164))
         throw new AppError("validation_failed", "Some fields are invalid.", {
-          [field]: ["Enter a 140-series number in Lead sourcing. Use an ordinary number here."],
+          [field]: [
+            "Enter a 140-series number under Numbers in Settings → Calls. Use an ordinary number here.",
+          ],
         });
       const client = provider === "plivo" ? deps.plivo : deps.vobiz;
       if (!client)
@@ -1299,31 +1379,29 @@ export function createDialerService(
       const callType = input.callTypeId
         ? await prisma.callType.findUnique({ where: { id: input.callTypeId } })
         : null;
-      if (input.callTypeId && (!callType || callType.key === "inbound")) throw notFound("Call type");
-      const purpose = callType?.callerIdSeries === "140" ? "promotional" : "service";
+      if (input.callTypeId && (!callType || callType.key === "inbound"))
+        throw notFound("Call type");
+      const purpose = callType?.purpose === "promotional" ? "promotional" : "service";
       const f = await facts(contact, phone?.e164 ?? null, agent?.mobileE164 ?? null, now, purpose);
       // A lead converted from a prospect with no consent basis yet is a prospect call (§11.5).
       if (f.block === "cold_lead") {
         const from = await convertedProspect(contact.id);
         if (from) return this.checkProspect(auth, from, now, true);
       }
-      const series = callType?.callerIdSeries === "140" ? "140" : "ordinary";
       const provider = await selectedProvider();
-      const callerId = await callerIdForSeries(provider, series);
+      const choice = await chooseNumber(provider, purpose, phone?.e164 ?? null, now);
       const block =
         f.block ??
-        (!callerId
-          ? series === "140"
-            ? ("no_140_caller_id" as const)
-            : ("vobiz_not_configured" as const)
-          : provider === "vobiz" && outsideVobiz140(callerId, now)
-            ? ("outside_provider_hours" as const)
-            : null);
+        choice.block ??
+        (provider === "vobiz" && outsideVobiz140(choice.callerId, now)
+          ? ("outside_provider_hours" as const)
+          : null);
       return {
         block,
         reason: block ? await blockText(block) : null,
-        series,
-        callerId,
+        series: choice.series,
+        purpose,
+        callerId: choice.callerId,
         e164: phone?.e164 ?? null,
         doNotRecord: contact.doNotRecord,
       };
@@ -1366,7 +1444,7 @@ export function createDialerService(
         where: { id: auth.user.id },
         select: { mobileE164: true },
       });
-      const purpose = type.callerIdSeries === "140" ? "promotional" : "service";
+      const purpose = type.purpose === "promotional" ? "promotional" : "service";
       const f = await facts(contact, phone?.e164 ?? null, agent.mobileE164, now, purpose);
       if (f.block === "cold_lead") {
         const from = await convertedProspect(contact.id);
@@ -1391,20 +1469,16 @@ export function createDialerService(
         (await prisma.lead.count({ where: { id: input.leadId, contactId: contact.id } }))
           ? input.leadId
           : (contact.leads[0]?.id ?? null);
-      const series = type.callerIdSeries === "140" ? "140" : "ordinary";
       const plan = await planFor(prisma, contact, type, input.recordingPreference);
+      const provider = await selectedProvider();
+      const choice = await chooseNumber(provider, purpose, e164 || null, now);
+      if (choice.block)
+        throw new AppError("conflict", await blockText(choice.block), { block: choice.block });
+      const { callerId, series } = choice;
 
-      if ((await selectedProvider()) === "plivo") {
+      if (provider === "plivo") {
         const { plivo, urls } = requirePlivo();
         const compliance = await settings.compliance();
-        const callerId = await callerIdForSeries("plivo", series);
-        if (!callerId)
-          throw new AppError(
-            "conflict",
-            series === "140"
-              ? teamCallBlockLabels.no_140_caller_id
-              : "Plivo ordinary caller ID is not set.",
-          );
         if (
           (await plivoMode()) === "test" &&
           (!compliance.testNumbers.includes(mobile) || !compliance.testNumbers.includes(e164))
@@ -1430,6 +1504,7 @@ export function createDialerService(
               contactId: contact.id,
               leadId,
               numberSeries: series,
+              purpose,
               telephonyProvider: "plivo",
               providerCallId: `pending:${correlation}`,
               providerAttemptId: correlation,
@@ -1506,14 +1581,6 @@ export function createDialerService(
       }
 
       const { vobiz, urls } = requireVobiz();
-      const callerId = await callerIdForSeries("vobiz", series);
-      if (!callerId)
-        throw new AppError(
-          "conflict",
-          series === "140"
-            ? teamCallBlockLabels.no_140_caller_id
-            : "Vobiz ordinary caller ID is not set.",
-        );
       if (outsideVobiz140(callerId, now))
         throw new AppError("conflict", teamCallBlockLabels.outside_provider_hours, {
           block: "outside_provider_hours",
@@ -1529,6 +1596,7 @@ export function createDialerService(
           contactId: contact.id,
           leadId,
           numberSeries: series,
+          purpose,
           telephonyProvider: "vobiz",
           callerId,
           // Replaced by the Vobiz call UUID below; unique, so it is a fresh placeholder.
@@ -1570,7 +1638,9 @@ export function createDialerService(
         after: {
           contactId: contact.id,
           callType: type.name,
-          series: f.series,
+          purpose,
+          series,
+          callerId,
           recording: plan.reason,
         },
       });
@@ -1792,7 +1862,7 @@ export function createDialerService(
     /** Verify the 140 caller ID belongs to its configured provider. */
     async assertOwns140(e164: string, providerOverride?: "vobiz" | "plivo") {
       const provider = providerOverride ?? (await selectedProvider());
-      const field = provider === "plivo" ? "plivoCallerId140" : "callerId140";
+      const field = provider === "plivo" ? "plivo140" : "vobiz140";
       if (!/^\+91140\d{7}$/.test(e164))
         throw new AppError("validation_failed", "Some fields are invalid.", {
           [field]: ["A 140-series number starts with +91140 and has 7 more digits."],
@@ -1831,20 +1901,16 @@ export function createDialerService(
       });
       const manualBlock = manualOk ? await manualFacts(p.e164, now, p.businessLineId) : null;
       const block = m.mode === "manual" ? manualBlock : auto;
-      const provider = await selectedProvider();
-      const compliance = await settings.compliance();
-      const isTest = compliance.testNumbers.includes(p.e164 ?? "");
-      const sourcing = await settings.sourcing();
-      const callerId =
+      const choice =
         m.mode === "automatic"
-          ? (provider === "plivo"
-              ? sourcing.plivoCallerId140 ?? (isTest ? await callerIdFor("plivo") : null)
-              : sourcing.callerId140 ?? (isTest ? await callerIdFor("vobiz") : null))
+          ? await chooseNumber(await selectedProvider(), "promotional", p.e164, now)
           : null;
+      const callerId = choice?.callerId ?? null;
       return {
         block,
         reason: await reasonOf(block, p, now),
-        series: callerId?.startsWith("+91140") ? ("140" as const) : ("ordinary" as const),
+        series: choice?.series ?? ("ordinary" as const),
+        purpose: "promotional" as const,
         e164: p.e164,
         doNotRecord: (await convertedRecordingPolicy(p.convertedContactId))?.doNotRecord ?? false,
         callerId,
@@ -2092,18 +2158,10 @@ export function createDialerService(
             "conflict",
             "Plivo prospect calls are restricted to authorized test numbers.",
           );
-        const callerId140 = (await settings.sourcing()).plivoCallerId140;
-        const ordinaryCallerId = await callerIdFor("plivo");
-        if (!ordinaryCallerId)
-          throw new AppError("service_unavailable", "Plivo ordinary caller ID is not set.");
-        if (!callerId140 && !compliance.testNumbers.includes(destination))
-          throw new AppError("conflict", teamCallBlockLabels.no_140_caller_id);
-        const callerId = callerId140 ?? ordinaryCallerId;
-        if (!callerId)
-          throw new AppError(
-            "service_unavailable",
-            "The selected Plivo caller ID is not configured.",
-          );
+        const choice = await chooseNumber("plivo", "promotional", destination, now);
+        if (choice.block)
+          throw new AppError("conflict", await blockText(choice.block), { block: choice.block });
+        const { callerId, series } = choice;
         if (!(await plivo.ownsNumber(callerId)))
           throw new AppError(
             "conflict",
@@ -2122,7 +2180,8 @@ export function createDialerService(
               prospectId: p.id,
               contactId: p.convertedContactId,
               leadId: p.convertedLeadId,
-              numberSeries: callerId140 ? "140" : "ordinary",
+              numberSeries: series,
+              purpose: "promotional",
               telephonyProvider: "plivo",
               providerCallId: `pending:${correlation}`,
               providerAttemptId: correlation,
@@ -2199,13 +2258,11 @@ export function createDialerService(
         return this.get(auth, call.id);
       }
       const { vobiz, urls } = requireVobiz();
-      const s = await settings.sourcing();
-      const compliance = await settings.compliance();
-      const isTest = compliance.testNumbers.includes(p.e164 ?? "");
-      // Always the 140 number for prospects; a test number may be called before one exists.
-      const ordinaryCallerId = await callerIdFor("vobiz");
-      const callerId = s.callerId140 ?? (isTest ? ordinaryCallerId : null);
-      if (!callerId) throw new AppError("conflict", teamCallBlockLabels.no_140_caller_id);
+      // Promotional: the 140 number, else the ordinary number when allowed (§2.2).
+      const choice = await chooseNumber("vobiz", "promotional", p.e164, now);
+      if (choice.block)
+        throw new AppError("conflict", await blockText(choice.block), { block: choice.block });
+      const { callerId, series } = choice;
       if (outsideVobiz140(callerId, now))
         throw new AppError("conflict", teamCallBlockLabels.outside_provider_hours, {
           block: "outside_provider_hours",
@@ -2220,7 +2277,8 @@ export function createDialerService(
           prospectId: p.id,
           contactId: p.convertedContactId,
           leadId: p.convertedLeadId,
-          numberSeries: s.callerId140 ? "140" : "ordinary",
+          numberSeries: series,
+          purpose: "promotional",
           telephonyProvider: "vobiz",
           callerId,
           providerCallId: `pending:${createHash("sha256").update(`${auth.user.id}:${now.toISOString()}:${Math.random()}`).digest("hex").slice(0, 32)}`,
@@ -2534,7 +2592,7 @@ export function createDialerService(
           call.e164,
           agent.mobileE164,
           now,
-          call.numberSeries === "140" ? "promotional" : "service",
+          call.purpose === "promotional" ? "promotional" : "service",
         );
         if (eligibility.block) return plivoHangupXml();
       }

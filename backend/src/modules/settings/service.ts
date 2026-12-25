@@ -21,6 +21,9 @@ import {
   whatsappSchema,
   defaultSourcing,
   sourcingSchema,
+  defaultNumbers,
+  numbersSchema,
+  type NumbersSettings,
   type SourcingSettings,
   type AiCallSettings,
   type AiSettings,
@@ -108,6 +111,11 @@ export function createSettingsService(prisma: PrismaClient) {
       read(db, settingKeys.sourcing, sourcingSchema, defaultSourcing),
     async setSourcing(input: SourcingSettings, meta: AuditMeta) {
       return write(settingKeys.sourcing, input, meta, await this.sourcing());
+    },
+    numbers: (db: Db = prisma): Promise<NumbersSettings> =>
+      read(db, settingKeys.numbers, numbersSchema, defaultNumbers),
+    async setNumbers(input: NumbersSettings, meta: AuditMeta) {
+      return write(settingKeys.numbers, input, meta, await this.numbers());
     },
   };
 }
