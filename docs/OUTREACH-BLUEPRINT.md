@@ -12,20 +12,20 @@ Date: 25 December 2026. Owner-approved direction from the 25 Dec 2026 discussion
 
 ## 1. Final decisions
 
-| # | Topic | Decision |
-|---|---|---|
-| 1 | Operations | Four independent outreach operations: **human lead generation**, **AI calls (Sarvam)**, **cold email**, **WhatsApp (inbound and consented only)**. Website enquiries are a separate inbound flow. Each operation has its own settings, budget, schedule and on/off switch. |
-| 2 | Automation platform | pg-boss worker in Leadbase. No n8n or any other automation tool. |
-| 3 | Calling numbers | Two numbers per provider: ordinary and 140-series. Promotional calls use the 140 number when it is set, otherwise the ordinary number when the owner's switch "Use ordinary number until 140 is ready" is on. Service calls always use the ordinary number. (section 2) |
-| 4 | Allocation across business lines | Percentage shares per employee. Line order is priority, used only for rounding and redistribution. |
-| 5 | Sourcing schedule | Plan and buy at 18:30 on the previous working day, top up at 07:00, assign at 09:00, small top-up at 12:30. Buffer 15%. |
-| 6 | One business, one operation | A business is worked by one operation at a time. Duplicate checks at import cover every operation. |
-| 7 | Cold email provider | 1 YesBoxes mailbox ($2.50 a month) on 1 separate domain bought on Spaceship (₹360 a year). Leadbase sends through SMTP and reads replies through IMAP. Web: YesBoxes's acceptable use page says "Cold email is allowed here." CobrazoTech, DNSExit, Mailtrap, Zoho and Brevo forbid unsolicited or bulk email. Backup provider: Mailpool. |
-| 8 | Microsoft 365 | Never sends cold email. It keeps sending staff mail and Leadbase system mail. |
-| 9 | WhatsApp | The existing number, app and account stay. No cold WhatsApp. Promotional templates go only to contacts with a written WhatsApp opt-in. |
-| 10 | Website confirmation email | The website already sends it. Leadbase does not send a second one. Code: the comment at `backend/src/webhooks/website-form.ts:75-76` and `docs/website-form/README.md` (website file `src/lib/acknowledgement-email.ts`). |
-| 11 | Change requests from employees | An employee presses "Request a change" on their Prospects page, which shows their own targeting read-only. That creates a task for their team's managers, who edit the profile on Lead sourcing → Employees. There is no approval engine. |
-| 12 | Testing per phase | Owner decision, 25 Dec 2026: tests only for business rules, security and integrations. Format, lint, typecheck, the full unit and integration suite, and build run once at the end of each phase. Only the Playwright specs listed for the phase run, with axe on the pages it changed. The full e2e suite runs once, before go-live. |
+| #   | Topic                            | Decision                                                                                                                                                                                                                                                                                                                                  |
+| --- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1   | Operations                       | Four independent outreach operations: **human lead generation**, **AI calls (Sarvam)**, **cold email**, **WhatsApp (inbound and consented only)**. Website enquiries are a separate inbound flow. Each operation has its own settings, budget, schedule and on/off switch.                                                                |
+| 2   | Automation platform              | pg-boss worker in Leadbase. No n8n or any other automation tool.                                                                                                                                                                                                                                                                          |
+| 3   | Calling numbers                  | Two numbers per provider: ordinary and 140-series. Promotional calls use the 140 number when it is set, otherwise the ordinary number when the owner's switch "Use ordinary number until 140 is ready" is on. Service calls always use the ordinary number. (section 2)                                                                   |
+| 4   | Allocation across business lines | Percentage shares per employee. Line order is priority, used only for rounding and redistribution.                                                                                                                                                                                                                                        |
+| 5   | Sourcing schedule                | Plan and buy at 18:30 on the previous working day, top up at 07:00, assign at 09:00, small top-up at 12:30. Buffer 15%.                                                                                                                                                                                                                   |
+| 6   | One business, one operation      | A business is worked by one operation at a time. Duplicate checks at import cover every operation.                                                                                                                                                                                                                                        |
+| 7   | Cold email provider              | 1 YesBoxes mailbox ($2.50 a month) on 1 separate domain bought on Spaceship (₹360 a year). Leadbase sends through SMTP and reads replies through IMAP. Web: YesBoxes's acceptable use page says "Cold email is allowed here." CobrazoTech, DNSExit, Mailtrap, Zoho and Brevo forbid unsolicited or bulk email. Backup provider: Mailpool. |
+| 8   | Microsoft 365                    | Never sends cold email. It keeps sending staff mail and Leadbase system mail.                                                                                                                                                                                                                                                             |
+| 9   | WhatsApp                         | The existing number, app and account stay. No cold WhatsApp. Promotional templates go only to contacts with a written WhatsApp opt-in.                                                                                                                                                                                                    |
+| 10  | Website confirmation email       | The website already sends it. Leadbase does not send a second one. Code: the comment at `backend/src/webhooks/website-form.ts:75-76` and `docs/website-form/README.md` (website file `src/lib/acknowledgement-email.ts`).                                                                                                                 |
+| 11  | Change requests from employees   | An employee presses "Request a change" on their Prospects page, which shows their own targeting read-only. That creates a task for their team's managers, who edit the profile on Lead sourcing → Employees. There is no approval engine.                                                                                                 |
+| 12  | Testing per phase                | Owner decision, 25 Dec 2026: tests only for business rules, security and integrations. Format, lint, typecheck, the full unit and integration suite, and build run once at the end of each phase. Only the Playwright specs listed for the phase run, with axe on the pages it changed. The full e2e suite runs once, before go-live.     |
 
 ## 2. Calling numbers (every provider)
 
@@ -33,11 +33,11 @@ Date: 25 December 2026. Owner-approved direction from the 25 Dec 2026 discussion
 
 **Settings → Calls → Numbers** shows one row per provider:
 
-| Provider | Ordinary number | 140-series number |
-|---|---|---|
-| Vobiz | `VOBIZ_CALLER_ID` on the server (shown read-only) | Typed in this screen. Checked against the Vobiz account, as the code does today. |
-| Plivo | `PLIVO_CALLER_ID` on the server (shown read-only) | Typed in this screen. |
-| Sarvam | `SARVAM_AGENT_NUMBER` and `SARVAM_CONNECTION_ID` on the server (shown read-only) | Connection ID and number typed in this screen. A Sarvam 140 number comes through a Plivo or SIP connection. |
+| Provider | Ordinary number                                                                  | 140-series number                                                                                           |
+| -------- | -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| Vobiz    | `VOBIZ_CALLER_ID` on the server (shown read-only)                                | Typed in this screen. Checked against the Vobiz account, as the code does today.                            |
+| Plivo    | `PLIVO_CALLER_ID` on the server (shown read-only)                                | Typed in this screen.                                                                                       |
+| Sarvam   | `SARVAM_AGENT_NUMBER` and `SARVAM_CONNECTION_ID` on the server (shown read-only) | Connection ID and number typed in this screen. A Sarvam 140 number comes through a Plivo or SIP connection. |
 
 - The 140 fields accept only `+91140…`. The `VOBIZ_CALLER_ID_140` and `PLIVO_CALLER_ID_140` env variables and the 140 fields in Settings → Lead sourcing are removed. The migration moves any value saved in Settings → Lead sourcing to this screen.
 - Each ordinary number has a **promotional daily cap**. The default is 200 calls a day per number.
@@ -49,9 +49,9 @@ Every call type and every AI campaign has a **purpose**:
 - **Promotional:** prospect calls in Automatic mode, the "Sales outreach" call type, and AI calls to prospects.
 - **Service:** website enquiries inside their 7-day basis, existing clients, callbacks they asked for, inbound calls, AI calls to enquiries or existing clients, and every other call type.
 
-| Purpose | Number used |
-|---|---|
-| Service | Always the ordinary number |
+| Purpose     | Number used                                                                                                                                                                                                                                                                                  |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Service     | Always the ordinary number                                                                                                                                                                                                                                                                   |
 | Promotional | 1. The 140 number, if one is set. 2. Otherwise the ordinary number, if **Settings → Compliance → "Use ordinary number until 140 is ready"** is on. 3. Otherwise the call is blocked with the reason "No 140-series number. An admin can allow the ordinary number in Settings → Compliance." |
 
 - The switch is for admins only. It needs a recent sign-in, it is off by default, and every change is audited.
@@ -108,17 +108,17 @@ Every call type and every AI campaign has a **purpose**:
 - Users with `sourcing.manage` open it. Admins and Managers (all scope) see every employee. Team leads (team scope) see the members of their own team and of the teams they manage. Nobody edits their own profile except an admin.
 - The profile cannot live in Settings → Users, because that page needs `users.manage`, which can never be granted to a role other than Admin (`packages/shared/src/permissions.ts`).
 
-| Field | Notes |
-|---|---|
-| Languages | Already exists (`workingLanguages`) |
-| Business lines | Ordered list: the order is priority. Each line has a **share %**, and the shares total 100. |
-| Targeting per line | States, each either the whole state or chosen districts (a city is chosen through its district: Bengaluru is Bengaluru Urban, Hubballi is in Dharwad); industries from the line's catalogue; extra keywords; website preference (defaults to the line's rule). **No states chosen means any location, and no industries chosen means all industries**, so current employees keep receiving prospects until a manager sets their targeting. |
-| Daily allowance | Defaults to the team's |
-| Holding capacity | Maximum untouched prospects held. Defaults to the team's. |
-| Shift and working days | Default to the team's |
-| Leave dates | No prospects are planned or assigned on these days |
-| Automatic sourcing and assignment | On or off. Replaces "sourcing paused". |
-| Change request | The employee sees their own targeting read-only on their Prospects page. "Request a change" creates a task for their team's managers, or for the admins when the team has no manager. |
+| Field                             | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Languages                         | Already exists (`workingLanguages`)                                                                                                                                                                                                                                                                                                                                                                                                        |
+| Business lines                    | Ordered list: the order is priority. Each line has a **share %**, and the shares total 100.                                                                                                                                                                                                                                                                                                                                                |
+| Targeting per line                | States, each either the whole state or chosen districts (a city is chosen through its district: Bengaluru is Bengaluru Urban, Hubballi is in Dharwad); industries from the line's catalogue; extra keywords; website preference (defaults to the line's rule). **No states chosen means any location, and no industries chosen means all industries**, so current employees keep receiving prospects until a manager sets their targeting. |
+| Daily allowance                   | Defaults to the team's                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Holding capacity                  | Maximum untouched prospects held. Defaults to the team's.                                                                                                                                                                                                                                                                                                                                                                                  |
+| Shift and working days            | Default to the team's                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| Leave dates                       | No prospects are planned or assigned on these days                                                                                                                                                                                                                                                                                                                                                                                         |
+| Automatic sourcing and assignment | On or off. Replaces "sourcing paused".                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Change request                    | The employee sees their own targeting read-only on their Prospects page. "Request a change" creates a task for their team's managers, or for the admins when the team has no manager.                                                                                                                                                                                                                                                      |
 
 - **Language suggestions:** a table in Settings → Lead sourcing maps languages to states:
   - Kannada → Karnataka
@@ -128,6 +128,7 @@ Every call type and every AI campaign has a **purpose**:
   - English → (empty)
 
   The table is editable. Picking a language fills in suggested states in the form. Language is never a matching filter and is never stored as a customer's language.
+
 - **Districts:** both tables come from data.gov.in's current "All India Pincode Directory till last month" file (its fields include `pincode`, `district` and `statename`). Do not use the older `all_india_pin_code.csv`, which still lists Telangana under Andhra Pradesh.
   - The list of districts in each state goes in `packages/shared`, for the forms. Code: `packages/shared/src/india.ts` has only states today.
   - The pincode → district map goes in the backend only, so the frontend stays small. It gives every prospect its `district` (section 3.6). Existing prospects are filled in from their stored `pincode`.
@@ -162,13 +163,13 @@ Prospects imported before the catalogue existed have no industry. They match any
 
 Times are editable in Settings → Lead sourcing. These are the defaults.
 
-| Time | Job | What it does |
-|---|---|---|
-| 18:30 on the previous working day | **Plan** | For every eligible employee for the next working day (team active, automatic on, not on leave, working that day): <br>1. Room from `workloadFor`. <br>2. Line quotas. <br>3. A **dry run** of the real assignment code against the pool, where each prospect is counted for one employee only. <br>4. The unfilled quota is the **shortage**; add 15% buffer. <br>5. Turn the shortage into **search cells** and start Apify runs. |
-| 07:00 | **Top-up** | Plan again, so leave, new employees and failed runs are taken into account. Failed runs get one retry. Buy only the shortage that remains. |
-| 09:00 | **Assign** | The real assignment, with the same code as the dry run. Recycling runs first (existing). |
-| 09:00–17:00 | **Work** | Employees call during their shift, only inside the calling hours (outbound hours ∩ shift, 10:00–17:00 by default). Get more works only during the employee's own shift and fills the room left today. |
-| 12:30 | **Midday top-up** | Only if the human pool is below the buffer. |
+| Time                              | Job               | What it does                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------- | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 18:30 on the previous working day | **Plan**          | For every eligible employee for the next working day (team active, automatic on, not on leave, working that day): <br>1. Room from `workloadFor`. <br>2. Line quotas. <br>3. A **dry run** of the real assignment code against the pool, where each prospect is counted for one employee only. <br>4. The unfilled quota is the **shortage**; add 15% buffer. <br>5. Turn the shortage into **search cells** and start Apify runs. |
+| 07:00                             | **Top-up**        | Plan again, so leave, new employees and failed runs are taken into account. Failed runs get one retry. Buy only the shortage that remains.                                                                                                                                                                                                                                                                                         |
+| 09:00                             | **Assign**        | The real assignment, with the same code as the dry run. Recycling runs first (existing).                                                                                                                                                                                                                                                                                                                                           |
+| 09:00–17:00                       | **Work**          | Employees call during their shift, only inside the calling hours (outbound hours ∩ shift, 10:00–17:00 by default). Get more works only during the employee's own shift and fills the room left today.                                                                                                                                                                                                                              |
+| 12:30                             | **Midday top-up** | Only if the human pool is below the buffer.                                                                                                                                                                                                                                                                                                                                                                                        |
 
 - **When each operation plans:**
   - human: only while "Prospect calls" or "Manual prospect calls" is on (the existing refill rule);
@@ -176,6 +177,7 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
   - email: only for active campaigns.
 
   All three also need `APIFY_TOKEN` and the Apify webhook URL to be set.
+
 - **A search cell** is one line, one industry's keywords and one district. Apify gets the keywords as its search terms and "{district}, {state}, India" as `locationQuery` (the existing actor input). If Apify cannot resolve the location, the run fails and the Daily plan page shows the reason for that cell.
   - Employees whose targeting overlaps share the same cell, so the business is bought once.
   - A cell is searched again only after **90 days**.
@@ -219,6 +221,7 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
 ### 3.10 Example
 
 **Setup:**
+
 - Teams: **Lead Gen – Bengaluru** (10 people) and **Lead Gen – Belagavi** (new).
 - Employees:
   - **Asha:** Kannada, Tech Labs 100%, Bengaluru Urban and Mysuru, clinics, salons and coaching, no website, allowance 150.
@@ -228,6 +231,7 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
   - **Priya (new, Belagavi):** Kannada and Hindi, Tech Labs 60% and PagarBook 40%, Belagavi and Dharwad districts, allowance 100.
 
 **At 18:30:**
+
 - Demand is 1,320 slots. Carryover and pre-assignments cover 310, so Ravi's room is 130.
 - The dry run fills 640 from the pool. Asha and Kiran share the "Bengaluru Urban, clinics" cell, and each prospect counts once.
 - The shortage is 370, and with the buffer the target is 426.
@@ -258,33 +262,33 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
 
 **Operation settings:**
 
-| Setting | Default | Range |
-|---|---|---|
-| Daily AI budget | ₹1,500 | ₹0–₹50,000. This is today's "Sarvam daily cap", renamed; production keeps its saved value until changed. Each row holds ₹19.50 (a 5-minute call) until its result arrives, so ₹1,500 covers 50 new numbers plus their retries. |
-| Maximum attempts per number | 2 | 1–3 |
-| Hours between attempts | 24 | 4–72 |
-| Calling days and hours | The outbound hours (Mon–Sat 10:00–19:00) | Can only be narrower |
-| Monthly sourcing budget (Apify) | $20 | Any |
+| Setting                         | Default                                  | Range                                                                                                                                                                                                                          |
+| ------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Daily AI budget                 | ₹1,500                                   | ₹0–₹50,000. This is today's "Sarvam daily cap", renamed; production keeps its saved value until changed. Each row holds ₹19.50 (a 5-minute call) until its result arrives, so ₹1,500 covers 50 new numbers plus their retries. |
+| Maximum attempts per number     | 2                                        | 1–3                                                                                                                                                                                                                            |
+| Hours between attempts          | 24                                       | 4–72                                                                                                                                                                                                                           |
+| Calling days and hours          | The outbound hours (Mon–Sat 10:00–19:00) | Can only be narrower                                                                                                                                                                                                           |
+| Monthly sourcing budget (Apify) | $20                                      | Any                                                                                                                                                                                                                            |
 
 **Programmes** (one or more; usually one per business line):
 
-| Field | Notes |
-|---|---|
-| Name and business line | |
-| Targeting | States and districts, industries, and website preference, using the same form as employee targeting |
-| Languages | Starting language and allowed languages. The Sarvam agent switches language when the caller asks. Leadbase supports en, hi and kn today; O6 adds ta and te after confirming them in docs.sarvam.ai. |
-| Sarvam app ID and version | Defaults to `SARVAM_APP_ID` and `SARVAM_APP_VERSION` |
-| Daily new numbers | Default 50 |
-| On or off | |
+| Field                     | Notes                                                                                                                                                                                               |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name and business line    |                                                                                                                                                                                                     |
+| Targeting                 | States and districts, industries, and website preference, using the same form as employee targeting                                                                                                 |
+| Languages                 | Starting language and allowed languages. The Sarvam agent switches language when the caller asks. Leadbase supports en, hi and kn today; O6 adds ta and te after confirming them in docs.sarvam.ai. |
+| Sarvam app ID and version | Defaults to `SARVAM_APP_ID` and `SARVAM_APP_VERSION`                                                                                                                                                |
+| Daily new numbers         | Default 50                                                                                                                                                                                          |
+| On or off                 |                                                                                                                                                                                                     |
 
 ### 4.3 Daily flow (working days)
 
-| Time | What happens |
-|---|---|
-| 18:30 and 07:00 | The planner (section 3.7) buys for each active programme: daily new numbers minus the matching numbers already in the AI pool, plus the 15% buffer. These prospects are marked `operation = ai`. |
-| 10:00 | For each active programme, Leadbase builds today's list: new numbers up to the daily limit, plus retries due today. It runs every check (section 4.4) and the budget hold, then creates one Sarvam campaign that ends at today's calling end. This runs in a pg-boss job with progress shown, never in an HTTP request. |
-| During the day | Sarvam dials and paces itself within its account limits. Results arrive on the signed on-end webhook. Retries that fall due later the same day (a gap under 24 hours) are streamed into today's campaign by the existing retry sweep (`sweepRetries`). |
-| Calling end | Rows not dialled become "Not dialled" and go back into tomorrow's list. |
+| Time            | What happens                                                                                                                                                                                                                                                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 18:30 and 07:00 | The planner (section 3.7) buys for each active programme: daily new numbers minus the matching numbers already in the AI pool, plus the 15% buffer. These prospects are marked `operation = ai`.                                                                                                                        |
+| 10:00           | For each active programme, Leadbase builds today's list: new numbers up to the daily limit, plus retries due today. It runs every check (section 4.4) and the budget hold, then creates one Sarvam campaign that ends at today's calling end. This runs in a pg-boss job with progress shown, never in an HTTP request. |
+| During the day  | Sarvam dials and paces itself within its account limits. Results arrive on the signed on-end webhook. Retries that fall due later the same day (a gap under 24 hours) are streamed into today's campaign by the existing retry sweep (`sweepRetries`).                                                                  |
+| Calling end     | Rows not dialled become "Not dialled" and go back into tomorrow's list.                                                                                                                                                                                                                                                 |
 
 Manual campaigns (upload or lead selection) stay for enquiries and existing clients. These are service calls and use the ordinary number.
 
@@ -306,38 +310,38 @@ The first failing check is shown as the reason.
 
 ### 4.5 What each result does (programme prospects)
 
-| Sarvam outcome | Leadbase |
-|---|---|
-| booked, callback, transferred | **Interested.** The prospect becomes a contact and a lead in its line. Booked goes to the booked stage; the others to the first open stage. The owner is chosen by **Sales routing** (section 8.3), and the owner gets a task at the preferred time, or within the first-response deadline. |
-| not_interested | Closed in that line, and never sourced again in it (existing duplicate rule) |
-| wrong_number | Closed in every line |
-| opted_out, or "stop" in the transcript | `consent.stopAll`: suppressed on every channel. Also added to Sarvam's DND list. |
-| voicemail, no_answer, busy, failed | Retried at the next allowed slot that is at least the gap away. After the last attempt, closed as "Unreachable (AI)". Voicemail is not a connected call: no "spoke" note and no stage change. |
-| Provider DND block | Closed in every line and never recycled |
+| Sarvam outcome                         | Leadbase                                                                                                                                                                                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| booked, callback, transferred          | **Interested.** The prospect becomes a contact and a lead in its line. Booked goes to the booked stage; the others to the first open stage. The owner is chosen by **Sales routing** (section 8.3), and the owner gets a task at the preferred time, or within the first-response deadline. |
+| not_interested                         | Closed in that line, and never sourced again in it (existing duplicate rule)                                                                                                                                                                                                                |
+| wrong_number                           | Closed in every line                                                                                                                                                                                                                                                                        |
+| opted_out, or "stop" in the transcript | `consent.stopAll`: suppressed on every channel. Also added to Sarvam's DND list.                                                                                                                                                                                                            |
+| voicemail, no_answer, busy, failed     | Retried at the next allowed slot that is at least the gap away. After the last attempt, closed as "Unreachable (AI)". Voicemail is not a connected call: no "spoke" note and no stage change.                                                                                               |
+| Provider DND block                     | Closed in every line and never recycled                                                                                                                                                                                                                                                     |
 
 ### 4.6 Fixes included in phase O6 (from the code audit)
 
-| ID | Fix |
-|---|---|
-| S1 | An opt-out is never lost: suppress inside the same transaction, or redo it on retry |
-| S2 | A retry that falls on a non-calling day or a holiday moves to the next allowed slot instead of failing |
-| S3 | Keep Sarvam's org-wide DND list in step with Leadbase suppressions |
-| S4 | Existing clients can be called on their relationship basis |
-| S5 | Rows Sarvam rejects show the reason. Undialled rows become "Not dialled". |
-| S6 | Budget holds go in the ledger under a lock |
-| S7 | Campaign summary: rows, attempted, connected, no answer, busy, failed, total and average minutes, outcome counts and cost. Plus a duration column, and campaign and cost columns in the Calls CSV. |
-| S8 | The campaign table shows the latest attempt |
-| S9 | Hours are checked at launch, not when the list is prepared |
-| S10 | The same number cannot be in two running campaigns |
-| S11 | Voicemail is not counted as connected |
-| S12 | Recording download backs off over hours, with a "Fetch again" button |
-| S13 | The transfer field is labelled "Transfer during support hours (set in the Sarvam agent)" |
-| S14 | An unsupported language shows a warning on the row |
-| S15 | Non-Indian numbers are rejected |
-| S16 | Launch runs in a pg-boss job |
-| S17 | Sarvam webhook events stuck as "received" are processed again by a sweep |
-| S18 | Cancel marks undialled rows "Not dialled", and failed campaigns can be cancelled |
-| S19 | An AI calls panel on the contact page |
+| ID  | Fix                                                                                                                                                                                                |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S1  | An opt-out is never lost: suppress inside the same transaction, or redo it on retry                                                                                                                |
+| S2  | A retry that falls on a non-calling day or a holiday moves to the next allowed slot instead of failing                                                                                             |
+| S3  | Keep Sarvam's org-wide DND list in step with Leadbase suppressions                                                                                                                                 |
+| S4  | Existing clients can be called on their relationship basis                                                                                                                                         |
+| S5  | Rows Sarvam rejects show the reason. Undialled rows become "Not dialled".                                                                                                                          |
+| S6  | Budget holds go in the ledger under a lock                                                                                                                                                         |
+| S7  | Campaign summary: rows, attempted, connected, no answer, busy, failed, total and average minutes, outcome counts and cost. Plus a duration column, and campaign and cost columns in the Calls CSV. |
+| S8  | The campaign table shows the latest attempt                                                                                                                                                        |
+| S9  | Hours are checked at launch, not when the list is prepared                                                                                                                                         |
+| S10 | The same number cannot be in two running campaigns                                                                                                                                                 |
+| S11 | Voicemail is not counted as connected                                                                                                                                                              |
+| S12 | Recording download backs off over hours, with a "Fetch again" button                                                                                                                               |
+| S13 | The transfer field is labelled "Transfer during support hours (set in the Sarvam agent)"                                                                                                           |
+| S14 | An unsupported language shows a warning on the row                                                                                                                                                 |
+| S15 | Non-Indian numbers are rejected                                                                                                                                                                    |
+| S16 | Launch runs in a pg-boss job                                                                                                                                                                       |
+| S17 | Sarvam webhook events stuck as "received" are processed again by a sweep                                                                                                                           |
+| S18 | Cancel marks undialled rows "Not dialled", and failed campaigns can be cancelled                                                                                                                   |
+| S19 | An AI calls panel on the contact page                                                                                                                                                              |
 
 ### 4.7 Example
 
@@ -353,24 +357,24 @@ The first failing check is shown as the reason.
 
 ### 5.1 Setup (owner, once)
 
-| Item | Choice |
-|---|---|
-| Domain | One new domain, bought on Spaceship (₹360 a year). Its website redirects to `aeternatechlabs.com`. |
-| Mailbox | 1 YesBoxes mailbox ($2.50 a month), in the name of a real team member who agrees to it. YesBoxes writes the SPF, DKIM and DMARC records. |
-| Password | `COLD_EMAIL_PASSWORD_1` in `backend/.env` and `/opt/leadbase/.env`. A second mailbox later uses `COLD_EMAIL_PASSWORD_2`, and so on. |
+| Item     | Choice                                                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain   | One new domain, bought on Spaceship (₹360 a year). Its website redirects to `aeternatechlabs.com`.                                       |
+| Mailbox  | 1 YesBoxes mailbox ($2.50 a month), in the name of a real team member who agrees to it. YesBoxes writes the SPF, DKIM and DMARC records. |
+| Password | `COLD_EMAIL_PASSWORD_1` in `backend/.env` and `/opt/leadbase/.env`. A second mailbox later uses `COLD_EMAIL_PASSWORD_2`, and so on.      |
 
 ### 5.2 Settings → Cold email
 
 **Mailboxes:**
 
-| Field | Default |
-|---|---|
-| Address and sender name | |
-| SMTP host and port; IMAP host and port | From YesBoxes |
-| Password variable | `COLD_EMAIL_PASSWORD_1` |
-| Daily cap | 30 (range 5–50) |
-| Ramp | Allowed per day = min(cap, 5 × the number of weeks since the start date, counting the first week as 1). So 5 a day in week 1, 10 in week 2, and so on up to the cap. |
-| Status | Active, or paused with a reason |
+| Field                                  | Default                                                                                                                                                              |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Address and sender name                |                                                                                                                                                                      |
+| SMTP host and port; IMAP host and port | From YesBoxes                                                                                                                                                        |
+| Password variable                      | `COLD_EMAIL_PASSWORD_1`                                                                                                                                              |
+| Daily cap                              | 30 (range 5–50)                                                                                                                                                      |
+| Ramp                                   | Allowed per day = min(cap, 5 × the number of weeks since the start date, counting the first week as 1). So 5 a day in week 1, 10 in week 2, and so on up to the cap. |
+| Status                                 | Active, or paused with a reason                                                                                                                                      |
 
 **Sending window:** Mon–Sat 10:00–18:00 IST. Holidays come from Settings → Hours. The window is editable.
 
@@ -378,14 +382,14 @@ The first failing check is shown as the reason.
 
 **Campaigns** (one or more; usually one per business line):
 
-| Field | Default |
-|---|---|
-| Name and business line | |
-| Targeting | States and districts, and industries. The website preference is always "with a website", because emails come from websites. |
-| Daily new businesses | 10 |
-| Steps | 3 plain-text emails sent 0, 3 and 8 days apart (delays editable). Steps 2 and 3 are replies in the same thread. Variables: `{{business_name}}`, `{{category}}`, `{{city}}` (the prospect's stored `area`, or its district when that is empty), `{{sender_first_name}}`. |
-| Footer | Added to every email: the sender's real name, "Aeterna Tech Labs", the postal address from settings, and "Reply 'unsubscribe' and we won't email you again." |
-| Status | Draft, then Active, then Paused. Only someone with `campaigns.manage` can activate a campaign; Admin and Manager hold it. No backend code uses that permission yet, so O5 reuses it and relabels it "Create and manage cold email campaigns" instead of adding a new one. Every change is audited. |
+| Field                  | Default                                                                                                                                                                                                                                                                                            |
+| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name and business line |                                                                                                                                                                                                                                                                                                    |
+| Targeting              | States and districts, and industries. The website preference is always "with a website", because emails come from websites.                                                                                                                                                                        |
+| Daily new businesses   | 10                                                                                                                                                                                                                                                                                                 |
+| Steps                  | 3 plain-text emails sent 0, 3 and 8 days apart (delays editable). Steps 2 and 3 are replies in the same thread. Variables: `{{business_name}}`, `{{category}}`, `{{city}}` (the prospect's stored `area`, or its district when that is empty), `{{sender_first_name}}`.                            |
+| Footer                 | Added to every email: the sender's real name, "Aeterna Tech Labs", the postal address from settings, and "Reply 'unsubscribe' and we won't email you again."                                                                                                                                       |
+| Status                 | Draft, then Active, then Paused. Only someone with `campaigns.manage` can activate a campaign; Admin and Manager hold it. No backend code uses that permission yet, so O5 reuses it and relabels it "Create and manage cold email campaigns" instead of adding a new one. Every change is audited. |
 
 - There are no links, images or attachments, and no open or click tracking.
 - Every email has a `List-Unsubscribe: <mailto:{mailbox}?subject=unsubscribe>` header. No Leadbase or `aeternatechlabs.com` link appears in cold emails.
@@ -415,13 +419,13 @@ The first failing check is shown as the reason.
   - IMAP (imapflow) reads new messages since the last UID.
   - Messages are matched to the sent email by `In-Reply-To` or `References`, otherwise by the sender's address.
 
-| Message type | Action |
-|---|---|
-| Hard bounce (a delivery report with status 5.x.x, or an SMTP 5xx at send time) | Suppress the address for email and stop its sequence |
-| Automatic reply (`Auto-Submitted` header, or out-of-office) | Ignore. The sequence continues. |
-| Unsubscribe (subject or first line contains unsubscribe, remove me, or stop emailing) | Suppress the address for email only, and stop |
-| DMARC report emails | Ignore |
-| Any other reply | Stop the sequence. Create the task "Reply to {business}" with the reply text. The owner comes from Sales routing (section 8.3) and is notified. |
+| Message type                                                                          | Action                                                                                                                                          |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Hard bounce (a delivery report with status 5.x.x, or an SMTP 5xx at send time)        | Suppress the address for email and stop its sequence                                                                                            |
+| Automatic reply (`Auto-Submitted` header, or out-of-office)                           | Ignore. The sequence continues.                                                                                                                 |
+| Unsubscribe (subject or first line contains unsubscribe, remove me, or stop emailing) | Suppress the address for email only, and stop                                                                                                   |
+| DMARC report emails                                                                   | Ignore                                                                                                                                          |
+| Any other reply                                                                       | Stop the sequence. Create the task "Reply to {business}" with the reply text. The owner comes from Sales routing (section 8.3) and is notified. |
 
 - **Pause rule:** a mailbox with at least 20 sends in the last 7 days and more than 3% hard bounces is paused automatically, and admins are alerted.
 - **After a reply:**
@@ -463,11 +467,11 @@ The first failing check is shown as the reason.
 
 ### 6.3 Three levels of stop
 
-| Level | Trigger | Effect |
-|---|---|---|
-| Do not contact | The agent saves Do not contact; WhatsApp STOP; AI `opted_out`; a reply saying "stop contacting us" | `consent.stopAll`: every channel suppressed, open leads moved to Do not contact, number added to Sarvam's DND list |
-| Channel opt-out | Email unsubscribe; WhatsApp error 131050 | That channel only |
-| Not interested | The outcome in one line | Closed in that line. Other lines may still work the business. |
+| Level           | Trigger                                                                                            | Effect                                                                                                             |
+| --------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Do not contact  | The agent saves Do not contact; WhatsApp STOP; AI `opted_out`; a reply saying "stop contacting us" | `consent.stopAll`: every channel suppressed, open leads moved to Do not contact, number added to Sarvam's DND list |
+| Channel opt-out | Email unsubscribe; WhatsApp error 131050                                                           | That channel only                                                                                                  |
+| Not interested  | The outcome in one line                                                                            | Closed in that line. Other lines may still work the business.                                                      |
 
 ### 6.4 Background jobs
 
@@ -479,13 +483,13 @@ The first failing check is shown as the reason.
 
 ### 6.5 Budgets
 
-| Operation | Budget | Where |
-|---|---|---|
+| Operation      | Budget                                  | Where                    |
+| -------------- | --------------------------------------- | ------------------------ |
 | Human sourcing | Monthly Apify budget (existing setting) | Settings → Lead sourcing |
-| AI sourcing | Monthly Apify budget | Settings → AI |
-| AI calls | Daily AI budget | Settings → AI |
-| Email sourcing | Monthly Apify budget | Settings → Cold email |
-| WhatsApp | Meta daily cap (existing, ₹100) | Existing setting |
+| AI sourcing    | Monthly Apify budget                    | Settings → AI            |
+| AI calls       | Daily AI budget                         | Settings → AI            |
+| Email sourcing | Monthly Apify budget                    | Settings → Cold email    |
+| WhatsApp       | Meta daily cap (existing, ₹100)         | Existing setting         |
 
 - Every Apify run checks its own operation's budget against that operation's ledger entries, under the existing lock. The existing check against Apify's real usage stays, compared with the total of the three Apify budgets.
 - Alerts at 80% and 100%, in the app and by email from `no-reply@`.
@@ -510,17 +514,17 @@ The first failing check is shown as the reason.
 
 ### 7.2 Fixes in phase O4 (W7 is in O1)
 
-| ID | Fix |
-|---|---|
-| W1 | Store the business-scoped user ID (`user_id`) on contacts and conversations. Accept messages that have no `from`, and reply to the user ID when there is no phone. |
-| W2 | For contacts that came from sourcing, a WhatsApp consent can only come from the person's own written message (an inbound WhatsApp or an email), stored as evidence |
-| W3 | An inbound WhatsApp from an open prospect's phone is linked to the prospect, its owner is notified and gets the conversation, and no round-robin lead is created |
-| W4 | Webhooks whose `phone_number_id` is not the configured number are ignored and logged |
-| W5 | Handle `account_update`, `phone_number_quality_update`, `business_capability_update` and template quality changes: alert admins in the app and by email, and show the quality rating and messaging limit in Settings → Integrations |
-| W6 | Error 131049: no retry for 24 hours. 131050: stop promotional templates to that number. 131048 and 131064: pause automatic sends and alert admins. 131056 and 130429: retry later. |
-| W8 | Book the message cost on `delivered`, and release it on failure |
-| W9 | Add Tamil "நிறுத்து" and Telugu "ఆపు" to the default stop keywords. A native speaker confirms them in Phase 9. |
-| W10 | Each template has a purpose: enquiry, service or promotional. Promotional templates go only to contacts with an active promotional WhatsApp consent. |
+| ID  | Fix                                                                                                                                                                                                                                 |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| W1  | Store the business-scoped user ID (`user_id`) on contacts and conversations. Accept messages that have no `from`, and reply to the user ID when there is no phone.                                                                  |
+| W2  | For contacts that came from sourcing, a WhatsApp consent can only come from the person's own written message (an inbound WhatsApp or an email), stored as evidence                                                                  |
+| W3  | An inbound WhatsApp from an open prospect's phone is linked to the prospect, its owner is notified and gets the conversation, and no round-robin lead is created                                                                    |
+| W4  | Webhooks whose `phone_number_id` is not the configured number are ignored and logged                                                                                                                                                |
+| W5  | Handle `account_update`, `phone_number_quality_update`, `business_capability_update` and template quality changes: alert admins in the app and by email, and show the quality rating and messaging limit in Settings → Integrations |
+| W6  | Error 131049: no retry for 24 hours. 131050: stop promotional templates to that number. 131048 and 131064: pause automatic sends and alert admins. 131056 and 130429: retry later.                                                  |
+| W8  | Book the message cost on `delivered`, and release it on failure                                                                                                                                                                     |
+| W9  | Add Tamil "நிறுத்து" and Telugu "ఆపు" to the default stop keywords. A native speaker confirms them in Phase 9.                                                                                                                       |
+| W10 | Each template has a purpose: enquiry, service or promotional. Promotional templates go only to contacts with an active promotional WhatsApp consent.                                                                                |
 
 ### 7.3 Promotional WhatsApp opt-in
 
@@ -555,11 +559,11 @@ The first failing check is shown as the reason.
 3. **Owner:** an existing lead keeps its owner. A new lead gets one from Sales routing.
 4. **By contact choice:**
 
-   | Choice | What Leadbase does |
-   |---|---|
-   | Email | Task "Reply by email" for the owner, due within the first-response deadline |
+   | Choice   | What Leadbase does                                                                      |
+   | -------- | --------------------------------------------------------------------------------------- |
+   | Email    | Task "Reply by email" for the owner, due within the first-response deadline             |
    | WhatsApp | The existing first reply and follow-up, and the existing fallback tasks if a send fails |
-   | Phone | Task "Call back" for the owner, due within the first-response deadline |
+   | Phone    | Task "Call back" for the owner, due within the first-response deadline                  |
 
 5. **Escalation:**
    - a task that passes its due time alerts the owner's team managers;
@@ -567,6 +571,7 @@ The first failing check is shown as the reason.
 6. Enquiry tasks are **high priority** and listed first in My tasks and Today.
 
 **First-response deadline:**
+
 - Default **2 working hours**, counted inside the overlap of the outbound hours and the staff shift (10:00–17:00 by default) on working days.
 - Example: an enquiry at 16:40 on Friday is due at 11:40 on Saturday (20 minutes on Friday, then 1 hour 40 minutes from 10:00 on Saturday).
 
@@ -574,11 +579,11 @@ The first failing check is shown as the reason.
 
 - There is **one rule per business line**:
 
-  | Mode | Who gets the lead |
-  |---|---|
-  | One person | That person |
+  | Mode        | Who gets the lead                                                                                             |
+  | ----------- | ------------------------------------------------------------------------------------------------------------- |
+  | One person  | That person                                                                                                   |
   | Round robin | The selected people, with on-duty people first. If nobody is on duty, the next person in turn gets it anyway. |
-  | Unassigned | Nobody. Users with `leads.assign` are notified. |
+  | Unassigned  | Nobody. Users with `leads.assign` are notified.                                                               |
 
 - Sales routing is used by website enquiries, interested AI results and email replies.
 - The people list offers active users with `leads.write`. No new permission is needed.
@@ -588,57 +593,57 @@ The first failing check is shown as the reason.
 
 ### 9.1 Set once, edit any time
 
-| Where | What |
-|---|---|
-| Settings → Teams | Teams, managers and defaults |
-| Lead sourcing → Employees | Lines, shares, targeting, allowance, holding capacity, shift, working days, leave, automatic on or off |
-| Settings → Lead sourcing → Business lines | Lines, stages, website rule, industries with keywords, products |
-| Settings → Lead sourcing | Plan times, buffer, max parallel runs, monthly human budget, language map, Apify price |
-| Settings → Calls → Numbers | 140 numbers and promotional daily caps |
-| Settings → Compliance | The existing switches, plus "Use ordinary number until 140 is ready" |
-| Settings → AI | AI calls: budgets, attempts, gap, hours and programmes |
-| Settings → Cold email | Mailboxes, window, campaigns and budget |
-| Settings → Sales routing | One rule per line, and the first-response deadline |
-| Settings → Hours | Outbound hours, default staff shift and holidays |
+| Where                                     | What                                                                                                   |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| Settings → Teams                          | Teams, managers and defaults                                                                           |
+| Lead sourcing → Employees                 | Lines, shares, targeting, allowance, holding capacity, shift, working days, leave, automatic on or off |
+| Settings → Lead sourcing → Business lines | Lines, stages, website rule, industries with keywords, products                                        |
+| Settings → Lead sourcing                  | Plan times, buffer, max parallel runs, monthly human budget, language map, Apify price                 |
+| Settings → Calls → Numbers                | 140 numbers and promotional daily caps                                                                 |
+| Settings → Compliance                     | The existing switches, plus "Use ordinary number until 140 is ready"                                   |
+| Settings → AI                             | AI calls: budgets, attempts, gap, hours and programmes                                                 |
+| Settings → Cold email                     | Mailboxes, window, campaigns and budget                                                                |
+| Settings → Sales routing                  | One rule per line, and the first-response deadline                                                     |
+| Settings → Hours                          | Outbound hours, default staff shift and holidays                                                       |
 
 **Limits you can change (default and range):**
 
-| Limit | Default | Range | Where |
-|---|---|---|---|
-| Daily allowance per employee | 100 (team default, overridable per employee) | 0–1,000 | Settings → Teams, then Lead sourcing → Employees |
-| Holding capacity per employee | 200 | 0–5,000 | Settings → Teams, then Lead sourcing → Employees |
-| Get more | Fills the room left today, during the employee's shift | No setting | — |
-| Planning buffer | 15% | 0–50% | Lead sourcing |
-| Parallel Apify runs | 3 | 1–10 | Lead sourcing |
-| Promotional calls per ordinary number per day | 200 | 0–2,000 | Calls → Numbers |
-| AI new numbers per day, per programme | 50 | 0–1,000 | AI |
-| AI attempts per number | 2 | 1–3 | AI |
-| Hours between AI attempts | 24 | 4–72 | AI |
-| Daily AI budget | ₹1,500 | ₹0–₹50,000 | AI |
-| AI calls per day | New numbers plus retries due, never more than the daily AI budget allows. Sarvam's account limit (4 calls at once on pay-as-you-go) sets the pace. | No setting | — |
-| Emails per mailbox per day | 30 (5 in week 1, then 5 more each week) | 5–50 | Cold email |
-| New businesses per email campaign per day | 10 | 0–500 | Cold email |
-| Email steps | 3, on days 0, 3 and 8 | 1–3 steps, 1–14 days apart | Cold email |
-| First-response deadline for enquiries | 2 working hours | 1–24 working hours | Sales routing |
-| Monthly Apify budgets | Human $150, AI $20, email $10 | Any amount | Each operation's page |
-| Meta daily cap | ₹100 | Existing setting | Existing |
+| Limit                                         | Default                                                                                                                                            | Range                      | Where                                            |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------ |
+| Daily allowance per employee                  | 100 (team default, overridable per employee)                                                                                                       | 0–1,000                    | Settings → Teams, then Lead sourcing → Employees |
+| Holding capacity per employee                 | 200                                                                                                                                                | 0–5,000                    | Settings → Teams, then Lead sourcing → Employees |
+| Get more                                      | Fills the room left today, during the employee's shift                                                                                             | No setting                 | —                                                |
+| Planning buffer                               | 15%                                                                                                                                                | 0–50%                      | Lead sourcing                                    |
+| Parallel Apify runs                           | 3                                                                                                                                                  | 1–10                       | Lead sourcing                                    |
+| Promotional calls per ordinary number per day | 200                                                                                                                                                | 0–2,000                    | Calls → Numbers                                  |
+| AI new numbers per day, per programme         | 50                                                                                                                                                 | 0–1,000                    | AI                                               |
+| AI attempts per number                        | 2                                                                                                                                                  | 1–3                        | AI                                               |
+| Hours between AI attempts                     | 24                                                                                                                                                 | 4–72                       | AI                                               |
+| Daily AI budget                               | ₹1,500                                                                                                                                             | ₹0–₹50,000                 | AI                                               |
+| AI calls per day                              | New numbers plus retries due, never more than the daily AI budget allows. Sarvam's account limit (4 calls at once on pay-as-you-go) sets the pace. | No setting                 | —                                                |
+| Emails per mailbox per day                    | 30 (5 in week 1, then 5 more each week)                                                                                                            | 5–50                       | Cold email                                       |
+| New businesses per email campaign per day     | 10                                                                                                                                                 | 0–500                      | Cold email                                       |
+| Email steps                                   | 3, on days 0, 3 and 8                                                                                                                              | 1–3 steps, 1–14 days apart | Cold email                                       |
+| First-response deadline for enquiries         | 2 working hours                                                                                                                                    | 1–24 working hours         | Sales routing                                    |
+| Monthly Apify budgets                         | Human $150, AI $20, email $10                                                                                                                      | Any amount                 | Each operation's page                            |
+| Meta daily cap                                | ₹100                                                                                                                                               | Existing setting           | Existing                                         |
 
 ### 9.2 Runs by itself
 
-| When | Job | Built on |
-|---|---|---|
-| 18:30, 07:00, 09:00, 12:30 | Plan, top-up, recycle and assign, midday top-up, for all three operations | New steps in the existing `sourcing.tick` (O3) |
-| 09:00 | Daily summary email to admins | New step, sent with the existing `lib/mailer.ts` (O4) |
-| 10:00 | AI campaigns for active programmes | New step in the existing `ai-calls.sweep` (O6) |
-| 10:00–18:00 | Cold email: send every minute, read replies every 2 minutes | New jobs `cold-email.send` and `cold-email.read` (O5) |
-| Every minute | Task reminders, enquiry deadlines and escalation | Existing `tasks.notify-due`, extended (O4) |
-| Every minute | WhatsApp handoff escalation | Existing `handoffs.escalate`, unchanged |
-| Every minute | AI retries, recordings, campaign ends, Sarvam webhook re-drive | Existing `ai-calls.sweep`, extended (O6) |
-| Every minute | Apify runs missing their webhook, and stuck runs | Existing `sourcing.tick`, extended (O3) |
-| Every 15 minutes | Integration health check | New job using the existing `health()` in `integrations/meta.ts` and `integrations/sarvam.ts`, and Apify `me()` (O4) |
-| Hourly | Budget check with 80% and 100% alerts; Meta template status sync | New job using `budget/service.ts` (O4) |
-| Each morning | Check that the latest backup exists | New job (O4) |
-| Nightly 02:30 | Recording retention, WhatsApp media retention, overdue task digest | Existing `recordings.retention`, extended (O4) |
+| When                       | Job                                                                       | Built on                                                                                                            |
+| -------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 18:30, 07:00, 09:00, 12:30 | Plan, top-up, recycle and assign, midday top-up, for all three operations | New steps in the existing `sourcing.tick` (O3)                                                                      |
+| 09:00                      | Daily summary email to admins                                             | New step, sent with the existing `lib/mailer.ts` (O4)                                                               |
+| 10:00                      | AI campaigns for active programmes                                        | New step in the existing `ai-calls.sweep` (O6)                                                                      |
+| 10:00–18:00                | Cold email: send every minute, read replies every 2 minutes               | New jobs `cold-email.send` and `cold-email.read` (O5)                                                               |
+| Every minute               | Task reminders, enquiry deadlines and escalation                          | Existing `tasks.notify-due`, extended (O4)                                                                          |
+| Every minute               | WhatsApp handoff escalation                                               | Existing `handoffs.escalate`, unchanged                                                                             |
+| Every minute               | AI retries, recordings, campaign ends, Sarvam webhook re-drive            | Existing `ai-calls.sweep`, extended (O6)                                                                            |
+| Every minute               | Apify runs missing their webhook, and stuck runs                          | Existing `sourcing.tick`, extended (O3)                                                                             |
+| Every 15 minutes           | Integration health check                                                  | New job using the existing `health()` in `integrations/meta.ts` and `integrations/sarvam.ts`, and Apify `me()` (O4) |
+| Hourly                     | Budget check with 80% and 100% alerts; Meta template status sync          | New job using `budget/service.ts` (O4)                                                                              |
+| Each morning               | Check that the latest backup exists                                       | New job (O4)                                                                                                        |
+| Nightly 02:30              | Recording retention, WhatsApp media retention, overdue task digest        | Existing `recordings.retention`, extended (O4)                                                                      |
 
 ### 9.3 Pages
 
@@ -653,31 +658,31 @@ The first failing check is shown as the reason.
 
 One backend module defines these terms, and every count in the CRM uses it.
 
-| Term | Definition |
-|---|---|
-| Untouched | Assigned, with no call attempt by anyone, ever |
-| Previously attempted | Has at least one attempt, and is back in the pool or assigned again after a return or recycle |
-| Retry | Unanswered, waiting for its next attempt |
-| Follow-up | Has an open next-step task |
-| Completed | Closed or converted |
-| Interested | The outcome Interested or Booked; AI booked, callback or transferred; or an email reply marked interested |
-| Converted | Became a lead |
-| Sourcing spend | Apify ledger entries for each operation |
-| Channel cost | Sarvam ledger, WhatsApp ledger and mailbox monthly costs |
-| Cost per interested | (sourcing spend + channel cost) ÷ interested, for each operation |
+| Term                 | Definition                                                                                                |
+| -------------------- | --------------------------------------------------------------------------------------------------------- |
+| Untouched            | Assigned, with no call attempt by anyone, ever                                                            |
+| Previously attempted | Has at least one attempt, and is back in the pool or assigned again after a return or recycle             |
+| Retry                | Unanswered, waiting for its next attempt                                                                  |
+| Follow-up            | Has an open next-step task                                                                                |
+| Completed            | Closed or converted                                                                                       |
+| Interested           | The outcome Interested or Booked; AI booked, callback or transferred; or an email reply marked interested |
+| Converted            | Became a lead                                                                                             |
+| Sourcing spend       | Apify ledger entries for each operation                                                                   |
+| Channel cost         | Sarvam ledger, WhatsApp ledger and mailbox monthly costs                                                  |
+| Cost per interested  | (sourcing spend + channel cost) ÷ interested, for each operation                                          |
 
 ## 10. Phases
 
 Each phase runs in a new chat, on one branch created from `main`. Once its inputs are given, the phase is built end to end without stopping. The order is fixed: each phase starts only after the previous one is merged.
 
-| Phase | Branch | Contents | Sections |
-|---|---|---|---|
-| O1 | `phase-o1-calling-numbers` | Calling numbers, the W7 security fix, clean start | 2, W7 |
-| O2 | `phase-o2-teams-profiles` | Teams, line catalogues, employee profiles, allocation, one set of definitions | 3.1–3.5, 9.4 |
-| O3 | `phase-o3-daily-planner` | Planner, search cells, scheduled jobs, fair assignment, Daily plan page | 3.6–3.9, 6.1, 6.2, 6.4 |
-| O4 | `phase-o4-enquiries-whatsapp` | Website enquiries, Sales routing, WhatsApp fixes, the scheduled jobs once planned for n8n | 7, 8, 9.2 |
-| O5 | `phase-o5-cold-email` | Cold email, shared conversion | 5, 6.5 (email), 6.6 |
-| O6 | `phase-o6-ai-calls` | AI calls, Outreach report | 4, 6.5 (AI), 9.3 |
+| Phase | Branch                        | Contents                                                                                  | Sections               |
+| ----- | ----------------------------- | ----------------------------------------------------------------------------------------- | ---------------------- |
+| O1    | `phase-o1-calling-numbers`    | Calling numbers, the W7 security fix, clean start                                         | 2, W7                  |
+| O2    | `phase-o2-teams-profiles`     | Teams, line catalogues, employee profiles, allocation, one set of definitions             | 3.1–3.5, 9.4           |
+| O3    | `phase-o3-daily-planner`      | Planner, search cells, scheduled jobs, fair assignment, Daily plan page                   | 3.6–3.9, 6.1, 6.2, 6.4 |
+| O4    | `phase-o4-enquiries-whatsapp` | Website enquiries, Sales routing, WhatsApp fixes, the scheduled jobs once planned for n8n | 7, 8, 9.2              |
+| O5    | `phase-o5-cold-email`         | Cold email, shared conversion                                                             | 5, 6.5 (email), 6.6    |
+| O6    | `phase-o6-ai-calls`           | AI calls, Outreach report                                                                 | 4, 6.5 (AI), 9.3       |
 
 After O6, MASTER-PLAN Phase 8 (Outlook booking and its remaining reports) and Phase 9 (go-live) follow.
 
@@ -685,14 +690,14 @@ After O6, MASTER-PLAN Phase 8 (Outlook booking and its remaining reports) and Ph
 
 Each phase starts from this code. Only the "New" column is built from scratch.
 
-| Phase | Extend (existing code) | New (missing) |
-|---|---|---|
-| O1 | Caller choice in `dialer/service.ts` and `dialer/call-types.ts`; the uncommitted call-type caller series; the existing Vobiz 140 number check; Settings → Calls and Settings → Compliance | Numbers screen fields, call purpose, the ordinary-number switch, the cap and auto-pause |
-| O2 | `teams` module and Settings → Teams; `workloadFor`; `distribute`, `getMore` and manual assignment in `sourcing/service.ts`; business lines in Settings → Lead sourcing; `packages/shared/src/india.ts` | Team managers and defaults, line catalogue, Lead sourcing → Employees, district tables, the share split |
-| O3 | `sourcing.tick` and its `doneToday` markers; `integrations/apify.ts`, the run start with its budget lock, the `apify.webhook` import and `decidePlace`; `recycle`; `distribute`; `previousOwnerIds`; `notifications` | Planner (dry run, shortage, cells), fair rounds, `Prospect.operation`, the Daily plan page |
-| O4 | `website-form.process`; the round robin in `assignment/service.ts`; `tasks.notify-due`; the WhatsApp service and Meta webhook handling; `recordings.retention`; `lib/mailer.ts`; the `health()` methods; `budget/service.ts` | Repeat-enquiry merge, Sales routing, enquiry tasks and escalation, W1–W6 and W8–W10, the new jobs in 9.2 |
-| O5 | The O3 planner and import; `convert` in `sourcing/service.ts`; the `consent` service and suppression; tasks; `notifications`; `campaigns.manage` | SMTP and IMAP integration (`nodemailer`, `imapflow`), mailboxes, campaigns, sequences, reply sorting |
-| O6 | `ai-calls` module; `integrations/sarvam.ts` (`streamCohort`, signed webhooks); `ai-calls.sweep` and `sweepRetries`; `budget/service.ts`; `consent.stopAll`; the AI call campaigns page | Programmes, the 10:00 step, the prospect rule, fixes S1–S19, the Outreach report |
+| Phase | Extend (existing code)                                                                                                                                                                                                       | New (missing)                                                                                            |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| O1    | Caller choice in `dialer/service.ts` and `dialer/call-types.ts`; the uncommitted call-type caller series; the existing Vobiz 140 number check; Settings → Calls and Settings → Compliance                                    | Numbers screen fields, call purpose, the ordinary-number switch, the cap and auto-pause                  |
+| O2    | `teams` module and Settings → Teams; `workloadFor`; `distribute`, `getMore` and manual assignment in `sourcing/service.ts`; business lines in Settings → Lead sourcing; `packages/shared/src/india.ts`                       | Team managers and defaults, line catalogue, Lead sourcing → Employees, district tables, the share split  |
+| O3    | `sourcing.tick` and its `doneToday` markers; `integrations/apify.ts`, the run start with its budget lock, the `apify.webhook` import and `decidePlace`; `recycle`; `distribute`; `previousOwnerIds`; `notifications`         | Planner (dry run, shortage, cells), fair rounds, `Prospect.operation`, the Daily plan page               |
+| O4    | `website-form.process`; the round robin in `assignment/service.ts`; `tasks.notify-due`; the WhatsApp service and Meta webhook handling; `recordings.retention`; `lib/mailer.ts`; the `health()` methods; `budget/service.ts` | Repeat-enquiry merge, Sales routing, enquiry tasks and escalation, W1–W6 and W8–W10, the new jobs in 9.2 |
+| O5    | The O3 planner and import; `convert` in `sourcing/service.ts`; the `consent` service and suppression; tasks; `notifications`; `campaigns.manage`                                                                             | SMTP and IMAP integration (`nodemailer`, `imapflow`), mailboxes, campaigns, sequences, reply sorting     |
+| O6    | `ai-calls` module; `integrations/sarvam.ts` (`streamCohort`, signed webhooks); `ai-calls.sweep` and `sweepRetries`; `budget/service.ts`; `consent.stopAll`; the AI call campaigns page                                       | Programmes, the 10:00 step, the prospect rule, fixes S1–S19, the Outreach report                         |
 
 ### 10.2 Fast phase rules
 
@@ -707,6 +712,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 **Inputs:** none.
 
 **Build:**
+
 - Move the uncommitted work on `main` (the call-type caller series and migration `20261224130000_call_type_caller_series`) onto this branch, and finish it so it matches section 2.
 - Add `pg-test-work-20261223/` to `.git/info/exclude`. Never commit it.
 - Section 2 in full:
@@ -718,6 +724,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
   - the number and series stored on every call.
 
   Remove the `*_CALLER_ID_140` env variables. No 140 number exists yet (section 11.1, action 3), so no env value needs moving.
+
 - W7: remove `POST /contacts/:id/whatsapp-template`. The frontend never calls it.
 - Remove the unused `getMoreMax` setting.
 - Docs:
@@ -727,6 +734,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
   - commit the CLAUDE.md update of 25 Dec 2026, which points every session to this blueprint and sets the testing rule (decision 12).
 
 **Done when:**
+
 - Unit tests show the number choice is right in every case:
   - no 140 number and the switch off: blocked, with the reason;
   - switch on: the ordinary number;
@@ -743,6 +751,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 **Inputs:** none.
 
 **Build:**
+
 - Teams (3.2).
 - Line catalogues and their seed (3.3).
 - The Lead sourcing → Employees page with employee profiles, the district tables from data.gov.in's pincode directory (with districts filled in on existing prospects), the language map, leave and change requests (3.4).
@@ -756,6 +765,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
   - empty targeting means any location and all industries.
 
 **Done when:**
+
 - **Unit tests:**
   - the largest-remainder split always equals the room, and ties go to the higher-priority line;
   - used slots count against their own line first;
@@ -773,9 +783,11 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 ### O3: Daily planner and sourcing
 
 **Inputs:**
+
 1. Permission for live Apify runs in development, up to $1 in total. `APIFY_TOKEN` is already in `backend/.env`. (chat: yes or no)
 
 **Build:**
+
 - Matching (3.6).
 - The plan, top-up, assign and midday steps, added to the existing `sourcing.tick`, with search cells, cooldown, exhaustion and run sizing (3.7). Runs start and import through the existing Apify code.
 - Fair assignment (3.8).
@@ -787,6 +799,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 - **Removal:** delete the old `refill`. Delete the unified campaign plans, strict B2B campaigns and hidden CSV prospect upload if no other code imports them. If removing them would touch other code, leave them switched off and list them in the report. Keep the company search (Find → View → Assign). Drop no database tables.
 
 **Done when:**
+
 - **Unit tests:**
   - matching;
   - employees with overlapping targeting share one cell;
@@ -812,11 +825,13 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 **Inputs:** none.
 
 **Build:**
+
 - Section 8: repeat enquiries, tasks by contact choice, the working-hours deadline, escalation, and Sales routing.
 - Section 7.2 (W1–W6, W8–W10) and 7.3.
 - The 9.2 jobs marked O4, in the pg-boss worker: daily summary, overdue digest, budget check with emails, integration health, backup check, template status sync and WhatsApp media retention. Handoff escalation already runs every minute (`handoffs.escalate`) and is not rebuilt.
 
 **Done when:**
+
 - A repeat enquiry in the same line updates the open lead. An enquiry in another line creates a new lead.
 - Phone and Email choices create tasks due at the correct deadline (unit test: 16:40 Friday gives 11:40 Saturday).
 - Escalation alerts managers, then reassigns according to the mode.
@@ -835,6 +850,7 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 ### O5: Cold email
 
 **Inputs:**
+
 1. The domain is bought on Spaceship, 1 YesBoxes mailbox exists on it, and YesBoxes shows its DNS records as verified. Give the mailbox address and the sender name. (chat)
 2. The SMTP and IMAP host and port shown by YesBoxes. (chat)
 3. The mailbox password, as `COLD_EMAIL_PASSWORD_1` in `backend/.env`. (.env)
@@ -842,12 +858,14 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 5. One Gmail address and one Outlook address that you control, for the live test. (chat)
 
 **Build:**
+
 - Section 5 in full, with `nodemailer` and `imapflow`.
 - The email Apify budget (6.5).
 - The shared conversion function and the `cold_email` source (6.6).
 - Reuse `campaigns.manage` for cold email and update its label in `frontend/src/lib/permission-labels.ts`.
 
 **Done when:**
+
 - **Unit tests:**
   - address choice: own domain only, general mailboxes first, free mail skipped, the named-address rule before and after 13 May 2027;
   - the weekly ramp;
@@ -868,16 +886,19 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 ### O6: AI calls and the Outreach report
 
 **Inputs:**
+
 1. Has Sarvam fixed the connection, so that a test call from its dashboard connects? (chat: yes or no). If not, the phase is built and tested on recorded signed payloads, and the live call stays on the deferred list.
 2. The AI test numbers are listed in Settings → Compliance in the development database. (chat: confirm)
 
 **Build:**
+
 - Section 4 in full, including fixes S1–S19.
 - The AI budgets (6.5).
 - The full list of Sarvam variables in MASTER-PLAN §18.
 - The Outreach report (9.3).
 
 **Done when:**
+
 - **Unit tests:**
   - the next allowed retry slot (Saturday, Sunday, holiday, campaign end);
   - the order of the checks;
@@ -901,37 +922,37 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 
 ### 11.1 Start now (no code needed)
 
-| # | Action | Unblocks |
-|---|---|---|
-| 1 | **Sarvam support ticket.** Ask for: (a) the carrier's hangup cause for attempts `01a226e4-68c8-77fc-a39c-8f4b3000b1a7` and `01a226e9-0a45-72e5-8b71-bda8d685e1b0`; (b) a replacement number if the current one is flagged; (c) whether Sarvam can call from a 140-series number through a Plivo or SIP connection; (d) how to declare the number for A2P calls. | AI calls |
-| 2 | **Sarvam dashboard:** set data retention to 90 days. | Matches Leadbase retention |
-| 3 | **Plivo:** KYC (India data region, GST certificate, certificate of incorporation or Udyam certificate). Then a 140-series number through Tata DLT (letter of intent, GST, incorporation, signatory KYC). | The 140 number |
-| 4 | **Meta:** finish business verification. Set the WhatsApp Business Account callback to production. | 2,000 recipients a day; template status webhooks |
-| 5 | **Spaceship:** buy the outreach domain (₹360 a year). | O5 |
-| 6 | **Apify:** choose a paid plan whose included usage covers the total of the three Apify budgets, and set the account's monthly usage limit to that total. | Budget safety |
+| #   | Action                                                                                                                                                                                                                                                                                                                                                          | Unblocks                                         |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
+| 1   | **Sarvam support ticket.** Ask for: (a) the carrier's hangup cause for attempts `01a226e4-68c8-77fc-a39c-8f4b3000b1a7` and `01a226e9-0a45-72e5-8b71-bda8d685e1b0`; (b) a replacement number if the current one is flagged; (c) whether Sarvam can call from a 140-series number through a Plivo or SIP connection; (d) how to declare the number for A2P calls. | AI calls                                         |
+| 2   | **Sarvam dashboard:** set data retention to 90 days.                                                                                                                                                                                                                                                                                                            | Matches Leadbase retention                       |
+| 3   | **Plivo:** KYC (India data region, GST certificate, certificate of incorporation or Udyam certificate). Then a 140-series number through Tata DLT (letter of intent, GST, incorporation, signatory KYC).                                                                                                                                                        | The 140 number                                   |
+| 4   | **Meta:** finish business verification. Set the WhatsApp Business Account callback to production.                                                                                                                                                                                                                                                               | 2,000 recipients a day; template status webhooks |
+| 5   | **Spaceship:** buy the outreach domain (₹360 a year).                                                                                                                                                                                                                                                                                                           | O5                                               |
+| 6   | **Apify:** choose a paid plan whose included usage covers the total of the three Apify budgets, and set the account's monthly usage limit to that total.                                                                                                                                                                                                        | Budget safety                                    |
 
 ### 11.2 Costs (excluding GST)
 
-| Item | Cost |
-|---|---|
-| Apify, human sourcing | Start at **$150 a month** for 10 employees. The Daily plan page shows the real spend; adjust after the first month. |
-| Apify, AI sourcing | $20 a month (default) |
-| Apify, email sourcing | $10 a month (default) |
-| Sarvam | Daily AI budget ₹1,500, so at most about ₹39,000 a month if the cap is reached every working day. Number ₹59 per 30 days; keep at least ₹500 of credit. |
-| Cold email | $2.50 a month per mailbox, plus the domain at ₹360 a year |
-| WhatsApp | Unchanged (Meta daily cap ₹100) |
-| 140 number | Plivo and DLT charges, quoted during KYC |
+| Item                  | Cost                                                                                                                                                    |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Apify, human sourcing | Start at **$150 a month** for 10 employees. The Daily plan page shows the real spend; adjust after the first month.                                     |
+| Apify, AI sourcing    | $20 a month (default)                                                                                                                                   |
+| Apify, email sourcing | $10 a month (default)                                                                                                                                   |
+| Sarvam                | Daily AI budget ₹1,500, so at most about ₹39,000 a month if the cap is reached every working day. Number ₹59 per 30 days; keep at least ₹500 of credit. |
+| Cold email            | $2.50 a month per mailbox, plus the domain at ₹360 a year                                                                                               |
+| WhatsApp              | Unchanged (Meta daily cap ₹100)                                                                                                                         |
+| 140 number            | Plivo and DLT charges, quoted during KYC                                                                                                                |
 
 ### 11.3 Switches to turn on after each phase is deployed
 
-| After | Owner does |
-|---|---|
-| O1 | Turn on "Use ordinary number until 140 is ready" (the risk is in section 2.3), then "Prospect calls" if Automatic mode is wanted |
-| O2 | Check team defaults and each employee's lines and shares |
-| O3 | Set the monthly human Apify budget ($150 to start); set targeting for each employee; check the Daily plan page on the first evening |
-| O4 | Set Sales routing for each line |
-| O5 | Approve and activate the first email campaign |
-| O6 | Create the first AI programme. Turn on "AI calls to real customers" only once Sarvam calls connect. |
+| After | Owner does                                                                                                                          |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| O1    | Turn on "Use ordinary number until 140 is ready" (the risk is in section 2.3), then "Prospect calls" if Automatic mode is wanted    |
+| O2    | Check team defaults and each employee's lines and shares                                                                            |
+| O3    | Set the monthly human Apify budget ($150 to start); set targeting for each employee; check the Daily plan page on the first evening |
+| O4    | Set Sales routing for each line                                                                                                     |
+| O5    | Approve and activate the first email campaign                                                                                       |
+| O6    | Create the first AI programme. Turn on "AI calls to real customers" only once Sarvam calls connect.                                 |
 
 ### 11.4 Lawyer list (MASTER-PLAN Phase 9)
 
@@ -987,15 +1008,16 @@ For O1 only: local `main` holds uncommitted work. Run `git fetch`, then `git sta
 ## 13. Tracker
 
 Each row moves through three statuses:
+
 1. **Not started.**
 2. **Built, merge pending:** set by the phase's own last commit.
 3. **Done:** set in the first commit of the next session, once that session confirms the branch is merged into `origin/main`. CLAUDE.md makes every session run this check, so O6 gets marked too.
 
-| Phase | Status | Completed on | Notes |
-|---|---|---|---|
-| O1. Calling numbers and clean start | Not started | | |
-| O2. Teams, profiles and capacity | Not started | | |
-| O3. Daily planner and sourcing | Not started | | |
-| O4. Website enquiries, Sales routing, WhatsApp and scheduled jobs | Not started | | |
-| O5. Cold email | Not started | | |
-| O6. AI calls and the Outreach report | Not started | | |
+| Phase                                                             | Status      | Completed on | Notes |
+| ----------------------------------------------------------------- | ----------- | ------------ | ----- |
+| O1. Calling numbers and clean start                               | Not started |              |       |
+| O2. Teams, profiles and capacity                                  | Not started |              |       |
+| O3. Daily planner and sourcing                                    | Not started |              |       |
+| O4. Website enquiries, Sales routing, WhatsApp and scheduled jobs | Not started |              |       |
+| O5. Cold email                                                    | Not started |              |       |
+| O6. AI calls and the Outreach report                              | Not started |              |       |
