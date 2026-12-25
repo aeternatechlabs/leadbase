@@ -306,19 +306,6 @@ export function whatsappRoutes({
     }),
   );
 
-  /** A template send to a contact with WhatsApp opt-in but no conversation yet (§3.3). */
-  r.post(
-    "/contacts/:id/whatsapp-template",
-    requireAuth,
-    requirePermission("inbox.reply"),
-    handler(async (req, res) => {
-      const input = templateSendSchema.parse(req.body);
-      res.status(201).json({
-        message: await s.whatsapp.sendTemplate({ contactId: id(req) }, input, requestMeta(req)),
-      });
-    }),
-  );
-
   /** WhatsApp media, read through the API after a permission check; every read is audited (§4.1). */
   r.get(
     "/media/:id",

@@ -218,6 +218,20 @@ beforeEach(async () => {
   await prisma.user.updateMany({ data: { onDuty: true } });
 });
 
+describe("W7: the contact template route is removed (OUTREACH-BLUEPRINT O1)", () => {
+  it("returns 404 and sends nothing", async () => {
+    const contact = await prisma.contact.create({
+      data: { name: "Opted in", source: "manual", phones: { create: { e164: "+919845012345" } } },
+    });
+    const res = await post(admin, `/api/contacts/${contact.id}/whatsapp-template`, {
+      templateName: "enquiry_follow_up",
+      language: "en",
+    });
+    expect(res.status).toBe(404);
+    expect(sent).toHaveLength(0);
+  });
+});
+
 describe("Meta webhook security (Â§4.3)", () => {
   it("answers Meta's verification only with the right token", async () => {
     const ok = await request(app).get("/webhooks/meta").query({
