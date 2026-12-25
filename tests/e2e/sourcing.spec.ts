@@ -203,25 +203,26 @@ test("a search fills the pool, only agents receive prospects, and calls stay blo
   await expect(page.getByRole("region", { name: "Calls" })).toBeVisible();
   await expectAccessible(page);
 
-  // 8. Settings → Lead sourcing: a setting saves from the UI and takes effect.
+  // 8. O2 pages: teams and employee profiles are accessible, and Lead sourcing settings keeps
+  // business lines and the language map. Allowance and holding capacity now live on teams and
+  // employee profiles, not as company-wide settings (OUTREACH-BLUEPRINT §3.2–3.4).
+  await page.goto("/settings/teams/");
+  await expect(page.getByRole("heading", { name: "Teams", level: 1 })).toBeVisible();
+  await expectAccessible(page);
+
+  await page.goto("/sourcing/employees/");
+  await expect(page.getByRole("heading", { name: "Employees", level: 1 })).toBeVisible();
+  await expect(page.getByText(agentName, { exact: true })).toBeVisible();
+  await expectAccessible(page);
+
   await page.goto("/settings/sourcing/");
   await expect(
     page.getByRole("heading", { name: "Lead sourcing settings", level: 1 }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Team & calling", exact: true }).click();
-  const limit = page.getByLabel("New prospects per agent per day", { exact: true });
-  await expect(limit).toHaveValue("20");
-  await limit.fill("25");
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
-  await page.goto("/settings/sourcing/");
-  await page.getByRole("button", { name: "Team & calling", exact: true }).click();
-  await expect(page.getByLabel("New prospects per agent per day", { exact: true })).toHaveValue(
-    "25",
-  );
-  await page.getByLabel("New prospects per agent per day", { exact: true }).fill("20");
-  await page.getByRole("button", { name: "Save changes" }).click();
-  await expect(page.getByText("Lead sourcing settings saved")).toBeVisible();
+  await expect(page.getByText("Daily allowance and holding capacity are set per team")).toBeVisible();
+  await expect(page.getByText("Language suggestions", { exact: true })).toBeVisible();
+  await expectAccessible(page);
   await page.getByRole("button", { name: "Business lines", exact: true }).click();
   const lineList = page.getByRole("region", { name: "Business lines and their stages" });
   await expect(lineList.getByText("Aeterna Overseas")).toBeVisible();
@@ -240,7 +241,20 @@ async function strictJourney(page: Page, agent: Page, agentId: string) {
   const headers = await csrf(page);
   const name = "Strict offline " + String(Date.now());
   const { team } = (await (
-    await page.request.post(API + "/api/teams", { headers, data: { name } })
+    await page.request.post(API + "/api/teams", {
+      headers,
+      data: {
+        name,
+        active: true,
+        officeLocation: null,
+        managerIds: [],
+        dailyAllowance: 100,
+        holdingCapacity: 200,
+        shiftStart: "09:00",
+        shiftEnd: "17:00",
+        workingDays: [1, 2, 3, 4, 5, 6],
+      },
+    })
   ).json()) as { team: { id: string } };
   expect(
     (
@@ -406,7 +420,20 @@ test("save, edit and preview a gated Bengaluru campaign", async ({ page }) => {
   await signInAsAdmin(page);
   const headers = await csrf(page);
   const name = "Bengaluru strict " + String(Date.now());
-  const created = await page.request.post(API + "/api/teams", { headers, data: { name } });
+  const created = await page.request.post(API + "/api/teams", {
+    headers,
+    data: {
+      name,
+      active: true,
+      officeLocation: null,
+      managerIds: [],
+      dailyAllowance: 100,
+      holdingCapacity: 200,
+      shiftStart: "09:00",
+      shiftEnd: "17:00",
+      workingDays: [1, 2, 3, 4, 5, 6],
+    },
+  });
   expect(created.ok()).toBe(true);
   const { team } = (await created.json()) as { team: { id: string } };
   const policy = (await (await page.request.get(API + "/api/sourcing/b2b")).json()) as Record<

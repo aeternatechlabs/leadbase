@@ -758,9 +758,9 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
 describe("distribution (§11.5 step 5)", () => {
   it("tops each agent up to their limit with prospects from their lines only", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 3 });
     const a = await member("a.tech@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
+      dailyLimitOverride: 3,
     });
     const b = await member("b.study@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [STUDY],
@@ -778,9 +778,9 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("waits for the next distribution when an agent comes on duty", async () => {
-    await setSourcing({ dailyLimit: 3 });
     const a = await member("late@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
+      dailyLimitOverride: 3,
       onDuty: false,
     });
     await prospects(5);
@@ -819,8 +819,11 @@ describe("distribution (§11.5 step 5)", () => {
 
   it("keeps a retry in the daily allowance and closes as Unreachable", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 1, unansweredBeforeClose: 2 });
-    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await setSourcing({ unansweredBeforeClose: 2 });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      dailyLimitOverride: 1,
+    });
     await prospects(3);
     await services.sourcing.distribute();
     const [first] = await prisma.prospect.findMany({ where: { ownerId: a.id } });
@@ -892,8 +895,11 @@ describe("distribution (§11.5 step 5)", () => {
 
   it("recycles inactive prospects to the pool, then never back to their previous owner", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 1, recycleDays: 7 });
-    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await setSourcing({ recycleDays: 7 });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      dailyLimitOverride: 1,
+    });
     const [id] = await prospects(1);
     await services.sourcing.distribute();
     await prisma.prospect.update({
@@ -916,8 +922,11 @@ describe("distribution (§11.5 step 5)", () => {
 
   it("hands out and recycles on working days only (11 Dec 2026)", async () => {
     await setHours({ days: [1, 2, 3, 4, 5, 6], holidays: ["2026-12-25"] });
-    await setSourcing({ dailyLimit: 5, recycleDays: 3, attentionAgeDays: 3 });
-    const a = await member("wd@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    await setSourcing({ recycleDays: 3, attentionAgeDays: 3 });
+    const a = await member("wd@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      dailyLimitOverride: 5,
+    });
     await prospects(2);
     // Sunday 13 Dec 2026, 10:00 IST: no hand-out, unless a manager forces it.
     const sunday = new Date("2026-12-13T04:30:00Z");
@@ -957,8 +966,10 @@ describe("distribution (§11.5 step 5)", () => {
 
   it("uses the same daily allowance for Get more and distribution", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 2 });
-    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { businessLineIds: [TECH] });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+      dailyLimitOverride: 2,
+    });
     await prospects(10);
     expect((await post(a.agent, "/api/sourcing/get-more")).body).toEqual({ assigned: 2 });
     await prisma.prospect.updateMany({ where: { ownerId: a.id }, data: { status: "follow_up" } });
@@ -1312,7 +1323,7 @@ describe("automatic refill", () => {
   });
 
   it("does not run when the pool already holds two days for the team", async () => {
-    await member("a@aeternatechlabs.com", "Lead gen agent");
+    await member("a@aeternatechlabs.com", "Lead gen agent", { dailyLimitOverride: 20 });
     await refillSearch(["Jayanagar, Bengaluru, India"]);
     await set140(NUMBER_140);
     await setCompliance({ prospectCalls: true });
@@ -1349,9 +1360,10 @@ describe("automatic refill", () => {
 describe("team performance daily limit", () => {
   it("allows the full daily allowance alongside earlier retries and callbacks", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 2, holdingLimit: 2 });
     const agent = await member("capacity@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [STUDY],
+      dailyLimitOverride: 2,
+      holdingCapacityOverride: 4,
     });
     const yesterday = new Date(Date.now() - 86400000);
     const [retry] = await prospects(1, STUDY, {
@@ -1392,8 +1404,12 @@ describe("team performance daily limit", () => {
   });
 
   it("shows a team lead's own limit, and an override, as distribution uses them", async () => {
-    const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead");
-    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
+    const lead = await member("lead@aeternatechlabs.com", "Lead gen team lead", {
+      dailyLimitOverride: 10,
+    });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
+      dailyLimitOverride: 20,
+    });
     const b = await member("b@aeternatechlabs.com", "Lead gen agent", { dailyLimitOverride: 15 });
     const rows = (
       (await admin.get("/api/team-performance")).body as {
@@ -1479,8 +1495,9 @@ describe("direct prospect uploads", () => {
 
   it("previews phone rows, skips duplicates and suppression, and assigns round robin with overflow saved", async () => {
     openWorkShift();
-    await setSourcing({ dailyLimit: 1 });
-    const team = await prisma.team.create({ data: { name: "Upload team" } });
+    const team = await prisma.team.create({
+      data: { name: "Upload team", dailyAllowance: 1 },
+    });
     const first = await member("upload.first@aeternatechlabs.com", "Lead gen agent", {
       teamId: team.id,
       businessLineIds: [STUDY],
@@ -1529,14 +1546,17 @@ describe("direct prospect uploads", () => {
 });
 
 describe("team lead and default line", () => {
-  it("gives a new agent the default line and a team lead the lower limit", async () => {
+  it("gives new employees their team's default allowance, including team leads", async () => {
     openWorkShift();
-    const a = await member("a@aeternatechlabs.com", "Lead gen agent");
-    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead");
+    const team = await prisma.team.create({
+      data: { name: "Default capacity", dailyAllowance: 20 },
+    });
+    const a = await member("a@aeternatechlabs.com", "Lead gen agent", { teamId: team.id });
+    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", { teamId: team.id });
     await prospects(40, STUDY);
     await services.sourcing.distribute();
     expect(await prisma.prospect.count({ where: { ownerId: a.id } })).toBe(20);
-    expect(await prisma.prospect.count({ where: { ownerId: tl.id } })).toBe(10);
+    expect(await prisma.prospect.count({ where: { ownerId: tl.id } })).toBe(20);
   });
 
   it("lets a team lead see and assign only within their team and its lines", async () => {
@@ -2431,9 +2451,9 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
   });
 
   it("review assign stops at the person's room and sends the rest to the pool", async () => {
-    await setSourcing({ dailyLimit: 3 });
     const a = await member("room.agent@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
+      dailyLimitOverride: 3,
       onDuty: false,
     });
     // Already holds one untouched prospect, so there is room for two more.
