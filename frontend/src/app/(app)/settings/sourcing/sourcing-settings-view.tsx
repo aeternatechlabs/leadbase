@@ -1166,8 +1166,7 @@ function Lines() {
                       <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
                     ) : null}
                     <Badge>
-                      {l.industries.length}{" "}
-                      {l.industries.length === 1 ? "industry" : "industries"}
+                      {l.industries.length} {l.industries.length === 1 ? "industry" : "industries"}
                     </Badge>
                     {l.products.length ? (
                       <Badge>

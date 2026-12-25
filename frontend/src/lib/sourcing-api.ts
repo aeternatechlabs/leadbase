@@ -1249,14 +1249,7 @@ export const sourcingApi = {
       method: "POST",
       body: { message },
     }),
-  updateCatalogue: ({
-    id,
-    ...body
-  }: {
-    id: string;
-    industries: Industry[];
-    products: string[];
-  }) =>
+  updateCatalogue: ({ id, ...body }: { id: string; industries: Industry[]; products: string[] }) =>
     api<{ line: BusinessLine }>(`/api/business-lines/${id}/catalogue`, { method: "PUT", body }),
   createLine: (body: LineBody) =>
     api<{ line: BusinessLine }>("/api/business-lines", { method: "POST", body }),

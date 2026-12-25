@@ -317,7 +317,9 @@ function ProfileDialog({
         ],
       })),
     );
-    setSuggested(`Suggested states added for ${languageLabels[lang]}: ${codes.map((c) => states[c]).join(", ")}.`);
+    setSuggested(
+      `Suggested states added for ${languageLabels[lang]}: ${codes.map((c) => states[c]).join(", ")}.`,
+    );
   }
 
   function move(i: number, by: -1 | 1) {
@@ -617,7 +619,9 @@ function ProfileDialog({
               Own working days instead of the team&apos;s (
               {weekdayList(team?.workingDays ?? [1, 2, 3, 4, 5, 6])})
             </CheckLabel>
-            {ownDays ? <WeekdayPicker label="Working days" value={days} onChange={setDays} /> : null}
+            {ownDays ? (
+              <WeekdayPicker label="Working days" value={days} onChange={setDays} />
+            ) : null}
           </div>
 
           <div className="grid gap-2">

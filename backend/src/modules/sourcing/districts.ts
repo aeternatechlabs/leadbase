@@ -9,7 +9,7 @@ let table: Map<string, readonly [string, string]> | null = null;
 function lookup() {
   if (!table) {
     table = new Map();
-    for (const pair of String(PINCODES).split(",").filter(Boolean)) {
+    for (const pair of PINCODES.split(",").filter(Boolean)) {
       const [pin, i] = pair.split(":");
       const entry = DISTRICTS[Number(i)];
       if (pin && entry) table.set(pin, entry);

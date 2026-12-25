@@ -7,7 +7,9 @@ import { websiteRuleSchema } from "./sourcing.js";
 
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use HH:MM.");
 const weekdays = z.array(z.number().int().min(0).max(6)).max(7);
-const stateCodeSchema = z.enum(Object.keys(states) as [keyof typeof states, ...(keyof typeof states)[]]);
+const stateCodeSchema = z.enum(
+  Object.keys(states) as [keyof typeof states, ...(keyof typeof states)[]],
+);
 
 /** The defaults in §3.2, used for a user with no team. */
 export const teamDefaults = {

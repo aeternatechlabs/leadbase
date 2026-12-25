@@ -41,9 +41,7 @@ export function WeekdayPicker({
             type="button"
             aria-pressed={on}
             aria-label={d.label}
-            onClick={() =>
-              onChange(on ? value.filter((x) => x !== d.n) : [...value, d.n].sort())
-            }
+            onClick={() => onChange(on ? value.filter((x) => x !== d.n) : [...value, d.n].sort())}
             className={cn(
               "inline-flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-input border px-2.5 text-13 font-medium transition-colors duration-150",
               on

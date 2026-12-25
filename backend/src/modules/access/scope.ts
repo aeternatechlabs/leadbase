@@ -17,7 +17,10 @@ export function scopeFor(auth: AuthContext, key: PermissionKey): Scope | null {
 /** The teams the "team" scope covers: the user's own team and the teams they manage (§3.2). */
 export function scopeTeamIds(auth: Pick<AuthContext, "user">): string[] {
   return [
-    ...new Set([...(auth.user.teamId ? [auth.user.teamId] : []), ...(auth.user.managedTeamIds ?? [])]),
+    ...new Set([
+      ...(auth.user.teamId ? [auth.user.teamId] : []),
+      ...(auth.user.managedTeamIds ?? []),
+    ]),
   ];
 }
 

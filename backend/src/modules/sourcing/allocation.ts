@@ -98,13 +98,11 @@ export function fillLines(
 }
 
 /** Picks ids line by line after `fillLines`, keeping the employee's priority order. */
-export function pickByQuota(
-  order: { lineId: string; quota: number; ids: string[] }[],
-): { ids: string[]; shortage: number } {
-  const { take, shortage } = fillLines(
-    order,
-    new Map(order.map((l) => [l.lineId, l.ids.length])),
-  );
+export function pickByQuota(order: { lineId: string; quota: number; ids: string[] }[]): {
+  ids: string[];
+  shortage: number;
+} {
+  const { take, shortage } = fillLines(order, new Map(order.map((l) => [l.lineId, l.ids.length])));
   return { ids: order.flatMap((l) => l.ids.slice(0, take.get(l.lineId) ?? 0)), shortage };
 }
 

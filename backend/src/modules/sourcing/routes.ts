@@ -166,9 +166,7 @@ export function sourcingRoutes({
     "/sourcing/my-profile/change-request",
     handler(async (req, res) => {
       const { message } = changeRequestSchema.parse(req.body);
-      res
-        .status(201)
-        .json(await s.sourcing.requestChange(authOf(req), message, requestMeta(req)));
+      res.status(201).json(await s.sourcing.requestChange(authOf(req), message, requestMeta(req)));
     }),
   );
   r.put(

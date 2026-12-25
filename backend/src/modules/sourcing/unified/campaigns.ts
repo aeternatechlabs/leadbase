@@ -275,10 +275,7 @@ export function createUnifiedCampaigns(
       },
       select: profileSelect,
     });
-    return agents.reduce(
-      (sum, u) => sum + effectiveProfile(u, s.defaultLineId).allowance,
-      0,
-    );
+    return agents.reduce((sum, u) => sum + effectiveProfile(u, s.defaultLineId).allowance, 0);
   }
 
   async function estimateFor(plan: PlanRow, shortage: number): Promise<YieldEstimate> {

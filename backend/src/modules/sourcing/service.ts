@@ -87,8 +87,8 @@ import {
   GOOGLE_MAPS_ACTOR,
   callModeSchema,
   can,
-  catalogueInputSchema,
   industrySchema,
+  type catalogueInputSchema,
   type Industry,
   type ProfileInput,
   type CallMode,
@@ -1152,16 +1152,16 @@ export function createSourcingService(
             const t = targeting.get(p.businessLineId);
             return Boolean(
               t &&
-                matchesTargeting(
-                  {
-                    stateCode: p.stateCode ?? null,
-                    district: p.district ?? null,
-                    industryId: p.industryId ?? null,
-                    domain: p.domain ?? null,
-                  },
-                  t,
-                  rules.get(p.businessLineId) ?? "any",
-                ),
+              matchesTargeting(
+                {
+                  stateCode: p.stateCode ?? null,
+                  district: p.district ?? null,
+                  industryId: p.industryId ?? null,
+                  domain: p.domain ?? null,
+                },
+                t,
+                rules.get(p.businessLineId) ?? "any",
+              ),
             );
           },
         };
@@ -3376,7 +3376,9 @@ export function createSourcingService(
       return {
         ...p,
         approval: "",
-        territories: p.territories.filter((t) => m === "all" || t.teams.some((x) => m.teamIds.includes(x))),
+        territories: p.territories.filter(
+          (t) => m === "all" || t.teams.some((x) => m.teamIds.includes(x)),
+        ),
       };
     },
     async configure(input: unknown, meta: AuditMeta) {
@@ -3710,11 +3712,7 @@ export function createSourcingService(
         where: { id, status: "active", isBreakGlass: false, roleRef: agentRole },
         select: { teamId: true, workingLanguages: true, ...profileSelect },
       });
-      if (
-        !before ||
-        !m ||
-        (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId)))
-      )
+      if (!before || !m || (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId))))
         throw notFound("Employee");
       if (id === auth.user.id && auth.user.roleName !== "Admin")
         throw new AppError(
@@ -3821,9 +3819,7 @@ export function createSourcingService(
           return {
             ...share,
             lineName: line?.name ?? share.lineId,
-            industries: share.industryIds.map(
-              (i) => industries.find((x) => x.id === i)?.name ?? i,
-            ),
+            industries: share.industryIds.map((i) => industries.find((x) => x.id === i)?.name ?? i),
             websiteRule: share.website ?? websiteRuleSchema.catch("any").parse(line?.websiteRule),
           };
         }),
@@ -5594,11 +5590,7 @@ export function createSourcingService(
       const p = await policy(prisma);
       const direct = snapshot.draft.policyVersion === 3;
       const scope = manageScope(auth);
-      if (
-        direct &&
-        scope !== "all" &&
-        (!releaseTeamId || !scope?.teamIds.includes(releaseTeamId))
-      )
+      if (direct && scope !== "all" && (!releaseTeamId || !scope?.teamIds.includes(releaseTeamId)))
         heldBack("This search is not assigned to your team.");
       const assignment = input.assignment;
       if (assignment && (!direct || (assignment.teamId ?? null) !== releaseTeamId))
@@ -6703,9 +6695,10 @@ export function createSourcingService(
         const left = take - strictIds.length;
         const ordinary = strictTeam
           ? []
-          : pickByQuota(
-              perLine.map((l) => ({ ...l, quota: Math.min(l.quota, left) })),
-            ).ids.slice(0, left);
+          : pickByQuota(perLine.map((l) => ({ ...l, quota: Math.min(l.quota, left) }))).ids.slice(
+              0,
+              left,
+            );
         const picked = [...strictIds, ...ordinary];
         await assignTo(tx, picked, auth.user.id, "get_more", auth.user.id, now);
         return picked.length;
