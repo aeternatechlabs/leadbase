@@ -300,6 +300,14 @@ describe("teams and the team scope (§3.2)", () => {
     const seen = (await services.sourcing.agents(auth)).map((a) => a.id);
     expect(seen).toEqual(expect.arrayContaining([mine.id, managed.id]));
     expect(seen).not.toContain(other.id);
+    const report = await services.performance.report(auth, {}, NOW);
+    expect(report.rows.map((r) => r.agent.id)).toEqual(
+      expect.arrayContaining([lead.id, mine.id, managed.id]),
+    );
+    expect(report.rows.map((r) => r.agent.id)).not.toContain(other.id);
+    await expect(services.performance.report(auth, { team: beta }, NOW)).rejects.toMatchObject({
+      code: "forbidden",
+    });
 
     await expect(
       services.sourcing.updateProfile(auth, other.id, { dailyLimitOverride: 30 }, meta),

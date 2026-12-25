@@ -204,22 +204,6 @@ export type LineAllocationResult = {
   shortfall: number;
 };
 
-export function defaultLimit(
-  role: "agent" | "team_lead",
-  settings: { dailyLimit: number; teamLeadDailyLimit: number },
-) {
-  return role === "team_lead" ? settings.teamLeadDailyLimit : settings.dailyLimit;
-}
-
-/** Effective daily limit for one employee: personal override, else role default. */
-export function effectiveLimit(
-  user: { dailyLimitOverride: number | null },
-  role: "agent" | "team_lead",
-  settings: { dailyLimit: number; teamLeadDailyLimit: number },
-): number {
-  return user.dailyLimitOverride ?? defaultLimit(role, settings);
-}
-
 /**
  * Allocate one employee's total daily limit D across lines (never D per line).
  * - Due commitments consume slots first, on their own line.
