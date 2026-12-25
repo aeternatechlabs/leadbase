@@ -85,6 +85,10 @@ import {
   GOOGLE_MAPS_ACTOR,
   callModeSchema,
   can,
+  catalogueInputSchema,
+  industrySchema,
+  type Industry,
+  type ProfileInput,
   type CallMode,
   googleCategories,
   lineStageSchema,
@@ -178,6 +182,16 @@ export const agentRole = {
   name: { not: "Admin" },
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
+
+/** A line's catalogue industries (OUTREACH-BLUEPRINT §3.3); invalid entries are dropped. */
+export function industriesOf(value: unknown): Industry[] {
+  return Array.isArray(value)
+    ? value.flatMap((x) => {
+        const parsed = industrySchema.safeParse(x);
+        return parsed.success ? [parsed.data] : [];
+      })
+    : [];
+}
 
 /** The player-coach role: works prospects and runs sourcing for their team. */
 export const TEAM_LEAD = "Lead gen team lead";
@@ -3668,6 +3682,220 @@ export function createSourcingService(
       });
     },
 
+    // ---------- Employee profiles and line catalogues (OUTREACH-BLUEPRINT §3.3, §3.4) ----------
+
+    /**
+     * Lead sourcing → Employees: a manager edits an employee's lines, shares, targeting,
+     * allowance, holding capacity, shift, working days, leave and automatic on or off. Nobody
+     * edits their own profile except an admin. Changes apply from the next planning run; owned
+     * prospects and scheduled work never change.
+     */
+    async updateProfile(auth: AuthContext, id: string, input: ProfileInput, meta: AuditMeta) {
+      const m = manageScope(auth);
+      const before = await prisma.user.findFirst({
+        where: { id, status: "active", isBreakGlass: false, roleRef: agentRole },
+        select: { teamId: true, workingLanguages: true, ...profileSelect },
+      });
+      if (
+        !before ||
+        !m ||
+        (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId)))
+      )
+        throw notFound("Employee");
+      if (id === auth.user.id && auth.user.roleName !== "Admin")
+        throw new AppError(
+          "forbidden",
+          "You cannot edit your own profile. Use Request a change on your Prospects page.",
+        );
+      if (input.lineShares?.length) {
+        const lines = await prisma.businessLine.findMany({
+          where: { id: { in: input.lineShares.map((l) => l.lineId) } },
+          select: { id: true, industries: true },
+        });
+        for (const share of input.lineShares) {
+          const line = lines.find((l) => l.id === share.lineId);
+          if (!line)
+            throw new AppError("validation_failed", "Some fields are invalid.", {
+              lineShares: ["Business line not found."],
+            });
+          const known = new Set(industriesOf(line.industries).map((i) => i.id));
+          if (share.industryIds.some((i) => !known.has(i)))
+            throw new AppError("validation_failed", "Some fields are invalid.", {
+              lineShares: ["Choose industries from the line's catalogue."],
+            });
+        }
+      }
+      const data = {
+        ...(input.workingLanguages ? { workingLanguages: input.workingLanguages } : {}),
+        ...(input.lineShares
+          ? {
+              lineShares: input.lineShares as Prisma.InputJsonValue,
+              businessLineIds: input.lineShares.map((l) => l.lineId),
+            }
+          : {}),
+        ...(input.dailyLimitOverride !== undefined
+          ? { dailyLimitOverride: input.dailyLimitOverride }
+          : {}),
+        ...(input.holdingCapacityOverride !== undefined
+          ? { holdingCapacityOverride: input.holdingCapacityOverride }
+          : {}),
+        ...(input.shiftStart !== undefined ? { shiftStart: input.shiftStart } : {}),
+        ...(input.shiftEnd !== undefined ? { shiftEnd: input.shiftEnd } : {}),
+        ...(input.workingDays ? { workingDays: [...new Set(input.workingDays)].sort() } : {}),
+        ...(input.leaveDays ? { leaveDays: [...new Set(input.leaveDays)].sort() } : {}),
+        ...(input.automatic !== undefined ? { sourcingPaused: !input.automatic } : {}),
+      };
+      const s = await settings.sourcing();
+      const profile = effectiveProfile(
+        { ...before, ...data, lineShares: input.lineShares ?? before.lineShares },
+        s.defaultLineId,
+      );
+      if (profile.shiftStart >= profile.shiftEnd)
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          shiftEnd: ["The shift must end after it starts."],
+        });
+      await prisma.$transaction(async (tx) => {
+        await tx.user.update({ where: { id }, data });
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.profile_updated",
+          entity: "user",
+          entityId: id,
+          before: {
+            workingLanguages: before.workingLanguages,
+            lineShares: before.lineShares,
+            dailyLimitOverride: before.dailyLimitOverride,
+            holdingCapacityOverride: before.holdingCapacityOverride,
+            shiftStart: before.shiftStart,
+            shiftEnd: before.shiftEnd,
+            workingDays: before.workingDays,
+            leaveDays: before.leaveDays,
+            automatic: !before.sourcingPaused,
+          },
+          after: input,
+        });
+      });
+      return profile;
+    },
+
+    /** The employee's own targeting, shown read-only on their Prospects page (§3.4). */
+    async myProfile(auth: AuthContext) {
+      if (!can(auth.permissions, "sourcing.work"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
+      const s = await settings.sourcing();
+      const [user, lines] = await Promise.all([
+        prisma.user.findUniqueOrThrow({
+          where: { id: auth.user.id },
+          select: {
+            workingLanguages: true,
+            ...profileSelect,
+            team: { select: { ...profileSelect.team.select, name: true } },
+          },
+        }),
+        prisma.businessLine.findMany({
+          select: { id: true, name: true, industries: true, websiteRule: true },
+        }),
+      ]);
+      const profile = effectiveProfile(user, s.defaultLineId);
+      return {
+        team: user.team ? { id: user.team.id, name: user.team.name } : null,
+        languages: user.workingLanguages,
+        ...profile,
+        shares: profile.shares.map((share) => {
+          const line = lines.find((l) => l.id === share.lineId);
+          const industries = industriesOf(line?.industries);
+          return {
+            ...share,
+            lineName: line?.name ?? share.lineId,
+            industries: share.industryIds.map(
+              (i) => industries.find((x) => x.id === i)?.name ?? i,
+            ),
+            websiteRule: share.website ?? websiteRuleSchema.catch("any").parse(line?.websiteRule),
+          };
+        }),
+      };
+    },
+
+    /**
+     * "Request a change" (§3.4, decision 11): a task for each of the employee's team managers, or
+     * for the admins when the team has no manager. There is no approval engine.
+     */
+    async requestChange(auth: AuthContext, message: string, meta: AuditMeta) {
+      if (!can(auth.permissions, "sourcing.work"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
+      const me = await prisma.user.findUniqueOrThrow({
+        where: { id: auth.user.id },
+        select: {
+          name: true,
+          team: {
+            select: { managers: { select: { userId: true, user: { select: { status: true } } } } },
+          },
+        },
+      });
+      let to = (me.team?.managers ?? [])
+        .filter((x) => x.user.status === "active" && x.userId !== auth.user.id)
+        .map((x) => x.userId);
+      if (!to.length)
+        to = (
+          await prisma.user.findMany({
+            where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+            select: { id: true },
+          })
+        ).map((u) => u.id);
+      const now = new Date();
+      await prisma.$transaction(async (tx) => {
+        for (const assigneeId of to) {
+          await tx.task.create({
+            data: {
+              type: "other",
+              title: `Targeting change requested by ${me.name}: ${message}`,
+              dueAt: new Date(now.getTime() + DAY_MS),
+              assigneeId,
+              createdById: auth.user.id,
+            },
+          });
+          await notifications.notify(tx, {
+            userId: assigneeId,
+            kind: "sourcing",
+            title: `${me.name} asked for a change to their targeting`,
+            body: message,
+            link: `/sourcing/employees/?id=${auth.user.id}`,
+          });
+        }
+        await writeAudit(tx, {
+          ...meta,
+          action: "sourcing.change_requested",
+          entity: "user",
+          entityId: auth.user.id,
+          after: { message, assignees: to },
+        });
+      });
+      return { requested: to.length };
+    },
+
+    /** A line's catalogue (§3.3): industries with keywords and Google categories, and products. */
+    async updateCatalogue(
+      id: string,
+      input: z.infer<typeof catalogueInputSchema>,
+      meta: AuditMeta,
+    ) {
+      const before = await prisma.businessLine.findUnique({ where: { id } });
+      if (!before) throw notFound("Business line");
+      const line = await prisma.businessLine.update({
+        where: { id },
+        data: { industries: input.industries, products: input.products },
+      });
+      await writeAudit(prisma, {
+        ...meta,
+        action: "business_line.catalogue_updated",
+        entity: "business_line",
+        entityId: id,
+        before: { industries: before.industries, products: before.products },
+        after: input,
+      });
+      return line;
+    },
+
     // ---------- Saved searches and runs ----------
 
     async searches(auth: AuthContext) {
@@ -6265,7 +6493,6 @@ export function createSourcingService(
         );
       }
       if (opts.strictOnly) return { assigned: strictAssigned };
-      const rules = await lineRules();
       const result = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
         const agents = await eligibleAgents(tx, s, now, day, opts.teamId);

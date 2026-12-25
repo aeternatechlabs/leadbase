@@ -1,4 +1,9 @@
-import { can } from "@leadbase/shared";
+import {
+  can,
+  catalogueInputSchema,
+  changeRequestSchema,
+  profileInputSchema,
+} from "@leadbase/shared";
 import { z } from "zod";
 import { Router, type Request, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
@@ -133,6 +138,50 @@ export function sourcingRoutes({
         requestMeta(req),
       );
       res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Employee profiles and catalogues (OUTREACH-BLUEPRINT §3.3, §3.4) ----------
+  r.put(
+    "/sourcing/employees/:id/profile",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      res.json({
+        profile: await s.sourcing.updateProfile(
+          authOf(req),
+          id(req),
+          profileInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+  r.get(
+    "/sourcing/my-profile",
+    handler(async (req, res) => {
+      res.json({ profile: await s.sourcing.myProfile(authOf(req)) });
+    }),
+  );
+  r.post(
+    "/sourcing/my-profile/change-request",
+    handler(async (req, res) => {
+      const { message } = changeRequestSchema.parse(req.body);
+      res
+        .status(201)
+        .json(await s.sourcing.requestChange(authOf(req), message, requestMeta(req)));
+    }),
+  );
+  r.put(
+    "/business-lines/:id/catalogue",
+    requirePermission("sourcing.settings"),
+    handler(async (req, res) => {
+      res.json({
+        line: await s.sourcing.updateCatalogue(
+          id(req),
+          catalogueInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
     }),
   );
 
