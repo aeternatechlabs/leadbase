@@ -5,6 +5,7 @@ Leadbase is the internal AI CRM for Aeterna Tech Labs. `docs/OUTREACH-BLUEPRINT.
 ## Working rules
 - Work one phase at a time. Outreach phases O1–O6 are defined in OUTREACH-BLUEPRINT §10; other phases in MASTER-PLAN §20. At the start of a phase, ask for all of its inputs at once, then wait. After the inputs arrive, build the whole phase without stopping for decisions the documents already make.
 - Read the blueprint fully at the start of every session. Read MASTER-PLAN only for the topics the current phase needs.
+- Speed matters: follow OUTREACH-BLUEPRINT §10.2 exactly. Start writing code as soon as the change is clear, and never stop for a decision the documents already make.
 - Reuse existing functionality wherever possible and implement only the missing features and necessary fixes. No rebuilding of working integrations.
 - If the plan is impossible or wrong, stop, explain why with sources, and wait for the owner.
 - "AeternaOne" is an unrelated CRM. Never touch it or mention it.

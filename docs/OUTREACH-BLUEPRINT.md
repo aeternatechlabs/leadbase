@@ -701,11 +701,36 @@ Each phase starts from this code. Only the "New" column is built from scratch.
 
 ### 10.2 Fast phase rules
 
-- After reading the blueprint once, open only the code listed for the phase in 10.1 and the files it leads to. Do not scan the whole repository.
+Each phase is built correctly and completely in one session, with no wasted steps.
+
+**Reading**
+
+- Read CLAUDE.md and this blueprint once. Then open only the code listed for the phase in 10.1 and the files it leads to. Do not scan the whole repository.
+- Read a function only when you are about to change or call it. Start writing code as soon as the change is clear; do not map a whole module first.
+- Do not re-read a file unless it changed since you read it.
+
+**Building**
+
 - No refactors, renames or restyling of working code, and no new abstraction for a single use.
+- Read a file once, then make all its edits. After a script or the formatter changes a file, read it again before editing it.
+- Never edit a migration already applied to the test database; add a new one.
+- After changing `packages/db/prisma/schema.prisma`, run `pnpm --filter @leadbase/db build`. After changing `packages/shared`, run `pnpm --filter @leadbase/shared build`. The backend reads both built packages.
+- Use absolute paths in shell commands; the shell keeps the last directory.
+
+**Checking**
+
 - Tests: only the "Done when" list, plus fixes to existing tests the change breaks.
-- Run the checks once at the end. If one fails, fix it and re-run only the failed checks.
+- Run `pnpm typecheck` once the main code is written, to find every caller to fix in one pass.
+- Run the checks once at the end: `pnpm format`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build` with `NEXT_PUBLIC_API_URL=http://localhost:4000` (as CI does), then the phase's Playwright specs. Run long ones in the background.
+- If a check fails, fix it and re-run only that check. For one failing test file, run `pnpm exec vitest run <file>` in `backend/`.
 - No manual browser testing. Only the live checks a phase's "Done when" lists.
+- PostgreSQL 17 tools are in `C:\Program Files\PostgreSQL\17\bin`, which is not on PATH.
+
+**Finishing**
+
+- Commit as you go, one logical change per commit.
+- Do not ask about anything this blueprint or the code answers; state the assumption in the report instead.
+- Keep the report short: what was built, test counts and owner actions. No investigation details.
 
 ### O1: Calling numbers and clean start
 
@@ -1003,9 +1028,7 @@ If something in the blueprint is impossible or wrong, stop, explain why with sou
 and wait for my decision.
 ```
 
-If a chat stops partway, open a new chat with: `Read CLAUDE.md and docs/OUTREACH-BLUEPRINT.md, check git status, git log and §13, and continue Phase O1 from where it stopped.`
-
-For O1 only: local `main` holds uncommitted work. Run `git fetch`, then `git stash`, then create the branch from `origin/main`, then `git stash pop`, resolving any conflicts before the first commit.
+If a chat stops partway, open a new chat with: `Read CLAUDE.md and docs/OUTREACH-BLUEPRINT.md, check git status, git log and §13, and continue Phase O<n> from where it stopped.` (replace `<n>` with the phase number).
 
 ## 13. Tracker
 
