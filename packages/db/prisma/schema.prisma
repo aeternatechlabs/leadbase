@@ -85,11 +85,22 @@ model User {
   businessLineIds    String[]   @default([])
   /// A manager paused sourcing for this person: they receive no prospects
   sourcingPaused     Boolean    @default(false)
-  /// Overrides the Lead sourcing daily limit for this agent; null uses the setting
+  /// The employee's daily allowance; null uses the team's (OUTREACH-BLUEPRINT §3.4)
   dailyLimitOverride Int?
+  /// Maximum untouched prospects held; null uses the team's
+  holdingCapacityOverride Int?
+  /// Shift and working days; null or empty uses the team's
+  shiftStart         String?
+  shiftEnd           String?
+  workingDays        Int[]      @default([])
+  /// IST days (YYYY-MM-DD) with no planning or assignment
+  leaveDays          String[]   @default([])
+  /// Ordered lines (priority) with share % and targeting: @leadbase/shared lineSharesSchema
+  lineShares         Json       @default("[]")
   /// Phase 8A.1: "manual" | "automatic" for prospect calls (§11.5 step 11); null uses the default
   callMode           String?
   prospects          Prospect[] @relation("ProspectOwner")
+  managedTeams       TeamManager[]
 
   @@index([roleId])
   @@index([teamId])
@@ -127,14 +138,39 @@ model RolePermission {
 }
 
 model Team {
-  id        String   @id @default(cuid())
-  name      String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  users     User[]
-  invites   Invite[]
+  id              String        @id @default(cuid())
+  name            String        @unique
+  /// An inactive team gets no new assignments; members keep what they hold (OUTREACH-BLUEPRINT §3.2)
+  active          Boolean       @default(true)
+  /// Shown only, never used for targeting
+  officeLocation  String?
+  /// Defaults for members without their own value (§3.2)
+  dailyAllowance  Int           @default(100)
+  holdingCapacity Int           @default(200)
+  shiftStart      String        @default("09:00")
+  shiftEnd        String        @default("17:00")
+  /// 0 = Sunday … 6 = Saturday
+  workingDays     Int[]         @default([1, 2, 3, 4, 5, 6])
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  users           User[]
+  invites         Invite[]
+  managers        TeamManager[]
 
   @@map("teams")
+}
+
+/// A team's managers (§3.2). The "team" scope covers a user's own team and the teams they manage.
+model TeamManager {
+  teamId    String
+  userId    String
+  createdAt DateTime @default(now())
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@index([userId])
+  @@map("team_managers")
 }
 
 model Invite {
@@ -1118,6 +1154,9 @@ model BusinessLine {
   lostReasons String[]      @default(["Not required", "Company too small", "Uses another product", "Price", "Other"])
   /// Which prospects are handed out automatically: "any" | "without" | "with" an own website (5 Dec 2026)
   websiteRule String        @default("any")
+  /// Catalogue (OUTREACH-BLUEPRINT §3.3): [{id, name, keywords[], categories[]}]
+  industries  Json          @default("[]")
+  products    String[]      @default([])
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
   leads       Lead[]
@@ -1319,6 +1358,10 @@ model Prospect {
   address            String?
   area               String?
   pincode            String?
+  /// From the pincode directory (OUTREACH-BLUEPRINT §3.4); null when unknown
+  district           String?
+  /// An industry id from the line's catalogue; null for prospects imported before it existed
+  industryId         String?
   rating             Float?
   reviewCount        Int?
   mapsUrl            String?
