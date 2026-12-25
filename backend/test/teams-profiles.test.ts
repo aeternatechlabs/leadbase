@@ -55,7 +55,11 @@ let seq = 0;
 async function makeUser(
   roleName: RoleName,
   teamId: string | null,
-  data: { dailyLimitOverride?: number; holdingCapacityOverride?: number; leaveDays?: string[] } = {},
+  data: {
+    dailyLimitOverride?: number;
+    holdingCapacityOverride?: number;
+    leaveDays?: string[];
+  } = {},
 ) {
   seq++;
   const role = await prisma.role.findUniqueOrThrow({ where: { name: roleName } });
@@ -220,8 +224,7 @@ describe("untouched and used slots (§3.5 rules 4 and 6, §9.4)", () => {
 
 describe("availability (§3.2, §3.4)", () => {
   it("an employee on leave, or in a deactivated team, receives nothing", async () => {
-    const off = (await prisma.team.create({ data: { name: "Lead Gen – Old", active: false } }))
-      .id;
+    const off = (await prisma.team.create({ data: { name: "Lead Gen – Old", active: false } })).id;
     const today = istDate(NOW);
     const next = await services.sourcing.assignmentDate("next");
     const onLeave = await makeUser("Lead gen agent", alpha, { leaveDays: [today, next] });

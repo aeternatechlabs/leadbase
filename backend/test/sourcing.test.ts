@@ -823,6 +823,7 @@ describe("distribution (§11.5 step 5)", () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
       dailyLimitOverride: 1,
+      workingDays: [0, 1, 2, 3, 4, 5, 6],
     });
     await prospects(3);
     await services.sourcing.distribute();
@@ -1209,7 +1210,7 @@ describe("inbound match to the owner (§11.4 step 8)", () => {
 });
 
 describe("team performance scope (§11.5 step 8)", () => {
-  it("shows an agent their own row, a manager their team, an admin everyone", async () => {
+  it("shows an agent their own row, while Managers with all scope and admins see everyone", async () => {
     openWorkShift();
     const team = await prisma.team.create({ data: { name: "Blr" } });
     const mgr = await member("mgr@aeternatechlabs.com", "Manager", { teamId: team.id });
@@ -1232,8 +1233,9 @@ describe("team performance scope (§11.5 step 8)", () => {
         .map((r) => r.agent.id)
         .sort();
     expect(await ids(a.agent)).toEqual([a.id]);
-    // Only agents have rows: admins and managers supervise (owner decision, 2 Dec 2026).
-    expect(await ids(mgr.agent)).toEqual([a.id]);
+    // Only agents have rows. Managers hold sourcing.manage at all scope and see every employee;
+    // team-scoped leads are covered separately by the O2 manager-scope integration test.
+    expect(await ids(mgr.agent)).toEqual([a.id, b.id].sort());
     expect(await ids(admin)).toEqual([a.id, b.id].sort());
 
     // A second outcome on the same prospect does not count it as worked twice.
@@ -1562,7 +1564,10 @@ describe("team lead and default line", () => {
   it("lets a team lead see and assign only within their team and its lines", async () => {
     openWorkShift();
     const team = await prisma.team.create({ data: { name: "Overseas" } });
-    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", { teamId: team.id });
+    const tl = await member("tl@aeternatechlabs.com", "Lead gen team lead", {
+      teamId: team.id,
+      workingDays: [0, 1, 2, 3, 4, 5, 6],
+    });
     const mine = await member("a@aeternatechlabs.com", "Lead gen agent", { teamId: team.id });
     const other = await member("b@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],

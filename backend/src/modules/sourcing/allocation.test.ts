@@ -152,7 +152,11 @@ describe("a line short of stock hands its slots on in priority order", () => {
     expect(matchesTargeting(at("Bengaluru Urban", null), target, "any")).toBe(true);
     // No states and no industries: anything in the line.
     expect(
-      matchesTargeting(at("Mysuru", "salon"), { states: [], industryIds: [], website: null }, "any"),
+      matchesTargeting(
+        at("Mysuru", "salon"),
+        { states: [], industryIds: [], website: null },
+        "any",
+      ),
     ).toBe(true);
   });
 

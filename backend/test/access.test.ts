@@ -240,9 +240,9 @@ describe("teams", () => {
     expect(created.status).toBe(201);
     const id = created.body.team.id as string;
     expect((await post(admin, "/api/teams", team("sales"))).status).toBe(400);
-    expect(
-      (await patch(admin, `/api/teams/${id}`, team("Inside sales"))).body.team.name,
-    ).toBe("Inside sales");
+    expect((await patch(admin, `/api/teams/${id}`, team("Inside sales"))).body.team.name).toBe(
+      "Inside sales",
+    );
 
     await patch(admin, `/api/users/${await userId(arun.email)}`, { teamId: id });
     expect((await del(admin, `/api/teams/${id}`)).status).toBe(409);
