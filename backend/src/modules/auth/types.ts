@@ -8,6 +8,8 @@ export type AuthUser = {
   roleId: string;
   roleName: string;
   teamId: string | null;
+  /** Teams this user manages; the "team" scope covers these and their own (OUTREACH-BLUEPRINT §3.2) */
+  managedTeamIds?: string[];
   isBreakGlass: boolean;
   /** Round-robin assignment reads it (MASTER-PLAN §10). */
   onDuty: boolean;

@@ -53,7 +53,10 @@ export function createRequireAuth({
 
     const user = await prisma.user.findUnique({
       where: { id: data.user.id },
-      include: { roleRef: { include: { permissions: true } } },
+      include: {
+        roleRef: { include: { permissions: true } },
+        managedTeams: { select: { teamId: true } },
+      },
     });
     if (!user || user.status !== "active") {
       await prisma.session.deleteMany({ where: { userId: data.user.id } });
@@ -69,6 +72,7 @@ export function createRequireAuth({
         roleId: user.roleId,
         roleName: user.roleRef.name,
         teamId: user.teamId,
+        managedTeamIds: user.managedTeams.map((m) => m.teamId),
         isBreakGlass: user.isBreakGlass,
         onDuty: user.onDuty,
         businessLineIds: user.businessLineIds,

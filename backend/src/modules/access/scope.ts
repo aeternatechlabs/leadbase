@@ -14,11 +14,19 @@ export function scopeFor(auth: AuthContext, key: PermissionKey): Scope | null {
   return auth.permissions[key] ?? null;
 }
 
+/** The teams the "team" scope covers: the user's own team and the teams they manage (§3.2). */
+export function scopeTeamIds(auth: Pick<AuthContext, "user">): string[] {
+  return [
+    ...new Set([...(auth.user.teamId ? [auth.user.teamId] : []), ...(auth.user.managedTeamIds ?? [])]),
+  ];
+}
+
 /** Prisma filter on `ownerId` for the given scope. Unowned records are visible only with "all". */
 export function ownerWhere(auth: AuthContext, scope: Scope): Prisma.LeadWhereInput {
   if (scope === "all") return {};
-  if (scope === "team" && auth.user.teamId) {
-    return { owner: { teamId: auth.user.teamId } };
+  const teams = scopeTeamIds(auth);
+  if (scope === "team" && teams.length) {
+    return { OR: [{ ownerId: auth.user.id }, { owner: { teamId: { in: teams } } }] };
   }
   return { ownerId: auth.user.id };
 }
@@ -26,8 +34,9 @@ export function ownerWhere(auth: AuthContext, scope: Scope): Prisma.LeadWhereInp
 /** Same filter for contacts. */
 export function contactOwnerWhere(auth: AuthContext, scope: Scope): Prisma.ContactWhereInput {
   if (scope === "all") return {};
-  if (scope === "team" && auth.user.teamId) {
-    return { owner: { teamId: auth.user.teamId } };
+  const teams = scopeTeamIds(auth);
+  if (scope === "team" && teams.length) {
+    return { OR: [{ ownerId: auth.user.id }, { owner: { teamId: { in: teams } } }] };
   }
   return { ownerId: auth.user.id };
 }
@@ -36,8 +45,9 @@ export function contactOwnerWhere(auth: AuthContext, scope: Scope): Prisma.Conta
 export function inScope(auth: AuthContext, scope: Scope, record: Owned): boolean {
   if (scope === "all") return true;
   if (record.ownerId === auth.user.id) return true;
-  if (scope === "team" && auth.user.teamId) {
-    return record.owner?.teamId === auth.user.teamId;
+  if (scope === "team") {
+    const team = record.owner?.teamId;
+    return Boolean(team && scopeTeamIds(auth).includes(team));
   }
   return false;
 }
