@@ -65,6 +65,7 @@ import {
 } from "./unified/workload.js";
 import { lineQuotas, matchesTargeting, pickByQuota, targetingWhere } from "./allocation.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
+import { backfillDistricts, districtOf } from "./districts.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
@@ -183,6 +184,21 @@ export const agentRole = {
   name: { not: "Admin" },
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
+
+/**
+ * A place's pincode, state and district (OUTREACH-BLUEPRINT §3.4, §3.6). The district comes from
+ * the pincode directory; a pincode in another state than the one Apify gave is ignored.
+ */
+function placeLocation(place: ApifyPlace) {
+  const pincode = pincodeOf(place);
+  const state = stateCode(place.state ?? place.region, place.address);
+  const found = districtOf(pincode, state);
+  return {
+    pincode,
+    stateCode: state ?? found?.stateCode ?? null,
+    district: found?.district ?? null,
+  };
+}
 
 /** A line's catalogue industries (OUTREACH-BLUEPRINT §3.3); invalid entries are dropped. */
 export function industriesOf(value: unknown): Industry[] {
@@ -4953,10 +4969,9 @@ export function createSourcingService(
             domain: keys.domain,
             address: place.address?.slice(0, 300) ?? null,
             businessCity: place.city?.slice(0, 120) ?? null,
-            stateCode: stateCode(place.state ?? place.region, place.address),
+            ...placeLocation(place),
             businessCountry: place.countryCode ?? place.country ?? null,
             area: (place.neighborhood ?? run.area).slice(0, 120),
-            pincode: pincodeOf(place),
             rating: typeof place.totalScore === "number" ? place.totalScore : null,
             reviewCount: typeof place.reviewsCount === "number" ? place.reviewsCount : null,
             mapsUrl: place.url?.slice(0, 500) ?? null,
@@ -6293,6 +6308,11 @@ export function createSourcingService(
      * type needs libphonenumber's metadata, so it cannot be set in the migration's SQL; the
      * worker fills a batch each minute until none is left.
      */
+    /** Fills in districts on existing prospects from their pincode, once per district table. */
+    async backfillDistricts() {
+      return backfillDistricts(prisma);
+    },
+
     async backfillPhoneTypes(batch = 500) {
       const rows = await prisma.prospect.findMany({
         where: { e164: { not: null }, phoneType: null },

@@ -227,6 +227,7 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.sourcing.tick();
       await s.sourcing.settleCharges();
       await s.sourcing.backfillPhoneTypes();
+      await s.sourcing.backfillDistricts();
       await s.dialer.expireManualAttempts();
     },
     [jobNames.whatsappFirstReply]: ({ leadId }) => s.whatsapp.sendFirstReply(leadId),
