@@ -25,6 +25,7 @@ import {
   Tag,
   ContactRound,
   Network,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -69,6 +70,13 @@ export const navSections: NavSection[] = [
         icon: ScanSearch,
         // Agents work their own prospects; managers see and assign everyone's.
         anyPermission: ["sourcing.work", "sourcing.manage"],
+      },
+      {
+        // Employee profiles (OUTREACH-BLUEPRINT §3.4): lines, shares, targeting and capacity.
+        href: "/sourcing/employees/",
+        label: "Employees",
+        icon: UsersRound,
+        permission: "sourcing.manage",
       },
       {
         href: "/team-performance/",

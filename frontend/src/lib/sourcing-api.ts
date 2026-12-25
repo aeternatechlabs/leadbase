@@ -383,7 +383,17 @@ export type SourcingAgent = {
   sourcingPaused: boolean;
   dailyLimitOverride: number | null;
   role: string;
-  team: Ref | null;
+  /** The team and the defaults its members start with (OUTREACH-BLUEPRINT §3.2) */
+  team:
+    | (Ref & {
+        active: boolean;
+        dailyAllowance: number;
+        holdingCapacity: number;
+        shiftStart: string;
+        shiftEnd: string;
+        workingDays: number[];
+      })
+    | null;
   /** Saved profile values; null or empty uses the team's (OUTREACH-BLUEPRINT §3.4) */
   holdingCapacityOverride: number | null;
   shiftStart: string | null;
@@ -731,6 +741,14 @@ export const useSourcingSettings = () =>
         automaticCalling: boolean;
         capabilities?: SourcingCapabilities;
       }>("/api/settings/sourcing"),
+  });
+
+/** The employee's own targeting, read-only on their Prospects page (OUTREACH-BLUEPRINT §3.4). */
+export const useMyProfile = (enabled = true) =>
+  useQuery({
+    queryKey: sourcingKeys.myProfile,
+    queryFn: () => api<{ profile: MyProfile }>("/api/sourcing/my-profile"),
+    enabled,
   });
 
 export const useSourcingAgents = (enabled = true) =>
