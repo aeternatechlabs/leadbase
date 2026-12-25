@@ -366,7 +366,7 @@ export type EffectiveProfile = {
 };
 
 /** The employee's own view on their Prospects page, read-only. */
-export type MyProfile = EffectiveProfile & {
+export type MyProfile = Omit<EffectiveProfile, "shares"> & {
   team: Ref | null;
   languages: string[];
   shares: (LineShare & { lineName: string; industries: string[]; websiteRule: string })[];

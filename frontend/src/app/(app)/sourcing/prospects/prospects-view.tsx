@@ -54,6 +54,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
+import { MyTargeting } from "@/components/my-targeting";
 import { WorkDateField } from "@/components/work-date-field";
 import { ProspectUpload } from "@/components/prospect-upload";
 import { SavedViews, downloadFromApi } from "@/components/crm";
@@ -455,6 +456,7 @@ export function ProspectsView() {
           </>
         }
       />
+      {canWork ? <MyTargeting /> : null}
       {/* One table for every line (owner decision, 4 Dec 2026); the line control filters by
           line only (11 Dec 2026). */}
       <ProspectFilterBar
