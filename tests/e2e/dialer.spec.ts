@@ -219,6 +219,17 @@ test("click-to-call rings the agent, records, needs an outcome, and the playback
   await expect(page.getByRole("heading", { name: "Calls and dialer", level: 1 })).toBeVisible();
   await expect(page.getByLabel("Notice (Kannada)")).toHaveValue(/ರೆಕಾರ್ಡ್/);
   await expect(page.getByLabel("Keep recordings (days)")).toHaveValue("90");
+  // Numbers (OUTREACH-BLUEPRINT §2.1): one row per provider, 140 number and promotional cap.
+  await expect(page.getByRole("table", { name: "Calling numbers by provider" })).toBeVisible();
+  await expect(page.getByLabel("Vobiz promotional calls a day")).toHaveValue("200");
+  await expectAccessible(page);
+
+  // Compliance: the admin-only "Use ordinary number until 140 is ready" switch, off by default.
+  await page.goto("/settings/compliance/");
+  await expect(page.getByRole("heading", { name: "Compliance", level: 1 })).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "Use ordinary number until 140 is ready" }),
+  ).not.toBeChecked();
   await expectAccessible(page);
 });
 

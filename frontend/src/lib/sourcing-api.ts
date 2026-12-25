@@ -325,7 +325,6 @@ export type CallOutcomeBody = {
 
 export type SourcingSettings = {
   dailyLimit: number;
-  getMoreMax: number;
   recycleDays: number;
   unansweredBeforeClose: number;
   holdingLimit?: number | null;
@@ -338,8 +337,6 @@ export type SourcingSettings = {
   filterPricePer1000Usd: number;
   runCapUsd: number;
   monthlyBudgetUsd: number;
-  callerId140: string | null;
-  plivoCallerId140: string | null;
   companySizeEnrichment: boolean;
   defaultLineId: string;
   teamLeadDailyLimit: number;

@@ -160,9 +160,17 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
           onChange={(v) => setC({ ...c, teamCallsToCustomers: v })}
         />
         <Switch
+          id="ordinary-until-140"
+          label="Use ordinary number until 140 is ready"
+          hint="Promotional calls use the ordinary number while no 140-series number is set. TRAI treats these as unsolicited commercial calls: the penalty is a 15-day bar on all company lines, and 1 year on a repeat. Admin only. Every change is recorded in the audit log and needs a recent sign-in."
+          checked={c.ordinaryUntil140}
+          disabled={!isAdmin}
+          onChange={(v) => setC({ ...c, ordinaryUntil140: v })}
+        />
+        <Switch
           id="prospect-calls"
           label="Prospect calls"
-          hint="Human calls to Apify prospects from the 140-series number during the configured calling hours and staff shift. Provider restrictions also apply. Can be turned on only once the 140-series caller ID is set in Settings → Lead sourcing."
+          hint="Human calls to Apify prospects in Automatic mode, during the configured calling hours and staff shift. These are promotional calls. Can be turned on when a 140-series number is set in Settings → Calls → Numbers, or when “Use ordinary number until 140 is ready” is on."
           checked={c.prospectCalls}
           onChange={(v) => setC({ ...c, prospectCalls: v })}
         />

@@ -116,8 +116,9 @@ export function CallButton({
   // (§11.5 steps 6 and 11).
   if (check.data?.prospectId) return <ProspectCallButton prospectId={check.data.prospectId} />;
   const block = check.data?.reason;
-  const selectedType = outbound.find((type) => type.id === chosen);
-  const recordingLocked = Boolean(recordingSettings.data?.recording.recordAll || check.data?.doNotRecord);
+  const recordingLocked = Boolean(
+    recordingSettings.data?.recording.recordAll || check.data?.doNotRecord,
+  );
 
   async function call() {
     setPending(true);
@@ -145,16 +146,14 @@ export function CallButton({
           <SelectContent>
             {outbound.map((t) => (
               <SelectItem key={t.id} value={t.id}>
-                {t.name} · {t.callerIdSeries === "140" ? "140-series" : "ordinary"}
+                {t.name} · {t.purpose === "promotional" ? "promotional" : "service"}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
         <Select
           value={recordingLocked ? "default" : recordingPreference}
-          onValueChange={(value) =>
-            setRecordingPreference(value as "default" | "record" | "skip")
-          }
+          onValueChange={(value) => setRecordingPreference(value as "default" | "record" | "skip")}
           disabled={recordingLocked || recordingSettings.isPending || recordingSettings.isError}
         >
           <SelectTrigger className="h-9 w-48" aria-label="Recording for this call">
@@ -162,7 +161,12 @@ export function CallButton({
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="default">
-              Recording: {check.data?.doNotRecord ? "off" : recordingSettings.data?.recording.recordAll ? "all calls" : "call type"}
+              Recording:{" "}
+              {check.data?.doNotRecord
+                ? "off"
+                : recordingSettings.data?.recording.recordAll
+                  ? "all calls"
+                  : "call type"}
             </SelectItem>
             <SelectItem value="record">Record this call</SelectItem>
             <SelectItem value="skip">Do not record</SelectItem>
@@ -181,7 +185,7 @@ export function CallButton({
       </div>
       {check.data?.callerId ? (
         <p className="text-13 text-text-muted">
-          Caller ID · {selectedType?.callerIdSeries === "140" ? "140-series" : "ordinary"} ·{" "}
+          Caller ID · {check.data.series === "140" ? "140-series" : "ordinary"} ·{" "}
           <span className="font-mono">{formatPhone(check.data.callerId)}</span>
         </p>
       ) : null}

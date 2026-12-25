@@ -184,6 +184,8 @@ export type Compliance = {
   prospectCalls: boolean;
   /** Phase 8A.1: agents call prospects from their own phones (§3.1), admin only */
   manualProspectCalls: boolean;
+  /** OUTREACH-BLUEPRINT §2.2: promotional calls use the ordinary number until a 140 number is set, admin only */
+  ordinaryUntil140: boolean;
 };
 
 export type ImportResult = {

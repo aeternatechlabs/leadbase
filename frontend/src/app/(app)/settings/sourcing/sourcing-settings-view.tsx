@@ -171,28 +171,16 @@ function SettingsForm({
   const lines = useBusinessLines().data?.lines ?? [];
   const [s, setS] = useState(initial);
   const [saved, setSaved] = useState(initial);
-  const [caller, setCaller] = useState(initial.callerId140 ?? "");
-  const [plivoCaller, setPlivoCaller] = useState(initial.plivoCallerId140 ?? "");
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
   const [pending, setPending] = useState(false);
 
-  const dirty =
-    JSON.stringify({
-      ...s,
-      callerId140: caller.replace(/[\s()-]/g, "") || null,
-      plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
-    }) !== JSON.stringify(saved);
+  const dirty = JSON.stringify(s) !== JSON.stringify(saved);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setPending(true);
     try {
-      const digits = caller.replace(/[\s()-]/g, "");
-      const next = {
-        ...s,
-        callerId140: digits || null,
-        plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
-      };
+      const next = s;
       await sourcingApi.setSettings(next);
       setSaved(next);
       await qc.invalidateQueries({ queryKey: ["settings"] });
@@ -219,7 +207,6 @@ function SettingsForm({
           );
         else if (times.some((t) => t.key === field))
           onSectionChange(field === "searchTime" ? "sources" : "agents");
-        else if (field === "callerId140" || field === "plivoCallerId140") onSectionChange("agents");
       }
       toastError(err);
     } finally {
@@ -374,10 +361,7 @@ function SettingsForm({
             >
               Calling permissions
             </Link>
-            <details
-              className="border-t border-border pt-3"
-              open={errors.callerId140 || errors.plivoCallerId140 ? true : undefined}
-            >
+            <details className="border-t border-border pt-3">
               <summary className="cursor-pointer py-1 text-sm font-medium text-text">
                 Automatic calling setup
               </summary>
@@ -394,40 +378,13 @@ function SettingsForm({
                   onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
                 />
               </label>
-              <div className="mt-4 grid gap-5 sm:grid-cols-2">
-                <Field
-                  id="ss-140"
-                  label="Vobiz 140-series"
-                  optional
-                  hint="Used by call types set to 140-series when Vobiz is selected."
-                  error={errors.callerId140?.[0]}
-                >
-                  <Input
-                    id="ss-140"
-                    type="tel"
-                    placeholder="+91140XXXXXXX"
-                    value={caller}
-                    onChange={(e) => setCaller(e.target.value)}
-                    className="w-full max-w-56"
-                  />
-                </Field>
-                <Field
-                  id="ss-plivo-140"
-                  label="Plivo 140-series"
-                  optional
-                  hint="Used by call types set to 140-series when Plivo is selected."
-                  error={errors.plivoCallerId140?.[0]}
-                >
-                  <Input
-                    id="ss-plivo-140"
-                    type="tel"
-                    placeholder="+91140XXXXXXX"
-                    value={plivoCaller}
-                    onChange={(e) => setPlivoCaller(e.target.value)}
-                    className="w-full max-w-56"
-                  />
-                </Field>
-              </div>
+              <p className="mt-3 text-13 text-text-muted">
+                Calling numbers, including 140-series numbers, are set in{" "}
+                <Link href="/settings/calls/" className="font-medium text-primary hover:underline">
+                  Settings → Calls → Numbers
+                </Link>
+                .
+              </p>
             </details>
           </FieldsetCard>
         </>
@@ -487,8 +444,6 @@ function SettingsForm({
             disabled={pending}
             onClick={() => {
               setS(saved);
-              setCaller(saved.callerId140 ?? "");
-              setPlivoCaller(saved.plivoCallerId140 ?? "");
               setErrors({});
             }}
           >

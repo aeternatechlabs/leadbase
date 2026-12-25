@@ -277,10 +277,12 @@ function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }
           </SelectContent>
         </Select>
         <Select
-          value={check.doNotRecord || recordingSettings.data?.recording.recordAll ? "default" : recordingPreference}
-          onValueChange={(value) =>
-            setRecordingPreference(value as "default" | "record" | "skip")
+          value={
+            check.doNotRecord || recordingSettings.data?.recording.recordAll
+              ? "default"
+              : recordingPreference
           }
+          onValueChange={(value) => setRecordingPreference(value as "default" | "record" | "skip")}
           disabled={
             check.doNotRecord ||
             recordingSettings.isPending ||
@@ -293,7 +295,12 @@ function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }
           </SelectTrigger>
           <SelectContent>
             <SelectItem value="default">
-              Recording: {check.doNotRecord ? "off" : recordingSettings.data?.recording.recordAll ? "all calls" : "call type"}
+              Recording:{" "}
+              {check.doNotRecord
+                ? "off"
+                : recordingSettings.data?.recording.recordAll
+                  ? "all calls"
+                  : "call type"}
             </SelectItem>
             <SelectItem value="record">Record this call</SelectItem>
             <SelectItem value="skip">Do not record</SelectItem>

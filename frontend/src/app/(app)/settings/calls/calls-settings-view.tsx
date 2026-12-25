@@ -35,9 +35,11 @@ import {
   callsKeys,
   useCallTypes,
   useDialerSettings,
+  useNumbersSettings,
   useRecordingSettings,
   type CallType,
   type DialerSettings,
+  type NumbersSettings,
   type RecordingSettings,
 } from "@/lib/calls-api";
 import { formatPhone } from "@/lib/format";
@@ -120,7 +122,7 @@ function TypeRow({ type }: { type: CallType }) {
   const save = useSave();
   const dirty =
     t.name !== type.name ||
-    t.callerIdSeries !== type.callerIdSeries ||
+    t.purpose !== type.purpose ||
     t.recordingRule !== type.recordingRule ||
     t.defaultOn !== type.defaultOn;
   return (
@@ -141,16 +143,16 @@ function TypeRow({ type }: { type: CallType }) {
       </TableCell>
       <TableCell>
         <Select
-          value={t.callerIdSeries}
-          onValueChange={(v) => setT({ ...t, callerIdSeries: v as "ordinary" | "140" })}
+          value={t.purpose}
+          onValueChange={(v) => setT({ ...t, purpose: v as "service" | "promotional" })}
           disabled={type.key === "inbound"}
         >
-          <SelectTrigger className="h-8 w-36" aria-label={`Caller ID for ${type.name}`}>
+          <SelectTrigger className="h-8 w-36" aria-label={`Purpose of ${type.name}`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="ordinary">Ordinary</SelectItem>
-            <SelectItem value="140">140-series</SelectItem>
+            <SelectItem value="service">Service</SelectItem>
+            <SelectItem value="promotional">Promotional</SelectItem>
           </SelectContent>
         </Select>
       </TableCell>
@@ -186,7 +188,7 @@ function TypeRow({ type }: { type: CallType }) {
                   () =>
                     callsApi.updateType(type.id, {
                       name: t.name.trim(),
-                      callerIdSeries: t.callerIdSeries,
+                      purpose: t.purpose,
                       recordingRule: t.recordingRule,
                       defaultOn:
                         t.recordingRule === "agent" ? t.defaultOn : t.recordingRule === "always",
@@ -217,15 +219,16 @@ function TypeRow({ type }: { type: CallType }) {
 
 function CallTypes({ types }: { types: CallType[] }) {
   const [name, setName] = useState("");
-  const [callerIdSeries, setCallerIdSeries] = useState<"ordinary" | "140">("ordinary");
+  const [purpose, setPurpose] = useState<"service" | "promotional">("service");
   const [rule, setRule] = useState<RecordingRule>("agent");
   const [defaultOn, setDefaultOn] = useState(false);
   const save = useSave();
   return (
     <Card title="Call types and recording rules">
       <p className="text-13 text-text-muted">
-        Service and enquiry types use the ordinary number. Promotional types use 140 and need
-        recorded phone consent. Agents can choose recording for each call.
+        Service calls always use the ordinary number. Promotional calls use the 140-series number,
+        or the ordinary number while an admin allows it in Settings → Compliance. Agents can choose
+        recording for each call.
       </p>
       <div className="flex flex-wrap gap-2">
         {types.length ? null : (
@@ -237,7 +240,7 @@ function CallTypes({ types }: { types: CallType[] }) {
         <TableHeader>
           <TableRow className="hover:bg-transparent">
             <TableHead>Name</TableHead>
-            <TableHead>Caller ID</TableHead>
+            <TableHead>Purpose</TableHead>
             <TableHead>Recording</TableHead>
             <TableHead>Default</TableHead>
             <TableHead className="text-right">
@@ -248,7 +251,7 @@ function CallTypes({ types }: { types: CallType[] }) {
         <TableBody>
           {types.map((t) => (
             <TypeRow
-              key={`${t.id}:${t.name}:${t.callerIdSeries}:${t.recordingRule}:${String(t.defaultOn)}`}
+              key={`${t.id}:${t.name}:${t.purpose}:${t.recordingRule}:${String(t.defaultOn)}`}
               type={t}
             />
           ))}
@@ -263,7 +266,7 @@ function CallTypes({ types }: { types: CallType[] }) {
               () =>
                 callsApi.createType({
                   name: name.trim(),
-                  callerIdSeries,
+                  purpose,
                   recordingRule: rule,
                   defaultOn: rule === "agent" ? defaultOn : rule === "always",
                 }),
@@ -272,7 +275,7 @@ function CallTypes({ types }: { types: CallType[] }) {
             .then((ok) => {
               if (ok) {
                 setName("");
-                setCallerIdSeries("ordinary");
+                setPurpose("service");
               }
             });
         }}
@@ -285,17 +288,14 @@ function CallTypes({ types }: { types: CallType[] }) {
             className="h-8 w-full max-w-48"
           />
         </Field>
-        <Field id="ct-new-series" label="Caller ID">
-          <Select
-            value={callerIdSeries}
-            onValueChange={(v) => setCallerIdSeries(v as "ordinary" | "140")}
-          >
+        <Field id="ct-new-series" label="Purpose">
+          <Select value={purpose} onValueChange={(v) => setPurpose(v as "service" | "promotional")}>
             <SelectTrigger id="ct-new-series" className="w-36">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="ordinary">Ordinary</SelectItem>
-              <SelectItem value="140">140-series</SelectItem>
+              <SelectItem value="service">Service</SelectItem>
+              <SelectItem value="promotional">Promotional</SelectItem>
             </SelectContent>
           </Select>
         </Field>
@@ -558,7 +558,7 @@ function DialerForm({
           <div>
             <dt className="text-text-muted">140-series</dt>
             <dd className="mt-0.5 font-medium text-text">
-              {has140 ? "Set" : "Not set; prospect calls need a 140 number."}
+              {has140 ? "Set" : "Not set. See Numbers below."}
             </dd>
           </div>
         </dl>
@@ -591,7 +591,7 @@ function DialerForm({
           <Field
             id="d-vobiz-number"
             label="Vobiz ordinary caller ID"
-            hint="Service and enquiry calls use this number. Promotional call types use the 140-series number."
+            hint="Service calls use this number. Promotional calls use it only while no 140-series number is set and an admin allows it."
           >
             <Input
               id="d-vobiz-number"
@@ -604,7 +604,7 @@ function DialerForm({
           <Field
             id="d-plivo-number"
             label="Plivo ordinary caller ID"
-            hint="Service and enquiry calls use this number. Promotional call types use the 140-series number."
+            hint="Service calls use this number. Promotional calls use it only while no 140-series number is set and an admin allows it."
           >
             <Input
               id="d-plivo-number"
@@ -759,6 +759,158 @@ function DialerForm({
   );
 }
 
+const clean = (v: string) => v.replace(/[\s()-]/g, "") || null;
+
+/**
+ * Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1): one row per provider. The ordinary number
+ * comes from the server and is shown read-only; the 140-series number and the promotional daily
+ * cap are typed here.
+ */
+function NumbersForm() {
+  const q = useNumbersSettings();
+  if (q.isPending) return <ListSkeleton label="Loading numbers" rows={3} />;
+  if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
+  return <NumbersFields key={JSON.stringify(q.data.numbers)} {...q.data} />;
+}
+
+function NumbersFields({
+  numbers,
+  ordinary,
+}: {
+  numbers: NumbersSettings;
+  ordinary: {
+    vobiz: string | null;
+    plivo: string | null;
+    sarvam: string | null;
+    sarvamConnectionId: string | null;
+  };
+}) {
+  const [n, setN] = useState({
+    vobiz140: numbers.vobiz140 ?? "",
+    plivo140: numbers.plivo140 ?? "",
+    sarvam140: numbers.sarvam140 ?? "",
+    sarvam140ConnectionId: numbers.sarvam140ConnectionId ?? "",
+    caps: numbers.caps,
+  });
+  const save = useSave();
+  const rows = [
+    { key: "vobiz", name: "Vobiz", ordinary: ordinary.vobiz, field: "vobiz140" },
+    { key: "plivo", name: "Plivo", ordinary: ordinary.plivo, field: "plivo140" },
+    { key: "sarvam", name: "Sarvam", ordinary: ordinary.sarvam, field: "sarvam140" },
+  ] as const;
+  return (
+    <form
+      onSubmit={(e: FormEvent) => {
+        e.preventDefault();
+        void save.run(
+          () =>
+            callsApi.setNumbers({
+              vobiz140: clean(n.vobiz140),
+              plivo140: clean(n.plivo140),
+              sarvam140: clean(n.sarvam140),
+              sarvam140ConnectionId: n.sarvam140ConnectionId.trim() || null,
+              caps: n.caps,
+            }),
+          "Numbers saved",
+        );
+      }}
+      noValidate
+    >
+      <Card
+        title="Numbers"
+        description="Service calls always use the ordinary number. Promotional calls use the 140-series number, or the ordinary number while an admin allows it in Settings → Compliance."
+      >
+        {save.error ? <InlineAlert>{save.error}</InlineAlert> : null}
+        <Table>
+          <TableCaption>Calling numbers by provider</TableCaption>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>Provider</TableHead>
+              <TableHead>Ordinary number</TableHead>
+              <TableHead>140-series number</TableHead>
+              <TableHead>Promotional calls a day</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {rows.map((r) => (
+              <TableRow key={r.key}>
+                <TableCell className="font-medium text-text">{r.name}</TableCell>
+                <TableCell>
+                  {r.ordinary ? (
+                    <span className="font-mono text-13">{formatPhone(r.ordinary)}</span>
+                  ) : (
+                    <span className="text-13 text-text-muted">Not set on the server</span>
+                  )}
+                  {r.key === "sarvam" && ordinary.sarvamConnectionId ? (
+                    <span className="block text-xs text-text-muted">
+                      Connection {ordinary.sarvamConnectionId}
+                    </span>
+                  ) : null}
+                </TableCell>
+                <TableCell>
+                  <label htmlFor={`num-${r.key}-140`} className="sr-only">
+                    {r.name} 140-series number
+                  </label>
+                  <Input
+                    id={`num-${r.key}-140`}
+                    type="tel"
+                    placeholder="+91140XXXXXXX"
+                    value={n[r.field]}
+                    onChange={(e) => setN({ ...n, [r.field]: e.target.value })}
+                    className="h-8 w-44 font-mono"
+                  />
+                  {r.key === "sarvam" ? (
+                    <>
+                      <label htmlFor="num-sarvam-connection" className="sr-only">
+                        Sarvam 140 connection ID
+                      </label>
+                      <Input
+                        id="num-sarvam-connection"
+                        placeholder="Connection ID"
+                        value={n.sarvam140ConnectionId}
+                        onChange={(e) => setN({ ...n, sarvam140ConnectionId: e.target.value })}
+                        className="mt-2 h-8 w-44"
+                      />
+                    </>
+                  ) : null}
+                </TableCell>
+                <TableCell>
+                  <label htmlFor={`num-${r.key}-cap`} className="sr-only">
+                    {r.name} promotional calls a day
+                  </label>
+                  <Input
+                    id={`num-${r.key}-cap`}
+                    type="number"
+                    min={0}
+                    max={2000}
+                    value={n.caps[r.key]}
+                    onChange={(e) =>
+                      setN({ ...n, caps: { ...n.caps, [r.key]: Number(e.target.value) } })
+                    }
+                    className="h-8 w-24"
+                  />
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        <p className="text-13 text-text-muted">
+          140-series numbers start with +91140 and are checked against the provider account. A
+          Sarvam 140 number comes through a Plivo or SIP connection. Promotional calls stop on an
+          ordinary number at its daily limit, and pause until the next day after 30 attempts with
+          fewer than 5% connected. Service calls continue.
+        </p>
+        <div className="flex items-center justify-end border-t border-border pt-4">
+          <Button type="submit" disabled={save.pending}>
+            {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+            Save numbers
+          </Button>
+        </div>
+      </Card>
+    </form>
+  );
+}
+
 export function CallSettingsView() {
   const types = useCallTypes();
   const recording = useRecordingSettings();
@@ -797,6 +949,7 @@ export function CallSettingsView() {
               plivo={dialer.data.plivo}
               inboundConfigured={dialer.data.inboundConfigured}
             />
+            <NumbersForm />
             <AgentPhones />
           </FreshSessionFields>
         </div>
