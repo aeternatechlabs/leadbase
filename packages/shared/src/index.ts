@@ -10,4 +10,5 @@ export * from "./b2b.js";
 export * from "./company-search.js";
 
 export * from "./india.js";
+export * from "./profiles.js";
 export * from "./unified.js";
