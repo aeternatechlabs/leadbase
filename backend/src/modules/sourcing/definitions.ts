@@ -1,0 +1,60 @@
+import type { Prisma } from "@leadbase/db";
+
+// One set of definitions (OUTREACH-BLUEPRINT §9.4). Every count in the CRM uses these, so Team
+// performance, Home, the prospect tabs and the capacity calculation always agree.
+
+/** Statuses a prospect has while someone owns it and works it. */
+export const ownedStatuses = ["assigned", "retry", "follow_up"] as const;
+
+/** Untouched: assigned, with no call attempt by anyone, ever (§3.5 rule 6). */
+export const untouchedWhere = {
+  status: "assigned",
+  ownerId: { not: null },
+  lastOutcome: null,
+  unansweredAttempts: 0,
+  tasks: { none: { status: "open" } },
+} satisfies Prisma.ProspectWhereInput;
+
+export function isUntouched(p: {
+  status: string;
+  lastOutcome: string | null;
+  unansweredAttempts: number;
+  openTasks: number;
+}) {
+  return (
+    p.status === "assigned" && p.lastOutcome === null && p.unansweredAttempts === 0 && !p.openTasks
+  );
+}
+
+/** Previously attempted: has an attempt and is back in the pool or assigned again. */
+export const previouslyAttemptedWhere = {
+  status: { in: ["pool", ...ownedStatuses] },
+  OR: [{ lastOutcome: { not: null } }, { unansweredAttempts: { gt: 0 } }],
+  previousOwnerIds: { isEmpty: false },
+} satisfies Prisma.ProspectWhereInput;
+
+/** Retry: unanswered, waiting for its next attempt. */
+export const retryWhere = {
+  status: "retry",
+  tasks: { none: { status: "open" } },
+} satisfies Prisma.ProspectWhereInput;
+
+/** Follow-up: has an open next-step task. */
+export const followUpWhere = {
+  status: { in: [...ownedStatuses] },
+  tasks: { some: { status: "open" } },
+} satisfies Prisma.ProspectWhereInput;
+
+/** Completed: closed or converted. */
+export const completedWhere = {
+  status: { in: ["closed", "converted"] },
+} satisfies Prisma.ProspectWhereInput;
+
+/** Interested: the outcome Interested or Booked (AI and email results join in O5 and O6). */
+export const interestedOutcomes = ["interested", "booked"] as const;
+export const interestedWhere = {
+  OR: [{ qualifiedAt: { not: null } }, { lastOutcome: { in: [...interestedOutcomes] } }],
+} satisfies Prisma.ProspectWhereInput;
+
+/** Converted: became a lead. */
+export const convertedWhere = { status: "converted" } satisfies Prisma.ProspectWhereInput;

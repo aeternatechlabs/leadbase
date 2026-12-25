@@ -13,6 +13,7 @@ import { AppError } from "../../../lib/errors.js";
 import { ApifyError, type ApifyClient } from "../../../integrations/apify.js";
 import type { AuthContext } from "../../auth/types.js";
 import type { SettingsService } from "../../settings/service.js";
+import { effectiveProfile, profileSelect } from "./workload.js";
 
 // Unified sourcing campaign plans and automated supply (docs/LEADBASE-UNIFIED-WORKFLOW.md §6).
 // This is separate from the CRM outreach Campaign model. Paid dispatch uses an injected provider
@@ -272,12 +273,12 @@ export function createUnifiedCampaigns(
         businessLineIds: { has: plan.businessLineId },
         ...(plan.teamId ? { teamId: plan.teamId } : {}),
       },
-      select: { dailyLimitOverride: true, roleRef: { select: { name: true } } },
+      select: profileSelect,
     });
-    return agents.reduce((sum, u) => {
-      const base = u.roleRef.name === "Lead gen team lead" ? s.teamLeadDailyLimit : s.dailyLimit;
-      return sum + (u.dailyLimitOverride ?? base);
-    }, 0);
+    return agents.reduce(
+      (sum, u) => sum + effectiveProfile(u, s.defaultLineId).allowance,
+      0,
+    );
   }
 
   async function estimateFor(plan: PlanRow, shortage: number): Promise<YieldEstimate> {

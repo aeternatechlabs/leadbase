@@ -53,7 +53,17 @@ import {
   upsertMapsResult,
 } from "./company.js";
 import { guard, policy, eligible, key as B2B_POLICY_KEY, block as heldBack } from "./coverage.js";
-import { assignmentDay, workloadFor } from "./unified/workload.js";
+import {
+  assignmentDay,
+  availableOn,
+  effectiveProfile,
+  profileSelect,
+  usedByLine,
+  workloadFor,
+  type EffectiveProfile,
+  type ProfileRow,
+} from "./unified/workload.js";
+import { lineQuotas, matchesTargeting, pickByQuota, targetingWhere } from "./allocation.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
@@ -104,13 +114,13 @@ import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
 import { phoneType, toE164 } from "../../lib/phone.js";
-import { inScope, scopeFor } from "../access/scope.js";
+import { inScope, scopeFor, scopeTeamIds } from "../access/scope.js";
 import type { AuthContext as RequestAuth } from "../auth/types.js";
 import { toPermissionMap } from "../auth/middleware.js";
 type AuthContext = Omit<RequestAuth, "session">;
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
-import type { SourcingSettings } from "../settings/schema.js";
+import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
 import { istDay } from "../whatsapp/rules.js";
 import {
   actorInput,
@@ -129,7 +139,6 @@ import {
   workingDaysBetween,
   linesWhere,
   matchesWebsiteRule,
-  pickAcrossLines,
   phoneSearch,
   pincodeOf,
   placePhone,
@@ -142,6 +151,7 @@ import {
   type DedupKeys,
   type KnownKeys,
   type MatchedOn,
+  type PoolProspect,
 } from "./rules.js";
 import { inCallIds, inCallWhere } from "./in-call.js";
 
@@ -169,20 +179,16 @@ export const agentRole = {
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
 
-/** The player-coach role: works prospects at a lower limit and runs sourcing for their team. */
+/** The player-coach role: works prospects and runs sourcing for their team. */
 export const TEAM_LEAD = "Lead gen team lead";
 
 /**
- * The daily limit: the override, else the team lead's limit, else the agents' limit. Used by
- * distribution and by Team performance, so both show the same number.
+ * The daily allowance: the employee's own, else their team's, else the default in
+ * OUTREACH-BLUEPRINT §3.2. Team leads are no special case. Used by distribution and by Team
+ * performance, so both show the same number.
  */
-export function limitFor(
-  u: { dailyLimitOverride: number | null; roleRef: { name: string } },
-  s: Pick<SourcingSettings, "dailyLimit" | "teamLeadDailyLimit">,
-): number {
-  return (
-    u.dailyLimitOverride ?? (u.roleRef.name === TEAM_LEAD ? s.teamLeadDailyLimit : s.dailyLimit)
-  );
+export function limitFor(u: ProfileRow, s: Pick<SourcingSettings, "defaultLineId">): number {
+  return effectiveProfile(u, s.defaultLineId).allowance;
 }
 
 /**
@@ -782,19 +788,44 @@ export function createSourcingService(
     return u.businessLineIds.length ? u.businessLineIds : [s.defaultLineId];
   }
 
-  /** "all", the caller's team, or null when the caller does not manage lead sourcing. */
-  function manageScope(auth: AuthContext): "all" | { teamId: string | null } | null {
+  /**
+   * "all", the caller's teams, or null when the caller does not manage lead sourcing. `teamIds`
+   * is the caller's own team and the teams they manage (OUTREACH-BLUEPRINT §3.2).
+   */
+  function manageScope(
+    auth: AuthContext,
+  ): "all" | { teamId: string | null; teamIds: string[] } | null {
     if (can(auth.permissions, "sourcing.settings")) return "all";
     const scope = auth.permissions["sourcing.manage"];
     if (scope === "all") return "all";
-    if (scope) return { teamId: auth.user.teamId };
+    if (scope) return { teamId: auth.user.teamId, teamIds: scopeTeamIds(auth) };
     return null;
   }
 
+  /** Get more works only during the employee's own shift, on their working days (§3.7). */
+  function assertOwnShift(profile: EffectiveProfile, hours: HoursSettings, now: Date) {
+    const day = istDay(now);
+    const minutes = istMinutes(now);
+    const open =
+      availableOn(profile, day) &&
+      !hours.holidays.includes(day) &&
+      minutes >= parseClock(profile.shiftStart) &&
+      minutes < parseClock(profile.shiftEnd);
+    if (!open)
+      throw new AppError(
+        "conflict",
+        `Outside your shift (${profile.shiftStart}–${profile.shiftEnd} IST on your working days). Get more is available during your next shift.`,
+      );
+  }
+
   /** The lines a team works, for a team lead's view of the unassigned pool. */
-  async function teamLines(teamId: string, s: SourcingSettings): Promise<string[]> {
+  async function teamLines(teamIds: string | string[], s: SourcingSettings): Promise<string[]> {
     const members = await prisma.user.findMany({
-      where: { teamId, status: "active", roleRef: agentRole },
+      where: {
+        teamId: { in: Array.isArray(teamIds) ? teamIds : [teamIds] },
+        status: "active",
+        roleRef: agentRole,
+      },
       select: { businessLineIds: true },
     });
     return [...new Set(members.flatMap((m) => linesOf(m, s)))];
@@ -808,8 +839,8 @@ export function createSourcingService(
     const m = manageScope(auth);
     if (m === "all") return null;
     if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
-    if (!m.teamId) return [];
-    return teamLines(m.teamId, await settings.sourcing());
+    if (!m.teamIds.length) return [];
+    return teamLines(m.teamIds, await settings.sourcing());
   }
 
   /** True when now is inside the configured lead generation staff shift. */
@@ -1028,13 +1059,13 @@ export function createSourcingService(
   }
 
   /** Everyone "Needs attention" watches: people who work prospects, in a team or everyone. */
-  async function attentionPeople(teamId: string | null) {
+  async function attentionPeople(teamId: string | string[] | null) {
     return prisma.user.findMany({
       where: {
         status: "active",
         isBreakGlass: false,
         roleRef: agentRole,
-        ...(teamId ? { teamId } : {}),
+        ...(teamId ? { teamId: Array.isArray(teamId) ? { in: teamId } : teamId } : {}),
       },
       select: { id: true, name: true, onDuty: true, sourcingPaused: true },
     });
@@ -1066,23 +1097,45 @@ export function createSourcingService(
         isBreakGlass: false,
         roleRef: agentRole,
       },
-      select: {
-        id: true,
-        teamId: true,
-        businessLineIds: true,
-        dailyLimitOverride: true,
-        roleRef: { select: { name: true } },
-      },
+      select: { id: true, teamId: true, ...profileSelect },
     });
+    const rules = await lineRules(tx);
     return Promise.all(
       users.map(async (u) => {
         const workload = await workloadFor(tx, u, s, day, istDay(now));
+        const profile = effectiveProfile(u, s.defaultLineId);
+        // Room is 0 on leave, on a non-working day and in an inactive team (OUTREACH-BLUEPRINT
+        // §3.2, §3.4). The room is split by share; slots used that day count on their own line.
+        const quotas = lineQuotas(
+          workload.limit,
+          workload.room,
+          profile.shares,
+          await usedByLine(tx, workload.used),
+        );
+        const targeting = new Map(profile.shares.map((l) => [l.lineId, l]));
         return {
           id: u.id,
           teamId: u.teamId,
-          lines: linesOf(u, s),
+          lines: profile.shares.map((l) => l.lineId),
           untouched: 0,
           limit: workload.room,
+          quotas,
+          matches: (p: PoolProspect) => {
+            const t = targeting.get(p.businessLineId);
+            return Boolean(
+              t &&
+                matchesTargeting(
+                  {
+                    stateCode: p.stateCode ?? null,
+                    district: p.district ?? null,
+                    industryId: p.industryId ?? null,
+                    domain: p.domain ?? null,
+                  },
+                  t,
+                  rules.get(p.businessLineId) ?? "any",
+                ),
+            );
+          },
         };
       }),
     );
@@ -1151,15 +1204,15 @@ export function createSourcingService(
   async function ownerScope(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
     const m = manageScope(auth);
     if (m === "all") return {};
-    if (m?.teamId) {
+    if (m && m.teamIds.length > 0) {
       const s = await settings.sourcing();
       return {
         OR: [
-          { owner: { teamId: m.teamId } },
+          { owner: { teamId: { in: m.teamIds } } },
           {
             status: "pool",
-            OR: [{ strictTeamId: null }, { strictTeamId: m.teamId }],
-            businessLineId: { in: await teamLines(m.teamId, s) },
+            OR: [{ strictTeamId: null }, { strictTeamId: { in: m.teamIds } }],
+            businessLineId: { in: await teamLines(m.teamIds, s) },
           },
         ],
       };
@@ -1292,9 +1345,9 @@ export function createSourcingService(
     // people. A team lead sees their own team; admins and managers pick a team or everyone.
     if (q.attention) {
       const m = manageScope(auth);
-      const teamId = m === "all" ? (q.attentionTeam ?? null) : m?.teamId ? m.teamId : null;
+      const teamId = m === "all" ? (q.attentionTeam ?? null) : m?.teamIds.length ? m.teamIds : null;
       const people =
-        m === "all" || m?.teamId
+        m === "all" || (m && m.teamIds.length > 0)
           ? (await attentionPeople(teamId)).map((u) => u.id)
           : [auth.user.id];
       and.push(await attentionFilter(q.attention, people, new Date()));
@@ -1465,14 +1518,18 @@ export function createSourcingService(
     const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
     const scope = manageScope(auth);
     let teamId = draft.teamId === undefined ? (auth.user.teamId ?? null) : draft.teamId;
-    if (scope !== "all") teamId = scope?.teamId ?? null;
+    if (scope !== "all")
+      teamId =
+        draft.teamId && scope?.teamIds.includes(draft.teamId)
+          ? draft.teamId
+          : (scope?.teamId ?? null);
     if (draft.teamId) {
       const team = await prisma.team.findUnique({ where: { id: draft.teamId } });
       if (!team)
         throw new AppError("validation_failed", "Choose an existing team.", {
           teamId: ["Team not found."],
         });
-      if (scope !== "all" && scope?.teamId !== draft.teamId)
+      if (scope !== "all" && !scope?.teamIds.includes(draft.teamId))
         throw new AppError("forbidden", "You can only search for your own team.");
     }
     const team = teamId
@@ -3291,7 +3348,7 @@ export function createSourcingService(
       return {
         ...p,
         approval: "",
-        territories: p.territories.filter((t) => m === "all" || t.teams.includes(m.teamId ?? "")),
+        territories: p.territories.filter((t) => m === "all" || t.teams.some((x) => m.teamIds.includes(x))),
       };
     },
     async configure(input: unknown, meta: AuditMeta) {
@@ -3452,7 +3509,11 @@ export function createSourcingService(
           status: "active",
           isBreakGlass: false,
           roleRef: agentRole,
-          ...(m === "all" ? {} : m.teamId ? { teamId: m.teamId } : { id: auth.user.id }),
+          ...(m === "all"
+            ? {}
+            : m.teamIds.length
+              ? { teamId: { in: m.teamIds } }
+              : { id: auth.user.id }),
         },
         orderBy: { name: "asc" },
         select: {
@@ -3462,13 +3523,11 @@ export function createSourcingService(
           onDuty: true,
           mobileE164: true,
           workingLanguages: true,
-          businessLineIds: true,
-          sourcingPaused: true,
-          dailyLimitOverride: true,
           callMode: true,
           teamId: true,
           roleRef: { select: { name: true } },
-          team: { select: { id: true, name: true } },
+          ...profileSelect,
+          team: { select: { ...profileSelect.team.select, name: true } },
         },
       });
       const held = await prisma.prospect.groupBy({
@@ -3481,7 +3540,9 @@ export function createSourcingService(
         role: roleRef.name,
         /** The lines distribution uses: the agent's own, or the default line */
         effectiveLineIds: linesOf(u, s),
-        effectiveLimit: limitFor({ ...u, roleRef }, s),
+        effectiveLimit: limitFor(u, s),
+        /** Allowance, holding capacity, shift, days, shares and targeting in effect (§3.4) */
+        profile: effectiveProfile(u, s.defaultLineId),
         /** Untouched prospects held now, for the over-limit confirm (§3.18) */
         untouched: held.find((h) => h.ownerId === u.id)?._count ?? 0,
         /** The mode the agent works in now: their own, the default, or Manual when locked */
@@ -3492,7 +3553,12 @@ export function createSourcingService(
         ),
         /** Whether the caller may change this agent's call mode (§8) */
         canSetCallMode: canSetCallMode(
-          { id: auth.user.id, teamId: auth.user.teamId, scope: m === "all" ? "all" : "team" },
+          {
+            id: auth.user.id,
+            teamId: auth.user.teamId,
+            teamIds: scopeTeamIds(auth),
+            scope: m === "all" ? "all" : "team",
+          },
           { id: u.id, teamId },
         ),
       }));
@@ -3522,7 +3588,7 @@ export function createSourcingService(
       });
       if (!before) throw notFound("User");
       // Admins and managers edit anyone; a team lead edits people in their own team.
-      if (!m || (m !== "all" && (!m.teamId || before.teamId !== m.teamId)))
+      if (!m || (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId))))
         throw new AppError("forbidden", "You do not have permission to do this.");
       if (input.callMode !== undefined) {
         // Nobody changes their own call mode (§8): a manager or team lead sets it for them.
@@ -3530,6 +3596,7 @@ export function createSourcingService(
           {
             id: auth.user.id,
             teamId: auth.user.teamId,
+            teamIds: scopeTeamIds(auth),
             scope: m === "all" ? "all" : "team",
           },
           { id, teamId: before.teamId },
@@ -3695,7 +3762,7 @@ export function createSourcingService(
         searchWhere.businessLineId = lines ? { in: lines.filter((l) => l === q.line) } : q.line;
       }
       if (q.search) searchWhere.name = { contains: q.search, mode: "insensitive" };
-      if (scope !== "all" && scope) searchWhere.strictTeamId = scope.teamId ?? "none";
+      if (scope !== "all" && scope) searchWhere.strictTeamId = { in: scope.teamIds };
       const where: Prisma.SourcingRunWhereInput = {
         parentRunId: null,
         search: searchWhere,
@@ -4738,9 +4805,15 @@ export function createSourcingService(
     async uploadProspects(auth: AuthContext, body: unknown, meta: AuditMeta) {
       const input = prospectUploadSchema.parse(body);
       const scope = manageScope(auth);
-      if (!scope || (scope !== "all" && !scope.teamId))
+      if (!scope || (scope !== "all" && !scope.teamIds.length))
         throw new AppError("forbidden", "You need prospect management access to upload leads.");
-      const teamId = scope === "all" ? (input.teamId ?? null) : scope.teamId;
+      // A team lead uploads for their own team or a team they manage (OUTREACH-BLUEPRINT §3.2).
+      const teamId =
+        scope === "all"
+          ? (input.teamId ?? null)
+          : input.teamId && scope.teamIds.includes(input.teamId)
+            ? input.teamId
+            : (scope.teamId ?? scope.teamIds[0] ?? null);
       if (input.teamId && input.teamId !== teamId)
         throw new AppError("forbidden", "Choose your own team.");
       const lines = await searchLines(auth);
@@ -5280,7 +5353,11 @@ export function createSourcingService(
       const p = await policy(prisma);
       const direct = snapshot.draft.policyVersion === 3;
       const scope = manageScope(auth);
-      if (direct && scope !== "all" && (!scope?.teamId || releaseTeamId !== scope.teamId))
+      if (
+        direct &&
+        scope !== "all" &&
+        (!releaseTeamId || !scope?.teamIds.includes(releaseTeamId))
+      )
         heldBack("This search is not assigned to your team.");
       const assignment = input.assignment;
       if (assignment && (!direct || (assignment.teamId ?? null) !== releaseTeamId))
@@ -5812,11 +5889,7 @@ export function createSourcingService(
         throw new AppError("conflict", "Wait for the run to finish before reviewing it.");
       const now = new Date();
       const s = await settings.sourcing();
-      let assignee: {
-        name: string;
-        dailyLimitOverride: number | null;
-        roleRef: { name: string };
-      } | null = null;
+      let assignee: (ProfileRow & { name: string }) | null = null;
       if (input.action === "assign") {
         const m = manageScope(auth);
         const owner = await prisma.user.findFirst({
@@ -5824,14 +5897,9 @@ export function createSourcingService(
             id: input.ownerId,
             status: "active",
             roleRef: agentRole,
-            ...(m === "all" || !m ? {} : { teamId: m.teamId }),
+            ...(m === "all" || !m ? {} : { teamId: { in: m.teamIds } }),
           },
-          select: {
-            name: true,
-            businessLineIds: true,
-            dailyLimitOverride: true,
-            roleRef: { select: { name: true } },
-          },
+          select: { name: true, ...profileSelect },
         });
         if (!owner)
           throw new AppError("validation_failed", "Some fields are invalid.", {
@@ -5930,7 +5998,7 @@ export function createSourcingService(
       if (input.action === "release" && result.prospects) {
         const scope = manageScope(auth);
         if (scope === "all") await this.distribute(now);
-        else if (scope?.teamId) await this.distribute(now, { teamId: scope.teamId });
+        else for (const teamId of scope?.teamIds ?? []) await this.distribute(now, { teamId });
       }
 
       return {
@@ -6204,7 +6272,8 @@ export function createSourcingService(
         const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
         if (!room) return 0;
         // Loaded per line, so one line's older pool can't crowd out another line's share of the
-        // limit (owner decision, 11 Dec 2026). Each line's website rule is in the query (5 Dec).
+        // limit (owner decision, 11 Dec 2026). The website rule (the line's, or the employee's own
+        // preference) and the rest of the targeting are checked per employee (§3.4).
         const lineIdsWanted = [...new Set(agents.flatMap((a) => a.lines))];
         const pool = (
           await Promise.all(
@@ -6215,7 +6284,6 @@ export function createSourcingService(
                   candidateId: null,
                   e164: { not: null },
                   businessLineId: lineId,
-                  ...websiteRuleWhere(rules.get(lineId) ?? "any"),
                 },
                 orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
                 take: Math.min(room * 4, 5_000),
@@ -6226,6 +6294,10 @@ export function createSourcingService(
                   recycled: true,
                   previousOwnerIds: true,
                   createdAt: true,
+                  stateCode: true,
+                  district: true,
+                  industryId: true,
+                  domain: true,
                 },
               }),
             ),
@@ -6319,43 +6391,48 @@ export function createSourcingService(
           "Only lead-generation agents receive prospects. Admins and managers assign them.",
         );
       const s = await settings.sourcing();
-      await assertShift(now);
       const user = await prisma.user.findUniqueOrThrow({
         where: { id: auth.user.id },
-        select: {
-          businessLineIds: true,
-          teamId: true,
-          sourcingPaused: true,
-          dailyLimitOverride: true,
-          roleRef: { select: { name: true } },
-        },
+        select: { teamId: true, ...profileSelect },
       });
-      if (user.sourcingPaused)
+      const profile = effectiveProfile(user, s.defaultLineId);
+      if (!profile.automatic)
         throw new AppError("conflict", "Your manager has paused lead sourcing for you.");
-      const myLines = linesOf(user, s);
+      if (!profile.teamActive)
+        throw new AppError("conflict", "Your team is inactive, so it receives no new prospects.");
+      // Get more works only during the employee's own shift (OUTREACH-BLUEPRINT §3.7).
+      assertOwnShift(profile, await settings.hours(), now);
       const assigned = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
-        const take = (
-          await workloadFor(tx, { ...user, id: auth.user.id }, s, istDay(now), istDay(now))
-        ).room;
+        const work = await workloadFor(tx, { id: auth.user.id }, s, istDay(now), istDay(now));
+        const take = work.room;
         if (!take)
           throw new AppError(
             "conflict",
-            "Your new-prospect allowance for today is full, or the optional untouched queue limit is reached.",
+            "Your new-prospect allowance for today is full, or your holding capacity is reached.",
           );
-        // Split evenly across the agent's lines, as distribution does (11 Dec 2026).
+        // The room is split by share, slots used today count on their own line, and a short line
+        // hands its slots to the next lines in priority order, inside the targeting (§3.5).
+        const quotas = lineQuotas(
+          work.limit,
+          take,
+          profile.shares,
+          await usedByLine(tx, work.used),
+        );
         const rules = await lineRules(tx);
         const perLine = await Promise.all(
-          myLines.map(async (lineId) =>
-            (
+          profile.shares.map(async (line) => ({
+            lineId: line.lineId,
+            quota: quotas.get(line.lineId) ?? 0,
+            ids: (
               await tx.prospect.findMany({
                 where: {
                   status: "pool",
                   candidateId: null,
                   OR: [{ strictTeamId: null }, { strictTeamId: user.teamId }],
                   e164: { not: null },
-                  businessLineId: lineId,
-                  ...websiteRuleWhere(rules.get(lineId) ?? "any"),
+                  businessLineId: line.lineId,
+                  ...targetingWhere(line, rules.get(line.lineId) ?? "any"),
                   NOT: { previousOwnerIds: { has: auth.user.id } },
                 },
                 orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
@@ -6363,10 +6440,10 @@ export function createSourcingService(
                 select: { id: true },
               })
             ).map((p) => p.id),
-          ),
+          })),
         );
-        const team = (await tx.user.findUniqueOrThrow({ where: { id: auth.user.id } })).teamId;
-        const allowed = (await policy(tx)).strictTeams.includes(team ?? "") ? [] : perLine;
+        const team = user.teamId;
+        const strictTeam = (await policy(tx)).strictTeams.includes(team ?? "");
         const strictIds: string[] = [];
         if (team && isWorkingDay(await settings.hours(), now)) {
           for (const p of await tx.prospect.findMany({
@@ -6378,7 +6455,13 @@ export function createSourcingService(
             if (strictIds.length === take) break;
           }
         }
-        const picked = [...strictIds, ...pickAcrossLines(allowed, take - strictIds.length)];
+        const left = take - strictIds.length;
+        const ordinary = strictTeam
+          ? []
+          : pickByQuota(
+              perLine.map((l) => ({ ...l, quota: Math.min(l.quota, left) })),
+            ).ids.slice(0, left);
+        const picked = [...strictIds, ...ordinary];
         await assignTo(tx, picked, auth.user.id, "get_more", auth.user.id, now);
         return picked.length;
       });
@@ -6393,7 +6476,7 @@ export function createSourcingService(
 
     async assignmentCapacity(auth: AuthContext, userId: string, requested?: string) {
       const scope = manageScope(auth);
-      if (!scope || (scope !== "all" && !scope.teamId)) throw notFound("Agent");
+      if (!scope || (scope !== "all" && !scope.teamIds.length)) throw notFound("Agent");
       const person = await prisma.user.findFirst({
         where: {
           id: userId,
@@ -6401,7 +6484,7 @@ export function createSourcingService(
           sourcingPaused: false,
           isBreakGlass: false,
           roleRef: agentRole,
-          ...(scope === "all" ? {} : { teamId: scope.teamId }),
+          ...(scope === "all" ? {} : { teamId: { in: scope.teamIds } }),
         },
         include: { roleRef: { select: { name: true } } },
       });
@@ -6458,7 +6541,7 @@ export function createSourcingService(
     async assign(auth: AuthContext, input: z.infer<typeof assignInputSchema>, meta: AuditMeta) {
       const m = manageScope(auth);
       if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
-      if (m !== "all" && !m.teamId)
+      if (m !== "all" && !m.teamIds.length)
         throw new AppError("forbidden", "Join a team in Settings → Teams to assign prospects.");
       const now = new Date();
       const day = input.ownerId ? assignmentDay(now, await settings.hours(), input.workDay) : null;
@@ -6471,8 +6554,8 @@ export function createSourcingService(
             sourcingPaused: false,
             isBreakGlass: false,
             roleRef: agentRole,
-            // A team lead assigns only to people in their own team.
-            ...(m === "all" ? {} : { teamId: m.teamId }),
+            // A team lead assigns only to people in their own and managed teams.
+            ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
           },
         });
         if (!ok)
@@ -6606,17 +6689,10 @@ export function createSourcingService(
           isBreakGlass: false,
           sourcingPaused: false,
           roleRef: agentRole,
-          ...(m === "all" ? {} : { teamId: m.teamId ?? "none" }),
+          ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
         },
         orderBy: { name: "asc" },
-        select: {
-          id: true,
-          name: true,
-          onDuty: true,
-          businessLineIds: true,
-          dailyLimitOverride: true,
-          roleRef: { select: { name: true } },
-        },
+        select: { id: true, name: true, onDuty: true, ...profileSelect },
       });
       const members = users.filter((u) => linesOf(u, s).includes(lineId));
       const held = await prisma.prospect.groupBy({
@@ -6651,7 +6727,7 @@ export function createSourcingService(
     ) {
       const m = manageScope(auth);
       if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
-      if (m !== "all" && !m.teamId)
+      if (m !== "all" && !m.teamIds.length)
         throw new AppError("forbidden", "Join a team in Settings → Teams to move prospects.");
       const s = await settings.sourcing();
       const workDay = assignmentDay(now, await settings.hours());
@@ -6667,7 +6743,7 @@ export function createSourcingService(
           toLineId: ["Business line not found."],
         });
       // A team lead moves prospects only to lines their team works.
-      if (m !== "all" && !(await teamLines(m.teamId ?? "", s)).includes(target.id))
+      if (m !== "all" && !(await teamLines(m.teamIds, s)).includes(target.id))
         throw new AppError("forbidden", "You can only move prospects to lines your team works.");
       let people: { id: string; untouched: number }[] = [];
       if (input.mode === "one") {
@@ -6677,7 +6753,7 @@ export function createSourcingService(
             id: input.ownerId,
             status: "active",
             roleRef: agentRole,
-            ...(m === "all" ? {} : { teamId: m.teamId }),
+            ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
           },
           select: { id: true, businessLineIds: true },
         });
@@ -7524,11 +7600,7 @@ export function createSourcingService(
           roleRef: agentRole,
           OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
         },
-        select: {
-          businessLineIds: true,
-          dailyLimitOverride: true,
-          roleRef: { select: { name: true } },
-        },
+        select: profileSelect,
       });
       const need = new Map<string, number>();
       for (const u of users) {
@@ -7900,7 +7972,7 @@ export function createSourcingService(
           status: "active",
           isBreakGlass: false,
           roleRef: agentRole,
-          ...(m === "all" ? {} : { teamId: m.teamId ?? "none" }),
+          ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
         },
         select: {
           id: true,
@@ -7932,7 +8004,7 @@ export function createSourcingService(
             status: "assigned",
             ...movable,
             ownerId: { not: target.id },
-            ...(m === "all" ? {} : { owner: { teamId: m.teamId ?? "none" } }),
+            ...(m === "all" ? {} : { owner: { teamId: { in: m.teamIds } } }),
           },
           _count: true,
           orderBy: { _count: { ownerId: "desc" } },
@@ -8010,7 +8082,7 @@ export function createSourcingService(
           ownerId: { not: target.id },
           ...linesWhere(lines, await lineRules()),
           calls: { some: inCallWhere(now) },
-          ...(m === "all" ? {} : { owner: { teamId: m.teamId ?? "none" } }),
+          ...(m === "all" ? {} : { owner: { teamId: { in: m.teamIds } } }),
         },
       });
       return { moved, inCall };

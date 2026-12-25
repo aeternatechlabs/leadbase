@@ -21,7 +21,6 @@ import {
   manualCallBlock,
   manualCallStatus,
   matchesWebsiteRule,
-  pickAcrossLines,
   placePhone,
   planDistribution,
   planSplit,
@@ -387,14 +386,6 @@ describe("distribution (§11.5 step 5)", () => {
     // One line has only 2: its unused room goes to the other line.
     const short = planDistribution(two, [...pool.slice(0, 10), p("s0", "study"), p("s1", "study")]);
     expect([lineOf(short, "s"), lineOf(short, "t")]).toEqual([2, 8]);
-    // Get more splits the same way.
-    const t = Array.from({ length: 10 }, (_, i) => `t${String(i)}`);
-    expect(pickAcrossLines([t, ["s0", "s1"]], 10)).toHaveLength(10);
-    expect(pickAcrossLines([t, ["s0", "s1"]], 10).filter((x) => x.startsWith("t"))).toHaveLength(8);
-    expect(
-      pickAcrossLines([t, t.map((x) => `s${x}`)], 10).filter((x) => x.startsWith("t")),
-    ).toHaveLength(5);
-    expect(pickAcrossLines([t], 3)).toEqual(["t0", "t1", "t2"]);
   });
 });
 

@@ -275,10 +275,15 @@ export function applyOutcome(
 export type Agent = {
   id: string;
   teamId?: string | null;
+  /** The agent's lines in priority order */
   lines: string[];
   /** Untouched prospects the agent holds now (assigned, no outcome) */
   untouched: number;
   limit: number;
+  /** Each line's quota from the share split (OUTREACH-BLUEPRINT §3.5); absent splits evenly */
+  quotas?: Map<string, number>;
+  /** The agent's targeting for the prospect's line (§3.4); absent matches everything */
+  matches?: (p: PoolProspect) => boolean;
 };
 
 export type PoolProspect = {
@@ -287,14 +292,19 @@ export type PoolProspect = {
   businessLineId: string;
   recycled: boolean;
   previousOwnerIds: string[];
+  stateCode?: string | null;
+  district?: string | null;
+  industryId?: string | null;
+  domain?: string | null;
 };
 
 /**
- * Tops every agent up to their daily limit with prospects from their lines (§11.5 step 5).
- * Recycled prospects go out first, never to a previous owner; new prospects then go round-robin,
- * one at a time starting after `lastAgentId`. The limit is one number per person, split evenly
- * across their lines (owner decision, 11 Dec 2026): the first pass gives each line at most
- * ceil(room ÷ lines); a second pass moves room a line could not use to the agent's other lines.
+ * Tops every agent up to their room with prospects from their lines (§11.5 step 5). Recycled
+ * prospects go out first, never to a previous owner; new prospects then go round-robin, one at a
+ * time starting after `lastAgentId`. The first pass gives each line at most its quota from the
+ * share split (OUTREACH-BLUEPRINT §3.5), or ceil(room ÷ lines) when no quota is given; later
+ * passes move room a short line could not use to the agent's other lines in priority order. Only
+ * prospects inside the agent's targeting are used, and targeting is never relaxed.
  * Pure: returns prospect id → agent id.
  */
 export function planDistribution(
@@ -313,11 +323,12 @@ export function planDistribution(
   const key = (agentId: string, lineId: string) => `${agentId} ${lineId}`;
   for (const a of ring) {
     const each = Math.ceil((room.get(a.id) ?? 0) / Math.max(1, a.lines.length));
-    for (const l of a.lines) share.set(key(a.id, l), each);
+    for (const l of a.lines) share.set(key(a.id, l), a.quotas ? (a.quotas.get(l) ?? 0) : each);
   }
   const ordered = [...pool.filter((p) => p.recycled), ...pool.filter((p) => !p.recycled)];
   let turn = 0;
-  const pass = (capByLine: boolean, list: PoolProspect[]) => {
+  /** `rank` null caps each line by its quota; a number takes only the agent's line at that rank. */
+  const pass = (rank: number | null, list: PoolProspect[]) => {
     const left: PoolProspect[] = [];
     for (const p of list) {
       let placed = false;
@@ -326,10 +337,12 @@ export function planDistribution(
         if (!agent) continue;
         const r = room.get(agent.id) ?? 0;
         if (r <= 0 || !agent.lines.includes(p.businessLineId)) continue;
+        if (rank !== null && agent.lines[rank] !== p.businessLineId) continue;
         if (p.strictTeamId && p.strictTeamId !== agent.teamId) continue;
         if (p.previousOwnerIds.includes(agent.id)) continue;
+        if (agent.matches && !agent.matches(p)) continue;
         const k = key(agent.id, p.businessLineId);
-        if (capByLine && (share.get(k) ?? 0) <= 0) continue;
+        if (rank === null && (share.get(k) ?? 0) <= 0) continue;
         out.set(p.id, agent.id);
         room.set(agent.id, r - 1);
         share.set(k, (share.get(k) ?? 0) - 1);
@@ -341,30 +354,10 @@ export function planDistribution(
     }
     return left;
   };
-  // Second pass: what a line's share left unused goes to the agent's other lines.
-  pass(false, pass(true, ordered));
-  return out;
-}
-
-/**
- * Picks up to `take` ids from each line's candidates (best first), split evenly across the lines
- * (owner decision, 11 Dec 2026): each line gives at most ceil(take ÷ lines) first, then what a
- * short line left unused comes from the other lines. Used by "Get more".
- */
-export function pickAcrossLines(lists: string[][], take: number): string[] {
-  if (take <= 0 || !lists.length) return [];
-  const share = Math.ceil(take / lists.length);
-  const out: string[] = [];
-  const used = lists.map(() => 0);
-  lists.forEach((list, i) => {
-    const n = Math.min(share, list.length, take - out.length);
-    out.push(...list.slice(0, n));
-    used[i] = n;
-  });
-  lists.forEach((list, i) => {
-    const n = Math.min(list.length - (used[i] ?? 0), take - out.length);
-    if (n > 0) out.push(...list.slice(used[i], (used[i] ?? 0) + n));
-  });
+  // Later passes: what a line's quota left unused goes to the agent's lines in priority order.
+  let left = pass(null, ordered);
+  const depth = Math.max(...ring.map((a) => a.lines.length));
+  for (let rank = 0; rank < depth && left.length; rank++) left = pass(rank, left);
   return out;
 }
 
@@ -519,12 +512,19 @@ export function manualCallBlock(f: ManualCallFacts): ProspectCallBlockReason | n
  * their own team; nobody changes their own.
  */
 export function canSetCallMode(
-  actor: { id: string; teamId: string | null; scope: "all" | "team" | null },
+  actor: {
+    id: string;
+    teamId: string | null;
+    /** The actor's own team and the teams they manage (OUTREACH-BLUEPRINT §3.2) */
+    teamIds?: string[];
+    scope: "all" | "team" | null;
+  },
   target: { id: string; teamId: string | null },
 ): boolean {
   if (actor.id === target.id || !actor.scope) return false;
   if (actor.scope === "all") return true;
-  return Boolean(actor.teamId && actor.teamId === target.teamId);
+  const teams = actor.teamIds ?? (actor.teamId ? [actor.teamId] : []);
+  return Boolean(target.teamId && teams.includes(target.teamId));
 }
 
 /**

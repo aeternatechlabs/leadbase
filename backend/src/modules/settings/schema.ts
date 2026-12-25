@@ -1,4 +1,9 @@
-import { callModeSchema, leadStageSchema } from "@leadbase/shared";
+import {
+  callModeSchema,
+  defaultLanguageStates,
+  languageStatesSchema,
+  leadStageSchema,
+} from "@leadbase/shared";
 import { z } from "zod";
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use 24-hour time, for example 09:30.");
@@ -105,8 +110,8 @@ export const defaultCompliance: ComplianceSettings = {
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
 export const sourcingSchema = z.object({
-  dailyLimit: z.number().int().min(0).max(10000),
-  holdingLimit: z.number().int().min(0).max(10000).nullable().optional(),
+  // The daily allowance and holding capacity live on teams and employee profiles
+  // (OUTREACH-BLUEPRINT §3.2, §3.4); the team-lead limit became each team lead's own allowance.
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
   distributionTime: time,
@@ -126,8 +131,8 @@ export const sourcingSchema = z.object({
   // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
   /** The line new agents get, and new searches start on */
   defaultLineId: z.string().min(1).max(64).default("bl_study_abroad"),
-  /** Daily limit for a Lead gen team lead, who also coaches */
-  teamLeadDailyLimit: z.number().int().min(0).max(10000).default(10),
+  /** Suggested states per language for the profile form (§3.4); never a matching filter */
+  languageStates: languageStatesSchema.default(defaultLanguageStates),
   /** Automatic refill keeps this many days of supply in each line's pool */
   refillDays: z.number().int().min(1).max(14).default(2),
   /** An area is searched again only after this many days */
@@ -141,11 +146,9 @@ export const sourcingSchema = z.object({
 export type SourcingSettings = z.infer<typeof sourcingSchema>;
 
 export const defaultSourcing: SourcingSettings = {
-  dailyLimit: 20,
-  holdingLimit: null,
   recycleDays: 7,
   unansweredBeforeClose: 3,
-  distributionTime: "09:30",
+  distributionTime: "09:00",
   searchTime: "07:00",
   attentionTime: "14:00",
   attentionAgeDays: 3,
@@ -156,7 +159,7 @@ export const defaultSourcing: SourcingSettings = {
   monthlyBudgetUsd: 5,
   companySizeEnrichment: false,
   defaultLineId: "bl_study_abroad",
-  teamLeadDailyLimit: 10,
+  languageStates: defaultLanguageStates,
   refillDays: 2,
   areaCooldownDays: 90,
   defaultCallMode: "manual",
