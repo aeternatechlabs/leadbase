@@ -14,7 +14,15 @@ export type RecordingPlan = {
   /** Whether the agent may Record/Stop during the call */
   control: boolean;
   /** Why, for the live panel and the audit row */
-  reason: "do_not_record" | "record_all" | "always" | "never" | "agent_on" | "agent_off";
+  reason:
+    | "do_not_record"
+    | "record_all"
+    | "always"
+    | "never"
+    | "agent_on"
+    | "agent_off"
+    | "call_on"
+    | "call_off";
 };
 
 /**
@@ -28,9 +36,12 @@ export function recordingPlan(input: {
   recordAll: boolean;
   rule: RecordingRule;
   defaultOn: boolean;
+  preference?: "default" | "record" | "skip";
 }): RecordingPlan {
   if (input.doNotRecord) return { startOn: false, control: false, reason: "do_not_record" };
   if (input.recordAll) return { startOn: true, control: false, reason: "record_all" };
+  if (input.preference === "record") return { startOn: true, control: true, reason: "call_on" };
+  if (input.preference === "skip") return { startOn: false, control: false, reason: "call_off" };
   if (input.rule === "always") return { startOn: true, control: false, reason: "always" };
   if (input.rule === "never") return { startOn: false, control: false, reason: "never" };
   return input.defaultOn
@@ -96,6 +107,8 @@ export type CallFacts = {
   suppressed: boolean;
   coldLead: boolean;
   hasBasis: boolean;
+  promotionalCall?: boolean;
+  promotionalConsent?: boolean;
   isTestNumber: boolean;
   /** "Team calls to real customers" (§3.1) */
   realCustomersEnabled: boolean;
@@ -115,6 +128,7 @@ export function callBlock(f: CallFacts): TeamCallBlock | null {
   if (f.suppressed) return "suppressed";
   const series = numberSeries({ coldLead: f.coldLead });
   if (series.block) return series.block;
+  if (f.promotionalCall && !f.promotionalConsent) return "no_promotional_consent";
   if (!f.hasBasis) return "no_basis";
   if (!f.realCustomersEnabled && !f.isTestNumber) return "real_customers_disabled";
   if (!f.isTestNumber && !f.withinOutboundHours) return "outside_hours";

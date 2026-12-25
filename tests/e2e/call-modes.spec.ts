@@ -129,8 +129,23 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     manualProspectCalls: false,
     testNumbers: [prospect.e164],
   });
+  const beforeHours = (await (await page.request.get(`${API}/api/settings/hours`)).json()).hours;
+  const allDays = [0, 1, 2, 3, 4, 5, 6];
   // Leave the compliance settings as they were for the other specs, even if a step fails.
   try {
+    expect(
+      (
+        await page.request.put(`${API}/api/settings/hours`, {
+          headers: await csrf(page),
+          data: {
+            ...beforeHours,
+            outbound: { days: allDays, start: "08:30", end: "22:00" },
+            staffShift: { days: allDays, start: "08:00", end: "22:00" },
+            holidays: [],
+          },
+        })
+      ).ok(),
+    ).toBe(true);
     // 1. With Manual prospect calls off, the prospect cannot be called.
     await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
     await expect(agent.getByRole("heading", { name: prospect.name, level: 1 })).toBeVisible();
@@ -165,7 +180,8 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await expectAccessible(agent);
     await form.getByRole("radio", { name: "Interested", exact: true }).check();
     await form.getByRole("radio", { name: "Call back", exact: true }).check();
-    await form.getByRole("button", { name: "Tomorrow" }).click();
+    await form.getByRole("button", { name: "Tomorrow 08:30", exact: true }).click();
+    await expect(form.getByLabel("Or pick a date and time")).toHaveValue(/T08:30$/);
     await form.getByLabel("Notes").fill("Owner wants a demo next week");
     // Let the primary-button colour transition settle before the contrast check.
     await agent.waitForTimeout(200);
@@ -188,6 +204,14 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await expectAccessible(agent);
   } finally {
     await phone.close();
+    expect(
+      (
+        await page.request.put(`${API}/api/settings/hours`, {
+          headers: await csrf(page),
+          data: beforeHours,
+        })
+      ).ok(),
+    ).toBe(true);
     await setCompliance(page, {
       manualProspectCalls: false,
       testNumbers: before.testNumbers,

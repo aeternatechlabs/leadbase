@@ -1,5 +1,6 @@
 "use client";
 
+import { VOBIZ_140_HOURS } from "@leadbase/shared";
 import { Button, Field, Input, SettingsCard, SettingsRow, cn, toast } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarOff, Check, Loader2, Plus, X } from "lucide-react";
@@ -129,7 +130,12 @@ function HoursForm({ initial }: { initial: Hours }) {
     setPending(true);
     try {
       await crmApi.setHours(hours);
-      await qc.invalidateQueries({ queryKey: crmKeys.hours });
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: crmKeys.hours }),
+        qc.invalidateQueries({ queryKey: ["dialer"] }),
+        qc.invalidateQueries({ queryKey: ["sourcing", "check"] }),
+        qc.invalidateQueries({ queryKey: ["unified-clock"] }),
+      ]);
       toast.success("Hours saved");
     } catch (err) {
       if (err instanceof ApiError && err.code === "validation_failed") setError(err.message);
@@ -162,14 +168,14 @@ function HoursForm({ initial }: { initial: Hours }) {
       <WindowCard
         id="outbound"
         title="Outbound calling hours"
-        hint="The only times team and AI calls may be placed. 140-series numbers are limited to 9 AM–9 PM by TRAI."
+        hint={`Controls team, AI and prospect calls. Prospect calls also require the staff shift to be open. Vobiz 140-series calls are additionally limited to ${VOBIZ_140_HOURS.start}–${VOBIZ_140_HOURS.end} IST.`}
         value={hours.outbound}
         onChange={(outbound) => setHours({ ...hours, outbound })}
       />
       <WindowCard
         id="staff-shift"
         title="Staff shift"
-        hint="When lead generation is available, including Get more. Managers can prepare assignments anytime."
+        hint="When lead generation and prospect calls are available, including Get more. Managers can prepare assignments anytime."
         value={hours.staffShift}
         onChange={(staffShift) => setHours({ ...hours, staffShift })}
       />

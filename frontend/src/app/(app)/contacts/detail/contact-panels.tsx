@@ -17,6 +17,11 @@ import {
   DialogTitle,
   Field,
   Input,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
@@ -110,6 +115,7 @@ export function RecordConsentDialog({ contact }: { contact: ContactDetail }) {
   const refresh = useRefreshContact(contact.id);
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState<ConsentSource>({ channels: [], evidence: "" });
+  const [purpose, setPurpose] = useState<"enquiry" | "promotional">("enquiry");
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
 
@@ -125,11 +131,17 @@ export function RecordConsentDialog({ contact }: { contact: ContactDetail }) {
     }
     setPending(true);
     try {
-      await crmApi.recordConsent({ id: contact.id, ...value, evidence: value.evidence.trim() });
+      await crmApi.recordConsent({
+        id: contact.id,
+        ...value,
+        purpose,
+        evidence: value.evidence.trim(),
+      });
       await refresh();
       toast.success("Consent recorded");
       setOpen(false);
       setValue({ channels: [], evidence: "" });
+      setPurpose("enquiry");
       setError(undefined);
     } catch (err) {
       if (err instanceof ApiError && err.code === "validation_failed") setError(err.message);
@@ -159,11 +171,32 @@ export function RecordConsentDialog({ contact }: { contact: ContactDetail }) {
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void submit(e)} noValidate className="flex flex-col gap-4">
+          <Field id="rec-consent-purpose" label="Consent type">
+            <Select
+              value={purpose}
+              onValueChange={(v) => {
+                const next = v as "enquiry" | "promotional";
+                setPurpose(next);
+                if (next === "promotional")
+                  setValue({ ...value, channels: value.channels.includes("call") ? ["call"] : [] });
+              }}
+            >
+              <SelectTrigger id="rec-consent-purpose" className="w-full max-w-64">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="enquiry">Enquiry follow-up</SelectItem>
+                <SelectItem value="promotional">Promotional phone calls</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
           <ConsentSourceFields
             idPrefix="rec-consent"
             value={value}
             onChange={setValue}
             error={error}
+            purpose={purpose}
+            channels={purpose === "promotional" ? ["call"] : undefined}
           />
           <DialogFooter>
             <Button variant="secondary" onClick={() => setOpen(false)}>

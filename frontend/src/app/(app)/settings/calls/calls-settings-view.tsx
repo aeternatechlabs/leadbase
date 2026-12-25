@@ -120,6 +120,7 @@ function TypeRow({ type }: { type: CallType }) {
   const save = useSave();
   const dirty =
     t.name !== type.name ||
+    t.callerIdSeries !== type.callerIdSeries ||
     t.recordingRule !== type.recordingRule ||
     t.defaultOn !== type.defaultOn;
   return (
@@ -137,6 +138,21 @@ function TypeRow({ type }: { type: CallType }) {
         {type.key === "inbound" ? (
           <p className="mt-1 text-xs text-text-muted">The rule for inbound calls</p>
         ) : null}
+      </TableCell>
+      <TableCell>
+        <Select
+          value={t.callerIdSeries}
+          onValueChange={(v) => setT({ ...t, callerIdSeries: v as "ordinary" | "140" })}
+          disabled={type.key === "inbound"}
+        >
+          <SelectTrigger className="h-8 w-36" aria-label={`Caller ID for ${type.name}`}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="ordinary">Ordinary</SelectItem>
+            <SelectItem value="140">140-series</SelectItem>
+          </SelectContent>
+        </Select>
       </TableCell>
       <TableCell>
         <RuleSelect
@@ -170,6 +186,7 @@ function TypeRow({ type }: { type: CallType }) {
                   () =>
                     callsApi.updateType(type.id, {
                       name: t.name.trim(),
+                      callerIdSeries: t.callerIdSeries,
                       recordingRule: t.recordingRule,
                       defaultOn:
                         t.recordingRule === "agent" ? t.defaultOn : t.recordingRule === "always",
@@ -200,15 +217,15 @@ function TypeRow({ type }: { type: CallType }) {
 
 function CallTypes({ types }: { types: CallType[] }) {
   const [name, setName] = useState("");
+  const [callerIdSeries, setCallerIdSeries] = useState<"ordinary" | "140">("ordinary");
   const [rule, setRule] = useState<RecordingRule>("agent");
   const [defaultOn, setDefaultOn] = useState(false);
   const save = useSave();
   return (
     <Card title="Call types and recording rules">
       <p className="text-13 text-text-muted">
-        Agents pick a call type when they click Call. A contact marked “Do not record” is never
-        recorded, whatever the rule. “Agent decides” lets the agent start and stop recording during
-        the call; each start makes a separate recording.
+        Service and enquiry types use the ordinary number. Promotional types use 140 and need
+        recorded phone consent. Agents can choose recording for each call.
       </p>
       <div className="flex flex-wrap gap-2">
         {types.length ? null : (
@@ -220,6 +237,7 @@ function CallTypes({ types }: { types: CallType[] }) {
         <TableHeader>
           <TableRow className="hover:bg-transparent">
             <TableHead>Name</TableHead>
+            <TableHead>Caller ID</TableHead>
             <TableHead>Recording</TableHead>
             <TableHead>Default</TableHead>
             <TableHead className="text-right">
@@ -229,7 +247,10 @@ function CallTypes({ types }: { types: CallType[] }) {
         </TableHeader>
         <TableBody>
           {types.map((t) => (
-            <TypeRow key={`${t.id}:${t.name}:${t.recordingRule}:${String(t.defaultOn)}`} type={t} />
+            <TypeRow
+              key={`${t.id}:${t.name}:${t.callerIdSeries}:${t.recordingRule}:${String(t.defaultOn)}`}
+              type={t}
+            />
           ))}
         </TableBody>
       </Table>
@@ -242,13 +263,17 @@ function CallTypes({ types }: { types: CallType[] }) {
               () =>
                 callsApi.createType({
                   name: name.trim(),
+                  callerIdSeries,
                   recordingRule: rule,
                   defaultOn: rule === "agent" ? defaultOn : rule === "always",
                 }),
               "Call type added",
             )
             .then((ok) => {
-              if (ok) setName("");
+              if (ok) {
+                setName("");
+                setCallerIdSeries("ordinary");
+              }
             });
         }}
       >
@@ -259,6 +284,20 @@ function CallTypes({ types }: { types: CallType[] }) {
             onChange={(e) => setName(e.target.value)}
             className="h-8 w-full max-w-48"
           />
+        </Field>
+        <Field id="ct-new-series" label="Caller ID">
+          <Select
+            value={callerIdSeries}
+            onValueChange={(v) => setCallerIdSeries(v as "ordinary" | "140")}
+          >
+            <SelectTrigger id="ct-new-series" className="w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ordinary">Ordinary</SelectItem>
+              <SelectItem value="140">140-series</SelectItem>
+            </SelectContent>
+          </Select>
         </Field>
         <RuleSelect id="ct-new-rule" value={rule} onChange={setRule} />
         {rule === "agent" ? (
@@ -552,7 +591,7 @@ function DialerForm({
           <Field
             id="d-vobiz-number"
             label="Vobiz ordinary caller ID"
-            hint="Used for Vobiz calls until you enter a 140-series number under Sourcing."
+            hint="Service and enquiry calls use this number. Promotional call types use the 140-series number."
           >
             <Input
               id="d-vobiz-number"
@@ -565,7 +604,7 @@ function DialerForm({
           <Field
             id="d-plivo-number"
             label="Plivo ordinary caller ID"
-            hint="Used for Plivo calls until you enter a Plivo 140-series number under Sourcing."
+            hint="Service and enquiry calls use this number. Promotional call types use the 140-series number."
           >
             <Input
               id="d-plivo-number"
@@ -627,6 +666,22 @@ function DialerForm({
               onChange={(e) => setD({ ...d, hoursBetweenAttempts: Number(e.target.value) })}
               className="w-28"
               aria-describedby="d-gap-hint"
+            />
+          </Field>
+          <Field
+            id="d-email-followup"
+            label="Email follow-up after unanswered calls"
+            hint="For website enquiries that requested a phone call. Creates one task for the owner."
+          >
+            <Input
+              id="d-email-followup"
+              type="number"
+              min={1}
+              max={10}
+              value={d.emailFollowUpAfterUnanswered ?? 2}
+              onChange={(e) => setD({ ...d, emailFollowUpAfterUnanswered: Number(e.target.value) })}
+              className="w-28"
+              aria-describedby="d-email-followup-hint"
             />
           </Field>
           <Field id="d-wrap" label="Wrap-up time (seconds)" hint="After each call.">

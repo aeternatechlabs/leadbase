@@ -1,4 +1,5 @@
 import { can } from "@leadbase/shared";
+import { z } from "zod";
 import { Router, type Request, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
@@ -672,15 +673,21 @@ export function sourcingRoutes({
     "/sourcing/prospects/:id/call",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      const { callTypeId } = (req.body ?? {}) as { callTypeId?: unknown };
+      const { callTypeId, recordingPreference = "default" } = (req.body ?? {}) as {
+        callTypeId?: unknown;
+        recordingPreference?: unknown;
+      };
       if (typeof callTypeId !== "string" || !callTypeId)
         throw new AppError("validation_failed", "Some fields are invalid.", {
           callTypeId: ["Choose a call type."],
         });
+      const input = z
+        .object({ recordingPreference: z.enum(["default", "record", "skip"]) })
+        .parse({ recordingPreference });
       res.status(201).json({
         call: await s.dialer.placeProspect(
           authOf(req),
-          { prospectId: id(req), callTypeId },
+          { prospectId: id(req), callTypeId, ...input },
           requestMeta(req),
         ),
       });

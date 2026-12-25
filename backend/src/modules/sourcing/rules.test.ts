@@ -474,16 +474,19 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
     ).toBeNull();
   });
 
-  it("keeps prospect calls inside 09:00–21:00 IST even when the outbound hours are wider", () => {
+  it("allows prospect calls throughout the configured outbound hours and staff shift", () => {
     const wide = {
       ...defaultHours,
       outbound: { days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "23:00" },
+      staffShift: { days: [0, 1, 2, 3, 4, 5, 6], start: "08:30", end: "22:00" },
     };
     // Tuesday 1 Dec 2026. 08:30 IST = 03:00 UTC; 11:30 IST = 06:00 UTC.
-    expect(isWithinProspectHours(wide, new Date("2026-12-01T03:00:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T02:59:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T03:00:00Z"))).toBe(true);
     expect(isWithinProspectHours(wide, new Date("2026-12-01T06:00:00Z"))).toBe(true);
     // 21:30 IST = 16:00 UTC
-    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(true);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:30:00Z"))).toBe(false);
     // The narrower outbound hours still apply: 19:30 IST is outside the default 10:00–19:00.
     expect(isWithinProspectHours(defaultHours, new Date("2026-12-01T14:00:00Z"))).toBe(false);
   });

@@ -6,6 +6,9 @@ import {
   leadCallOutcomes,
   prospectNextStepLabels,
   prospectNextSteps,
+  callbackCallingWindow,
+  callbackPresets,
+  isWithinCallingWindow,
   teamCallOutcomeLabels,
   teamCallOutcomes,
   type InfoChannel,
@@ -16,7 +19,7 @@ import { Button, Field, Input, toast } from "@leadbase/ui";
 import { Loader2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { toastError } from "@/lib/admin-api";
-import { useHours, type Hours } from "@/lib/crm-api";
+import { useHours } from "@/lib/crm-api";
 import { fromLocalInput, toLocalInput } from "@/lib/format";
 
 export type OutcomeBody = {
@@ -27,56 +30,6 @@ export type OutcomeBody = {
   channel?: InfoChannel;
   reason?: string;
 };
-
-const HOUR = 60 * 60 * 1000;
-
-/** IST wall-clock hour of a date, for the presets. */
-const istHour = (d: Date) => new Date(d.getTime() + 5.5 * HOUR).getUTCHours();
-
-/** The date at `hour`:00 IST, `days` from now. */
-function atIst(days: number, hour: number, now: Date): Date {
-  const ist = new Date(now.getTime() + 5.5 * HOUR + days * 24 * HOUR);
-  ist.setUTCHours(hour, 0, 0, 0);
-  return new Date(ist.getTime() - 5.5 * HOUR);
-}
-
-/**
- * When presets (owner decision, 4 Dec 2026). "Later today" is 2 hours from now, kept within the
- * day's calling hours; the others are 11:00 IST, a time most businesses pick up.
- */
-function presets(now: Date): { key: string; label: string; at: Date }[] {
-  const later = new Date(now.getTime() + 2 * HOUR);
-  // A month ahead as a row of its own, so "after 1 month" is never typed with the wrong year
-  // (owner decision, 11 Dec 2026).
-  const list = [
-    { key: "tomorrow", label: "Tomorrow 10:00", at: atIst(1, 10, now) },
-    { key: "3days", label: "In 3 days", at: atIst(3, 11, now) },
-    { key: "week", label: "Next week", at: atIst(7, 11, now) },
-    { key: "month", label: "In 1 month", at: atIst(30, 11, now) },
-  ];
-  return istHour(later) < 20 && istHour(later) >= 9
-    ? [{ key: "today", label: "Later today", at: later }, ...list]
-    : list;
-}
-
-/**
- * A warning, not a block: the time is outside the prospect calling hours (09:00–21:00 IST within
- * the outbound hours) or on a non-working day. `when` is the IST wall-clock input value.
- */
-function outsideCallingHours(when: string, hours: Hours | undefined): boolean {
-  if (!hours || when.length < 16) return false;
-  const day = when.slice(0, 10);
-  const time = when.slice(11, 16);
-  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
-  const start = hours.outbound.start > "09:00" ? hours.outbound.start : "09:00";
-  const end = hours.outbound.end < "21:00" ? hours.outbound.end : "21:00";
-  return (
-    !hours.outbound.days.includes(weekday) ||
-    hours.holidays.includes(day) ||
-    time < start ||
-    time >= end
-  );
-}
 
 /** Outcomes that set a date for the next step. */
 const dated = (o: TeamCallOutcome | "") =>
@@ -94,6 +47,8 @@ export function OutcomeForm({
   submitLabel = "Save outcome",
   idPrefix = "outcome",
   prospect,
+  prospectCalling = Boolean(prospect),
+  vobiz140 = false,
   leadReasons,
 }: {
   initialNotes?: string;
@@ -102,6 +57,9 @@ export function OutcomeForm({
   idPrefix?: string;
   /** Set for a prospect: the outcomes, next steps and reasons of lead sourcing */
   prospect?: { lostReasons: string[] };
+  /** Converted prospects retain prospect calling hours while using lead outcomes. */
+  prospectCalling?: boolean;
+  vobiz140?: boolean;
   /** A lead's line reasons: Not interested on a lead needs one too (owner decision, 5 Dec 2026) */
   leadReasons?: string[];
 }) {
@@ -115,6 +73,16 @@ export function OutcomeForm({
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState(false);
   const hours = useHours();
+  const savedHours = hours.data?.hours;
+  const window = savedHours ? callbackCallingWindow(savedHours, prospectCalling, vobiz140) : null;
+  const suggestions =
+    savedHours && window ? callbackPresets(new Date(), window, savedHours.holidays) : [];
+  const selectedTime = new Date(`${when}:00+05:30`);
+  const outsideHours =
+    savedHours &&
+    window &&
+    Number.isFinite(selectedTime.getTime()) &&
+    !isWithinCallingWindow(window, savedHours.holidays, selectedTime);
   const outcomes = prospect ? teamCallOutcomes : leadCallOutcomes;
   const reasons = prospect?.lostReasons ?? (leadReasons?.length ? leadReasons : null);
   const step: ProspectNextStep | null =
@@ -246,7 +214,7 @@ export function OutcomeForm({
         <fieldset>
           <legend className="mb-2 text-sm font-medium text-text">{whenLabel}</legend>
           <div className="mb-2 flex flex-wrap gap-2">
-            {presets(new Date()).map((p) => (
+            {suggestions.map((p) => (
               <Button
                 key={p.key}
                 type="button"
@@ -276,7 +244,7 @@ export function OutcomeForm({
               className="w-60"
             />
           </Field>
-          {outsideCallingHours(when, hours.data?.hours) ? (
+          {outsideHours ? (
             <p role="status" className="mt-2 text-13 text-warning">
               Outside calling hours. You can save it, but you can&apos;t call then.
             </p>

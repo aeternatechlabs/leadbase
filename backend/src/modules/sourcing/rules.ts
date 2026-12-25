@@ -4,6 +4,8 @@ import {
   estimateMicroUsd,
   filterCount,
   fitPlacesPerTerm,
+  isWithinCallingWindow,
+  prospectCallingWindow,
   maxPlacesForCap,
   runCostMicroUsd,
   websiteDomain,
@@ -17,7 +19,6 @@ import type { Prisma } from "@leadbase/db";
 import type { ApifyPlace } from "../../integrations/apify.js";
 import { toE164 } from "../../lib/phone.js";
 import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
-import { isWithinHours } from "../whatsapp/rules.js";
 
 // Lead sourcing rules (MASTER-PLAN §3.1, §11.5; owner decision 1 Dec 2026). Pure functions,
 // unit-tested without a database; the sourcing service gathers the facts and applies them.
@@ -420,20 +421,10 @@ export function isStale(
 
 // ---------- Prospect calls (§3.1) ----------
 
-/** The overlap of configured staff and outbound hours, within 09:00-21:00 IST. */
-export function prospectCallingWindow(hours: HoursSettings) {
-  const { staffShift, outbound } = hours;
-  return {
-    days: outbound.days.filter((day) => staffShift.days.includes(day)),
-    start: [staffShift.start, outbound.start, "09:00"].reduce((a, b) => (a > b ? a : b)),
-    end: [staffShift.end, outbound.end, "21:00"].reduce((a, b) => (a < b ? a : b)),
-  };
-}
+export { prospectCallingWindow };
 
 export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean {
-  return (
-    !hours.holidays.includes(istDayOf(now)) && isWithinHours(prospectCallingWindow(hours), now)
-  );
+  return isWithinCallingWindow(prospectCallingWindow(hours), hours.holidays, now);
 }
 
 export type ProspectCallFacts = {

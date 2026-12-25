@@ -223,7 +223,11 @@ export type HomeSourcing = {
   workedToday: number;
 };
 
-export type ConsentSource = { channels: ConsentChannel[]; evidence: string };
+export type ConsentSource = {
+  channels: ConsentChannel[];
+  evidence: string;
+  purpose?: "enquiry" | "promotional";
+};
 
 export const crmKeys = {
   leads: (query: string) => ["leads", query] as const,

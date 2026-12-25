@@ -162,7 +162,7 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
         <Switch
           id="prospect-calls"
           label="Prospect calls"
-          hint="Human calls to Apify prospects from the 140-series number, 09:00–21:00 IST. Can be turned on only once the 140-series caller ID is set in Settings → Lead sourcing."
+          hint="Human calls to Apify prospects from the 140-series number during the configured calling hours and staff shift. Provider restrictions also apply. Can be turned on only once the 140-series caller ID is set in Settings → Lead sourcing."
           checked={c.prospectCalls}
           onChange={(v) => setC({ ...c, prospectCalls: v })}
         />

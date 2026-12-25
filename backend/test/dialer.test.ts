@@ -19,7 +19,7 @@ import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
 import { createServices, jobHandlers } from "../src/services.js";
-import { del, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
+import { csrfToken, del, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
@@ -92,7 +92,7 @@ const fakePlivo: PlivoClient = {
     plivoPlaced.push({ to: input.to, from: input.from, answerUrl: input.answerUrl });
     return Promise.resolve({ requestUuid: `plivo-request-${String(plivoPlaced.length)}` });
   },
-  ownsNumber: (e164) => Promise.resolve(e164 === DID),
+  ownsNumber: (e164) => Promise.resolve(e164 === DID || e164 === "+911407654321"),
   cancelRequest: () => Promise.resolve(),
   hangup: () => Promise.resolve(),
   startRecording(uuid) {
@@ -281,8 +281,16 @@ async function contact(
 const typeId = async (name: string) =>
   (await prisma.callType.findUniqueOrThrow({ where: { name } })).id;
 
-async function place(contactId: string, type = "Lead call") {
-  return post(admin, "/api/dialer/calls", { contactId, callTypeId: await typeId(type) });
+async function place(
+  contactId: string,
+  type = "Lead call",
+  recordingPreference: "default" | "record" | "skip" = "default",
+) {
+  return post(admin, "/api/dialer/calls", {
+    contactId,
+    callTypeId: await typeId(type),
+    recordingPreference,
+  });
 }
 
 /** Runs a placed call through Vobiz's callbacks: agent answers, customer answers, hangup. */
@@ -388,6 +396,47 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
     expect(placed).toHaveLength(0);
   });
 
+  it("keeps ordinary and 140 routing separate on the selected provider", async () => {
+    const { contactId } = await contact("Outreach", TESTER);
+    const callTypeId = await typeId("Sales outreach");
+    const path = `/api/dialer/check?contactId=${contactId}&callTypeId=${callTypeId}`;
+    expect((await admin.get(path)).body).toMatchObject({ block: "no_promotional_consent" });
+    const permission = await post(admin, `/api/contacts/${contactId}/consents`, {
+      channels: ["call"],
+      purpose: "promotional",
+      evidence: "Customer opted into promotional phone calls on the test form.",
+    });
+    expect(permission.status).toBe(201);
+    expect((await admin.get(path)).body).toMatchObject({ block: "no_140_caller_id" });
+    expect((await place(contactId, "Sales outreach")).status).toBe(409);
+    await services.settings.setSourcing(
+      {
+        ...(await services.settings.sourcing()),
+        callerId140: "+911401234567",
+        plivoCallerId140: "+911407654321",
+      },
+      { actorId: adminId },
+    );
+    expect((await admin.get(path)).body).toMatchObject({ callerId: "+911401234567", series: "140" });
+    const plivoAdmin = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    expect((await plivoAdmin.get(path)).body).toMatchObject({ callerId: "+911407654321", block: null });
+    expect((await post(plivoAdmin, "/api/dialer/calls", { contactId, callTypeId })).status).toBe(201);
+    expect(plivoPlaced[0]?.from).toBe("+911407654321");
+    const routed = await prisma.call.findFirstOrThrow({ where: { contactId } });
+    expect(routed).toMatchObject({ callerId: "+911407654321", numberSeries: "140" });
+    const { contactId: serviceId } = await contact("Service", TESTER);
+    expect((await plivoAdmin.get(`/api/dialer/check?contactId=${serviceId}`)).body).toMatchObject({
+      callerId: DID,
+      series: "ordinary",
+    });
+  });
+
   it("an existing client needs no enquiry consent", async () => {
     const { contactId } = await contact("Client", TESTER, { consent: false });
     await prisma.contact.update({ where: { id: contactId }, data: { existingClient: true } });
@@ -490,7 +539,19 @@ describe("Plivo outbound recorded call lifecycle", () => {
         assignedBy: "manual",
       },
     });
+    const converted = await contact("Converted", TESTER, { doNotRecord: true });
+    await prisma.prospect.update({
+      where: { id: prospect.id },
+      data: {
+        status: "converted",
+        convertedContactId: converted.contactId,
+        convertedLeadId: converted.leadId,
+      },
+    });
+    const check = await plivoAgent.get(`/api/sourcing/prospects/${prospect.id}/call-check`);
+    expect(check.body).toMatchObject({ doNotRecord: true });
     const placedResponse = await post(plivoAgent, `/api/sourcing/prospects/${prospect.id}/call`, {
+      recordingPreference: "record",
       callTypeId: await typeId("Lead call"),
     });
     expect(placedResponse.status).toBe(201);
@@ -511,12 +572,14 @@ describe("Plivo outbound recorded call lifecycle", () => {
       { attempt },
     );
     expect(answer.text).toContain(`<Number>${TESTER}</Number>`);
+    expect(answer.text).not.toContain("confirmSound");
     expect(
       await prisma.call.findFirstOrThrow({ where: { providerAttemptId: attempt } }),
     ).toMatchObject({
       telephonyProvider: "plivo",
       numberSeries: "ordinary",
       prospectId: prospect.id,
+      recordingDecision: "do_not_record",
     });
   });
 
@@ -676,6 +739,60 @@ describe("Plivo outbound recorded call lifecycle", () => {
     });
     expect(call.recordingOn).toBe(true);
     expect(call.recordings[0]?.providerRecordingId).toBe("plivo:plivo-recording-e2e");
+    const callback = await plivoPost("/webhooks/plivo/recording", {
+      call_uuid: "plivo-agent-call-1",
+      recording_id: "plivo-recording-e2e",
+      record_url: "https://s3.amazonaws.com/recordings_e2e/file.mp3",
+      recording_duration_ms: "42000",
+    });
+    expect(callback.status).toBe(200);
+    await plivoServices.dialer.sweep();
+    const segment = await prisma.callRecording.findFirstOrThrow({ where: { callId: call.id } });
+    expect(segment).toMatchObject({ status: "stored", durationSec: 42 });
+    const link = await post(plivoAdmin, `/api/recordings/${segment.id}/link`, { kind: "play" });
+    expect(link.status).toBe(200);
+    const playback = await plivoAdmin.get((link.body as { url: string }).url);
+    expect(playback.status).toBe(200);
+    expect(playback.body).toEqual(MP3);
+  });
+
+  it("honors a per-call no-record choice before starting the Plivo leg", async () => {
+    const plivoAdmin = (
+      await signInWithMicrosoft(plivoApp, idp, {
+        email: "arun.s@aeternatechlabs.com",
+        name: "Arun S",
+        tid: env.MS_TENANT_ID,
+      })
+    ).agent;
+    const { contactId } = await contact("Plivo no-record contact", TESTER);
+    const created = await post(plivoAdmin, "/api/dialer/calls", {
+      contactId,
+      callTypeId: await typeId("Lead call"),
+      recordingPreference: "skip",
+    });
+    expect(created.status).toBe(201);
+    const call = await prisma.call.findFirstOrThrow({
+      where: { telephonyProvider: "plivo", contactId, direction: "outbound" },
+    });
+    expect(call.recordingDecision).toBe("call_off");
+
+    const answerUrl = new URL(plivoPlaced[0]?.answerUrl ?? "https://invalid.example");
+    const attempt = answerUrl.searchParams.get("attempt");
+    if (!attempt) throw new Error("Expected a Plivo attempt correlation.");
+    const connected = await plivoPost(
+      "/webhooks/plivo/status",
+      {
+        CallUUID: "plivo-agent-no-record",
+        RequestUUID: "plivo-request-1",
+        DialAction: "connected",
+        DialALegUUID: "plivo-agent-no-record",
+        DialBLegUUID: "plivo-customer-no-record",
+        DialBLegStatus: "answer",
+      },
+      { attempt },
+    );
+    expect(connected.status).toBe(200);
+    expect(plivoRecordingsStarted).toEqual([]);
   });
 });
 
@@ -762,6 +879,15 @@ describe("the call flow and the recording decision (§11.4 steps 3–6)", () => 
     const answer = await connect(uuid);
     expect(answer.text).not.toContain("confirmSound");
     expect(recordingsStarted).toHaveLength(0);
+  });
+
+  it("records a Confirmation call when the agent chooses recording for that call", async () => {
+    const { contactId } = await contact("Tester", TESTER);
+    await place(contactId, "Confirmation", "record");
+    const uuid = placed[0]?.uuid ?? "";
+    const answer = await connect(uuid);
+    expect(answer.text).toContain("/webhooks/vobiz/notice");
+    expect(recordingsStarted).toEqual([uuid]);
   });
 
   it("Do not record overrides Record all and Always", async () => {
@@ -974,6 +1100,57 @@ describe("Phone-call fallback (§11.1 step 7)", () => {
     await unanswered(contactId);
     expect(await fallbackTasks(leadId)).toHaveLength(1);
     expect(await prisma.message.count()).toBe(0);
+  });
+
+  it("uses the saved email follow-up threshold and never duplicates an existing task", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    await prisma.lead.update({ where: { id: leadId }, data: { preferredChannel: "phone" } });
+    const { dialer: settings } = (await admin.get("/api/settings/dialer")).body as {
+      dialer: Awaited<ReturnType<typeof services.settings.dialer>>;
+    };
+    const saveThreshold = async (threshold: number) => {
+      const token = await csrfToken(admin);
+      return admin
+        .put("/api/settings/dialer")
+        .set("origin", env.APP_URL)
+        .set("x-csrf-token", token)
+        .send({ ...settings, emailFollowUpAfterUnanswered: threshold });
+    };
+    const saved = await saveThreshold(3);
+    expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+    expect((await services.settings.dialer()).emailFollowUpAfterUnanswered).toBe(3);
+    expect((await saveThreshold(0)).status).toBe(400);
+    await unanswered(contactId);
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(0);
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(1);
+    expect((await saveThreshold(1)).status).toBe(200);
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(1);
+  });
+
+  it("preserves an email task created before the threshold became configurable", async () => {
+    const { contactId, leadId } = await contact("Tester", TESTER);
+    await prisma.lead.update({ where: { id: leadId }, data: { preferredChannel: "phone" } });
+    await prisma.task.create({
+      data: {
+        leadId,
+        contactId,
+        assigneeId: adminId,
+        type: "follow_up",
+        dueAt: new Date(),
+        title:
+          "Send the customer one email from the team mailbox: 2 calls to this website enquiry went unanswered",
+      },
+    });
+    const settings = await services.settings.dialer();
+    await services.settings.setDialer(
+      { ...settings, emailFollowUpAfterUnanswered: 1 },
+      { actorId: adminId, ip: null, userAgent: null },
+    );
+    await unanswered(contactId);
+    expect(await fallbackTasks(leadId)).toHaveLength(1);
   });
 
   it("does nothing for a website lead that chose another channel", async () => {

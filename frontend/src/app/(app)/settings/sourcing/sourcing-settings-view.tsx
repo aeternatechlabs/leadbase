@@ -399,6 +399,7 @@ function SettingsForm({
                   id="ss-140"
                   label="Vobiz 140-series"
                   optional
+                  hint="Used by call types set to 140-series when Vobiz is selected."
                   error={errors.callerId140?.[0]}
                 >
                   <Input
@@ -414,6 +415,7 @@ function SettingsForm({
                   id="ss-plivo-140"
                   label="Plivo 140-series"
                   optional
+                  hint="Used by call types set to 140-series when Plivo is selected."
                   error={errors.plivoCallerId140?.[0]}
                 >
                   <Input
@@ -1412,7 +1414,7 @@ function WorkClock() {
             </dd>
           </div>
           <div>
-            <dt className="text-13 text-text-muted">Calling hours (IST)</dt>
+            <dt className="text-13 text-text-muted">Configured prospect calling hours (IST)</dt>
             <dd className="mt-1 text-base font-semibold tabular-nums text-text">
               {callWindow && callWindow.days.length && callWindow.start < callWindow.end
                 ? callWindow.start + "–" + callWindow.end

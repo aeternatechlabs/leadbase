@@ -4,6 +4,8 @@ import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   MANUAL_CALL_LABEL,
   MANUAL_SAVE_WINDOW_MS,
+  STALE_CALL_MS,
+  isWithinVobiz140Hours,
   calledTodayReason,
   isDndHangup,
   isUnansweredOutcome,
@@ -31,6 +33,7 @@ import { isWithinOutboundHours } from "../ai-calls/rules.js";
 import { pickAssignee } from "../assignment/service.js";
 import type { AuthContext } from "../auth/types.js";
 import type { ConsentService } from "../consent/service.js";
+import { isActive } from "../consent/rules.js";
 import { leadLink } from "../leads/service.js";
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
@@ -77,15 +80,17 @@ type Db = PrismaClient | Tx;
 
 export const VOBIZ_PROVIDER = "vobiz";
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Unanswered calls to a website Phone-call lead before its owner emails instead (§11.1 step 7). */
-const PHONE_FALLBACK_ATTEMPTS = 2;
 export const PHONE_FALLBACK_TASK =
+  "Send the customer one email from the team mailbox: calls to this website enquiry went unanswered";
+const LEGACY_PHONE_FALLBACK_TASK =
   "Send the customer one email from the team mailbox: 2 calls to this website enquiry went unanswered";
 const DOWNLOAD_MAX_ATTEMPTS = 6;
 /** A connected team call ends after 1 hour (§11.4); the panel shows the timer. */
 const CALL_TIME_LIMIT_SEC = 60 * 60;
-/** A call that never reports its hangup is closed after this, so the agent is not stuck. */
-const STALE_CALL_MS = 2 * 60 * 60 * 1000;
+/** Vobiz's published 140-series window applies to the actual originating number. */
+const isVobiz140 = (callerId: string | null | undefined) => /^\+91140\d{7}$/.test(callerId ?? "");
+const outsideVobiz140 = (callerId: string | null | undefined, now: Date) =>
+  isVobiz140(callerId) && !isWithinVobiz140Hours(now);
 
 /** The outcome an agent saves for a call (§11.4 step 7, owner decision 4 Dec 2026). */
 export type OutcomeInput = CallOutcomeInput;
@@ -109,7 +114,7 @@ const closingOutcomes = new Set<TeamCallOutcome>([
 ]);
 
 const startsOn = (reason: string | null) =>
-  reason === "record_all" || reason === "always" || reason === "agent_on";
+  reason === "record_all" || reason === "always" || reason === "agent_on" || reason === "call_on";
 
 export function createDialerService(
   prisma: PrismaClient,
@@ -161,9 +166,16 @@ export function createDialerService(
 
   async function callerIdFor(provider: "vobiz" | "plivo") {
     const dialer = await settings.dialer();
-    return provider === "plivo"
+    const ordinary = provider === "plivo"
       ? (dialer.plivoCallerId ?? deps.plivo?.callerId ?? null)
       : (dialer.vobizCallerId ?? deps.vobiz?.callerId ?? null);
+    return isVobiz140(ordinary) ? null : ordinary;
+  }
+
+  async function callerIdForSeries(provider: "vobiz" | "plivo", series: "ordinary" | "140") {
+    if (series === "ordinary") return callerIdFor(provider);
+    const sourcing = await settings.sourcing();
+    return provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
   }
 
   async function plivoMode() {
@@ -309,6 +321,14 @@ export function createDialerService(
     return p?.id ?? null;
   }
 
+  async function convertedRecordingPolicy(contactId: string | null) {
+    if (!contactId) return null;
+    return prisma.contact.findUniqueOrThrow({
+      where: { id: contactId },
+      select: { doNotRecord: true },
+    });
+  }
+
   /** A prospect the agent may call: only their own. */
   async function prospectFor(
     auth: AuthContext,
@@ -451,17 +471,24 @@ export function createDialerService(
     ]);
     const isTest = e164 ? compliance.testNumbers.includes(e164) : false;
     const provider = providerOverride ?? (await selectedProvider());
+    const callerId140 = provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
     const base = prospectCallBlock({
       e164,
       suppressed,
       isTestNumber: isTest,
       prospectCallsOn: compliance.prospectCalls,
-      callerId140: provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140,
+      callerId140,
       withinHours: isWithinProspectHours(hours, now),
       attemptAllowed: teamAttemptAllowed(unanswered, now, dialer),
       agentHasMobile: Boolean(agentMobile),
       vobizConfigured: providerReady(provider),
     });
+    if (
+      !base &&
+      provider === "vobiz" &&
+      outsideVobiz140(callerId140 ?? (isTest ? await callerIdFor("vobiz") : null), now)
+    )
+      return "outside_provider_hours";
     // Listed test numbers are exempt from the one-call-a-day rule (5 Dec 2026).
     return base ?? (today && !isTest ? "called_today" : null);
   }
@@ -472,6 +499,7 @@ export function createDialerService(
     e164: string | null,
     agentMobile: string | null,
     now: Date,
+    purpose: "service" | "promotional" = "service",
   ) {
     const [compliance, hours, dialer, consents, lastInbound, unanswered, suppressed] =
       await Promise.all([
@@ -510,15 +538,21 @@ export function createDialerService(
           : Promise.resolve([]),
         e164 ? consent.isSuppressed(prisma, { e164 }, "call") : Promise.resolve(false),
       ]);
-    const hasBasis = hasCallBasis(
-      {
-        existingClient: contact.existingClient,
-        consents,
-        lastInboundCallAt: lastInbound?.createdAt ?? null,
-        enquiryDays: compliance.enquiryDays,
-      },
-      now,
+    const hasPromotionalConsent = consents.some(
+      (c) => c.purpose === "promotional" && isActive(c, now),
     );
+    const hasBasis =
+      purpose === "promotional"
+        ? hasPromotionalConsent
+        : hasCallBasis(
+            {
+              existingClient: contact.existingClient,
+              consents,
+              lastInboundCallAt: lastInbound?.createdAt ?? null,
+              enquiryDays: compliance.enquiryDays,
+            },
+            now,
+          );
     const scraped = contact.source === "apify" || contact.leads.some((l) => l.source === "apify");
     // A lead converted from a prospect stops being cold once a consent basis is recorded (§11.5
     // step 6); other scraped contacts stay cold whatever is recorded (§3.1).
@@ -532,6 +566,8 @@ export function createDialerService(
       suppressed,
       coldLead,
       hasBasis,
+      promotionalCall: purpose === "promotional",
+      promotionalConsent: hasPromotionalConsent,
       isTestNumber: e164 ? compliance.testNumbers.includes(e164) : false,
       realCustomersEnabled: compliance.teamCallsToCustomers,
       withinOutboundHours: isWithinOutboundHours(hours, now),
@@ -543,21 +579,30 @@ export function createDialerService(
       agentHasMobile: Boolean(agentMobile),
       vobizConfigured: await automaticConfigured(),
     });
-    return { block, series: numberSeries({ coldLead }).series, coldLead };
+    const providerBlock =
+      !block &&
+      (await selectedProvider()) === "vobiz" &&
+      outsideVobiz140(await callerIdFor("vobiz"), now)
+        ? ("outside_provider_hours" as const)
+        : null;
+    return { block: block ?? providerBlock, series: numberSeries({ coldLead }).series, coldLead };
   }
 
   async function planFor(
     db: Db,
     contact: { doNotRecord: boolean } | null,
     type: { recordingRule: string; defaultOn: boolean },
+    preference: "default" | "record" | "skip" = "default",
   ): Promise<RecordingPlan> {
     const rec = await settings.recording(db);
-    return recordingPlan({
+    const plan = recordingPlan({
       doNotRecord: contact?.doNotRecord ?? false,
       recordAll: rec.recordAll,
       rule: type.recordingRule as RecordingRule,
       defaultOn: type.defaultOn,
+      preference,
     });
+    return plan;
   }
 
   /** A call this agent has finished talking on but not given an outcome (§11.4 step 7). */
@@ -927,7 +972,7 @@ export function createDialerService(
   }
 
   /**
-   * The Phone-call fallback (§11.1 step 7): once a website lead that chose a phone call has 2
+   * The Phone-call fallback (§11.1 step 7): once a website lead that chose a phone call has enough
    * unanswered team calls, its owner gets one task to email the customer from the team mailbox.
    */
   async function phoneFallbackTask(tx: Tx, leadId: string) {
@@ -936,6 +981,8 @@ export function createDialerService(
       select: { source: true, preferredChannel: true },
     });
     if (lead?.source !== "website" || lead.preferredChannel !== "phone") return;
+    // Serialize the threshold check so concurrent hangups see each other's completed calls.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`phone-fallback:${leadId}`}))`;
     const unanswered = await tx.call.count({
       where: {
         leadId,
@@ -945,8 +992,13 @@ export function createDialerService(
         status: { in: [...unansweredCallStatuses] },
       },
     });
-    if (unanswered >= PHONE_FALLBACK_ATTEMPTS)
-      await ensureOwnerTask(tx, { leadId, title: PHONE_FALLBACK_TASK });
+    const threshold = (await settings.dialer(tx)).emailFollowUpAfterUnanswered;
+    if (unanswered < threshold) return;
+    const legacy = await tx.task.findFirst({
+      where: { leadId, title: LEGACY_PHONE_FALLBACK_TASK },
+      select: { id: true },
+    });
+    if (!legacy) await ensureOwnerTask(tx, { leadId, title: PHONE_FALLBACK_TASK });
   }
 
   /**
@@ -1216,6 +1268,10 @@ export function createDialerService(
     selectedProvider,
     automaticConfigured,
     async assertOwnsNumber(e164: string, provider: "vobiz" | "plivo", field: string) {
+      if (isVobiz140(e164))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          [field]: ["Enter a 140-series number in Lead sourcing. Use an ordinary number here."],
+        });
       const client = provider === "plivo" ? deps.plivo : deps.vobiz;
       if (!client)
         throw new AppError("service_unavailable", teamCallBlockLabels.vobiz_not_configured);
@@ -1229,7 +1285,7 @@ export function createDialerService(
     /** What the agent sees before clicking Call: the block reason, if any, and the series. */
     async check(
       auth: AuthContext,
-      input: { contactId: string; phoneId?: string },
+      input: { contactId: string; phoneId?: string; callTypeId?: string },
       now = new Date(),
     ) {
       const contact = await contactFor(auth, input.contactId);
@@ -1240,16 +1296,34 @@ export function createDialerService(
         where: { id: auth.user.id },
         select: { mobileE164: true },
       });
-      const f = await facts(contact, phone?.e164 ?? null, agent?.mobileE164 ?? null, now);
+      const callType = input.callTypeId
+        ? await prisma.callType.findUnique({ where: { id: input.callTypeId } })
+        : null;
+      if (input.callTypeId && (!callType || callType.key === "inbound")) throw notFound("Call type");
+      const purpose = callType?.callerIdSeries === "140" ? "promotional" : "service";
+      const f = await facts(contact, phone?.e164 ?? null, agent?.mobileE164 ?? null, now, purpose);
       // A lead converted from a prospect with no consent basis yet is a prospect call (§11.5).
       if (f.block === "cold_lead") {
         const from = await convertedProspect(contact.id);
         if (from) return this.checkProspect(auth, from, now, true);
       }
+      const series = callType?.callerIdSeries === "140" ? "140" : "ordinary";
+      const provider = await selectedProvider();
+      const callerId = await callerIdForSeries(provider, series);
+      const block =
+        f.block ??
+        (!callerId
+          ? series === "140"
+            ? ("no_140_caller_id" as const)
+            : ("vobiz_not_configured" as const)
+          : provider === "vobiz" && outsideVobiz140(callerId, now)
+            ? ("outside_provider_hours" as const)
+            : null);
       return {
-        block: f.block,
-        reason: f.block ? await blockText(f.block) : null,
-        series: f.series,
+        block,
+        reason: block ? await blockText(block) : null,
+        series,
+        callerId,
         e164: phone?.e164 ?? null,
         doNotRecord: contact.doNotRecord,
       };
@@ -1261,7 +1335,13 @@ export function createDialerService(
      */
     async place(
       auth: AuthContext,
-      input: { contactId: string; phoneId?: string; leadId?: string; callTypeId: string },
+      input: {
+        contactId: string;
+        phoneId?: string;
+        leadId?: string;
+        callTypeId: string;
+        recordingPreference?: "default" | "record" | "skip";
+      },
       meta: AuditMeta,
       now = new Date(),
     ) {
@@ -1286,13 +1366,18 @@ export function createDialerService(
         where: { id: auth.user.id },
         select: { mobileE164: true },
       });
-      const f = await facts(contact, phone?.e164 ?? null, agent.mobileE164, now);
+      const purpose = type.callerIdSeries === "140" ? "promotional" : "service";
+      const f = await facts(contact, phone?.e164 ?? null, agent.mobileE164, now, purpose);
       if (f.block === "cold_lead") {
         const from = await convertedProspect(contact.id);
         if (from)
           return this.placeProspect(
             auth,
-            { prospectId: from, callTypeId: input.callTypeId },
+            {
+              prospectId: from,
+              callTypeId: input.callTypeId,
+              recordingPreference: input.recordingPreference,
+            },
             meta,
             now,
             true,
@@ -1306,20 +1391,26 @@ export function createDialerService(
         (await prisma.lead.count({ where: { id: input.leadId, contactId: contact.id } }))
           ? input.leadId
           : (contact.leads[0]?.id ?? null);
-      const plan = await planFor(prisma, contact, type);
+      const series = type.callerIdSeries === "140" ? "140" : "ordinary";
+      const plan = await planFor(prisma, contact, type, input.recordingPreference);
 
       if ((await selectedProvider()) === "plivo") {
         const { plivo, urls } = requirePlivo();
         const compliance = await settings.compliance();
-        const callerId = await callerIdFor("plivo");
+        const callerId = await callerIdForSeries("plivo", series);
         if (!callerId)
-          throw new AppError("service_unavailable", "Plivo ordinary caller ID is not set.");
+          throw new AppError(
+            "conflict",
+            series === "140"
+              ? teamCallBlockLabels.no_140_caller_id
+              : "Plivo ordinary caller ID is not set.",
+          );
         if (
           (await plivoMode()) === "test" &&
           (!compliance.testNumbers.includes(mobile) || !compliance.testNumbers.includes(e164))
         )
           throw new AppError("conflict", "Plivo test mode only permits authorized test numbers.");
-        // Plivo uses the call type's fixed recording choice. In-call Record/Stop controls are
+        // Plivo honors the call type and pre-call recording choice. Live Record/Stop controls are
         // disabled because notice playback completion is not observable on this provider.
         if (!(await plivo.ownsNumber(callerId)))
           throw new AppError(
@@ -1338,7 +1429,7 @@ export function createDialerService(
               agentId: auth.user.id,
               contactId: contact.id,
               leadId,
-              numberSeries: f.series,
+              numberSeries: series,
               telephonyProvider: "plivo",
               providerCallId: `pending:${correlation}`,
               providerAttemptId: correlation,
@@ -1415,9 +1506,18 @@ export function createDialerService(
       }
 
       const { vobiz, urls } = requireVobiz();
-      const callerId = await callerIdFor("vobiz");
+      const callerId = await callerIdForSeries("vobiz", series);
       if (!callerId)
-        throw new AppError("service_unavailable", "Vobiz ordinary caller ID is not set.");
+        throw new AppError(
+          "conflict",
+          series === "140"
+            ? teamCallBlockLabels.no_140_caller_id
+            : "Vobiz ordinary caller ID is not set.",
+        );
+      if (outsideVobiz140(callerId, now))
+        throw new AppError("conflict", teamCallBlockLabels.outside_provider_hours, {
+          block: "outside_provider_hours",
+        });
 
       const call = await prisma.call.create({
         data: {
@@ -1428,7 +1528,7 @@ export function createDialerService(
           agentId: auth.user.id,
           contactId: contact.id,
           leadId,
-          numberSeries: f.series,
+          numberSeries: series,
           telephonyProvider: "vobiz",
           callerId,
           // Replaced by the Vobiz call UUID below; unique, so it is a fresh placeholder.
@@ -1570,6 +1670,8 @@ export function createDialerService(
         failureReason: call.failureReason,
         segments: call.recordings,
         needsOutcome: call.outcome === null && call.answeredAt !== null && call.endedAt !== null,
+        prospectCall: Boolean(call.prospectId),
+        vobiz140: call.telephonyProvider !== "plivo" && isVobiz140(call.callerId),
         // An open prospect gets the prospect outcomes, next steps and reasons (4 Dec 2026); a
         // converted one is a lead now and keeps the lead outcomes.
         prospect:
@@ -1729,12 +1831,23 @@ export function createDialerService(
       });
       const manualBlock = manualOk ? await manualFacts(p.e164, now, p.businessLineId) : null;
       const block = m.mode === "manual" ? manualBlock : auto;
+      const provider = await selectedProvider();
+      const compliance = await settings.compliance();
+      const isTest = compliance.testNumbers.includes(p.e164 ?? "");
+      const sourcing = await settings.sourcing();
+      const callerId =
+        m.mode === "automatic"
+          ? (provider === "plivo"
+              ? sourcing.plivoCallerId140 ?? (isTest ? await callerIdFor("plivo") : null)
+              : sourcing.callerId140 ?? (isTest ? await callerIdFor("vobiz") : null))
+          : null;
       return {
         block,
         reason: await reasonOf(block, p, now),
-        series: "140" as const,
+        series: callerId?.startsWith("+91140") ? ("140" as const) : ("ordinary" as const),
         e164: p.e164,
-        doNotRecord: false,
+        doNotRecord: (await convertedRecordingPolicy(p.convertedContactId))?.doNotRecord ?? false,
+        callerId,
         prospectId: p.id,
         mode: m.mode,
         automaticAvailable: m.automaticAvailable,
@@ -1912,7 +2025,11 @@ export function createDialerService(
      */
     async placeProspect(
       auth: AuthContext,
-      input: { prospectId: string; callTypeId: string },
+      input: {
+        prospectId: string;
+        callTypeId: string;
+        recordingPreference?: "default" | "record" | "skip";
+      },
       meta: AuditMeta,
       now = new Date(),
       viaLead = false,
@@ -1952,7 +2069,8 @@ export function createDialerService(
         p,
         now,
       );
-      const plan = await planFor(prisma, null, type);
+      const contact = await convertedRecordingPolicy(p.convertedContactId);
+      const plan = await planFor(prisma, contact, type, input.recordingPreference);
       if (provider === "plivo") {
         const { plivo, urls } = requirePlivo();
         const compliance = await settings.compliance();
@@ -2088,6 +2206,10 @@ export function createDialerService(
       const ordinaryCallerId = await callerIdFor("vobiz");
       const callerId = s.callerId140 ?? (isTest ? ordinaryCallerId : null);
       if (!callerId) throw new AppError("conflict", teamCallBlockLabels.no_140_caller_id);
+      if (outsideVobiz140(callerId, now))
+        throw new AppError("conflict", teamCallBlockLabels.outside_provider_hours, {
+          block: "outside_provider_hours",
+        });
       const call = await prisma.call.create({
         data: {
           channel: "human",
@@ -2407,7 +2529,13 @@ export function createDialerService(
         );
         if (block) return plivoHangupXml();
       } else if (contact) {
-        const eligibility = await facts(contact, call.e164, agent.mobileE164, now);
+        const eligibility = await facts(
+          contact,
+          call.e164,
+          agent.mobileE164,
+          now,
+          call.numberSeries === "140" ? "promotional" : "service",
+        );
         if (eligibility.block) return plivoHangupXml();
       }
       if (await consent.isSuppressed(prisma, { e164: call.e164 }, "call")) return plivoHangupXml();
@@ -2482,6 +2610,18 @@ export function createDialerService(
         }
         if (!call) {
           logger.warn({ uuid }, "vobiz answer for an unknown call");
+          return response("<Hangup/>");
+        }
+        if (call.endedAt) return response("<Hangup/>");
+        if (outsideVobiz140(call.callerId ?? vobiz.callerId, new Date())) {
+          await prisma.call.updateMany({
+            where: { id: call.id, endedAt: null },
+            data: {
+              status: "failed",
+              endedAt: new Date(),
+              failureReason: teamCallBlockLabels.outside_provider_hours,
+            },
+          });
           return response("<Hangup/>");
         }
         await prisma.call.update({
@@ -3093,7 +3233,7 @@ export function createDialerService(
             link: `/sourcing/prospects/detail/?id=${pr.id}`,
           });
         }
-        // A website lead that chose a phone call and did not answer twice: the owner sends one
+        // A website lead that chose a phone call and reached the configured threshold: the owner sends one
         // email from the team mailbox (§11.1 step 7). Never WhatsApp; prospects are not touched.
         if (
           call.direction === "outbound" &&

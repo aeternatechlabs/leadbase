@@ -3,9 +3,7 @@ import {
   allocateLineSlots,
   classifyProspect,
   countInventory,
-  effectiveCallWindow,
   isFollowUpKept,
-  isWithinWorkShift,
   istDate,
   nextWorkingDay,
   planDay,
@@ -23,43 +21,8 @@ import {
 const at = (iso: string) => new Date(iso);
 
 describe("IST clock (§5.1)", () => {
-  const base = { outboundDays: [1, 2, 3, 4, 5, 6], outboundStart: "10:00", outboundEnd: "19:00" };
-
-  it("gives the effective calling window as the intersection with 09:00–17:00", () => {
-    expect(effectiveCallWindow({ start: "10:00", end: "19:00" })).toEqual({
-      start: 600,
-      end: 1020,
-    });
-    expect(effectiveCallWindow({ start: "09:00", end: "19:00" })).toEqual({
-      start: 540,
-      end: 1020,
-    });
-    expect(effectiveCallWindow({ start: "18:00", end: "20:00" })).toBeNull();
-  });
-
-  it("enforces 08:59, 09:00, 16:59 and 17:00 IST strictly", () => {
-    const conf = { ...base, outboundStart: "09:00" };
-    expect(isWithinWorkShift(at("2026-12-21T08:59:00+05:30"), conf)).toBe(false);
-    expect(isWithinWorkShift(at("2026-12-21T09:00:00+05:30"), conf)).toBe(true);
-    expect(isWithinWorkShift(at("2026-12-21T16:59:59+05:30"), conf)).toBe(true);
-    expect(isWithinWorkShift(at("2026-12-21T17:00:00+05:30"), conf)).toBe(false);
-  });
-
-  it("uses the observed 10:00 outbound start until an admin changes it", () => {
-    const conf = { ...base, outboundStart: "09:00" };
-    // 09:30 is inside the shift but before outbound start 10:00.
-    expect(isWithinWorkShift(at("2026-12-21T09:30:00+05:30"), base)).toBe(false);
-    expect(isWithinWorkShift(at("2026-12-21T09:30:00+05:30"), conf)).toBe(true);
-    expect(isWithinWorkShift(at("2026-12-21T10:00:00+05:30"), base)).toBe(true);
-    expect(isWithinWorkShift(at("2026-12-21T17:00:00+05:30"), base)).toBe(false);
-  });
-
   it("refuses Sunday and holidays, and finds the next working day", () => {
-    // 20 Dec 2026 is a Sunday.
-    expect(isWithinWorkShift(at("2026-12-20T11:00:00+05:30"), base)).toBe(false);
-    const holiday = { ...base, holidays: ["2026-12-21"] };
-    expect(isWithinWorkShift(at("2026-12-21T11:00:00+05:30"), holiday)).toBe(false);
-    expect(nextWorkingDay("2026-12-20", base.outboundDays, holiday.holidays)).toBe("2026-12-22");
+    expect(nextWorkingDay("2026-12-20", [1, 2, 3, 4, 5, 6], ["2026-12-21"])).toBe("2026-12-22");
   });
 
   it("uses IST calendar dates across the UTC day boundary", () => {

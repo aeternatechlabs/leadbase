@@ -1104,10 +1104,44 @@ describe("prospect calls (§3.1 'Prospect calls')", () => {
   });
 
   it("uses the 140 number as caller ID once it is set", async () => {
+    openWorkShift();
     await setSourcing({ callerId140: NUMBER_140 });
     const id = await ownedProspect(TESTER);
     await post(admin, `/api/sourcing/prospects/${id}/call`, { callTypeId: await callType() });
     expect(placed[0]?.from).toBe(NUMBER_140);
+  });
+
+  it("blocks Vobiz 140-series prospect calls outside the provider hours even when workspace hours are wider", async () => {
+    await setSourcing({ callerId140: NUMBER_140 });
+    await setCompliance({ prospectCalls: true });
+    const hours = await services.settings.hours();
+    const meta = { actorId: adminId, ip: null, userAgent: null };
+    await services.settings.setHours(
+      {
+        ...hours,
+        outbound: { days: [1, 2, 3, 4, 5, 6], start: "08:30", end: "22:00" },
+        staffShift: { days: [1, 2, 3, 4, 5, 6], start: "08:00", end: "22:00" },
+      },
+      meta,
+    );
+    const id = await ownedProspect("+919845012345");
+    const me = adminAuth();
+    const late = new Date("2026-12-01T21:30:00+05:30");
+    const check = await services.dialer.checkProspect(me, id, late);
+    expect(check.block).toBe("outside_provider_hours");
+    expect(check.reason).toContain("Vobiz 140-series");
+    await expect(
+      services.dialer.placeProspect(
+        me,
+        { prospectId: id, callTypeId: await callType() },
+        meta,
+        late,
+      ),
+    ).rejects.toThrow(/Vobiz 140-series/);
+    expect(placed).toHaveLength(0);
+    expect(
+      (await services.dialer.checkProspect(me, id, new Date("2026-12-01T20:59:00+05:30"))).block,
+    ).toBeNull();
   });
 });
 
@@ -2014,6 +2048,37 @@ describe("call modes (Phase 8A.1, §11.5 step 11)", () => {
     });
     expect((await services.dialer.checkProspect(me, id, tuesday11)).block).toBe("suppressed");
     expect(await prisma.call.count()).toBe(0);
+  });
+
+  it("uses updated hours for manual prospect checks and attempts", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    const id = await owned(adminId, "+919845012345");
+    const me = adminAuth();
+    const late = new Date("2026-12-01T21:30:00+05:30");
+    expect((await services.dialer.checkProspect(me, id, late)).block).toBe(
+      "outside_prospect_hours",
+    );
+    const hours = await services.settings.hours();
+    await services.settings.setHours(
+      {
+        ...hours,
+        outbound: { days: [1, 2, 3, 4, 5, 6], start: "08:30", end: "22:00" },
+        staffShift: { days: [1, 2, 3, 4, 5, 6], start: "08:00", end: "22:00" },
+      },
+      meta(),
+    );
+    expect((await services.dialer.checkProspect(me, id, late)).block).toBeNull();
+    const closed = new Date("2026-12-01T22:00:00+05:30");
+    const check = await services.dialer.checkProspect(me, id, closed);
+    expect(check.block).toBe("outside_prospect_hours");
+    expect(check.reason).toContain("08:30–22:00 IST");
+    await expect(services.dialer.startManualProspect(me, id, closed)).rejects.toThrow(
+      /calling hours/,
+    );
+    await expect(services.dialer.startManualProspect(me, id, late)).resolves.toHaveProperty(
+      "attempt",
+    );
   });
 
   it("lets a team lead set an agent in their team, not one outside it or themselves", async () => {

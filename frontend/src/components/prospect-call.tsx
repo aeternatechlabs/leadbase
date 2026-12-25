@@ -19,7 +19,7 @@ import { ReferButton } from "@/components/refer-line";
 import { toastError } from "@/lib/admin-api";
 import { ApiError } from "@/lib/api";
 import { useMe } from "@/lib/auth";
-import { useCallTypes } from "@/lib/calls-api";
+import { useCallTypes, useRecordingSettings } from "@/lib/calls-api";
 import { formatDateTime, formatPhone } from "@/lib/format";
 import {
   sourcingApi,
@@ -203,6 +203,7 @@ function ManualCall({
             idPrefix={`manual-${prospectId}`}
             submitLabel={saveLabel}
             prospect={lostReasons ? { lostReasons } : undefined}
+            prospectCalling
             onSave={async (body) => {
               try {
                 await sourcingApi.manualCall(prospectId, { ...body, attemptId: mine.id });
@@ -235,8 +236,12 @@ function ManualCall({
 /** Automatic mode: the Phase 5 dialer rings the agent's mobile, then the prospect. */
 function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }) {
   const types = useCallTypes();
+  const recordingSettings = useRecordingSettings();
   const invalidate = useInvalidateProspect();
   const [typeId, setTypeId] = useState("");
+  const [recordingPreference, setRecordingPreference] = useState<"default" | "record" | "skip">(
+    "default",
+  );
   const [pending, setPending] = useState(false);
   const [manual, setManual] = useState(false);
   const outbound = types.data?.callTypes.filter((t) => t.key !== "inbound") ?? [];
@@ -245,7 +250,8 @@ function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }
   async function call() {
     setPending(true);
     try {
-      await sourcingApi.call(props.prospectId, chosen);
+      await sourcingApi.call(props.prospectId, chosen, recordingPreference);
+      setRecordingPreference("default");
       toast.success("Your phone is ringing. Answer it to call the prospect.");
     } catch (err) {
       toastError(err);
@@ -270,6 +276,29 @@ function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }
             ))}
           </SelectContent>
         </Select>
+        <Select
+          value={check.doNotRecord || recordingSettings.data?.recording.recordAll ? "default" : recordingPreference}
+          onValueChange={(value) =>
+            setRecordingPreference(value as "default" | "record" | "skip")
+          }
+          disabled={
+            check.doNotRecord ||
+            recordingSettings.isPending ||
+            recordingSettings.isError ||
+            Boolean(recordingSettings.data?.recording.recordAll)
+          }
+        >
+          <SelectTrigger className="h-9 w-48" aria-label="Recording for this call">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="default">
+              Recording: {check.doNotRecord ? "off" : recordingSettings.data?.recording.recordAll ? "all calls" : "call type"}
+            </SelectItem>
+            <SelectItem value="record">Record this call</SelectItem>
+            <SelectItem value="skip">Do not record</SelectItem>
+          </SelectContent>
+        </Select>
         <Button onClick={() => void call()} disabled={pending || Boolean(check.block) || !chosen}>
           {pending ? <Loader2 aria-hidden className="animate-spin" /> : <Phone aria-hidden />}
           Call
@@ -278,6 +307,12 @@ function AutomaticCall({ check, ...props }: CallProps & { check: ProspectCheck }
           <span className="font-mono text-13 text-text-muted">{formatPhone(check.e164)}</span>
         ) : null}
       </div>
+      {check.callerId ? (
+        <p className="text-13 text-text-muted">
+          Caller ID · {check.series === "140" ? "140-series" : "ordinary"} ·{" "}
+          <span className="font-mono">{formatPhone(check.callerId)}</span>
+        </p>
+      ) : null}
       {check.reason ? <BlockNote reason={check.reason} /> : null}
       {/* The fallback (§11.5 step 11): when the call can't be placed, call manually instead. */}
       {check.manual && !manual ? (

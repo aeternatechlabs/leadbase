@@ -129,22 +129,24 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
         contactId: string;
         leadId?: string | null;
         channels: ConsentChannel[];
+        purpose?: "enquiry" | "promotional";
         at: Date;
         evidence: ConsentEvidence;
       },
     ) {
       const rules = await settings.compliance(tx);
       const plan = planEnquiry({ choice: "email", updates: false, at: input.at }, [], rules);
-      const expiresAt = plan.create[0]?.expiresAt ?? null;
+      const purpose = input.purpose ?? "enquiry";
+      const expiresAt = purpose === "enquiry" ? (plan.create[0]?.expiresAt ?? null) : null;
       for (const channel of input.channels) {
         await tx.consent.create({
           data: {
             contactId: input.contactId,
             leadId: input.leadId ?? null,
             channel,
-            purpose: "enquiry",
-            basis: "enquiry",
-            basisStartedAt: input.at,
+            purpose,
+            basis: purpose === "enquiry" ? "enquiry" : null,
+            basisStartedAt: purpose === "enquiry" ? input.at : null,
             expiresAt,
             ...input.evidence,
             grantedAt: input.at,

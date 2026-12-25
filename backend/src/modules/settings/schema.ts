@@ -275,6 +275,8 @@ export const dialerSchema = z.object({
   maxAttempts: z.number().int().min(1).max(2),
   /** At least 24 hours between unanswered attempts (§3.1). */
   hoursBetweenAttempts: z.number().int().min(24).max(168),
+  /** Total unanswered calls on a website phone enquiry before one email follow-up task. */
+  emailFollowUpAfterUnanswered: z.number().int().min(1).max(10).default(2),
   /** Seconds an agent gets after each call before the queue offers the next lead. */
   wrapUpSeconds: z.number().int().min(0).max(600),
   /** How inbound calls ring the on-duty agents (§11.4 step 8). */
@@ -287,6 +289,7 @@ export type DialerSettings = z.infer<typeof dialerSchema>;
 export const defaultDialer: DialerSettings = {
   maxAttempts: 2,
   hoursBetweenAttempts: 24,
+  emailFollowUpAfterUnanswered: 2,
   wrapUpSeconds: 30,
   inboundRing: "simultaneous",
   ringSeconds: 30,

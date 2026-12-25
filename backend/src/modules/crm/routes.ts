@@ -194,6 +194,7 @@ export function crmRoutes({
         await s.consent.record(tx, {
           contactId: contact.id,
           channels: input.channels,
+          purpose: input.purpose,
           at: new Date(),
           evidence: {
             source: "manual",
@@ -207,7 +208,7 @@ export function crmRoutes({
           action: "consent.recorded",
           entity: "contact",
           entityId: contact.id,
-          after: { channels: input.channels, evidence: input.evidence },
+          after: { channels: input.channels, purpose: input.purpose, evidence: input.evidence },
         });
       });
       res.status(201).json({ consent: await s.consent.badges(prisma, contact.id) });

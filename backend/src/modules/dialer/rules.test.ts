@@ -84,6 +84,19 @@ describe("recording decision (§11.4 step 3)", () => {
       reason: "agent_off",
     });
   });
+
+  it("a per-call choice overrides the call type while contact and global rules stay in force", () => {
+    expect(plan({ rule: "never", preference: "record" })).toMatchObject({
+      startOn: true,
+      reason: "call_on",
+    });
+    expect(plan({ rule: "always", preference: "skip" })).toMatchObject({
+      startOn: false,
+      reason: "call_off",
+    });
+    expect(plan({ recordAll: true, preference: "skip" }).reason).toBe("record_all");
+    expect(plan({ doNotRecord: true, preference: "record" }).reason).toBe("do_not_record");
+  });
 });
 
 describe("number-series guard (§3.1)", () => {
@@ -140,6 +153,15 @@ describe("call checks (§11.4 step 2)", () => {
 
   it("suppression blocks before anything else, test numbers included", () => {
     expect(callBlock({ ...ok, suppressed: true })).toBe("suppressed");
+  });
+
+  it("promotional call types need recorded phone promotion consent", () => {
+    expect(callBlock({ ...ok, isTestNumber: false, promotionalCall: true })).toBe(
+      "no_promotional_consent",
+    );
+    expect(
+      callBlock({ ...ok, isTestNumber: false, promotionalCall: true, promotionalConsent: true }),
+    ).toBe("real_customers_disabled");
   });
 
   it("real customers are blocked while the switch is off", () => {

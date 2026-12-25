@@ -933,6 +933,8 @@ model CallType {
   name          String   @unique
   /// "inbound" for the inbound rule; null for the rest
   key           String?  @unique
+  /// "ordinary" for service and enquiry calls; "140" for promotional calls
+  callerIdSeries String  @default("ordinary")
   /// "always" | "never" | "agent"
   recordingRule String
   /// For "agent": whether recording starts on

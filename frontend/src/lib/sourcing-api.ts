@@ -427,9 +427,12 @@ export type Performance = {
 };
 
 export type ProspectCheck = {
+  doNotRecord: boolean;
   block: TeamCallBlock | null;
   reason: string | null;
   e164: string | null;
+  callerId: string | null;
+  series: "ordinary" | "140";
   mode: CallMode;
   automaticAvailable: boolean;
   /** Manual for this call (own mode or the fallback), with its block; null when not open */
@@ -634,6 +637,7 @@ export const useProspectCheck = (id: string | null) =>
     queryKey: sourcingKeys.check(id ?? ""),
     queryFn: () => api<ProspectCheck>(`/api/sourcing/prospects/${id ?? ""}/call-check`),
     enabled: Boolean(id),
+    refetchInterval: 30_000,
     retry: (failureCount, error) => {
       if (error instanceof ApiError && error.status > 0 && error.status < 500) return false;
       return failureCount < 1;
@@ -1161,8 +1165,15 @@ export const sourcingApi = {
       method: "POST",
       body: { userId },
     }),
-  call: (id: string, callTypeId: string) =>
-    api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
+  call: (
+    id: string,
+    callTypeId: string,
+    recordingPreference: "default" | "record" | "skip" = "default",
+  ) =>
+    api(`/api/sourcing/prospects/${id}/call`, {
+      method: "POST",
+      body: { callTypeId, recordingPreference },
+    }),
   setSettings: (body: SourcingSettings) =>
     api<{ sourcing: SourcingSettings }>("/api/settings/sourcing", { method: "PUT", body }),
   updateAgent: (

@@ -10,6 +10,7 @@ export const defaultCallTypes: {
   id: string;
   name: string;
   key: string | null;
+  callerIdSeries: "ordinary" | "140";
   recordingRule: RecordingRule;
   defaultOn: boolean;
   sortOrder: number;
@@ -18,6 +19,7 @@ export const defaultCallTypes: {
     id: "calltype_lead_call",
     name: "Lead call",
     key: null,
+    callerIdSeries: "ordinary",
     recordingRule: "always",
     defaultOn: true,
     sortOrder: 1,
@@ -26,6 +28,7 @@ export const defaultCallTypes: {
     id: "calltype_follow_up",
     name: "Follow-up",
     key: null,
+    callerIdSeries: "ordinary",
     recordingRule: "agent",
     defaultOn: true,
     sortOrder: 2,
@@ -34,6 +37,7 @@ export const defaultCallTypes: {
     id: "calltype_confirmation",
     name: "Confirmation",
     key: null,
+    callerIdSeries: "ordinary",
     recordingRule: "never",
     defaultOn: false,
     sortOrder: 3,
@@ -42,6 +46,7 @@ export const defaultCallTypes: {
     id: "calltype_client_support",
     name: "Client support",
     key: null,
+    callerIdSeries: "ordinary",
     recordingRule: "agent",
     defaultOn: false,
     sortOrder: 4,
@@ -50,9 +55,19 @@ export const defaultCallTypes: {
     id: "calltype_inbound",
     name: "Inbound",
     key: "inbound",
+    callerIdSeries: "ordinary",
     recordingRule: "always",
     defaultOn: true,
     sortOrder: 5,
+  },
+  {
+    id: "calltype_sales_outreach",
+    name: "Sales outreach",
+    key: null,
+    callerIdSeries: "140",
+    recordingRule: "agent",
+    defaultOn: true,
+    sortOrder: 6,
   },
 ];
 
