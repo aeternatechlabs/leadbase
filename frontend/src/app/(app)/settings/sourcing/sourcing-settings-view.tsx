@@ -1612,7 +1612,7 @@ export function SourcingSettingsView() {
               className={
                 section === key
                   ? "inline-flex min-h-11 items-center gap-2 border-b-2 border-primary px-3 text-sm font-semibold text-primary transition-colors"
-                  : "inline-flex min-h-11 items-center gap-2 rounded-t-input border-b-2 border-transparent px-3 text-sm font-medium text-text-muted transition-colors hover:bg-subtle hover:text-text"
+                  : "inline-flex min-h-11 items-center gap-2 border-b-2 border-transparent px-3 text-sm font-medium text-text-muted transition-colors hover:bg-subtle hover:text-text"
               }
             >
               <Icon aria-hidden strokeWidth={1.8} className="size-4 shrink-0" />
