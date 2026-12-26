@@ -61,6 +61,7 @@ const unknownStates = new Map();
 const votes = new Map();
 const byState = new Map();
 let rows = 0;
+let incomplete = 0;
 for (const line of lines.slice(1)) {
   if (!line.trim()) continue;
   const c = cells(line);
@@ -68,6 +69,13 @@ for (const line of lines.slice(1)) {
   const rawDistrict = c[districtCol] ?? "";
   const rawState = (c[stateCol] ?? "").replace(/^the\s+/i, "");
   if (!/^[1-9]\d{5}$/.test(pin) || !rawDistrict || !rawState) continue;
+  // The current file has some newly-added offices whose district and state are both the sentinel
+  // "NA". They contain no usable geography, so omit them rather than inventing a district. Their
+  // pincode can still be mapped when another complete office row carries the same pincode.
+  if (rawDistrict.toUpperCase() === "NA" && rawState.toUpperCase() === "NA") {
+    incomplete++;
+    continue;
+  }
   const code = stateCode(rawState);
   if (!code) {
     unknownStates.set(rawState, (unknownStates.get(rawState) ?? 0) + 1);
@@ -132,5 +140,5 @@ const backend = [
 writeFileSync(`${root}backend/src/modules/sourcing/pincode-districts.ts`, backend);
 
 console.log(
-  `${rows} offices: ${codes.length} states, ${keys.length} districts, ${pins.length} pincodes.`,
+  `${rows} complete offices: ${codes.length} states, ${keys.length} districts, ${pins.length} pincodes; ${incomplete} incomplete NA rows skipped.`,
 );

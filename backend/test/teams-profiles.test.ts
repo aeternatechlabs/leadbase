@@ -259,6 +259,32 @@ describe("availability (§3.2, §3.4)", () => {
   });
 });
 
+describe("district backfill (§3.4)", () => {
+  it("fills state and district from existing prospect pincodes once per generated table", async () => {
+    const bengaluru = await prisma.prospect.create({
+      data: { businessLineId: TECH, name: "Bengaluru fixture", pincode: "560001" },
+    });
+    const hyderabad = await prisma.prospect.create({
+      data: { businessLineId: TECH, name: "Hyderabad fixture", pincode: "500001" },
+    });
+
+    expect(await services.sourcing.backfillDistricts()).toBeGreaterThanOrEqual(2);
+    expect(
+      await prisma.prospect.findUniqueOrThrow({
+        where: { id: bengaluru.id },
+        select: { stateCode: true, district: true },
+      }),
+    ).toEqual({ stateCode: "KA", district: "Bengaluru Urban" });
+    expect(
+      await prisma.prospect.findUniqueOrThrow({
+        where: { id: hyderabad.id },
+        select: { stateCode: true, district: true },
+      }),
+    ).toEqual({ stateCode: "TS", district: "Hyderabad" });
+    expect(await services.sourcing.backfillDistricts()).toBe(0);
+  });
+});
+
 describe("teams and the team scope (§3.2)", () => {
   it("moving an employee to another team keeps their prospects", async () => {
     const beta = (await prisma.team.create({ data: { name: "Lead Gen – Belagavi" } })).id;
