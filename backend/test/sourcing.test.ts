@@ -2791,6 +2791,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       assignedAt?: Date;
       lastActivityAt?: Date;
       unansweredAttempts?: number;
+      firstCallAt?: Date | null;
       stateCode?: string | null;
       district?: string | null;
       pincode?: string | null;
@@ -3045,6 +3046,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       stateCode: "KA",
       district: "Bengaluru Urban",
       pincode: "560001",
+      firstCallAt: new Date("2026-12-20T10:00:00+05:30"),
     });
     const first = await post(admin, `/api/sourcing/prospects/${p}/refer`, { toLineId: STUDY });
     expect(first.status).toBe(201);
@@ -3058,6 +3060,7 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       stateCode: "KA",
       district: "Bengaluru Urban",
       pincode: "560001",
+      firstCallAt: new Date("2026-12-20T10:00:00+05:30"),
     });
     // The original keeps its status.
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: p } })).status).toBe("closed");

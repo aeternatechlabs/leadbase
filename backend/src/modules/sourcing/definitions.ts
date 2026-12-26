@@ -35,7 +35,11 @@ export function isUntouched(p: {
 /** Previously attempted: has an attempt and is back in the pool or assigned again. */
 export const previouslyAttemptedWhere = {
   status: { in: ["pool", ...ownedStatuses] },
-  OR: [{ lastOutcome: { not: null } }, { unansweredAttempts: { gt: 0 } }],
+  OR: [
+    { lastOutcome: { not: null } },
+    { unansweredAttempts: { gt: 0 } },
+    { firstCallAt: { not: null } },
+  ],
   previousOwnerIds: { isEmpty: false },
 } satisfies Prisma.ProspectWhereInput;
 
@@ -47,7 +51,12 @@ export const previouslyAttemptedWhere = {
 export const retryWhere = {
   status: { in: ["assigned", "retry"] },
   tasks: { none: { status: "open" } },
-  OR: [{ status: "retry" }, { lastOutcome: { not: null } }, { unansweredAttempts: { gt: 0 } }],
+  OR: [
+    { status: "retry" },
+    { lastOutcome: { not: null } },
+    { unansweredAttempts: { gt: 0 } },
+    { firstCallAt: { not: null } },
+  ],
 } satisfies Prisma.ProspectWhereInput;
 
 /** Follow-up: has an open next-step task. */

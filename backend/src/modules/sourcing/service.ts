@@ -1483,6 +1483,7 @@ export function createSourcingService(
     assignedAt: true,
     workDay: true,
     lastActivityAt: true,
+    firstCallAt: true,
     unansweredAttempts: true,
     qualifiedAt: true,
     convertedLeadId: true,
@@ -7246,6 +7247,7 @@ export function createSourcingService(
             rating: p.rating,
             reviewCount: p.reviewCount,
             mapsUrl: p.mapsUrl,
+            firstCallAt: p.firstCallAt,
             unansweredAttempts: p.unansweredAttempts,
             ...(suppressed
               ? { status: "closed", closedReason: "do_not_contact", lastOutcome: "do_not_contact" }

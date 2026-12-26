@@ -147,6 +147,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         locked.status === "follow_up" ||
         locked.lastOutcome !== null ||
         locked.unansweredAttempts > 0 ||
+        locked.firstCallAt !== null ||
         (await tx.prospect.count({
           where: {
             id: locked.id,
