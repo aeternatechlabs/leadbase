@@ -229,6 +229,22 @@ export async function applyProspectOutcome(
       data: { nextStep, channel: input.channel ?? null, workDay: istDate(input.calledAt ?? now) },
     },
   });
+  if (p.runId) {
+    const source = await tx.sourcingRun.findUnique({
+      where: { id: p.runId },
+      select: { operation: true, planCell: { select: { cellKey: true } } },
+    });
+    if (source?.planCell)
+      await tx.sourcingCellHistory.updateMany({
+        where: { operation: source.operation, cellKey: source.planCell.cellKey },
+        data: {
+          calls: { increment: 1 },
+          ...(["interested", "booked"].includes(input.outcome)
+            ? { interested: { increment: 1 } }
+            : {}),
+        },
+      });
+  }
   // Closing the current commitment through this outcome resolves the existing obligation.
   if (!keepsTask(input.outcome) || r.status === "closed") {
     const openTasks = await tx.task.findMany({

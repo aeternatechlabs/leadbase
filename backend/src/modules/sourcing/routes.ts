@@ -197,7 +197,16 @@ export function sourcingRoutes({
     "/sourcing/daily-plan/runs/:id/retry",
     requirePermission("sourcing.manage"),
     handler(async (req, res) => {
-      res.status(201).json(await s.sourcing.retryPlanRun(id(req), authOf(req).user.id));
+      res
+        .status(201)
+        .json(
+          await s.sourcing.retryPlanRun(
+            id(req),
+            authOf(req).user.id,
+            new Date(),
+            authOf(req),
+          ),
+        );
     }),
   );
 
@@ -370,13 +379,6 @@ export function sourcingRoutes({
     handler(async (req, res) => {
       await s.sourcing.recordReview(authOf(req), id(req), req.body, requestMeta(req));
       res.json({ ok: true });
-    }),
-  );
-  r.post(
-    "/sourcing/prospects/upload",
-    manage,
-    handler(async (req, res) => {
-      res.json(await s.sourcing.uploadProspects(authOf(req), req.body, requestMeta(req)));
     }),
   );
   r.post(

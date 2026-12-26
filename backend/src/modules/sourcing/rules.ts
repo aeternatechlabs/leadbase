@@ -372,7 +372,7 @@ export function planDistribution(
           ).length,
           index: remaining.indexOf(item),
         }))
-        .sort((a, b) => b.flexibility - a.flexibility || a.index - b.index)[0]?.item;
+        .sort((a, b) => a.flexibility - b.flexibility || a.index - b.index)[0]?.item;
       if (!prospect) continue;
       out.set(prospect.id, agent.id);
       room.set(agent.id, (room.get(agent.id) ?? 0) - 1);

@@ -221,6 +221,9 @@ export type ProspectRow = {
   id: string;
   name: string;
   category: string | null;
+  industry?: string | null;
+  suitabilityTags?: string[];
+  operation?: "human" | "ai" | "email";
   e164: string | null;
   website: string | null;
   address: string | null;
@@ -333,6 +336,9 @@ export type SourcingSettings = {
   recycleDays: number;
   unansweredBeforeClose: number;
   distributionTime: string;
+  planTime: string;
+  topUpTime: string;
+  middayTime: string;
   searchTime: string;
   attentionTime: string;
   attentionAgeDays: number;
@@ -347,6 +353,10 @@ export type SourcingSettings = {
   languageStates: Record<string, string[]>;
   refillDays: number;
   areaCooldownDays: number;
+  planningBufferPercent: number;
+  maxParallelRuns: number;
+  exhaustionPercent: number;
+  exhaustionRestDays: number;
   /** Phase 8A.1 call modes (§11.5 step 11) */
   defaultCallMode: CallMode;
   manualFallback: boolean;
@@ -557,6 +567,7 @@ export const sourcingKeys = {
   queue: ["dialer", "prospect-queue"] as const,
   attempt: ["sourcing", "manual-attempt"] as const,
   run: (id: string) => ["sourcing", "run", id] as const,
+  dailyPlan: (day?: string) => ["sourcing", "daily-plan", day ?? "latest"] as const,
 };
 
 /** One run row in Campaign History. Cost is null when no reliable charge is stored. */
@@ -608,12 +619,76 @@ export type HistoryPage = {
   runs: HistoryRun[];
 };
 
+export type DailyPlanRun = {
+  id: string;
+  status: string;
+  retryable: boolean;
+  spendUsd: number | null;
+  heldUsd: number;
+  placesFound: number;
+  created: number;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+export type DailyPlanResponse = {
+  day: string | null;
+  status: string;
+  bufferPercent: number;
+  teams: {
+    id: string | null;
+    name: string;
+    employees: {
+      id: string;
+      name: string;
+      allowance: number;
+      carryover: number;
+      preAssigned: number;
+      filledFromPool: number;
+      bought: number;
+      short: number;
+      shortageReason: string | null;
+    }[];
+  }[];
+  cells: {
+    id: string;
+    lineId: string;
+    industry: string;
+    district: string;
+    stateCode: string;
+    keywords: string[];
+    targetPlaces: number;
+    requestedPlaces: number;
+    status: string;
+    reason: string | null;
+    learningFlag: boolean;
+    runs: DailyPlanRun[];
+  }[];
+  budget: { usedUsd: number; heldUsd: number; limitUsd: number };
+};
+
 /** One page of campaign runs the caller may manage. Filters go to the server before paging. */
 export const useRunHistory = (q: string, enabled = true) =>
   useQuery({
     queryKey: ["sourcing", "history", q] as const,
     enabled,
     queryFn: () => api<HistoryPage>(withQuery("/api/sourcing/runs", q)),
+  });
+
+export const useDailyPlan = (day?: string) =>
+  useQuery({
+    queryKey: sourcingKeys.dailyPlan(day),
+    queryFn: () =>
+      api<DailyPlanResponse>(
+        withQuery("/api/sourcing/daily-plan", day ? `day=${encodeURIComponent(day)}` : ""),
+      ),
+    refetchInterval: (query) =>
+      query.state.data?.cells.some((cell) =>
+        ["pending", "starting", "running"].includes(cell.status),
+      )
+        ? 10_000
+        : false,
   });
 
 export const useBusinessLines = () =>
@@ -1118,32 +1193,9 @@ export function useAssignmentCapacity(ownerId: string | undefined, workDay: stri
   });
 }
 
-export type ProspectUploadInput = {
-  fileName: string;
-  content: string;
-  businessLineId: string;
-  teamId?: string;
-  assignment: "pool" | "round_robin" | "single";
-  agentId?: string;
-  workDay?: string;
-  requestKey?: string;
-};
-
-export type ProspectUploadResult = {
-  total: number;
-  phoneColumns: string[];
-  invalid: number;
-  duplicates: number;
-  suppressed: number;
-  added: number;
-  assigned: number;
-  unassigned: number;
-  workDay: string | null;
-};
-
 export const sourcingApi = {
-  uploadProspects: (body: ProspectUploadInput) =>
-    api<ProspectUploadResult>("/api/sourcing/prospects/upload", { method: "POST", body }),
+  retryPlanRun: (id: string) =>
+    api<DailyPlanRun>(`/api/sourcing/daily-plan/runs/${id}/retry`, { method: "POST" }),
   createSearch: (body: SearchInput) =>
     api<{ search: SavedSearch }>("/api/sourcing/searches", { method: "POST", body }),
   updateSearch: (id: string, body: SearchInput) =>

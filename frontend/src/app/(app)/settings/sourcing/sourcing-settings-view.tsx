@@ -85,7 +85,7 @@ type SettingsSection = "sources" | "agents" | "lines";
 
 const spendingKeys: NumKey[] = ["pricePer1000Usd", "filterPricePer1000Usd"];
 
-type TimeKey = "distributionTime" | "searchTime";
+type TimeKey = "planTime" | "topUpTime" | "distributionTime" | "middayTime";
 
 const numbers: {
   key: NumKey;
@@ -99,14 +99,30 @@ const numbers: {
   // The daily allowance and holding capacity are set on teams and employee profiles
   // (OUTREACH-BLUEPRINT §3.2, §3.4).
   {
-    key: "refillDays",
-    label: "Refill stock (days)",
-    hint: "Target unassigned stock.",
+    key: "planningBufferPercent",
+    label: "Planning buffer (%)",
+    hint: "Added only to the shortage left after the pool dry run.",
+    min: 0,
+  },
+  {
+    key: "maxParallelRuns",
+    label: "Parallel Apify runs",
     min: 1,
   },
   {
     key: "areaCooldownDays",
-    label: "Search area cooldown (days)",
+    label: "Search cell cooldown (days)",
+    min: 1,
+  },
+  {
+    key: "exhaustionPercent",
+    label: "Exhaustion threshold (%)",
+    hint: "A cell rests when its new unique-place share falls below this value.",
+    min: 1,
+  },
+  {
+    key: "exhaustionRestDays",
+    label: "Exhausted-cell rest (days)",
     min: 1,
   },
   // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
@@ -142,8 +158,10 @@ const numbers: {
   { key: "monthlyBudgetUsd", label: "Monthly automation budget (USD)", step: "0.01", min: 0 },
 ];
 const times: { key: TimeKey; label: string }[] = [
-  { key: "distributionTime", label: "Distribution time (IST)" },
-  { key: "searchTime", label: "Refill time (IST)" },
+  { key: "planTime", label: "Plan time (IST)" },
+  { key: "topUpTime", label: "Morning top-up time (IST)" },
+  { key: "distributionTime", label: "Recycle and assign time (IST)" },
+  { key: "middayTime", label: "Midday top-up time (IST)" },
 ];
 
 /** Shown wherever Automatic is greyed out (§11.5 step 11). */
@@ -260,14 +278,16 @@ function SettingsForm({
                 "runCapUsd",
                 "monthlyBudgetUsd",
                 "defaultMaxPlaces",
-                "refillDays",
+                "planningBufferPercent",
+                "maxParallelRuns",
                 "areaCooldownDays",
+                "exhaustionPercent",
+                "exhaustionRestDays",
               ].includes(number.key)
               ? "sources"
               : "agents",
           );
-        else if (times.some((t) => t.key === field))
-          onSectionChange(field === "searchTime" ? "sources" : "agents");
+        else if (times.some((t) => t.key === field)) onSectionChange("sources");
       }
       toastError(err);
     } finally {
@@ -442,33 +462,43 @@ function SettingsForm({
             <p className="text-13 text-text-muted">
               Each search shows its estimated charge before you start.
             </p>
-            {advancedSourcingEnabled ? (
-              <details
-                className="border-t border-border pt-3"
-                open={
-                  errors.refillDays ||
-                  errors.areaCooldownDays ||
-                  errors.searchTime ||
-                  errors.monthlyBudgetUsd ||
-                  errors.runCapUsd
-                    ? true
-                    : undefined
-                }
-              >
-                <summary className="cursor-pointer py-1 text-sm font-medium text-text">
-                  Automatic search & budget
-                </summary>
-                <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                  {numericFields([
-                    "monthlyBudgetUsd",
-                    "runCapUsd",
-                    "refillDays",
-                    "areaCooldownDays",
-                  ])}
-                  {timeField("searchTime")}
-                </div>
-              </details>
-            ) : null}
+            <details
+              className="border-t border-border pt-3"
+              open={
+                errors.planningBufferPercent ||
+                errors.maxParallelRuns ||
+                errors.areaCooldownDays ||
+                errors.exhaustionPercent ||
+                errors.exhaustionRestDays ||
+                errors.planTime ||
+                errors.topUpTime ||
+                errors.distributionTime ||
+                errors.middayTime ||
+                errors.monthlyBudgetUsd ||
+                errors.runCapUsd
+                  ? true
+                  : undefined
+              }
+            >
+              <summary className="cursor-pointer py-1 text-sm font-medium text-text">
+                Daily planner & budget
+              </summary>
+              <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {numericFields([
+                  "monthlyBudgetUsd",
+                  "runCapUsd",
+                  "planningBufferPercent",
+                  "maxParallelRuns",
+                  "areaCooldownDays",
+                  "exhaustionPercent",
+                  "exhaustionRestDays",
+                ])}
+                {timeField("planTime")}
+                {timeField("topUpTime")}
+                {timeField("distributionTime")}
+                {timeField("middayTime")}
+              </div>
+            </details>
             <details
               className="border-t border-border pt-3"
               open={errors.pricePer1000Usd || errors.filterPricePer1000Usd ? true : undefined}

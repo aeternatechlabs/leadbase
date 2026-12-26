@@ -12,6 +12,7 @@ import {
   type TeamCallStatus,
 } from "@leadbase/shared";
 import {
+  Badge,
   Button,
   Card,
   CardBody,
@@ -160,8 +161,15 @@ export function ProspectDetailView() {
           )}
           <Card aria-label="Details">
             <CardHeader>
-              <StatusBadge p={p} />
-              {/* The badge already shows the status; this line only adds the owner. */}
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge p={p} />
+                {p.suitabilityTags?.map((tag) => (
+                  <Badge key={tag} tone="neutral">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+              {/* The badges already show status and suitability; this line only adds the owner. */}
               {p.owner ? (
                 <span className="text-13 text-text-muted">Owner: {p.owner.name}</span>
               ) : null}

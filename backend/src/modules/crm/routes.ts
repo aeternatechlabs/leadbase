@@ -508,7 +508,7 @@ export function crmRoutes({
         (input.prospectCalls && !before.prospectCalls) ||
         (input.manualProspectCalls && !before.manualProspectCalls)
       )
-        await s.sourcing.refill().catch(() => undefined);
+        await s.sourcing.planHumanDay().catch(() => undefined);
       res.json({ compliance });
     }),
   );

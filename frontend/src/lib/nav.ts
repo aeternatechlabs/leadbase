@@ -4,6 +4,7 @@ import {
   BrainCircuit,
   Building2,
   CalendarCheck,
+  CalendarDays,
   ChartColumn,
   Target,
   ScanSearch,
@@ -70,6 +71,12 @@ export const navSections: NavSection[] = [
         icon: ScanSearch,
         // Agents work their own prospects; managers see and assign everyone's.
         anyPermission: ["sourcing.work", "sourcing.manage"],
+      },
+      {
+        href: "/sourcing/daily-plan/",
+        label: "Daily plan",
+        icon: CalendarDays,
+        permission: "sourcing.manage",
       },
       {
         // Employee profiles (OUTREACH-BLUEPRINT §3.4): lines, shares, targeting and capacity.

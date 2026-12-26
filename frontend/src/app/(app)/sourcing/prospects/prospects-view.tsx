@@ -56,7 +56,6 @@ import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
 import { MyTargeting } from "@/components/my-targeting";
 import { WorkDateField } from "@/components/work-date-field";
-import { ProspectUpload } from "@/components/prospect-upload";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
@@ -410,10 +409,9 @@ export function ProspectsView() {
     <>
       <PageHeader
         title="Prospects"
-        description="Leads from searches and uploads, ready for your team to call."
+        description="Sourced businesses ready for your team to call."
         actions={
           <>
-            {canManage ? <ProspectUpload /> : null}
             {canWork ? (
               // The calling queue: due callbacks first, then untouched, retries and follow-ups.
               <Button asChild>
@@ -664,7 +662,18 @@ export function ProspectsView() {
                         </TableCell>
                       ) : null}
                       {cols.isVisible("category") ? (
-                        <TableCell>{p.category ?? "—"}</TableCell>
+                        <TableCell className="max-w-64 whitespace-normal">
+                          <span>{p.category ?? p.industry ?? "—"}</span>
+                          {p.suitabilityTags?.length ? (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {p.suitabilityTags.map((tag) => (
+                                <Badge key={tag} tone="neutral">
+                                  {tag}
+                                </Badge>
+                              ))}
+                            </span>
+                          ) : null}
+                        </TableCell>
                       ) : null}
                       {cols.isVisible("area") ? (
                         <TableCell className="max-w-56 whitespace-normal">

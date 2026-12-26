@@ -126,6 +126,7 @@ export async function workloadFor(
     tx.user.findUnique({ where: { id: agent.id }, select: profileSelect }),
     tx.prospect.findMany({
       where: {
+        operation: "human",
         ownerId: agent.id,
         OR: [
           { status: { in: activeStatuses } },
