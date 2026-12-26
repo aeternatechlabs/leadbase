@@ -1174,6 +1174,8 @@ model SavedSearch {
   strictTeamId      String?
   paused            Boolean       @default(false)
   strict            Json?
+  /// Hidden transport search reused by the O3 daily planner for one search cell
+  plannerCellKey    String?       @unique
   id                String        @id @default(cuid())
   name              String
   businessLineId    String
@@ -1217,6 +1219,15 @@ model SavedSearch {
 
 /// One Apify actor run of a saved search, with its cost and import counts.
 model SourcingRun {
+  /// Outreach operation that bought this run's places: human | ai | email
+  operation       String              @default("human")
+  /// Daily-planner cell, when this is an automatic planner run
+  planCellId      String?
+  /// A failed planner run may be retried once at 07:00
+  retryOfId       String?
+  retryCount      Int                 @default(0)
+  /// Places skipped because another operation is already working the business
+  workedByAnotherOperation Int        @default(0)
   rejectionCounts Json @default("{}")
   selectedIds String[] @default([])
   datasetExpiresAt DateTime?
@@ -1285,14 +1296,111 @@ model SourcingRun {
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
   search           SavedSearch        @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  planCell         SourcingPlanCell?  @relation(fields: [planCellId], references: [id], onDelete: SetNull)
   prospects        Prospect[]
   places           SourcingRunPlace[]
 
   @@index([segmentId, createdAt])
   @@index([batchId])
   @@index([searchId, createdAt])
+  @@index([planCellId, createdAt])
   @@index([status])
   @@map("sourcing_runs")
+}
+
+/// One human-sourcing plan for an IST working day (OUTREACH-BLUEPRINT §3.7).
+model SourcingDailyPlan {
+  id            String                  @id @default(cuid())
+  day           String
+  operation     String                  @default("human")
+  status        String                  @default("planning")
+  bufferPercent Int                     @default(15)
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  employees     SourcingPlanEmployee[]
+  cells         SourcingPlanCell[]
+
+  @@unique([day, operation])
+  @@index([day])
+  @@map("sourcing_daily_plans")
+}
+
+/// Frozen employee facts and dry-run result for one daily plan.
+model SourcingPlanEmployee {
+  id             String              @id @default(cuid())
+  planId         String
+  userId         String
+  teamId         String?
+  employeeName   String
+  teamName       String?
+  allowance      Int
+  carryover      Int                 @default(0)
+  preAssigned    Int                 @default(0)
+  filledFromPool Int                 @default(0)
+  bought         Int                 @default(0)
+  shortage       Int                 @default(0)
+  shortageReason String?
+  lineShortages  Json                @default("{}")
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  plan           SourcingDailyPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, userId])
+  @@index([teamId, planId])
+  @@map("sourcing_plan_employees")
+}
+
+/// One business line, catalogue industry and district bought by the planner.
+model SourcingPlanCell {
+  id             String            @id @default(cuid())
+  planId         String
+  cellKey        String
+  operation      String            @default("human")
+  businessLineId String
+  industryId     String
+  industryName   String
+  keywords       String[]
+  stateCode      String
+  district       String
+  employeeIds    String[]
+  employeeTargets Json                @default("{}")
+  targetPlaces   Int
+  requestedPlaces Int
+  status         String            @default("pending")
+  reason         String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  plan           SourcingDailyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  runs           SourcingRun[]
+
+  @@unique([planId, cellKey])
+  @@index([planId, status])
+  @@map("sourcing_plan_cells")
+}
+
+/// Search-cell yield, cooldown, exhaustion and learning history across daily plans.
+model SourcingCellHistory {
+  id             String    @id @default(cuid())
+  cellKey        String
+  operation      String    @default("human")
+  businessLineId String
+  industryId     String
+  stateCode      String
+  district       String
+  lastSearchedAt DateTime?
+  restUntil      DateTime?
+  placesFound    Int       @default(0)
+  uniquePlaces   Int       @default(0)
+  usablePlaces   Int       @default(0)
+  interested     Int       @default(0)
+  converted      Int       @default(0)
+  calls          Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([operation, cellKey])
+  @@index([operation, restUntil])
+  @@map("sourcing_cell_history")
 }
 
 /// Every place one run returned and what the import did with it (owner decision, 4 Dec 2026).
@@ -1321,6 +1429,8 @@ model SourcingRunPlace {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
+  /// Outreach operation: human | ai | email. Existing prospects are human.
+  operation          String          @default("human")
   workDay String?
   stateCode String?
   businessCity String?
@@ -1403,6 +1513,7 @@ model Prospect {
   @@unique([businessLineId, placeId])
   @@index([strictTeamId, status, territoryId, expiresAt])
   @@index([placeId])
+  @@index([operation, status, businessLineId])
   @@index([status, businessLineId])
   @@index([ownerId, status])
   @@index([e164])
