@@ -23,3 +23,5 @@ CLAUDE.md
 
 # Local design-tool cache (ignored by git)
 .impeccable/
+.kiro/
+task-audit/

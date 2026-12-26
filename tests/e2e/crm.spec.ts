@@ -216,6 +216,14 @@ test.describe("phase 2 pages pass axe", () => {
     await page.goto("/settings/hours/");
     await expect(page.getByRole("group", { name: "Support hours days" })).toBeVisible();
     await expectAccessible(page);
+    await page.goto("/settings/sales-routing/");
+    await expect(page.getByRole("heading", { name: "Sales routing" })).toBeVisible();
+    await page
+      .getByRole("button", { name: /^Save / })
+      .first()
+      .click();
+    await expect(page.getByText(/routing saved/)).toBeVisible();
+    await expectAccessible(page);
     await page.goto("/settings/tags/");
     await expect(page.getByText("priority")).toBeVisible();
     await expectAccessible(page);

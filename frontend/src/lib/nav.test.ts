@@ -50,6 +50,7 @@ describe("visibleNav", () => {
       "Teams",
       "Tags",
       "Business hours",
+      "Sales routing",
       "Calls and dialer",
       "AI settings",
       "Lead sourcing",

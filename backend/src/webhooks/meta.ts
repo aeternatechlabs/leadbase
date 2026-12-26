@@ -29,6 +29,8 @@ export function metaWebhookRoutes({
   queue,
   limiter,
   logger,
+  phoneNumberId,
+  wabaId,
 }: {
   prisma: PrismaClient;
   appSecret: string | undefined;
@@ -36,6 +38,8 @@ export function metaWebhookRoutes({
   queue: JobQueue;
   limiter: express.RequestHandler;
   logger: Logger;
+  phoneNumberId?: string;
+  wabaId?: string;
 }): Router {
   const router = Router();
 
@@ -77,8 +81,52 @@ export function metaWebhookRoutes({
         res.json({ status: "ignored" });
         return;
       }
+      const accountFields = new Set([
+        "account_update",
+        "phone_number_quality_update",
+        "business_capability_update",
+        "message_template_quality_update",
+        "message_template_status_update",
+        "template_category_update",
+      ]);
+      const sanitized: MetaWebhook = {
+        object: body.object,
+        entry: (body.entry ?? []).flatMap((entry) => {
+          const changes = (entry.changes ?? []).filter((change) => {
+            const receivedPhone = change.value.metadata?.phone_number_id;
+            if (change.value.messages?.length || change.value.statuses?.length) {
+              const keep = Boolean(phoneNumberId && receivedPhone === phoneNumberId);
+              if (!keep)
+                logger.warn(
+                  { field: change.field, receivedPhone },
+                  "ignored Meta change for an unknown phone number",
+                );
+              return keep;
+            }
+            const keep = accountFields.has(change.field) && Boolean(wabaId && entry.id === wabaId);
+            if (!keep)
+              logger.warn(
+                { field: change.field, entryId: entry.id },
+                "ignored Meta account change",
+              );
+            return keep;
+          });
+          return changes.length ? [{ ...entry, changes }] : [];
+        }),
+      };
+      if (!sanitized.entry?.length) {
+        res.json({ status: "ignored" });
+        return;
+      }
+      const sanitizedRaw = Buffer.from(JSON.stringify(sanitized));
       const stored = await prisma.webhookEvent.createManyAndReturn({
-        data: [{ provider: META_PROVIDER, eventKey: metaDeliveryKey(body, raw), payload: body }],
+        data: [
+          {
+            provider: META_PROVIDER,
+            eventKey: metaDeliveryKey(sanitized, sanitizedRaw),
+            payload: sanitized,
+          },
+        ],
         skipDuplicates: true,
       });
       const event = stored[0];

@@ -34,6 +34,7 @@ import { apifyWebhookUrl, createServices, type Services } from "../services.js";
 import { apifyWebhookRoutes } from "../webhooks/apify.js";
 import { sourcingRoutes } from "../modules/sourcing/routes.js";
 import { unifiedRoutes } from "../modules/sourcing/unified/routes.js";
+import { salesRoutingRoutes } from "../modules/sales-routing/routes.js";
 import { integrationsFromEnv } from "../integrations/index.js";
 import { metaWebhookRoutes } from "../webhooks/meta.js";
 import { sarvamWebhookRoutes } from "../webhooks/sarvam.js";
@@ -93,6 +94,7 @@ export function createApp(deps: AppDeps): Express {
         queue: () => deps.queue,
         webhookBaseUrl: env.WEBHOOK_BASE_URL,
         apifyWebhookUrl: apifyWebhook,
+        backupRequired: env.NODE_ENV === "production",
         campaignProvider:
           integrations.apify && apifyWebhook
             ? createApifyCampaignProvider({
@@ -186,6 +188,8 @@ export function createApp(deps: AppDeps): Express {
       queue: deps.queue,
       limiter: limits.webhook,
       logger,
+      phoneNumberId: env.META_PHONE_NUMBER_ID,
+      wabaId: env.META_WABA_ID,
     }),
   );
 
@@ -274,6 +278,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", dialerRoutes({ prisma, services, requireAuth }));
   app.use("/api", sourcingRoutes({ services, requireAuth }));
   app.use("/api", unifiedRoutes({ services, requireAuth }));
+  app.use("/api", salesRoutingRoutes({ service: services.salesRouting, requireAuth }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

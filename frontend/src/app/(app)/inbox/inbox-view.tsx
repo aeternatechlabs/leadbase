@@ -201,7 +201,13 @@ function senderLabel(m: Message): string {
   return m.sender?.name ?? "Team";
 }
 
-function Bubble({ m }: { m: Message }) {
+function Bubble({
+  m,
+  onPromotionalConsent,
+}: {
+  m: Message;
+  onPromotionalConsent?: (id: string) => void;
+}) {
   const out = m.direction === "out";
   return (
     <li className={cn("flex", out ? "justify-end" : "justify-start")}>
@@ -242,6 +248,18 @@ function Bubble({ m }: { m: Message }) {
           )
         ) : null}
         {m.body ? <p className="whitespace-pre-wrap break-words">{m.body}</p> : null}
+        {m.direction === "in" &&
+        m.sentBy === "customer" &&
+        m.body?.trim() &&
+        onPromotionalConsent ? (
+          <button
+            type="button"
+            onClick={() => onPromotionalConsent(m.id)}
+            className="mt-2 text-xs font-medium text-primary underline underline-offset-2"
+          >
+            Record promotional opt-in from this message
+          </button>
+        ) : null}
         <p className="mt-1 flex justify-end gap-2 text-xs text-text-muted">
           <MessageStatus m={m} />
           <time dateTime={m.createdAt}>{time(m.createdAt)}</time>
@@ -379,9 +397,13 @@ function ContactPanel({ detail, canAssign }: { detail: ConversationDetail; canAs
           <h2 className="truncate text-[15px] font-semibold tracking-tight text-text">
             {contact.name}
           </h2>
-          <p className="mt-0.5 font-mono text-13 tabular-nums text-text-muted">
-            {formatPhone(c.e164)}
-          </p>
+          {c.e164 ? (
+            <p className="mt-0.5 font-mono text-13 tabular-nums text-text-muted">
+              {formatPhone(c.e164)}
+            </p>
+          ) : (
+            <p className="mt-0.5 text-13 text-text-muted">WhatsApp identity</p>
+          )}
           {contact.email ? (
             <p className="truncate text-13 text-text-muted">{contact.email}</p>
           ) : null}
@@ -411,6 +433,22 @@ function ContactPanel({ detail, canAssign }: { detail: ConversationDetail; canAs
           <ConsentBadges consent={detail.consent} />
         </div>
       </PanelSection>
+
+      {detail.prospect ? (
+        <PanelSection title="Prospect">
+          <Link
+            href={`/sourcing/prospects/detail/?id=${detail.prospect.id}`}
+            className="flex items-center justify-between rounded-input border border-border px-2.5 py-2 text-13 font-medium text-primary hover:bg-subtle"
+          >
+            <span>{detail.prospect.name}</span>
+            <ArrowUpRight aria-hidden className="size-4" />
+          </Link>
+          <p className="mt-1 text-xs text-text-muted">
+            {detail.prospect.status.replace(/_/g, " ")} ·{" "}
+            {detail.prospect.owner?.name ?? "Unassigned"}
+          </p>
+        </PanelSection>
+      ) : null}
 
       {contact.leads.length ? (
         <PanelSection title="Leads">
@@ -514,6 +552,16 @@ function Thread({
   useEffect(() => {
     end.current?.scrollIntoView({ block: "end" });
   }, [data?.messages.length]);
+
+  async function recordPromotionalConsent(messageId: string) {
+    try {
+      await waApi.recordPromotionalConsent(id, messageId);
+      await qc.invalidateQueries({ queryKey: ["inbox"] });
+      toast.success("Promotional WhatsApp opt-in recorded");
+    } catch (err) {
+      toastError(err);
+    }
+  }
 
   async function setStatus(status: "ai" | "human" | "closed") {
     try {
@@ -663,7 +711,11 @@ function Thread({
           aria-live="polite"
         >
           {data.messages.map((m) => (
-            <Bubble key={m.id} m={m} />
+            <Bubble
+              key={m.id}
+              m={m}
+              onPromotionalConsent={(messageId) => void recordPromotionalConsent(messageId)}
+            />
           ))}
           <li ref={end} aria-hidden />
         </ol>

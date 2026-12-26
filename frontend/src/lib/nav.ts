@@ -26,6 +26,7 @@ import {
   Tag,
   ContactRound,
   Network,
+  Route,
   UsersRound,
   type LucideIcon,
 } from "lucide-react";
@@ -139,6 +140,12 @@ export const settingsSections: NavSection[] = [
         href: "/settings/hours/",
         label: "Business hours",
         icon: CalendarClock,
+        permission: "users.manage",
+      },
+      {
+        href: "/settings/sales-routing/",
+        label: "Sales routing",
+        icon: Route,
         permission: "users.manage",
       },
       {

@@ -10,6 +10,7 @@ import {
   type MetaInboundMessage,
   type MetaStatus,
   type MetaWebhook,
+  type MetaWebhookChange,
 } from "../../integrations/meta.js";
 import type { ObjectStore } from "../../integrations/r2.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
@@ -26,6 +27,7 @@ import type { ConsentService } from "../consent/service.js";
 import { findOrCreateContact } from "../contacts/service.js";
 import type { HandoffService } from "../handoffs/service.js";
 import type { KnowledgeService } from "../knowledge/service.js";
+import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
 import {
   AUTO_TEMPLATE_LANGUAGE,
@@ -44,6 +46,7 @@ import {
   isWindowOpen,
   isWithinHours,
   mentionsPrice,
+  providerErrorAction,
   windowExpiry,
 } from "./rules.js";
 
@@ -55,6 +58,7 @@ export type WhatsappDeps = {
   budget: BudgetService;
   knowledge: KnowledgeService;
   handoffs: HandoffService;
+  notifications: NotificationService;
   logger: Logger;
   /** Null until META_* keys are set; sends then fail with a clear message. */
   meta: MetaClient | null;
@@ -148,6 +152,25 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     /** Automatic sends record spend through their ledger so recovery cannot charge twice. */
     recordTemplateBudget?: boolean;
   }) {
+    if (input.sentBy !== "user") {
+      const [state, conversation] = await Promise.all([
+        prisma.integrationState.findUnique({ where: { provider: "meta" } }),
+        prisma.conversation.findUnique({
+          where: { id: input.conversationId },
+          select: { retryAfter: true },
+        }),
+      ]);
+      if (state?.automaticPaused)
+        throw new AppError(
+          "service_unavailable",
+          state.pauseReason ?? "Automatic WhatsApp sends are paused.",
+        );
+      if (conversation?.retryAfter && conversation.retryAfter > new Date())
+        throw new AppError(
+          "service_unavailable",
+          "Automatic WhatsApp sends are temporarily delayed for this recipient.",
+        );
+    }
     // §3.3: outside the 24-hour window only templates may be sent, whoever sends (AI, person,
     // automatic reply). Checked here so no path can skip it.
     if (!input.template) {
@@ -175,6 +198,12 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       },
     });
     await input.onQueued?.(msg.id);
+    if (input.template)
+      await deps.budget.holdMeta(
+        msg.id,
+        templateCostMicroInr(input.template.category),
+        input.sentBy !== "user",
+      );
     let waMessageId: string;
     try {
       const meta = requireMeta();
@@ -182,6 +211,45 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         ? await meta.sendTemplate(input.to, input.template)
         : await meta.sendText(input.to, input.body));
     } catch (err) {
+      if (err instanceof MetaApiError && err.code !== undefined) {
+        const action = providerErrorAction(err.code);
+        if (action === "retry_24h")
+          await prisma.conversation.update({
+            where: { id: input.conversationId },
+            data: { retryAfter: new Date(Date.now() + 24 * 60 * 60 * 1000) },
+          });
+        if (action === "pause_automatic")
+          await prisma.integrationState.upsert({
+            where: { provider: PROVIDER },
+            create: {
+              provider: PROVIDER,
+              status: "degraded",
+              automaticPaused: true,
+              pauseReason: `Meta error ${err.code}`,
+            },
+            update: {
+              status: "degraded",
+              automaticPaused: true,
+              pauseReason: `Meta error ${err.code}`,
+              failedAt: new Date(),
+            },
+          });
+        if (action === "withdraw_promotional") {
+          const conversation = await prisma.conversation.findUniqueOrThrow({
+            where: { id: input.conversationId },
+            select: { contactId: true },
+          });
+          await prisma.consent.updateMany({
+            where: {
+              contactId: conversation.contactId,
+              channel: "whatsapp",
+              purpose: "promotional",
+              withdrawnAt: null,
+            },
+            data: { withdrawnAt: new Date(), withdrawnBy: "meta:131050" },
+          });
+        }
+      }
       const error =
         err instanceof MetaApiError || err instanceof AppError ? err.message : "Send failed";
       // A lost response is not a rejection. Preserve the queued row for automatic sends so a
@@ -190,6 +258,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         input.onQueued &&
         !(err instanceof AppError) &&
         !(err instanceof MetaApiError && err.code !== undefined);
+      if (!uncertain) await deps.budget.releaseMeta(msg.id);
       await prisma.message.update({
         where: { id: msg.id },
         data: { status: uncertain ? "queued" : "failed", error: error.slice(0, 300) },
@@ -216,8 +285,6 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       await announce(tx, c.id, c.assigneeId);
       return row;
     });
-    if (input.template && input.recordTemplateBudget !== false)
-      await deps.budget.record("meta", templateCostMicroInr(input.template.category));
     return sent;
   }
 
@@ -252,13 +319,35 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     return t?.status === "APPROVED" ? t : null;
   }
 
-  async function lastAutoReplyAt(e164: string, exceptLeadId: string) {
-    const row = await prisma.whatsappAutoSend.findFirst({
-      where: { e164, kind: "first_reply", status: "sent", leadId: { not: exceptLeadId } },
-      orderBy: { sentAt: "desc" },
-      select: { sentAt: true },
-    });
-    return row?.sentAt ?? null;
+  async function lastAutoReplyAt(
+    address: string,
+    exceptLegacyId?: string,
+    exceptAttemptId?: string,
+  ) {
+    const [legacy, flow] = await Promise.all([
+      prisma.whatsappAutoSend.findFirst({
+        where: {
+          e164: address,
+          kind: "first_reply",
+          status: "sent",
+          ...(exceptLegacyId ? { id: { not: exceptLegacyId } } : {}),
+        },
+        orderBy: { sentAt: "desc" },
+        select: { sentAt: true },
+      }),
+      prisma.whatsappEnquiryAttempt.findFirst({
+        where: {
+          kind: "first_reply",
+          status: "sent",
+          flow: { address },
+          ...(exceptAttemptId ? { id: { not: exceptAttemptId } } : {}),
+        },
+        orderBy: { sentAt: "desc" },
+        select: { sentAt: true },
+      }),
+    ]);
+    const times = [legacy?.sentAt, flow?.sentAt].filter((value): value is Date => Boolean(value));
+    return times.sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
   }
 
   async function autoParams(leadId: string) {
@@ -283,23 +372,6 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     });
     if (c.status !== "closed") return c;
     return prisma.conversation.update({ where: { id: c.id }, data: { status: "ai" } });
-  }
-
-  /** Records one accepted automatic template in the daily budget exactly once. */
-  async function recordAutoTemplateBudget(rowId: string, at: Date) {
-    const row = await prisma.whatsappAutoSend.findUnique({
-      where: { id: rowId },
-      select: { budgetAmountMicro: true, budgetRecordedAt: true },
-    });
-    if (!row || row.budgetAmountMicro == null || row.budgetRecordedAt) return;
-    const amount = row.budgetAmountMicro;
-    await prisma.$transaction(async (tx) => {
-      const claimed = await tx.whatsappAutoSend.updateMany({
-        where: { id: rowId, budgetRecordedAt: null },
-        data: { budgetRecordedAt: new Date() },
-      });
-      if (claimed.count) await deps.budget.record("meta", amount, at, tx);
-    });
   }
 
   /** Sends a template, or the same filled text, as `system`, recording it on the ledger row. */
@@ -327,9 +399,15 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       sentBy: "system",
       recordTemplateBudget: false,
       onQueued: (messageId) =>
-        prisma.whatsappAutoSend.update({
-          where: { id: input.rowId },
-          data: { messageId, budgetAmountMicro },
+        prisma.$transaction(async (tx) => {
+          await tx.whatsappAutoSend.update({
+            where: { id: input.rowId },
+            data: { messageId, budgetAmountMicro },
+          });
+          await syncLegacyAttempt(tx, input.rowId, {
+            status: "sending",
+            messageId,
+          });
         }),
       ...(input.asText
         ? {}
@@ -342,8 +420,32 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
             },
           }),
     });
-    await recordAutoTemplateBudget(input.rowId, sent.createdAt);
     return sent;
+  }
+
+  async function syncLegacyAttempt(
+    tx: Tx,
+    rowId: string,
+    data: {
+      status: string;
+      reason?: string | null;
+      sentAt?: Date | null;
+      messageId?: string | null;
+    },
+  ) {
+    const legacy = await tx.whatsappAutoSend.findUnique({
+      where: { id: rowId },
+      select: { sourceRef: true, kind: true },
+    });
+    if (!legacy?.sourceRef) return;
+    const flow = await tx.whatsappEnquiryFlow.findUnique({
+      where: { sourceRef: legacy.sourceRef },
+    });
+    if (!flow) return;
+    await tx.whatsappEnquiryAttempt.updateMany({
+      where: { flowId: flow.id, kind: legacy.kind },
+      data,
+    });
   }
 
   /** Persist the fallback and terminal state together; failure leaves the job retryable. */
@@ -357,6 +459,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     await prisma.$transaction(async (tx) => {
       await ensureOwnerTask(tx, { leadId, title });
       await tx.whatsappAutoSend.update({ where: { id: rowId }, data: { status, reason } });
+      await syncLegacyAttempt(tx, rowId, { status, reason });
     });
   }
 
@@ -368,7 +471,6 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     if (!row.messageId) return null;
     const earlier = await prisma.message.findUnique({ where: { id: row.messageId } });
     if (earlier?.waMessageId) {
-      await recordAutoTemplateBudget(row.id, earlier.createdAt);
       await markSent(row.id, row.leadId, kind, earlier.createdAt, "recovered");
       return { sentAt: earlier.createdAt };
     }
@@ -448,6 +550,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         where: { id: rowId },
         data: { status: "sent", sentAt: at, reason: null },
       });
+      await syncLegacyAttempt(tx, rowId, { status: "sent", sentAt: at, reason: null });
       await writeAudit(tx, {
         actorId: null,
         action: kind === "first_reply" ? "whatsapp.auto_reply_sent" : "whatsapp.follow_up_sent",
@@ -501,36 +604,171 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     profileName: string | undefined,
   ): Promise<
     | { next: "none" }
-    | { next: "opt_out"; conversationId: string; e164: string }
+    | { next: "opt_out"; conversationId: string; address: string }
     | { next: "ai"; conversationId: string; messageId: string }
   > {
-    const e164 = toE164(`+${m.from}`);
-    if (!e164) {
-      logger.warn({ waMessageId: m.id }, "inbound whatsapp from an unparseable number");
+    const whatsappUserId = m.user_id ?? m.from_user_id ?? null;
+    const e164 = m.from ? toE164(`+${m.from}`) : null;
+    if (!e164 && !whatsappUserId) {
+      logger.warn(
+        { waMessageId: m.id },
+        "inbound whatsapp has no phone or business-scoped user id",
+      );
       return { next: "none" };
     }
+    const address = e164 ?? `bsuid:${whatsappUserId}`;
     const at = new Date(Number(m.timestamp) * 1000 || Date.now());
     const text = textOf(m);
     const mediaFileId = await saveMedia(m);
     const wa = await deps.settings.whatsapp();
 
     return prisma.$transaction(async (tx) => {
-      const already = await tx.message.findUnique({ where: { waMessageId: m.id } });
-      if (already) return { next: "none" as const };
-
-      let conversation = await tx.conversation.findUnique({ where: { e164 } });
-      let newContact = false;
-      if (!conversation) {
-        const contact = await findOrCreateContact(tx, {
-          name: profileName?.trim().slice(0, 100) || e164,
-          email: null,
-          e164,
-          source: "whatsapp",
-          ownerId: null,
+      const already = await tx.message.findUnique({
+        where: { waMessageId: m.id },
+        include: { conversation: true },
+      });
+      if (already) {
+        const laterOutbound = await tx.message.count({
+          where: {
+            conversationId: already.conversationId,
+            direction: "out",
+            status: { in: ["queued", "sent", "delivered", "read"] },
+            createdAt: { gte: already.createdAt },
+          },
         });
-        newContact = contact.created;
+        if (laterOutbound) return { next: "none" as const };
+        if (isOptOut(text, wa.optOutKeywords)) {
+          const stopped = await tx.suppression.count({
+            where: { contactId: already.conversation.contactId, channels: { has: "whatsapp" } },
+          });
+          return stopped
+            ? { next: "none" as const }
+            : {
+                next: "opt_out" as const,
+                conversationId: already.conversationId,
+                address: already.conversation.whatsappUserId ?? already.conversation.e164,
+              };
+        }
+        if (already.conversation.status === "human") return { next: "none" as const };
+        return {
+          next: "ai" as const,
+          conversationId: already.conversationId,
+          messageId: already.id,
+        };
+      }
+
+      const [bsuidConversation, phoneConversation] = await Promise.all([
+        whatsappUserId ? tx.conversation.findUnique({ where: { whatsappUserId } }) : null,
+        e164 ? tx.conversation.findUnique({ where: { e164 } }) : null,
+      ]);
+      let conversation = bsuidConversation ?? phoneConversation;
+      if (
+        bsuidConversation &&
+        phoneConversation &&
+        bsuidConversation.contactId !== phoneConversation.contactId
+      ) {
+        const incidentKey = `meta:identity:${m.id}`;
+        const created = await tx.systemAlert.createMany({
+          data: [
+            {
+              incidentKey,
+              kind: "meta_identity",
+              title: "WhatsApp identity conflict",
+              detail: `message:${m.id}`,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        if (created.count) {
+          const admins = await tx.user.findMany({
+            where: { status: "active", roleRef: { name: "Admin" } },
+            select: { id: true },
+          });
+          for (const admin of admins)
+            await deps.notifications.notify(tx, {
+              userId: admin.id,
+              kind: "system",
+              title: "WhatsApp identity conflict",
+              body: `Review message ${m.id}.`,
+              link: "/settings/integrations/",
+            });
+        }
+        conversation = bsuidConversation;
+      }
+      let newContact = false;
+      let matchedProspect: { id: string; ownerId: string | null } | null = null;
+      if (!conversation) {
+        matchedProspect = e164
+          ? await tx.prospect.findFirst({
+              where: {
+                e164,
+                operation: "human",
+                status: { in: ["pool", "assigned", "follow_up", "retry"] },
+              },
+              orderBy: [{ ownerId: "desc" }, { lastActivityAt: "desc" }, { id: "asc" }],
+              select: { id: true, ownerId: true },
+            })
+          : null;
+        let contact = whatsappUserId
+          ? await tx.contact.findUnique({ where: { whatsappUserId } })
+          : null;
+        if (!contact) {
+          const matched = await findOrCreateContact(tx, {
+            name: profileName?.trim().slice(0, 100) || (e164 ?? "WhatsApp customer"),
+            email: null,
+            e164,
+            source: "whatsapp",
+            ownerId: null,
+          });
+          newContact = matched.created;
+          contact = await tx.contact.findUniqueOrThrow({ where: { id: matched.id } });
+        }
+        if (whatsappUserId && !contact.whatsappUserId)
+          contact = await tx.contact.update({
+            where: { id: contact.id },
+            data: { whatsappUserId },
+          });
+        let assigneeId = matchedProspect?.ownerId ?? null;
+        if (matchedProspect && !assigneeId) {
+          assigneeId =
+            (
+              await tx.user.findFirst({
+                where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+                orderBy: { id: "asc" },
+                select: { id: true },
+              })
+            )?.id ?? null;
+        }
+        if (matchedProspect?.ownerId && !contact.ownerId)
+          contact = await tx.contact.update({
+            where: { id: contact.id },
+            data: { ownerId: matchedProspect.ownerId },
+          });
         conversation = await tx.conversation.create({
-          data: { contactId: contact.id, e164 },
+          data: {
+            contactId: contact.id,
+            e164: address,
+            whatsappUserId,
+            prospectId: matchedProspect?.id,
+            status: matchedProspect ? "human" : "ai",
+            assigneeId,
+          },
+        });
+        if (matchedProspect && assigneeId)
+          await deps.notifications.notify(tx, {
+            userId: assigneeId,
+            kind: "sourcing",
+            title: "WhatsApp reply from a prospect",
+            link: `/sourcing/prospects/detail/?id=${matchedProspect.id}`,
+          });
+      } else if (whatsappUserId && !conversation.whatsappUserId) {
+        conversation = await tx.conversation.update({
+          where: { id: conversation.id },
+          data: { whatsappUserId },
+        });
+        await tx.contact.updateMany({
+          where: { id: conversation.contactId, whatsappUserId: null },
+          data: { whatsappUserId },
         });
       }
 
@@ -545,6 +783,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
               : "other",
           body: text,
           mediaFileId,
+          prospectId: conversation.prospectId,
           waMessageId: m.id,
           status: "received",
           sentBy: "customer",
@@ -566,7 +805,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       });
       await deps.consent.renewFromMessage(tx, conversation.contactId, at, `whatsapp:${m.id}`);
 
-      if (newContact) {
+      if (newContact && !matchedProspect) {
         // An inbound WhatsApp is a lead source (§10). Owner by round-robin, as for website leads.
         const ownerId = await pickAssignee(tx);
         await tx.contact.update({ where: { id: conversation.contactId }, data: { ownerId } });
@@ -585,7 +824,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       await announce(tx, conversation.id, conversation.assigneeId);
 
       if (isOptOut(text, wa.optOutKeywords))
-        return { next: "opt_out" as const, conversationId: conversation.id, e164 };
+        return { next: "opt_out" as const, conversationId: conversation.id, address };
       if (conversation.status === "human") return { next: "none" as const };
       return { next: "ai" as const, conversationId: conversation.id, messageId: message.id };
     });
@@ -625,9 +864,12 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     const body = isWithinHours(hours.support, new Date())
       ? wa.handoffReply
       : wa.outOfHoursReply.replaceAll("{start}", hours.support.start);
-    await sendAndRecord({ conversationId, to: conversation.e164, body, sentBy: "system" }).catch(
-      () => undefined,
-    );
+    await sendAndRecord({
+      conversationId,
+      to: conversation.whatsappUserId ?? conversation.e164,
+      body,
+      sentBy: "system",
+    }).catch(() => undefined);
   }
 
   /**
@@ -747,34 +989,207 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     }
     await sendAndRecord({
       conversationId,
-      to: conversation.e164,
+      to: conversation.whatsappUserId ?? conversation.e164,
       body: result.reply.reply,
       sentBy: "ai",
     });
   }
 
+  async function applyIntegrationIncident(change: MetaWebhookChange) {
+    if (
+      ![
+        "account_update",
+        "phone_number_quality_update",
+        "business_capability_update",
+        "message_template_quality_update",
+        "message_template_status_update",
+      ].includes(change.field)
+    )
+      return;
+    const value = change.value;
+    const rawQuality =
+      typeof value.quality_score === "string" ? value.quality_score : value.quality_score?.score;
+    const state = (
+      value.event ??
+      value.status ??
+      rawQuality ??
+      value.quality_rating ??
+      "unknown"
+    ).toUpperCase();
+    const degraded = [
+      "RED",
+      "FLAGGED",
+      "REJECTED",
+      "PAUSED",
+      "DISABLED",
+      "RESTRICTED",
+      "DISCONNECTED",
+      "OFFBOARDED",
+    ].some((token) => state.includes(token));
+    const subject = value.message_template_id
+      ? `template:${String(value.message_template_id)}:${value.message_template_language ?? "unknown"}`
+      : change.field === "phone_number_quality_update"
+        ? "phone:configured"
+        : change.field === "business_capability_update"
+          ? "capability:configured"
+          : "account:configured";
+    await prisma.$transaction(async (tx) => {
+      const current = await tx.integrationIncident.findUnique({
+        where: { provider_subject: { provider: PROVIDER, subject } },
+      });
+      if (degraded && !current?.recoveredAt && current?.openedAt) return;
+      const sequence = degraded
+        ? (current?.incidentSequence ?? 0) + 1
+        : (current?.incidentSequence ?? 0);
+      await tx.integrationIncident.upsert({
+        where: { provider_subject: { provider: PROVIDER, subject } },
+        create: {
+          provider: PROVIDER,
+          subject,
+          state,
+          incidentSequence: sequence,
+          episodeKey: degraded ? `${subject}:${sequence}` : null,
+          openedAt: degraded ? new Date() : null,
+          recoveredAt: degraded ? null : new Date(),
+        },
+        update: {
+          state,
+          incidentSequence: sequence,
+          episodeKey: degraded ? `${subject}:${sequence}` : current?.episodeKey,
+          ...(degraded ? { openedAt: new Date(), recoveredAt: null } : { recoveredAt: new Date() }),
+        },
+      });
+      if (degraded) {
+        const incidentKey = `meta:${subject}:${sequence}`;
+        const alert = await tx.systemAlert.createMany({
+          data: [
+            {
+              incidentKey,
+              kind: "meta",
+              title: "Meta WhatsApp needs attention",
+              detail: `${subject}: ${state}`,
+            },
+          ],
+          skipDuplicates: true,
+        });
+        if (alert.count) {
+          const admins = await tx.user.findMany({
+            where: { status: "active", roleRef: { name: "Admin" } },
+            select: { id: true },
+          });
+          for (const admin of admins)
+            await deps.notifications.notify(tx, {
+              userId: admin.id,
+              kind: "system",
+              title: "Meta WhatsApp needs attention",
+              body: `${subject}: ${state}`,
+              link: "/settings/integrations/",
+            });
+        }
+      }
+      const open = await tx.integrationIncident.count({
+        where: { provider: PROVIDER, recoveredAt: null, openedAt: { not: null } },
+      });
+      await tx.integrationState.upsert({
+        where: { provider: PROVIDER },
+        create: {
+          provider: PROVIDER,
+          status: open ? "degraded" : "healthy",
+          detail: open ? `${open} open incident(s)` : null,
+          checkedAt: new Date(),
+        },
+        update: {
+          status: open ? "degraded" : "healthy",
+          detail: open ? `${open} open incident(s)` : null,
+          checkedAt: new Date(),
+        },
+      });
+    });
+  }
+
+  function webhookWorkKey(change: MetaWebhookChange, index: number) {
+    const key = metaEventKeys({
+      object: "whatsapp_business_account",
+      entry: [{ id: "work", changes: [change] }],
+    })[0];
+    return (
+      key ?? `change:${index}:${createHash("sha256").update(JSON.stringify(change)).digest("hex")}`
+    );
+  }
+
   return {
-    /**
-     * Processes one stored webhook (§4.1): inbound messages, delivery statuses and template status
-     * changes. Claims the event first, so a retry never repeats an action.
-     */
+    /** Processes one stored Meta webhook delivery with durable child work. */
     async processEvent({ eventId }: { eventId: string }) {
       const event = await prisma.webhookEvent.findUnique({ where: { id: eventId } });
       if (!event || event.status === "processed") return;
       const claim = await prisma.webhookEvent.updateMany({
         where: { id: eventId, status: { not: "processed" } },
-        data: { status: "processed", processedAt: new Date(), error: null },
+        data: { status: "processing", processedAt: null, error: null },
       });
       if (!claim.count) return;
       const body = event.payload as unknown as MetaWebhook;
+      const changes = (body.entry ?? []).flatMap((entry) =>
+        (entry.changes ?? []).flatMap((change) => {
+          const messageItems = (change.value.messages ?? []).map((message) => ({
+            ...change,
+            value: { ...change.value, messages: [message], statuses: undefined },
+          }));
+          const statusItems = (change.value.statuses ?? []).map((status) => ({
+            ...change,
+            value: { ...change.value, messages: undefined, statuses: [status] },
+          }));
+          return messageItems.length || statusItems.length
+            ? [...messageItems, ...statusItems]
+            : [change];
+        }),
+      );
+      await prisma.webhookWorkItem.createMany({
+        data: changes.map((change, index) => ({
+          eventId,
+          providerKey: webhookWorkKey(change, index),
+          kind: change.field,
+          pendingAction: change,
+        })),
+        skipDuplicates: true,
+      });
       try {
-        for (const entry of body.entry ?? []) {
-          for (const change of entry.changes ?? []) {
+        for (const [index, change] of changes.entries()) {
+          const providerKey = webhookWorkKey(change, index);
+          const leased = await prisma.webhookWorkItem.updateMany({
+            where: {
+              eventId,
+              providerKey,
+              OR: [
+                { state: { in: ["pending", "failed"] } },
+                {
+                  state: "processing",
+                  processingStartedAt: { lt: new Date(Date.now() - 10 * 60_000) },
+                },
+              ],
+              attempts: { lt: 10 },
+            },
+            data: {
+              state: "processing",
+              processingStartedAt: new Date(),
+              attempts: { increment: 1 },
+              error: null,
+            },
+          });
+          if (!leased.count) {
+            const done = await prisma.webhookWorkItem.findUnique({
+              where: { eventId_providerKey: { eventId, providerKey } },
+              select: { state: true },
+            });
+            if (done?.state === "terminal") continue;
+            throw new Error(`Meta work item ${providerKey} is already leased.`);
+          }
+          try {
             const v = change.value;
             const profile = new Map((v.contacts ?? []).map((c) => [c.wa_id, c.profile?.name]));
             for (const m of v.messages ?? []) {
-              const outcome = await receive(m, profile.get(m.from));
-              if (outcome.next === "opt_out") await optOut(outcome.conversationId, outcome.e164);
+              const identity = m.user_id ?? m.from_user_id ?? m.from;
+              const outcome = await receive(m, identity ? profile.get(identity) : undefined);
+              if (outcome.next === "opt_out") await optOut(outcome.conversationId, outcome.address);
               else if (outcome.next === "ai")
                 await reply(outcome.conversationId, outcome.messageId);
               if (outcome.next !== "none") await deps.meta?.markRead(m.id).catch(() => undefined);
@@ -796,8 +1211,31 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
                 data: { category: v.new_category, syncedAt: new Date() },
               });
             }
+            await applyIntegrationIncident(change);
+            await prisma.webhookWorkItem.update({
+              where: { eventId_providerKey: { eventId, providerKey } },
+              data: { state: "terminal", terminalAt: new Date(), processingStartedAt: null },
+            });
+          } catch (error) {
+            await prisma.webhookWorkItem.update({
+              where: { eventId_providerKey: { eventId, providerKey } },
+              data: {
+                state: "failed",
+                processingStartedAt: null,
+                error: error instanceof Error ? error.message.slice(0, 500) : "unknown",
+              },
+            });
+            throw error;
           }
         }
+        const unfinished = await prisma.webhookWorkItem.count({
+          where: { eventId, state: { not: "terminal" } },
+        });
+        if (unfinished) throw new Error(`${unfinished} Meta work item(s) remain unfinished.`);
+        await prisma.webhookEvent.update({
+          where: { id: eventId },
+          data: { status: "processed", processedAt: new Date(), error: null },
+        });
       } catch (err) {
         await prisma.webhookEvent.update({
           where: { id: eventId },
@@ -808,6 +1246,327 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         });
         throw err;
       }
+    },
+
+    async sendFlowFirstReply(flowId: string, attemptId: string, now = new Date()) {
+      const attempt = await prisma.whatsappEnquiryAttempt.findFirst({
+        where: { id: attemptId, flowId, kind: "first_reply" },
+        include: { flow: true },
+      });
+      if (!attempt || ["sent", "blocked", "skipped"].includes(attempt.status)) return;
+      const legacyState = await prisma.whatsappAutoSend.findFirst({
+        where: { sourceRef: attempt.flow.sourceRef, kind: "first_reply" },
+      });
+      if (legacyState && ["sent", "blocked", "skipped", "failed"].includes(legacyState.status)) {
+        await prisma.whatsappEnquiryAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: legacyState.status,
+            reason: legacyState.reason,
+            messageId: legacyState.messageId,
+            sentAt: legacyState.sentAt,
+          },
+        });
+        return;
+      }
+      const claimed = await prisma.whatsappEnquiryAttempt.updateMany({
+        where: { id: attempt.id, status: { in: ["pending", "failed"] } },
+        data: { status: "sending", reason: null },
+      });
+      if (!claimed.count) return;
+      const row = attempt.flow;
+      try {
+        const [suppressed, badges, template, budgetAvailable, lastAuto, conversation] =
+          await Promise.all([
+            autoSuppressed(row.contactId, row.address),
+            deps.consent.badges(prisma, row.contactId),
+            approvedTemplate(FIRST_REPLY_TEMPLATE),
+            deps.budget.canSpend("meta", now),
+            lastAutoReplyAt(row.address, undefined, attempt.id),
+            prisma.conversation.findUnique({ where: { e164: row.address } }),
+          ]);
+        const decision = decideFirstReply({
+          suppressed,
+          consentActive: badges.whatsapp === "active",
+          templateApproved: template !== null,
+          budgetAvailable,
+          lastAutoReplyAt: lastAuto,
+          windowExpiresAt: conversation?.windowExpiresAt ?? null,
+          now,
+        });
+        if (decision.send === "none" || !template) {
+          const reason = decision.send === "none" ? decision.reason : "template_not_approved";
+          await prisma.$transaction(async (tx) => {
+            await ensureOwnerTask(tx, { leadId: row.leadId, title: autoTaskTitle.blocked(reason) });
+            await tx.whatsappEnquiryAttempt.update({
+              where: { id: attempt.id },
+              data: { status: "blocked", reason },
+            });
+            await tx.whatsappAutoSend.updateMany({
+              where: { sourceRef: row.sourceRef, kind: "first_reply" },
+              data: { status: "blocked", reason },
+            });
+          });
+          return;
+        }
+        const c = await autoConversation(row.contactId, row.address);
+        const params = await autoParams(row.leadId);
+        const names = (template.variables as { name: string }[]).map((value) => value.name);
+        const body = fillTemplate(template.body, params);
+        const sent = await sendAndRecord({
+          conversationId: c.id,
+          to: c.whatsappUserId ?? row.address,
+          body,
+          sentBy: "system",
+          onQueued: async (messageId) => {
+            await prisma.$transaction([
+              prisma.whatsappEnquiryAttempt.update({
+                where: { id: attempt.id },
+                data: {
+                  messageId,
+                  budgetAmountMicro:
+                    decision.send === "text" ? null : templateCostMicroInr(template.category),
+                },
+              }),
+              prisma.whatsappAutoSend.updateMany({
+                where: { sourceRef: row.sourceRef, kind: "first_reply" },
+                data: { messageId, status: "sending" },
+              }),
+            ]);
+          },
+          ...(decision.send === "text"
+            ? {}
+            : {
+                template: {
+                  name: template.name,
+                  language: template.language,
+                  params: names.map((name) => ({
+                    name,
+                    value: (params as Record<string, string>)[name] ?? "",
+                  })),
+                  category: template.category,
+                },
+              }),
+        });
+        await prisma.$transaction(async (tx) => {
+          await tx.whatsappEnquiryAttempt.update({
+            where: { id: attempt.id },
+            data: { status: "sent", sentAt: sent.createdAt },
+          });
+          await tx.whatsappAutoSend.updateMany({
+            where: { sourceRef: row.sourceRef, kind: "first_reply" },
+            data: { status: "sent", sentAt: sent.createdAt },
+          });
+        });
+        const follow = await prisma.whatsappEnquiryAttempt.upsert({
+          where: { flowId_kind: { flowId, kind: "follow_up" } },
+          create: { flowId, kind: "follow_up" },
+          update: {},
+        });
+        await deps.queue().send(
+          jobNames.whatsappFlowFollowUp,
+          { flowId, attemptId: follow.id, kind: "follow_up" },
+          {
+            startAfter: new Date(sent.createdAt.getTime() + FOLLOW_UP_DELAY_MS),
+            deadLetter: jobNames.whatsappFlowFailed,
+          },
+        );
+      } catch (error) {
+        const reason = error instanceof Error ? error.message.slice(0, 300) : "failed";
+        const [conversation, state] = await Promise.all([
+          prisma.conversation.findUnique({
+            where: { e164: row.address },
+            select: { retryAfter: true },
+          }),
+          prisma.integrationState.findUnique({ where: { provider: PROVIDER } }),
+        ]);
+        const retryAt =
+          conversation?.retryAfter && conversation.retryAfter > now
+            ? conversation.retryAfter
+            : null;
+        await prisma.$transaction([
+          prisma.whatsappEnquiryAttempt.updateMany({
+            where: { id: attempt.id, status: "sending" },
+            data: { status: "pending", reason, retryAt },
+          }),
+          prisma.whatsappAutoSend.updateMany({
+            where: { sourceRef: row.sourceRef, kind: "first_reply", status: "sending" },
+            data: { status: "pending", reason },
+          }),
+        ]);
+        if (retryAt) {
+          await deps
+            .queue()
+            .send(
+              jobNames.whatsappFlowFirstReply,
+              { flowId, attemptId, kind: "first_reply" },
+              { startAfter: retryAt, deadLetter: jobNames.whatsappFlowFailed },
+            );
+          return;
+        }
+        if (state?.automaticPaused) return;
+        throw error;
+      }
+    },
+
+    async sendFlowFollowUp(flowId: string, attemptId: string, now = new Date()) {
+      const attempt = await prisma.whatsappEnquiryAttempt.findFirst({
+        where: { id: attemptId, flowId, kind: "follow_up" },
+        include: { flow: { include: { attempts: true } } },
+      });
+      if (!attempt || ["sent", "blocked", "skipped"].includes(attempt.status)) return;
+      const first = attempt.flow.attempts.find((value) => value.kind === "first_reply");
+      if (!first?.sentAt) return;
+      const dueAt = new Date(first.sentAt.getTime() + FOLLOW_UP_DELAY_MS);
+      if (now < dueAt) {
+        await deps
+          .queue()
+          .send(
+            jobNames.whatsappFlowFollowUp,
+            { flowId, attemptId, kind: "follow_up" },
+            { startAfter: dueAt, deadLetter: jobNames.whatsappFlowFailed },
+          );
+        return;
+      }
+      const legacy = await prisma.whatsappAutoSend.upsert({
+        where: { leadId_kind: { leadId: attempt.flow.leadId, kind: "follow_up" } },
+        create: {
+          leadId: attempt.flow.leadId,
+          contactId: attempt.flow.contactId,
+          kind: "follow_up",
+          e164: attempt.flow.address,
+          sourceRef: attempt.flow.sourceRef,
+        },
+        update: {},
+      });
+      const [suppressed, badges] = await Promise.all([
+        autoSuppressed(attempt.flow.contactId, attempt.flow.address),
+        deps.consent.badges(prisma, attempt.flow.contactId),
+      ]);
+      if (first.status !== "sent" || suppressed || badges.whatsapp !== "active") {
+        const reason =
+          first.status !== "sent" ? "first_failed" : suppressed ? "suppressed" : "no_consent";
+        await prisma.$transaction([
+          prisma.whatsappEnquiryAttempt.update({
+            where: { id: attempt.id },
+            data: { status: "skipped", reason },
+          }),
+          prisma.whatsappAutoSend.update({
+            where: { id: legacy.id },
+            data: { status: "skipped", reason },
+          }),
+        ]);
+        return;
+      }
+      const replied = await prisma.message.count({
+        where: {
+          conversation: { e164: attempt.flow.address },
+          direction: "in",
+          createdAt: { gt: first.sentAt },
+        },
+      });
+      if (replied) {
+        await prisma.$transaction([
+          prisma.whatsappEnquiryAttempt.update({
+            where: { id: attempt.id },
+            data: { status: "skipped", reason: "replied" },
+          }),
+          prisma.whatsappAutoSend.update({
+            where: { id: legacy.id },
+            data: { status: "skipped", reason: "replied" },
+          }),
+        ]);
+        return;
+      }
+      const template = await approvedTemplate(FOLLOW_UP_TEMPLATE);
+      if (!template) {
+        await prisma.$transaction(async (tx) => {
+          await ensureOwnerTask(tx, {
+            leadId: attempt.flow.leadId,
+            title: autoTaskTitle.followUpBlocked("template_not_approved"),
+          });
+          await tx.whatsappEnquiryAttempt.update({
+            where: { id: attempt.id },
+            data: { status: "blocked", reason: "template_not_approved" },
+          });
+          await tx.whatsappAutoSend.update({
+            where: { id: legacy.id },
+            data: { status: "blocked", reason: "template_not_approved" },
+          });
+        });
+        return;
+      }
+      const c = await autoConversation(attempt.flow.contactId, attempt.flow.address);
+      const params = await autoParams(attempt.flow.leadId);
+      const names = (template.variables as { name: string }[]).map((value) => value.name);
+      const sent = await sendAndRecord({
+        conversationId: c.id,
+        to: c.whatsappUserId ?? attempt.flow.address,
+        body: fillTemplate(template.body, params),
+        sentBy: "system",
+        onQueued: async (messageId) => {
+          await prisma.$transaction([
+            prisma.whatsappEnquiryAttempt.update({
+              where: { id: attempt.id },
+              data: { status: "sending", messageId },
+            }),
+            prisma.whatsappAutoSend.update({
+              where: { id: legacy.id },
+              data: { status: "sending", messageId },
+            }),
+          ]);
+        },
+        template: {
+          name: template.name,
+          language: template.language,
+          params: names.map((name) => ({
+            name,
+            value: (params as Record<string, string>)[name] ?? "",
+          })),
+          category: template.category,
+        },
+      }).catch(async (error: unknown) => {
+        const reason = error instanceof Error ? error.message.slice(0, 300) : "failed";
+        await prisma.$transaction([
+          prisma.whatsappEnquiryAttempt.updateMany({
+            where: { id: attempt.id, status: "sending" },
+            data: { status: "pending", reason },
+          }),
+          prisma.whatsappAutoSend.updateMany({
+            where: { id: legacy.id, status: "sending" },
+            data: { status: "pending", reason },
+          }),
+        ]);
+        throw error;
+      });
+      await prisma.$transaction([
+        prisma.whatsappEnquiryAttempt.update({
+          where: { id: attempt.id },
+          data: { status: "sent", sentAt: sent.createdAt },
+        }),
+        prisma.whatsappAutoSend.update({
+          where: { id: legacy.id },
+          data: { status: "sent", sentAt: sent.createdAt },
+        }),
+      ]);
+    },
+
+    async markFlowFailed(flowId: string, attemptId: string) {
+      const attempt = await prisma.whatsappEnquiryAttempt.findFirst({
+        where: { id: attemptId, flowId },
+        include: { flow: true },
+      });
+      if (!attempt || ["sent", "blocked", "skipped"].includes(attempt.status)) return;
+      await prisma.$transaction(async (tx) => {
+        await ensureOwnerTask(tx, {
+          leadId: attempt.flow.leadId,
+          title: autoTaskTitle.failed(attempt.kind as AutoKind),
+        });
+        await tx.whatsappEnquiryAttempt.update({
+          where: { id: attempt.id },
+          data: { status: "failed", reason: "retry_exhausted" },
+        });
+      });
     },
 
     /**
@@ -835,7 +1594,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
             deps.consent.badges(prisma, row.contactId),
             approvedTemplate(FIRST_REPLY_TEMPLATE),
             deps.budget.canSpend("meta", now),
-            lastAutoReplyAt(row.e164, leadId),
+            lastAutoReplyAt(row.e164, row.id),
             prisma.conversation.findUnique({ where: { e164: row.e164 } }),
           ]);
         const decision = decideFirstReply({
@@ -999,7 +1758,66 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       const msg = await prisma.message.findUnique({ where: { waMessageId: s.id } });
       if (!msg) return;
       if (s.status === "failed") {
+        await deps.budget.releaseMeta(msg.id);
         const e = s.errors?.[0];
+        const flowAttempt = await prisma.whatsappEnquiryAttempt.findFirst({
+          where: { messageId: msg.id },
+        });
+        if (flowAttempt)
+          await prisma.whatsappEnquiryAttempt.update({
+            where: { id: flowAttempt.id },
+            data: { status: "failed", reason: e ? String(e.code) : "delivery_failed" },
+          });
+        if (e) {
+          const action = providerErrorAction(e.code);
+          if (action === "retry_24h") {
+            const retryAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+            await prisma.conversation.update({
+              where: { id: msg.conversationId },
+              data: { retryAfter: retryAt },
+            });
+            const attempt = await prisma.whatsappEnquiryAttempt.findFirst({
+              where: { messageId: msg.id },
+            });
+            if (attempt) {
+              await prisma.whatsappEnquiryAttempt.update({
+                where: { id: attempt.id },
+                data: { status: "pending", retryAt, reason: String(e.code) },
+              });
+              if (attempt.kind === "first_reply")
+                await deps
+                  .queue()
+                  .send(
+                    jobNames.whatsappFlowFirstReply,
+                    { flowId: attempt.flowId, attemptId: attempt.id, kind: "first_reply" },
+                    { startAfter: retryAt, deadLetter: jobNames.whatsappFlowFailed },
+                  );
+              else
+                await deps
+                  .queue()
+                  .send(
+                    jobNames.whatsappFlowFollowUp,
+                    { flowId: attempt.flowId, attemptId: attempt.id, kind: "follow_up" },
+                    { startAfter: retryAt, deadLetter: jobNames.whatsappFlowFailed },
+                  );
+            }
+          }
+          if (action === "pause_automatic")
+            await prisma.integrationState.upsert({
+              where: { provider: PROVIDER },
+              create: {
+                provider: PROVIDER,
+                status: "degraded",
+                automaticPaused: true,
+                pauseReason: `Meta error ${e.code}`,
+              },
+              update: {
+                status: "degraded",
+                automaticPaused: true,
+                pauseReason: `Meta error ${e.code}`,
+              },
+            });
+        }
         await prisma.$transaction(async (tx) => {
           await tx.message.update({
             where: { id: msg.id },
@@ -1013,6 +1831,10 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
           }
         });
       } else if (order.indexOf(s.status) > order.indexOf(msg.status)) {
+        if (s.status === "delivered" || s.status === "read") {
+          const deliveredAt = new Date(Number(s.timestamp) * 1000 || Date.now());
+          await deps.budget.settleMeta(msg.id, deliveredAt);
+        }
         await prisma.message.update({ where: { id: msg.id }, data: { status: s.status } });
       } else return;
       await prisma.$transaction(async (tx) => {
@@ -1033,7 +1855,13 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
           "conflict",
           "The 24-hour window has closed. Send an approved template instead.",
         );
-      if (await deps.consent.isSuppressed(prisma, { e164: c.e164 }, "whatsapp"))
+      if (
+        await deps.consent.isSuppressed(
+          prisma,
+          { e164: c.e164, whatsappUserId: c.whatsappUserId },
+          "whatsapp",
+        )
+      )
         throw new AppError("conflict", "This contact has asked us to stop.");
       await prisma.$transaction(async (tx) => {
         await tx.conversation.update({
@@ -1054,7 +1882,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       });
       return sendAndRecord({
         conversationId,
-        to: c.e164,
+        to: c.whatsappUserId ?? c.e164,
         body,
         sentBy: "user",
         sentById: meta.actorId,
@@ -1094,21 +1922,55 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         include: { phones: { orderBy: { primary: "desc" } } },
       });
       if (!contact) throw notFound("Contact");
-      const e164 = conversation?.e164 ?? contact.phones[0]?.e164;
-      if (!e164) throw new AppError("conflict", "This contact has no phone number.");
-      if (await deps.consent.isSuppressed(prisma, { e164 }, "whatsapp"))
+      const address =
+        conversation?.whatsappUserId ??
+        conversation?.e164 ??
+        contact.whatsappUserId ??
+        contact.phones[0]?.e164;
+      if (!address) throw new AppError("conflict", "This contact has no WhatsApp address.");
+      if (
+        await deps.consent.isSuppressed(
+          prisma,
+          {
+            e164: conversation?.e164 ?? contact.phones[0]?.e164,
+            whatsappUserId: conversation?.whatsappUserId ?? contact.whatsappUserId,
+          },
+          "whatsapp",
+        )
+      )
         throw new AppError("conflict", "This contact has asked us to stop.");
       const badges = await deps.consent.badges(prisma, contactId);
       const windowOpen = isWindowOpen(conversation?.windowExpiresAt ?? null, new Date());
-      if (badges.whatsapp !== "active" && !windowOpen)
+      if (template.purpose === "promotional") {
+        const promotional = await prisma.consent.findFirst({
+          where: {
+            contactId,
+            channel: "whatsapp",
+            purpose: "promotional",
+            withdrawnAt: null,
+            source: { in: ["whatsapp", "email"] },
+            sourceRef: { not: null },
+            wordingText: { not: "" },
+          },
+        });
+        if (!promotional)
+          throw new AppError("conflict", "Promotional WhatsApp requires written customer opt-in.");
+      } else if (badges.whatsapp !== "active" && !windowOpen)
         throw new AppError(
           "conflict",
           "This contact has no WhatsApp opt-in. Templates go only to people who chose WhatsApp.",
         );
 
+      const conversationKey = contact.phones[0]?.e164 ?? `bsuid:${contact.whatsappUserId}`;
       conversation ??= await prisma.conversation.upsert({
-        where: { e164 },
-        create: { contactId, e164, status: "human", assigneeId: meta.actorId ?? null },
+        where: { e164: conversationKey },
+        create: {
+          contactId,
+          e164: conversationKey,
+          whatsappUserId: contact.whatsappUserId,
+          status: "human",
+          assigneeId: meta.actorId ?? null,
+        },
         update: {},
       });
       const params = vars.map((name) => ({ name, value: input.params[name]?.trim() ?? "" }));
@@ -1121,7 +1983,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       });
       return sendAndRecord({
         conversationId: conversation.id,
-        to: e164,
+        to: address,
         body: fillTemplate(template.body, input.params),
         sentBy: "user",
         sentById: meta.actorId,

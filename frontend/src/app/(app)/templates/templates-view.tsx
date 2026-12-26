@@ -281,6 +281,7 @@ export function TemplatesView() {
                       <TableHead>Template</TableHead>
                       <TableHead>Language</TableHead>
                       <TableHead>Category</TableHead>
+                      <TableHead>Purpose</TableHead>
                       <TableHead>Status</TableHead>
                       <TableHead>Text</TableHead>
                       <TableHead>
@@ -296,6 +297,7 @@ export function TemplatesView() {
                           {languageLabels[t.language as Language] ?? t.language}
                         </TableCell>
                         <TableCell className="text-13">{t.category.toLowerCase()}</TableCell>
+                        <TableCell className="text-13 capitalize">{t.purpose}</TableCell>
                         <TableCell className="min-w-40 whitespace-normal">
                           <StatusBadge status={t.status} />
                           {t.rejectedReason ? (

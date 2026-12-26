@@ -15,6 +15,7 @@ import {
   isWindowOpen,
   isWithinHours,
   mentionsPrice,
+  providerErrorAction,
   templateLanguageFor,
   templateProblems,
   windowExpiry,
@@ -45,6 +46,8 @@ describe("opt-out keywords (§3.2, §11.2)", () => {
     "बंद करो",
     "रोको",
     "ನಿಲ್ಲಿಸಿ",
+    "நிறுத்து",
+    "ఆపు",
     "stop messaging me",
   ])("treats %j as an opt-out", (text) => {
     expect(isOptOut(text, keywords)).toBe(true);
@@ -58,6 +61,18 @@ describe("opt-out keywords (§3.2, §11.2)", () => {
     null,
   ])("does not treat %j as an opt-out", (text) => {
     expect(isOptOut(text, keywords)).toBe(false);
+  });
+});
+
+describe("Meta provider errors", () => {
+  it("maps retry, consent, pause and backoff codes centrally", () => {
+    expect(providerErrorAction(131049)).toBe("retry_24h");
+    expect(providerErrorAction(131050)).toBe("withdraw_promotional");
+    expect(providerErrorAction(131048)).toBe("pause_automatic");
+    expect(providerErrorAction(131064)).toBe("pause_automatic");
+    expect(providerErrorAction(131056)).toBe("retry_backoff");
+    expect(providerErrorAction(130429)).toBe("retry_backoff");
+    expect(providerErrorAction(131026)).toBe("fail");
   });
 });
 

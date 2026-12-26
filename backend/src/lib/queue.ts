@@ -46,6 +46,15 @@ export const jobNames = {
   whatsappFollowUp: "whatsapp.follow-up",
   /** A first reply or follow-up that failed after every retry: the owner gets a task. */
   whatsappAutoFailed: "whatsapp.auto-failed",
+  whatsappFlowFirstReply: "whatsapp.flow-first-reply",
+  whatsappFlowFollowUp: "whatsapp.flow-follow-up",
+  whatsappFlowFailed: "whatsapp.flow-failed",
+  dailySummary: "operations.daily-summary",
+  webhookRedrive: "webhooks.redrive",
+  integrationsHealth: "integrations.health",
+  budgetsCheck: "budgets.check",
+  templatesSync: "meta.templates-sync",
+  backupsVerify: "backups.verify",
 } as const;
 export type JobName = (typeof jobNames)[keyof typeof jobNames];
 export type JobData = {
@@ -65,6 +74,15 @@ export type JobData = {
   [jobNames.whatsappFirstReply]: { leadId: string; kind: "first_reply" };
   [jobNames.whatsappFollowUp]: { leadId: string; kind: "follow_up" };
   [jobNames.whatsappAutoFailed]: { leadId: string; kind: AutoSendKind };
+  [jobNames.whatsappFlowFirstReply]: { flowId: string; attemptId: string; kind: "first_reply" };
+  [jobNames.whatsappFlowFollowUp]: { flowId: string; attemptId: string; kind: "follow_up" };
+  [jobNames.whatsappFlowFailed]: { flowId: string; attemptId: string; kind: AutoSendKind };
+  [jobNames.dailySummary]: Record<string, never>;
+  [jobNames.webhookRedrive]: Record<string, never>;
+  [jobNames.integrationsHealth]: Record<string, never>;
+  [jobNames.budgetsCheck]: Record<string, never>;
+  [jobNames.templatesSync]: Record<string, never>;
+  [jobNames.backupsVerify]: Record<string, never>;
 };
 export type AutoSendKind = "first_reply" | "follow_up";
 export type JobHandlers = { [K in JobName]: (data: JobData[K]) => Promise<void> };
@@ -157,6 +175,24 @@ export async function startWorkers(
   await boss.schedule(jobNames.dialerSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.recordingRetention, RETENTION_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.sourcingTick, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.dailySummary, "0 9 * * *", {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.webhookRedrive, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.integrationsHealth, "*/15 * * * *", {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.budgetsCheck, "0 * * * *", {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.templatesSync, "0 * * * *", {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.backupsVerify, "0 8 * * *", {}, { tz: "Asia/Kolkata" });
+}
+
+export async function enqueueMissedSchedules(queue: JobQueue, now = new Date()): Promise<void> {
+  const ist = new Date(now.getTime() + 330 * 60_000);
+  const minutes = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  await queue.send(jobNames.webhookRedrive, {});
+  await queue.send(jobNames.integrationsHealth, {});
+  await queue.send(jobNames.budgetsCheck, {});
+  await queue.send(jobNames.templatesSync, {});
+  if (minutes >= 8 * 60) await queue.send(jobNames.backupsVerify, {});
+  if (minutes >= 9 * 60) await queue.send(jobNames.dailySummary, {});
+  if (minutes >= 2 * 60 + 30) await queue.send(jobNames.recordingRetention, {});
 }
 
 export type ScheduledJob = { name: JobName; data: unknown; opts: SendOptions };

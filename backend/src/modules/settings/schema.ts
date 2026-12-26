@@ -1,5 +1,6 @@
 import {
   callModeSchema,
+  defaultOptOutKeywords,
   defaultLanguageStates,
   languageStatesSchema,
   leadStageSchema,
@@ -219,7 +220,7 @@ export const whatsappSchema = z.object({
 export type WhatsappSettings = z.infer<typeof whatsappSchema>;
 
 export const defaultWhatsapp: WhatsappSettings = {
-  optOutKeywords: ["STOP", "UNSUBSCRIBE", "बंद करो", "रोको", "ನಿಲ್ಲಿಸಿ"],
+  optOutKeywords: [...defaultOptOutKeywords],
   optOutConfirmation:
     "You won't get any more messages or calls from Aeterna Tech Labs. If you change your mind, email info@aeternatechlabs.com.",
   outOfHoursReply:

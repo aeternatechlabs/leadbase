@@ -297,6 +297,94 @@ model Setting {
   @@map("settings")
 }
 
+/// Persisted provider health and WhatsApp account state (OUTREACH-BLUEPRINT §7.2, §9.2).
+model IntegrationState {
+  id              String    @id @default(cuid())
+  provider        String    @unique
+  status          String    @default("unknown")
+  detail          String?
+  checkedAt       DateTime?
+  failedAt        DateTime?
+  alertedAt       DateTime?
+  qualityRating   String?
+  messagingLimit  String?
+  automaticPaused Boolean   @default(false)
+  pauseReason     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@map("integration_states")
+}
+
+model IntegrationIncident {
+  id               String    @id @default(cuid())
+  provider         String
+  subject          String
+  state            String
+  detail           String?
+  episodeKey       String?
+  incidentSequence Int       @default(0)
+  openedAt         DateTime?
+  recoveredAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([provider, subject])
+  @@index([provider, recoveredAt])
+  @@map("integration_incidents")
+}
+
+model ScheduledJobRun {
+  id          String    @id @default(cuid())
+  slotKey     String    @unique
+  job         String
+  slot        String
+  status      String    @default("running")
+  attempts    Int       @default(1)
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([job, slot])
+  @@map("scheduled_job_runs")
+}
+
+model SystemMailDelivery {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  kind        String
+  slot        String
+  recipient   String?
+  recipients  String[]  @default([])
+  subjectIds  String[]  @default([])
+  status      String    @default("pending")
+  attempts    Int       @default(0)
+  attemptedAt DateTime?
+  sentAt      DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([kind, slot, status])
+  @@map("system_mail_deliveries")
+}
+
+model SystemAlert {
+  id                    String    @id @default(cuid())
+  incidentKey           String    @unique
+  kind                  String
+  title                 String
+  detail                String?
+  inAppDeliveredAt      DateTime?
+  emailDeliveredAt      DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("system_alerts")
+}
+
 /// Raw inbound webhook payloads. A duplicate eventKey is ignored, so retries never repeat actions (§4.1).
 model WebhookEvent {
   id          String             @id @default(cuid())
@@ -304,13 +392,36 @@ model WebhookEvent {
   eventKey    String             @unique
   payload     Json
   status      WebhookEventStatus @default(received)
-  error       String?
-  processedAt DateTime?
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
+  error        String?
+  lastQueuedAt DateTime?
+  attempts     Int                @default(0)
+  processedAt  DateTime?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  workItems    WebhookWorkItem[]
 
   @@index([provider, status])
   @@map("webhook_events")
+}
+
+model WebhookWorkItem {
+  id                  String       @id @default(cuid())
+  eventId             String
+  providerKey         String
+  kind                String
+  pendingAction       Json
+  state               String       @default("pending")
+  processingStartedAt DateTime?
+  attempts            Int          @default(0)
+  error               String?
+  terminalAt          DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  event               WebhookEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, providerKey])
+  @@index([state, processingStartedAt])
+  @@map("webhook_work_items")
 }
 
 /// Vobiz V3 signature nonces seen in the last 5 minutes (§4.3). A replayed nonce is refused.
@@ -328,6 +439,7 @@ model WebhookNonce {
 
 enum WebhookEventStatus {
   received
+  processing
   processed
   failed
 }
@@ -400,6 +512,8 @@ model Contact {
   doNotRecord         Boolean          @default(false)
   /// Existing relationship basis under TCCCPR §2(bb)(i). Set when a lead is Won (§10).
   existingClient      Boolean          @default(false)
+  /// Meta's business-scoped WhatsApp user id (OUTREACH-BLUEPRINT W1).
+  whatsappUserId      String?          @unique
   ownerId             String?
   /// A key from @leadbase/shared leadSources
   source              String
@@ -500,6 +614,7 @@ model Lead {
   campaignRows       CampaignMember[]
   calls              Call[]
   autoSends          WhatsappAutoSend[]
+  enquiryFlows       WhatsappEnquiryFlow[]
 
   businessLine BusinessLine? @relation(fields: [businessLineId], references: [id])
 
@@ -553,8 +668,15 @@ model Task {
   status        TaskStatus @default(open)
   completedAt   DateTime?
   /// When the "due in 15 minutes" notice was sent, so it is sent once (§14).
-  dueNotifiedAt DateTime?
-  contactId     String?
+  dueNotifiedAt       DateTime?
+  priority            String     @default("normal")
+  source              String?
+  sourceRef           String?
+  escalateAt          DateTime?
+  escalationAlertedAt DateTime?
+  escalationHandledAt DateTime?
+  reassignedAt        DateTime?
+  contactId           String?
   leadId        String?
   /// Phase 8A: a prospect's callback (§11.5)
   prospectId    String?
@@ -567,6 +689,8 @@ model Task {
   lead          Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([assigneeId, status, dueAt])
+  @@index([status, source, priority, dueAt])
+  @@index([status, source, escalateAt])
   @@index([contactId])
   @@index([leadId])
   @@map("tasks")
@@ -631,9 +755,10 @@ model Consent {
 
 /// Suppressed numbers and addresses. Checked before any outbound message or call (§4.1).
 model Suppression {
-  id          String   @id @default(cuid())
-  e164        String?
-  emailKey    String?
+  id             String   @id @default(cuid())
+  e164           String?
+  emailKey       String?
+  whatsappUserId String?
   /// Channels from @leadbase/shared consentChannels; a contact-wide stop lists all of them.
   channels    String[]
   reason      String
@@ -643,6 +768,7 @@ model Suppression {
   updatedAt   DateTime @updatedAt
 
   @@index([e164])
+  @@index([whatsappUserId])
   @@index([emailKey])
   @@map("suppressions")
 }
@@ -675,8 +801,11 @@ model File {
 model Conversation {
   id              String             @id @default(cuid())
   contactId       String
-  /// The customer's WhatsApp number, E.164
+  /// The customer's WhatsApp number, E.164, or an internal bsuid:<id> address key.
   e164            String             @unique
+  whatsappUserId  String?            @unique
+  prospectId      String?
+  retryAfter      DateTime?
   /// The 24-hour customer service window (§3.3). Free-form sends are allowed only before this.
   windowExpiresAt DateTime?
   status          ConversationStatus @default(ai)
@@ -688,6 +817,7 @@ model Conversation {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   contact         Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  prospect        Prospect?          @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   assignee        User?              @relation("ConversationAssignee", fields: [assigneeId], references: [id])
   messages        Message[]
   handoffs        Handoff[]
@@ -696,6 +826,7 @@ model Conversation {
   @@index([status, lastMessageAt])
   @@index([assigneeId])
   @@index([contactId])
+  @@index([prospectId])
   @@map("conversations")
 }
 
@@ -721,16 +852,24 @@ model Message {
   /// "customer" | "ai" | "user" | "system"
   sentBy         String
   sentById       String?
-  templateName   String?
-  templateLang   String?
+  templateName      String?
+  templateLang      String?
+  prospectId        String?
+  budgetAmountMicro Int?
+  budgetHeldDay     String?
+  budgetHeldAt      DateTime?
+  budgetSettledAt   DateTime?
+  budgetReleasedAt  DateTime?
   error          String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  prospect       Prospect?    @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   mediaFile      File?        @relation(fields: [mediaFileId], references: [id])
   sender         User?        @relation("MessageSender", fields: [sentById], references: [id])
 
   @@index([conversationId, createdAt])
+  @@index([prospectId])
   @@map("messages")
 }
 
@@ -765,6 +904,42 @@ model WhatsappAutoSend {
   @@map("whatsapp_auto_sends")
 }
 
+model WhatsappEnquiryFlow {
+  id        String                    @id @default(cuid())
+  sourceRef String                    @unique
+  leadId    String
+  contactId String
+  address   String
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @updatedAt
+  lead      Lead                      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  attempts  WhatsappEnquiryAttempt[]
+
+  @@index([leadId])
+  @@index([contactId])
+  @@map("whatsapp_enquiry_flows")
+}
+
+model WhatsappEnquiryAttempt {
+  id                String               @id @default(cuid())
+  flowId            String
+  kind              String
+  status            String               @default("pending")
+  reason            String?
+  messageId         String?
+  budgetAmountMicro Int?
+  retryAt           DateTime?
+  sentAt            DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  flow              WhatsappEnquiryFlow  @relation(fields: [flowId], references: [id], onDelete: Cascade)
+
+  @@unique([flowId, kind])
+  @@index([status, retryAt])
+  @@index([messageId])
+  @@map("whatsapp_enquiry_attempts")
+}
+
 /// Message templates (§3.3), one row per name and language.
 model Template {
   id             String    @id @default(cuid())
@@ -773,6 +948,8 @@ model Template {
   language       String
   /// UTILITY | MARKETING | AUTHENTICATION, as Meta returns it
   category       String
+  purpose        String    @default("service")
+  qualityScore   String?
   /// DRAFT (not submitted) | PENDING | APPROVED | REJECTED | PAUSED | DISABLED
   status         String    @default("DRAFT")
   body           String
@@ -1142,6 +1319,51 @@ model CallTranscript {
 
 // ---------- Lead sourcing (Phase 8A, §11.5) ----------
 
+model SalesRoutingRule {
+  id                 String       @id @default(cuid())
+  businessLineId     String       @unique
+  mode               String       @default("unassigned")
+  userIds            String[]     @default([])
+  firstResponseHours Int          @default(2)
+  lastAssigneeId     String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  businessLine       BusinessLine @relation(fields: [businessLineId], references: [id], onDelete: Cascade)
+
+  @@map("sales_routing_rules")
+}
+
+model SalesRoutingReceipt {
+  id             String       @id @default(cuid())
+  key            String       @unique
+  businessLineId String
+  result         Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  businessLine   BusinessLine @relation(fields: [businessLineId], references: [id], onDelete: Cascade)
+
+  @@index([businessLineId])
+  @@map("sales_routing_receipts")
+}
+
+model IntakeIdentityConflict {
+  id             String    @id @default(cuid())
+  provider       String
+  sourceRef      String
+  emailContactId String
+  phoneContactId String
+  state          String    @default("open")
+  reviewTaskId   String?
+  notificationId String?
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([provider, sourceRef])
+  @@index([state, createdAt])
+  @@map("intake_identity_conflicts")
+}
+
 /// A business line with its own pipeline stages (§10). Admins manage them in Settings.
 model BusinessLine {
   id          String        @id @default(cuid())
@@ -1161,7 +1383,9 @@ model BusinessLine {
   updatedAt   DateTime      @updatedAt
   leads       Lead[]
   searches    SavedSearch[]
-  prospects   Prospect[]
+  prospects       Prospect[]
+  salesRoutingRule SalesRoutingRule?
+  routingReceipts  SalesRoutingReceipt[]
 
   @@map("business_lines")
 }
@@ -1509,6 +1733,8 @@ model Prospect {
   movements          ProspectMovement[]
   assignments        ProspectAssignment[]
   obligations        WorkObligation[]
+  conversations      Conversation[]
+  messages           Message[]
 
   @@unique([businessLineId, placeId])
   @@index([strictTeamId, status, territoryId, expiresAt])
@@ -1558,6 +1784,7 @@ model BudgetLedger {
   /// The IST calendar day, YYYY-MM-DD
   day        String
   amount     BigInt    @default(0)
+  heldAmount BigInt    @default(0)
   /// When the 80% and 100% alerts went out, so each is sent once a day
   alert80At  DateTime?
   alert100At DateTime?

@@ -24,6 +24,7 @@ export type Integrations = {
   /** Sarvam text-to-speech for the recording notice clips (§3.4); null falls back to Vobiz voices. */
   tts: SpeechModel | null;
   store: ObjectStore;
+  backupStore?: ObjectStore | null;
   /** Apify for lead sourcing (§11.5); null until APIFY_TOKEN is set. */
   network?: NetworkAdapter;
   apify: ApifyClient | null;
@@ -36,6 +37,7 @@ export type Integrations = {
     vobiz: boolean;
     plivo?: boolean;
     apify?: boolean;
+    backups?: boolean;
   };
 };
 
@@ -125,6 +127,18 @@ export function integrationsFromEnv(env: Env): Integrations {
             bucket: env.R2_BUCKET_FILES,
           })
         : createMemoryStore(),
+    backupStore:
+      env.R2_ACCOUNT_ID &&
+      env.R2_BUCKET_BACKUPS &&
+      env.R2_BACKUPS_ACCESS_KEY_ID &&
+      env.R2_BACKUPS_SECRET_ACCESS_KEY
+        ? createR2Store({
+            accountId: env.R2_ACCOUNT_ID,
+            accessKeyId: env.R2_BACKUPS_ACCESS_KEY_ID,
+            secretAccessKey: env.R2_BACKUPS_SECRET_ACCESS_KEY,
+            bucket: env.R2_BUCKET_BACKUPS,
+          })
+        : null,
     configured: {
       meta: metaReady,
       gemini: Boolean(env.GEMINI_API_KEY),
@@ -133,6 +147,12 @@ export function integrationsFromEnv(env: Env): Integrations {
       vobiz: vobiz !== null,
       plivo: plivo !== null,
       apify: Boolean(env.APIFY_TOKEN),
+      backups: Boolean(
+        env.R2_ACCOUNT_ID &&
+        env.R2_BUCKET_BACKUPS &&
+        env.R2_BACKUPS_ACCESS_KEY_ID &&
+        env.R2_BACKUPS_SECRET_ACCESS_KEY,
+      ),
     },
   };
 }
@@ -152,6 +172,7 @@ export const noIntegrations = (): Integrations => ({
   tts: null,
   apify: null,
   store: createMemoryStore(),
+  backupStore: null,
   configured: { meta: false, gemini: false, sarvam: false, r2: false, vobiz: false, plivo: false },
 });
 

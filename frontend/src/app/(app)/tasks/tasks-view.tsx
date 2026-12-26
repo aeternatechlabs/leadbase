@@ -173,6 +173,11 @@ function TasksMobileList({
                     )}
                   >
                     {t.title}
+                    {t.source === "website_enquiry" ? (
+                      <span className="ml-2 inline-flex align-middle">
+                        <Badge tone="warning">Enquiry</Badge>
+                      </span>
+                    ) : null}
                   </p>
                   <Badge tone={done ? "success" : due.overdue ? "danger" : "neutral"}>
                     {done ? "Done" : due.overdue ? "Overdue" : "Open"}
@@ -184,7 +189,14 @@ function TasksMobileList({
                   </span>
                   {visible("assignee") ? <span>{t.assignee.name}</span> : null}
                 </p>
-                {visible("contact") && t.contact ? (
+                {visible("contact") && t.source === "website_enquiry" && t.lead ? (
+                  <Link
+                    href={`/leads/detail/?id=${t.lead.id}`}
+                    className="mt-1 inline-block text-13 font-medium text-primary hover:underline"
+                  >
+                    Open enquiry
+                  </Link>
+                ) : visible("contact") && t.contact ? (
                   <Link
                     href={`/contacts/detail/?id=${t.contact.id}`}
                     className="mt-1 inline-block text-13 font-medium text-primary hover:underline"
@@ -571,6 +583,11 @@ export function TasksView() {
                           >
                             {t.title}
                           </span>
+                          {t.source === "website_enquiry" ? (
+                            <span className="ml-2 inline-flex align-middle">
+                              <Badge tone="warning">Enquiry</Badge>
+                            </span>
+                          ) : null}
                         </TableCell>
                         {cols.isVisible("type") ? (
                           <TableCell>{taskTypeLabels[t.type as TaskType]}</TableCell>

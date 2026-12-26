@@ -103,6 +103,61 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
       return renewals.length;
     },
 
+    async recordPromotionalWhatsapp(messageId: string, meta: AuditMeta) {
+      return prisma.$transaction(async (tx) => {
+        const message = await tx.message.findUnique({
+          where: { id: messageId },
+          include: { conversation: { include: { contact: true } } },
+        });
+        if (
+          !message ||
+          message.direction !== "in" ||
+          message.sentBy !== "customer" ||
+          !message.body?.trim()
+        )
+          throw new AppError("validation_failed", "Choose a written inbound customer message.");
+        const contact = message.conversation.contact;
+        if (
+          await this.isSuppressed(
+            tx,
+            {
+              e164: message.conversation.e164,
+              whatsappUserId: message.conversation.whatsappUserId,
+            },
+            "whatsapp",
+          )
+        )
+          throw new AppError("conflict", "This contact is suppressed from WhatsApp.");
+        const sourceRef = message.id;
+        const existing = await tx.consent.findFirst({
+          where: { contactId: contact.id, channel: "whatsapp", purpose: "promotional", sourceRef },
+        });
+        if (existing) return existing;
+        const consent = await tx.consent.create({
+          data: {
+            contactId: contact.id,
+            channel: "whatsapp",
+            purpose: "promotional",
+            basis: null,
+            expiresAt: null,
+            wordingVersion: "inbound-message",
+            wordingText: message.body,
+            source: "whatsapp",
+            sourceRef,
+            grantedAt: message.createdAt,
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "consent.promotional_whatsapp_recorded",
+          entity: "consent",
+          entityId: consent.id,
+          after: { contactId: contact.id, sourceRef },
+        });
+        return consent;
+      });
+    },
+
     /** A lead stage change that starts a longer basis (§3.1). */
     async applyStage(tx: Tx, contactId: string, stage: LeadStage, at: Date, leadId: string) {
       const rules = await settings.compliance(tx);
@@ -180,6 +235,17 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
             contactId,
             createdById: meta.actorId ?? null,
           })),
+          ...(contact.whatsappUserId
+            ? [
+                {
+                  whatsappUserId: contact.whatsappUserId,
+                  channels,
+                  reason,
+                  contactId,
+                  createdById: meta.actorId ?? null,
+                },
+              ]
+            : []),
           ...(contact.emailKey
             ? [
                 {
@@ -211,12 +277,17 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
     /** True when a phone or email is on the suppression list for the channel (§4.1). */
     async isSuppressed(
       db: PrismaClient | Tx,
-      target: { e164?: string | null; emailKey?: string | null },
+      target: {
+        e164?: string | null;
+        emailKey?: string | null;
+        whatsappUserId?: string | null;
+      },
       channel: ConsentChannel,
     ): Promise<boolean> {
       const or: Prisma.SuppressionWhereInput[] = [];
       if (target.e164) or.push({ e164: target.e164 });
       if (target.emailKey) or.push({ emailKey: target.emailKey });
+      if (target.whatsappUserId) or.push({ whatsappUserId: target.whatsappUserId });
       if (!or.length) return false;
       const hit = await db.suppression.findFirst({
         where: { OR: or, channels: { has: channel } },

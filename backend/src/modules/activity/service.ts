@@ -14,6 +14,7 @@ import {
 } from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { NotificationService } from "../notifications/service.js";
+import type { SalesRoutingService } from "../sales-routing/service.js";
 
 // Notes and tasks (MASTER-PLAN §10). Both hang off a contact and optionally a lead. Access follows
 // the contact: you may add a note or task where you may write the contact.
@@ -52,7 +53,17 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  */
 export async function ensureOwnerTask(
   tx: Prisma.TransactionClient,
-  input: { leadId: string; title: string; type?: TaskType },
+  input: {
+    leadId: string;
+    title: string;
+    type?: TaskType;
+    assigneeId?: string;
+    dueAt?: Date;
+    priority?: string;
+    source?: string;
+    sourceRef?: string;
+    escalateAt?: Date;
+  },
 ): Promise<{ id: string; created: boolean } | null> {
   const title = input.title.slice(0, 200);
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`owner-task:${input.leadId}:${title}`}))`;
@@ -67,6 +78,7 @@ export async function ensureOwnerTask(
   });
   if (!lead) return null;
   const assigneeId =
+    input.assigneeId ??
     lead.ownerId ??
     lead.contact.ownerId ??
     (
@@ -85,7 +97,11 @@ export async function ensureOwnerTask(
     data: {
       type: input.type ?? "follow_up",
       title,
-      dueAt: new Date(),
+      dueAt: input.dueAt ?? new Date(),
+      priority: input.priority ?? "normal",
+      source: input.source,
+      sourceRef: input.sourceRef,
+      escalateAt: input.escalateAt,
       assigneeId,
       contactId: lead.contactId,
       leadId: input.leadId,
@@ -200,6 +216,7 @@ export function istToday(now = new Date()): Date {
 
 const taskInclude = {
   contact: { select: { id: true, name: true } },
+  lead: { select: { id: true } },
   /** Phase 8A: a prospect's callback (§11.5) */
   prospect: { select: { id: true, name: true } },
   assignee: { select: { id: true, name: true } },
@@ -252,7 +269,15 @@ export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.Task
 
 /** Open tasks sort by due date; done tasks by when they were finished, newest first. */
 function taskOrder(q: Partial<TaskQuery>): Prisma.TaskOrderByWithRelationInput[] {
-  const sort = q.sort ?? (q.status === "done" ? "-completedAt" : "dueAt");
+  const explicit = q.sort;
+  if (!explicit && q.status !== "done")
+    return [
+      { source: { sort: "desc", nulls: "last" } },
+      { priority: "asc" },
+      { dueAt: "asc" },
+      { id: "asc" },
+    ];
+  const sort = explicit ?? "-completedAt";
   const field = sort.replace("-", "") as "dueAt" | "createdAt" | "title" | "completedAt";
   const dir = sort.startsWith("-") ? "desc" : "asc";
   if (field === "completedAt")
@@ -260,7 +285,11 @@ function taskOrder(q: Partial<TaskQuery>): Prisma.TaskOrderByWithRelationInput[]
   return [{ [field]: dir }, { id: "asc" }];
 }
 
-export function createActivityService(prisma: PrismaClient, notifications: NotificationService) {
+export function createActivityService(
+  prisma: PrismaClient,
+  notifications: NotificationService,
+  salesRouting?: SalesRoutingService,
+) {
   async function contactFor(auth: AuthContext, contactId: string, leadId?: string | null) {
     const contact = await prisma.contact.findFirst({
       where: { id: contactId, mergedIntoId: null },
@@ -559,7 +588,113 @@ export function createActivityService(prisma: PrismaClient, notifications: Notif
           });
         });
       }
-      return due.length;
+      const overdue = await prisma.task.findMany({
+        where: {
+          status: "open",
+          source: "website_enquiry",
+          dueAt: { lte: now },
+          escalationAlertedAt: null,
+        },
+        include: { assignee: { select: { teamId: true } } },
+        take: 200,
+      });
+      for (const task of overdue) {
+        await prisma.$transaction(async (tx) => {
+          const claimed = await tx.task.updateMany({
+            where: { id: task.id, escalationAlertedAt: null, status: "open" },
+            data: { escalationAlertedAt: now },
+          });
+          if (!claimed.count) return;
+          let recipients = task.assignee.teamId
+            ? await tx.teamManager.findMany({
+                where: { teamId: task.assignee.teamId, user: { status: "active" } },
+                select: { userId: true },
+              })
+            : [];
+          if (!recipients.length)
+            recipients = await tx.user
+              .findMany({
+                where: { status: "active", roleRef: { name: "Admin" } },
+                select: { id: true },
+              })
+              .then((users) => users.map((user) => ({ userId: user.id })));
+          for (const recipient of recipients)
+            await notifications.notify(tx, {
+              userId: recipient.userId,
+              kind: "system",
+              title: `Overdue enquiry: ${task.title}`,
+              link: task.leadId ? `/leads/detail/?id=${task.leadId}` : "/tasks/",
+            });
+        });
+      }
+
+      if (salesRouting) {
+        const escalations = await prisma.task.findMany({
+          where: {
+            status: "open",
+            source: "website_enquiry",
+            escalateAt: { lte: now },
+            escalationHandledAt: null,
+            leadId: { not: null },
+          },
+          include: {
+            lead: { select: { id: true, ownerId: true, contactId: true, businessLineId: true } },
+          },
+          take: 200,
+        });
+        for (const task of escalations) {
+          const lead = task.lead;
+          if (!lead?.businessLineId) continue;
+          const businessLineId = lead.businessLineId;
+          await prisma.$transaction(async (tx) => {
+            const locked = await tx.task.findFirst({
+              where: { id: task.id, status: "open", escalationHandledAt: null },
+            });
+            if (!locked) return;
+            const routed = await salesRouting.route(tx, businessLineId, {
+              idempotencyKey: `enquiry-escalation:${task.id}`,
+              excludeUserId: locked.assigneeId,
+            });
+            if (!routed.ownerId || routed.ownerId === locked.assigneeId) {
+              await tx.task.update({ where: { id: task.id }, data: { escalationHandledAt: now } });
+              return;
+            }
+            const oldOwnerId = lead.ownerId;
+            await tx.task.update({
+              where: { id: task.id },
+              data: {
+                assigneeId: routed.ownerId,
+                dueNotifiedAt: null,
+                escalationHandledAt: now,
+                reassignedAt: now,
+              },
+            });
+            await tx.lead.update({
+              where: { id: lead.id },
+              data: { ownerId: routed.ownerId },
+            });
+            if (oldOwnerId)
+              await tx.contact.updateMany({
+                where: { id: lead.contactId, ownerId: oldOwnerId },
+                data: { ownerId: routed.ownerId },
+              });
+            await notifications.notify(tx, {
+              userId: routed.ownerId,
+              kind: "lead_assigned",
+              title: `Reassigned overdue enquiry: ${task.title}`,
+              link: `/leads/detail/?id=${lead.id}`,
+            });
+            await writeAudit(tx, {
+              action: "enquiry.reassigned",
+              entity: "task",
+              entityId: task.id,
+              before: { ownerId: oldOwnerId, assigneeId: locked.assigneeId },
+              after: { ownerId: routed.ownerId, businessLineId },
+            });
+          });
+        }
+      }
+      return due.length + overdue.length;
     },
   };
 }

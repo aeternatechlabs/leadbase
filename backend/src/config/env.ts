@@ -61,6 +61,9 @@ export const envSchema = z
     R2_ACCESS_KEY_ID: optional(z.string().min(1)),
     R2_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     R2_BUCKET_FILES: z.string().min(1).default("leadbase-files"),
+    R2_BUCKET_BACKUPS: optional(z.string().min(1)),
+    R2_BACKUPS_ACCESS_KEY_ID: optional(z.string().min(1)),
+    R2_BACKUPS_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     // Phase 4: Sarvam Voice Agents (§11.3). Optional like Phase 3's keys.
     SARVAM_API_KEY: optional(z.string().min(20)),
     SARVAM_ORG_ID: optional(z.string().min(1)),

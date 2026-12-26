@@ -151,8 +151,12 @@ describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
   });
 
   it("creates the contact, lead and consents with evidence, and notifies the on-duty assignee", async () => {
-    const agent = await member(admin, "a.gent@aeternatechlabs.com", "Lead gen agent", {
+    const agent = await member(admin, "a.gent@aeternatechlabs.com", "Manager", {
       onDuty: true,
+    });
+    await prisma.salesRoutingRule.update({
+      where: { businessLineId: "bl_tech_services" },
+      data: { mode: "round_robin", userIds: [agent.id] },
     });
     const body = form();
     const res = await sendForm(body);
@@ -212,7 +216,14 @@ describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
     );
     await queue.drain();
     expect(await prisma.contact.count()).toBe(1);
-    expect(await prisma.lead.count()).toBe(2);
+    expect(await prisma.lead.count()).toBe(1);
+    const merged = await prisma.lead.findFirstOrThrow();
+    expect(merged.preferredChannel).toBe("email");
+    expect(
+      await prisma.note.count({
+        where: { leadId: merged.id, body: { startsWith: "Repeat enquiry" } },
+      }),
+    ).toBe(1);
     const wa = await prisma.consent.findFirstOrThrow({ where: { channel: "whatsapp" } });
     expect(wa.renewedAt?.toISOString()).toBe(later);
     expect(wa.expiresAt?.getTime()).toBe(new Date(later).getTime() + 7 * 86_400_000);

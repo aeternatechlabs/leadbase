@@ -3590,6 +3590,7 @@ export function createSourcingService(
     blockLabels,
     /** Automatic call mode can be chosen only with a calling provider connected (§11.5 step 11) */
     automaticAvailable: deps.automaticAvailable,
+    checkBudgetAlerts: (now = new Date()) => budgetAlerts(now),
 
     // ---------- Business lines and agents ----------
 
@@ -3607,18 +3608,24 @@ export function createSourcingService(
         throw new AppError("validation_failed", "Some fields are invalid.", {
           name: ["A business line with this name exists."],
         });
-      const max = await prisma.businessLine.aggregate({ _max: { sortOrder: true } });
-      const line = await prisma.businessLine.create({
-        data: { ...input, sortOrder: (max._max.sortOrder ?? 0) + 1 },
+      return prisma.$transaction(async (tx) => {
+        const max = await tx.businessLine.aggregate({ _max: { sortOrder: true } });
+        const line = await tx.businessLine.create({
+          data: {
+            ...input,
+            sortOrder: (max._max.sortOrder ?? 0) + 1,
+            salesRoutingRule: { create: { mode: "unassigned", userIds: [] } },
+          },
+        });
+        await writeAudit(tx, {
+          ...meta,
+          action: "business_line.created",
+          entity: "business_line",
+          entityId: line.id,
+          after: input,
+        });
+        return line;
       });
-      await writeAudit(prisma, {
-        ...meta,
-        action: "business_line.created",
-        entity: "business_line",
-        entityId: line.id,
-        after: input,
-      });
-      return line;
     },
 
     async updateLine(id: string, input: z.infer<typeof lineInputSchema>, meta: AuditMeta) {

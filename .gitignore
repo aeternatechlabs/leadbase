@@ -64,3 +64,6 @@ docs/archive/ui-overhaul/*.png
 /marketing/qa/perf.json
 /packages/db/.agents/
 /packages/db/skills-lock.json
+
+task-audit/
+.kiro/

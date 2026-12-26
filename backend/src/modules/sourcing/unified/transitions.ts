@@ -138,6 +138,45 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         },
       });
       const lineId = req.lineId ?? locked.businessLineId;
+      const routeConversations = async (toOwnerId: string | null, fromOwnerId: string | null) => {
+        const assigneeId =
+          toOwnerId ??
+          (
+            await tx.user.findFirst({
+              where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+              orderBy: { id: "asc" },
+              select: { id: true },
+            })
+          )?.id ??
+          null;
+        const conversations = await tx.conversation.findMany({
+          where: { prospectId: locked.id },
+          select: { id: true, contactId: true },
+        });
+        for (const conversation of conversations) {
+          await tx.conversation.update({
+            where: { id: conversation.id },
+            data: { status: "human", assigneeId },
+          });
+          if (toOwnerId)
+            await tx.contact.updateMany({
+              where: {
+                id: conversation.contactId,
+                OR: [{ ownerId: null }, ...(fromOwnerId ? [{ ownerId: fromOwnerId }] : [])],
+              },
+              data: { ownerId: toOwnerId },
+            });
+          if (assigneeId)
+            await tx.notification.create({
+              data: {
+                userId: assigneeId,
+                kind: "sourcing",
+                title: "Prospect conversation assigned",
+                link: `/sourcing/prospects/detail/?id=${locked.id}`,
+              },
+            });
+        }
+      };
       const transitionId = randomUUID();
       if (req.toOwnerId && locked.operation !== "human")
         throw new TransitionError(
@@ -373,6 +412,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             await workloadFor(tx, agent, await assignmentSettings(tx), day, istDate(occurredAt)),
           );
         }
+        await routeConversations(targetId, fromOwnerId);
         return finish({
           action: req.action,
           status: "changed",
@@ -470,6 +510,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             data: { state: "removed", removedReason: endReason },
           });
         }
+        await routeConversations(null, fromOwnerId);
         return finish({
           action: req.action,
           status: "changed",
@@ -694,6 +735,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         },
         update: { ...(!ongoing ? { kind } : {}), state: "planned", removedReason: null },
       });
+      await routeConversations(targetId, fromOwnerId);
       return finish({
         action: req.action,
         status: "changed",

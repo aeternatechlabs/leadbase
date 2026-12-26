@@ -112,6 +112,13 @@ export type Task = {
   dueAt: string;
   status: "open" | "done";
   completedAt: string | null;
+  priority: "normal" | "high";
+  source: string | null;
+  sourceRef: string | null;
+  escalateAt: string | null;
+  escalationAlertedAt: string | null;
+  escalationHandledAt: string | null;
+  lead: { id: string } | null;
   contact: Ref | null;
   /** Phase 8A: a prospect's callback */
   prospect: Ref | null;

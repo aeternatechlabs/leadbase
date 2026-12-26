@@ -27,7 +27,13 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     createTemplate: () =>
       Promise.resolve({ id: `tpl-${++n}`, status: "PENDING", category: "UTILITY" }),
     listTemplates: () => Promise.resolve([]),
-    health: () => Promise.resolve({ phone: "+1 555-000-0000", name: "Test Number" }),
+    health: () =>
+      Promise.resolve({
+        phone: "+1 555-000-0000",
+        name: "Test Number",
+        qualityRating: null,
+        messagingLimit: null,
+      }),
   };
   const ai: AiModel = {
     model: "gemini-e2e",

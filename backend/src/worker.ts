@@ -4,7 +4,12 @@ import { loadEnv } from "./config/env.js";
 import { integrationsFromEnv } from "./integrations/index.js";
 import { createLogger } from "./lib/logger.js";
 import { createMailer } from "./lib/mailer.js";
-import { createPgBossQueue, startPgBoss, startWorkers } from "./lib/queue.js";
+import {
+  createPgBossQueue,
+  enqueueMissedSchedules,
+  startPgBoss,
+  startWorkers,
+} from "./lib/queue.js";
 import { createApifyCampaignProvider } from "./modules/sourcing/unified/campaigns.js";
 import { apifyWebhookUrl, createServices, jobHandlers } from "./services.js";
 
@@ -31,6 +36,7 @@ const services = createServices(prisma, {
   queue: () => queue,
   webhookBaseUrl: env.WEBHOOK_BASE_URL,
   apifyWebhookUrl: apifyWebhook,
+  backupRequired: env.NODE_ENV === "production",
   campaignProvider:
     integrations.apify && apifyWebhook
       ? createApifyCampaignProvider({
@@ -57,6 +63,7 @@ const services = createServices(prisma, {
     : undefined,
 });
 await startWorkers(boss, jobHandlers(services), logger);
+await enqueueMissedSchedules(queue);
 
 let stopping = false;
 async function fallback() {

@@ -38,6 +38,8 @@ const env = testEnv({
   MAIL_OUTBOX_DIR: outbox,
   META_APP_SECRET: E2E_META_APP_SECRET,
   META_VERIFY_TOKEN: "e2e-meta-verify-token-0123456789abcdef",
+  META_PHONE_NUMBER_ID: "1",
+  META_WABA_ID: "2",
   // Test-only Sarvam hook token and signing secret, used by tests/e2e/ai-calls.spec.ts.
   SARVAM_WEBHOOK_TOKEN: "e2e-sarvam-webhook-token-0123456789abcdef",
   SARVAM_WEBHOOK_SECRET: "whsec_e2e_sarvam_signing_secret_0123",
@@ -88,6 +90,10 @@ await seedCallTypes(prisma);
 // that a cold lead is blocked with its reason (§3.1). No API creates Apify contacts before Phase 8.
 const owner = await prisma.user.findUniqueOrThrow({
   where: { email: "ravi.m@aeternatechlabs.com" },
+});
+await prisma.salesRoutingRule.update({
+  where: { businessLineId: "bl_tech_services" },
+  data: { mode: "round_robin", userIds: [owner.id] },
 });
 await prisma.contact.create({
   data: {

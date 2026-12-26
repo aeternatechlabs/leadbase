@@ -18,7 +18,9 @@ import { createImportService } from "./modules/import/service.js";
 import { createKnowledgeService } from "./modules/knowledge/service.js";
 import { createLeadService } from "./modules/leads/service.js";
 import { createNotificationService } from "./modules/notifications/service.js";
+import { createOperationsService } from "./modules/operations/service.js";
 import { createSettingsService } from "./modules/settings/service.js";
+import { createSalesRoutingService } from "./modules/sales-routing/service.js";
 import { createPerformanceService } from "./modules/sourcing/performance.js";
 import { createSourcingService } from "./modules/sourcing/service.js";
 import {
@@ -49,6 +51,7 @@ export type ServiceDeps = {
    * getter, because the queue is built after the services. Without it, such a job fails loudly.
    */
   queue?: () => JobQueue;
+  backupRequired?: boolean;
 };
 
 const noQueue = (): JobQueue => ({
@@ -97,6 +100,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
   const logger = deps.logger ?? createLogger("silent");
   const queue = deps.queue ?? noQueue;
   const settings = createSettingsService(prisma);
+  const salesRouting = createSalesRoutingService(prisma);
   const notifications = createNotificationService(prisma);
   const consent = createConsentService(prisma, settings);
   const contacts = createContactService(prisma, consent);
@@ -113,6 +117,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     budget,
     knowledge,
     handoffs,
+    notifications,
     logger,
     queue,
     meta: integrations.meta,
@@ -140,8 +145,45 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
         : Boolean(integrations.vobiz && vobizUrls(deps.webhookBaseUrl));
     },
   });
+  const templates = createTemplateService(prisma, { meta: integrations.meta });
+  const operations = createOperationsService(prisma, {
+    mailer: deps.mailer ?? noMail,
+    queue,
+    store: integrations.store,
+    backupStore: integrations.backupStore ?? null,
+    backupRequired: deps.backupRequired ?? false,
+    syncTemplates: async () => {
+      if (integrations.meta) await templates.sync();
+    },
+    budgetToday: () => budget.today(),
+    budgetCheck: async () => {
+      await budget.check();
+      await sourcing.checkBudgetAlerts();
+    },
+    healthChecks: [
+      {
+        provider: "meta",
+        configured: integrations.configured.meta,
+        check: () =>
+          integrations.meta?.health() ?? Promise.reject(new Error("Meta is not configured")),
+      },
+      {
+        provider: "sarvam",
+        configured: integrations.configured.sarvam,
+        check: () =>
+          integrations.sarvam?.health() ?? Promise.reject(new Error("Sarvam is not configured")),
+      },
+      {
+        provider: "apify",
+        configured: Boolean(integrations.configured.apify),
+        check: () =>
+          integrations.apify?.me() ?? Promise.reject(new Error("Apify is not configured")),
+      },
+    ],
+  });
   return {
     integrations,
+    operations,
     notice,
     sourcing,
     unified: createUnifiedService(prisma, { settings }),
@@ -169,20 +211,27 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     }),
     recordings: createRecordingService(prisma, { settings, store: integrations.store, logger }),
     settings,
+    salesRouting,
     notifications,
     consent,
     contacts,
     companies: createCompanyService(prisma, contacts),
     leads: createLeadService(prisma, { consent, notifications }),
-    activity: createActivityService(prisma, notifications),
+    activity: createActivityService(prisma, notifications, salesRouting),
     views: createViewService(prisma),
     imports: createImportService(prisma, consent),
-    processWebsiteForm: createWebsiteFormProcessor(prisma, { consent, notifications, queue }),
+    processWebsiteForm: createWebsiteFormProcessor(prisma, {
+      consent,
+      notifications,
+      queue,
+      salesRouting,
+      settings,
+    }),
     budget,
     knowledge,
     handoffs,
     whatsapp,
-    templates: createTemplateService(prisma, { meta: integrations.meta }),
+    templates,
     aiCalls: createAiCallService(prisma, {
       settings,
       consent,
@@ -221,6 +270,9 @@ export function jobHandlers(s: Services): JobHandlers {
     },
     [jobNames.recordingRetention]: async () => {
       await s.recordings.applyRetention();
+      const recording = await s.settings.recording();
+      await s.operations.retainWhatsappMedia(new Date(), recording.retentionDays);
+      await s.operations.overdueDigest();
     },
     [jobNames.apifyWebhook]: (data) => s.sourcing.processWebhook(data),
     [jobNames.sourcingTick]: async () => {
@@ -233,5 +285,29 @@ export function jobHandlers(s: Services): JobHandlers {
     [jobNames.whatsappFirstReply]: ({ leadId }) => s.whatsapp.sendFirstReply(leadId),
     [jobNames.whatsappFollowUp]: ({ leadId }) => s.whatsapp.sendFollowUp(leadId),
     [jobNames.whatsappAutoFailed]: ({ leadId, kind }) => s.whatsapp.markAutoFailed(leadId, kind),
+    [jobNames.whatsappFlowFirstReply]: ({ flowId, attemptId }) =>
+      s.whatsapp.sendFlowFirstReply(flowId, attemptId),
+    [jobNames.whatsappFlowFollowUp]: ({ flowId, attemptId }) =>
+      s.whatsapp.sendFlowFollowUp(flowId, attemptId),
+    [jobNames.whatsappFlowFailed]: ({ flowId, attemptId }) =>
+      s.whatsapp.markFlowFailed(flowId, attemptId),
+    [jobNames.dailySummary]: async () => {
+      await s.operations.dailySummary();
+    },
+    [jobNames.webhookRedrive]: async () => {
+      await s.operations.redrive();
+    },
+    [jobNames.integrationsHealth]: async () => {
+      await s.operations.health();
+    },
+    [jobNames.budgetsCheck]: async () => {
+      await s.operations.budgets();
+    },
+    [jobNames.templatesSync]: async () => {
+      await s.operations.templates();
+    },
+    [jobNames.backupsVerify]: async () => {
+      await s.operations.backups();
+    },
   };
 }

@@ -29,6 +29,7 @@ function template(
     name: templateName,
     language,
     category: "UTILITY",
+    purpose: templateName.startsWith("enquiry_") ? "enquiry" : "service",
     body,
     footer: footer[language],
     variables,
