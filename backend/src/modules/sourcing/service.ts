@@ -1124,46 +1124,61 @@ export function createSourcingService(
   ): Promise<(PoolProspect & { createdAt: Date; sourcePlanId: string | null })[]> {
     const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
     if (!room) return [];
-    const lineIds = [...new Set(agents.flatMap((agent) => agent.lines))];
-    return (
+    const rules = await lineRules(tx);
+    const rows = (
       await Promise.all(
-        lineIds.map((businessLineId) =>
-          tx.prospect.findMany({
-            where: {
-              operation: "human",
-              status: "pool",
-              candidateId: null,
-              e164: { not: null },
-              businessLineId,
-            },
-            orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
-            take: Math.min(room * 4, 5_000),
-            select: {
-              id: true,
-              businessLineId: true,
-              strictTeamId: true,
-              recycled: true,
-              previousOwnerIds: true,
-              createdAt: true,
-              stateCode: true,
-              district: true,
-              industryId: true,
-              domain: true,
-              run: { select: { planCell: { select: { planId: true } } } },
-            },
-          }),
+        agents.flatMap((agent) =>
+          agent.limit > 0
+            ? agent.profile.shares.map((line) =>
+                tx.prospect.findMany({
+                  where: {
+                    operation: "human",
+                    status: "pool",
+                    candidateId: null,
+                    e164: { not: null },
+                    businessLineId: line.lineId,
+                    OR: [
+                      { strictTeamId: null },
+                      ...(agent.teamId ? [{ strictTeamId: agent.teamId }] : []),
+                    ],
+                    ...targetingWhere(line, rules.get(line.lineId) ?? "any"),
+                    NOT: { previousOwnerIds: { has: agent.id } },
+                  },
+                  orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
+                  // Each targeted query may need to supply the whole shared room when employees'
+                  // targeting overlaps. The union is deduplicated below, so each prospect still
+                  // counts once across every employee.
+                  take: Math.min(room, 5_000),
+                  select: {
+                    id: true,
+                    businessLineId: true,
+                    strictTeamId: true,
+                    recycled: true,
+                    previousOwnerIds: true,
+                    createdAt: true,
+                    stateCode: true,
+                    district: true,
+                    industryId: true,
+                    domain: true,
+                    run: { select: { planCell: { select: { planId: true } } } },
+                  },
+                }),
+              )
+            : [],
         ),
       )
-    )
-      .flat()
-      .map(({ run, ...prospect }) => ({
-        ...prospect,
-        sourcePlanId: run?.planCell?.planId ?? null,
-      }))
-      .sort(
-        (a, b) =>
-          Number(b.recycled) - Number(a.recycled) || a.createdAt.getTime() - b.createdAt.getTime(),
-      );
+    ).flat();
+    return [
+      ...new Map(
+        rows.map(({ run, ...prospect }) => [
+          prospect.id,
+          { ...prospect, sourcePlanId: run?.planCell?.planId ?? null },
+        ]),
+      ).values(),
+    ].sort(
+      (a, b) =>
+        Number(b.recycled) - Number(a.recycled) || a.createdAt.getTime() - b.createdAt.getTime(),
+    );
   }
 
   async function assignTo(

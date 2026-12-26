@@ -1405,6 +1405,52 @@ describe("daily planner", () => {
     });
   });
 
+  it("imports planner results into the human pool and assigns them at 09:00", async () => {
+    const employee = await setupPlanner(1);
+    await prospects(8, TECH, {
+      stateCode: "KA",
+      district: "Mysuru",
+      industryId: clinic.id,
+      domain: null,
+      createdAt: new Date("2026-12-20T00:00:00.000Z"),
+    });
+    await setSourcing({ distributionTime: "09:00" });
+    await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
+    const run = await plannerRun();
+    dataset = [
+      place(901, {
+        website: null,
+        postalCode: "560034",
+        state: "Karnataka",
+      }),
+    ];
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.04 };
+    await webhook(remote.id);
+    expect(await prisma.prospect.findFirstOrThrow({ where: { runId: run.id } })).toMatchObject({
+      operation: "human",
+      status: "pool",
+      ownerId: null,
+      stateCode: "KA",
+      district: "Bengaluru Urban",
+      industryId: clinic.id,
+    });
+    for (const key of ["plan", "topup", "midday"])
+      await prisma.setting.upsert({
+        where: { key: `sourcing.done.${key}` },
+        create: { key: `sourcing.done.${key}`, value: PLAN_DAY },
+        update: { value: PLAN_DAY },
+      });
+    await prisma.setting.deleteMany({ where: { key: "sourcing.done.distribution" } });
+    await services.sourcing.tick(new Date(`${PLAN_DAY}T09:01:00+05:30`));
+    expect(await prisma.prospect.findFirstOrThrow({ where: { runId: run.id } })).toMatchObject({
+      operation: "human",
+      status: "assigned",
+      ownerId: employee.id,
+      assignedBy: "distribution",
+      workDay: PLAN_DAY,
+    });
+  });
+
   it("buys only the dry-run shortage plus buffer", async () => {
     await setupPlanner(3, 2);
     const result = await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
