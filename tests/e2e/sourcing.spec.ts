@@ -8,9 +8,9 @@ import {
   uniqueEmail,
 } from "./support";
 
-// Phase O2 done check (OUTREACH-BLUEPRINT §3.2–3.5): the three changed pages pass axe, an
-// admin can create a team and edit an employee profile, and the employee can see their targeting
-// and request a change. Business rules and scope are covered by the O2 unit/integration tests.
+// Phase O3 done check (OUTREACH-BLUEPRINT §3.2–3.9): the team/profile flow remains intact and
+// Lead sourcing → Daily plan passes axe. Planner rules and mocked Apify behavior are covered by
+// the O3 unit and integration tests.
 
 const TECH = "bl_tech_services";
 
@@ -132,6 +132,12 @@ test("teams, employee profiles, targeting and change requests", async ({ page, b
   await expect(
     tech.getByRole("button", { name: "Edit Tech Labs services catalogue" }),
   ).toBeVisible();
+
+  // Lead sourcing → Daily plan: the new O3 page is available to sourcing managers and passes axe.
+  await page.goto("/sourcing/daily-plan/");
+  await expect(page.getByRole("heading", { name: "Daily plan", level: 1 })).toBeVisible();
+  await expect(page.getByText("No daily plan yet", { exact: true })).toBeVisible();
+  await expectAccessible(page);
 
   // The employee sees their targeting read-only and can create a change request for management.
   await employee.goto("/sourcing/prospects/");
