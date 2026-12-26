@@ -71,13 +71,7 @@ import {
   splitByShare,
   targetingWhere,
 } from "./allocation.js";
-import {
-  buildSearchCells,
-  cellAvailability,
-  rankCells,
-  shortageWithBuffer,
-  usableRate,
-} from "./planner.js";
+import { buildSearchCells, cellAvailability, rankCells, usableRate } from "./planner.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { backfillDistricts, districtOf } from "./districts.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
@@ -137,7 +131,6 @@ import type { Logger } from "../../lib/logger.js";
 import { phoneType, toE164 } from "../../lib/phone.js";
 import { inScope, scopeFor, scopeTeamIds } from "../access/scope.js";
 import type { AuthContext as RequestAuth } from "../auth/types.js";
-import { toPermissionMap } from "../auth/middleware.js";
 type AuthContext = Omit<RequestAuth, "session">;
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
@@ -168,7 +161,6 @@ import {
   prospectCallingWindow,
   runBlock,
   websiteDomain,
-  websiteRuleWhere,
   type DedupKeys,
   type KnownKeys,
   type MatchedOn,
@@ -1170,8 +1162,7 @@ export function createSourcingService(
       }))
       .sort(
         (a, b) =>
-          Number(b.recycled) - Number(a.recycled) ||
-          a.createdAt.getTime() - b.createdAt.getTime(),
+          Number(b.recycled) - Number(a.recycled) || a.createdAt.getTime() - b.createdAt.getTime(),
       );
   }
 
@@ -3246,15 +3237,12 @@ export function createSourcingService(
           })
         : [],
     ]);
-    return [...new Set([...supervisors.map((user) => user.id), ...teamManagers.map((x) => x.userId)])];
+    return [
+      ...new Set([...supervisors.map((user) => user.id), ...teamManagers.map((x) => x.userId)]),
+    ];
   }
 
-  async function notifyPlanOnce(
-    planId: string,
-    suffix: string,
-    title: string,
-    body: string,
-  ) {
+  async function notifyPlanOnce(planId: string, suffix: string, title: string, body: string) {
     const claimed = await prisma.setting.createMany({
       data: [{ key: `sourcing.plan_alert.${planId}.${suffix}`, value: true }],
       skipDuplicates: true,
@@ -3288,7 +3276,10 @@ export function createSourcingService(
       }
       const cells = plan.cells.filter((cell) => cell.employeeIds.includes(employee.userId));
       const statuses = new Set(cells.map((cell) => cell.status));
-      const reasons = cells.map((cell) => cell.reason ?? "").join(" ").toLowerCase();
+      const reasons = cells
+        .map((cell) => cell.reason ?? "")
+        .join(" ")
+        .toLowerCase();
       const shortageReason = reasons.includes("location")
         ? "Unresolved location"
         : statuses.has("budget_used")
@@ -3309,10 +3300,7 @@ export function createSourcingService(
     const active = plan.cells.some((cell) =>
       ["pending", "starting", "running"].includes(cell.status),
     );
-    const unresolved = plan.employees.reduce(
-      (sum, employee) => sum + employee.shortage,
-      0,
-    );
+    const unresolved = plan.employees.reduce((sum, employee) => sum + employee.shortage, 0);
     await prisma.sourcingDailyPlan.update({
       where: { id: plan.id },
       data: { status: active ? "running" : "complete" },
@@ -4968,9 +4956,7 @@ export function createSourcingService(
               stateCode: cell.stateCode,
               district: cell.district,
               lastSearchedAt: now,
-              restUntil: exhausted
-                ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
-                : null,
+              restUntil: exhausted ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS) : null,
               placesFound: counts.placesFound,
               uniquePlaces: unique,
               usablePlaces: counts.created,
@@ -5074,11 +5060,7 @@ export function createSourcingService(
             where: {
               operation: { not: run.operation },
               status: { in: ["review", "pool", "assigned", "follow_up", "retry"] },
-              OR: [
-                { placeId: { in: ids } },
-                { e164: { in: phones } },
-                { domain: { in: domains } },
-              ],
+              OR: [{ placeId: { in: ids } }, { e164: { in: phones } }, { domain: { in: domains } }],
             },
             select: sel,
           }),
@@ -5096,12 +5078,8 @@ export function createSourcingService(
         otherOperationPlaceIds: new Set(
           otherOperation.flatMap((x) => (x.placeId ? [x.placeId] : [])),
         ),
-        otherOperationPhones: new Set(
-          otherOperation.flatMap((x) => (x.e164 ? [x.e164] : [])),
-        ),
-        otherOperationDomains: new Set(
-          otherOperation.flatMap((x) => (x.domain ? [x.domain] : [])),
-        ),
+        otherOperationPhones: new Set(otherOperation.flatMap((x) => (x.e164 ? [x.e164] : []))),
+        otherOperationDomains: new Set(otherOperation.flatMap((x) => (x.domain ? [x.domain] : []))),
         contactPhones: new Set(contactPhones.map((x) => x.e164)),
         contactDomains: new Set(companies.flatMap((c) => websiteDomain(c.website) ?? [])),
       };
@@ -7967,7 +7945,12 @@ export function createSourcingService(
             : "Apify webhook is not configured";
         const existing = await prisma.sourcingDailyPlan.upsert({
           where: { day_operation: { day, operation: "human" } },
-          create: { day, operation: "human", status: "blocked", bufferPercent: s.planningBufferPercent },
+          create: {
+            day,
+            operation: "human",
+            status: "blocked",
+            bufferPercent: s.planningBufferPercent,
+          },
           update: { status: "blocked", bufferPercent: s.planningBufferPercent },
         });
         await prisma.sourcingPlanEmployee.updateMany({
@@ -8008,10 +7991,7 @@ export function createSourcingService(
           for (const [prospectId, userId] of assignment) {
             const prospect = pool.find((item) => item.id === prospectId);
             if (prospect)
-              assignedByEmployee.set(userId, [
-                ...(assignedByEmployee.get(userId) ?? []),
-                prospect,
-              ]);
+              assignedByEmployee.set(userId, [...(assignedByEmployee.get(userId) ?? []), prospect]);
           }
           const shortages = agents.map((agent) => {
             const assigned = assignedByEmployee.get(agent.id) ?? [];
@@ -8150,8 +8130,7 @@ export function createSourcingService(
               existing.employeeIds = [...new Set([...existing.employeeIds, ...cell.employeeIds])];
               existing.keywords = [...new Set([...existing.keywords, ...cell.keywords])];
               for (const [userId, target] of Object.entries(cell.employeeTargets))
-                existing.employeeTargets[userId] =
-                  (existing.employeeTargets[userId] ?? 0) + target;
+                existing.employeeTargets[userId] = (existing.employeeTargets[userId] ?? 0) + target;
             }
           }
           const ranked = rankCells(proposed, historyByKey);
@@ -8282,9 +8261,7 @@ export function createSourcingService(
           inFlight++;
         } catch (error) {
           const budgetUsed =
-            error instanceof AppError &&
-            error.code === "conflict" &&
-            /budget/i.test(error.message);
+            error instanceof AppError && error.code === "conflict" && /budget/i.test(error.message);
           await prisma.sourcingPlanCell.update({
             where: { id: cell.id },
             data: {
@@ -8301,7 +8278,8 @@ export function createSourcingService(
 
     async dailyPlan(auth: AuthContext, requestedDay?: string) {
       const scope = manageScope(auth);
-      if (!scope) throw new AppError("forbidden", "You do not have permission to view daily plans.");
+      if (!scope)
+        throw new AppError("forbidden", "You do not have permission to view daily plans.");
       const latest = requestedDay
         ? await prisma.sourcingDailyPlan.findUnique({
             where: { day_operation: { day: requestedDay, operation: "human" } },
@@ -8317,7 +8295,11 @@ export function createSourcingService(
           bufferPercent: (await settings.sourcing()).planningBufferPercent,
           teams: [],
           cells: [],
-          budget: { usedUsd: 0, heldUsd: 0, limitUsd: (await settings.sourcing()).monthlyBudgetUsd },
+          budget: {
+            usedUsd: 0,
+            heldUsd: 0,
+            limitUsd: (await settings.sourcing()).monthlyBudgetUsd,
+          },
         };
       const employees = await prisma.sourcingPlanEmployee.findMany({
         where: {
@@ -8408,8 +8390,7 @@ export function createSourcingService(
                 ["failed", "timed_out", "refused"].includes(run.status) &&
                 run.retryCount === 0 &&
                 !cell.runs.some((candidate) => candidate.retryOfId === run.id),
-              spendUsd:
-                run.chargedMicroUsd === null ? null : usd(run.chargedMicroUsd),
+              spendUsd: run.chargedMicroUsd === null ? null : usd(run.chargedMicroUsd),
               heldUsd: usd(run.ledgerMicroUsd),
               placesFound: run.placesFound,
               created: run.created,
@@ -8439,7 +8420,8 @@ export function createSourcingService(
       });
       if (auth && run?.planCell) {
         const scope = manageScope(auth);
-        if (!scope) throw new AppError("forbidden", "You do not have permission to retry this run.");
+        if (!scope)
+          throw new AppError("forbidden", "You do not have permission to retry this run.");
         if (
           scope !== "all" &&
           !(await prisma.sourcingPlanEmployee.count({

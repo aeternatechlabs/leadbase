@@ -1,9 +1,9 @@
 import {
   districtsByState,
-  states,
   type Industry,
   type LineShare,
   type WebsiteRule,
+  type states,
 } from "@leadbase/shared";
 import { matchesTargeting } from "./allocation.js";
 import type { PoolProspect } from "./rules.js";
@@ -130,7 +130,7 @@ export function buildSearchCells(
             districts: [] as string[],
           }));
       const locations = stateTargets.flatMap((state) =>
-        (state.districts.length ? state.districts : districtsByState[state.code] ?? []).map(
+        (state.districts.length ? state.districts : (districtsByState[state.code] ?? [])).map(
           (district) => ({ stateCode: state.code, district }),
         ),
       );
@@ -144,17 +144,11 @@ export function buildSearchCells(
       for (let index = 0; index < target; index++) {
         const option = options[index % options.length];
         if (!option) break;
-        const key = cellKey(
-          line.lineId,
-          option.industry.id,
-          option.stateCode,
-          option.district,
-        );
+        const key = cellKey(line.lineId, option.industry.id, option.stateCode, option.district);
         const current = cells.get(key);
         if (current) {
           current.target++;
-          current.employeeTargets[employee.id] =
-            (current.employeeTargets[employee.id] ?? 0) + 1;
+          current.employeeTargets[employee.id] = (current.employeeTargets[employee.id] ?? 0) + 1;
           if (!current.employeeIds.includes(employee.id)) current.employeeIds.push(employee.id);
           for (const keyword of line.keywords)
             if (!current.keywords.includes(keyword)) current.keywords.push(keyword);

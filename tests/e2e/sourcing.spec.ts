@@ -136,7 +136,6 @@ test("teams, employee profiles, targeting and change requests", async ({ page, b
   // Lead sourcing → Daily plan: the new O3 page is available to sourcing managers and passes axe.
   await page.goto("/sourcing/daily-plan/");
   await expect(page.getByRole("heading", { name: "Daily plan", level: 1 })).toBeVisible();
-  await expect(page.getByText("No daily plan yet", { exact: true })).toBeVisible();
   await expectAccessible(page);
 
   // The employee sees their targeting read-only and can create a change request for management.

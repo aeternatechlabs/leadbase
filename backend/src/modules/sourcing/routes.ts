@@ -199,14 +199,7 @@ export function sourcingRoutes({
     handler(async (req, res) => {
       res
         .status(201)
-        .json(
-          await s.sourcing.retryPlanRun(
-            id(req),
-            authOf(req).user.id,
-            new Date(),
-            authOf(req),
-          ),
-        );
+        .json(await s.sourcing.retryPlanRun(id(req), authOf(req).user.id, new Date(), authOf(req)));
     }),
   );
 

@@ -505,7 +505,6 @@ it("strict campaign reserves once, verifies a named employee and routes by langu
     await prisma.contact.findFirst({ where: { name: "Asha Sample" }, include: { company: true } }),
   ).toMatchObject({ jobTitle: "CEO", company: { name: "Synthetic Works" } });
   // Strict B2B automation stays disabled in O3; manual company search above remains available.
-
 });
 describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
   it("starts every run with the per-run cap and the ad-hoc webhook, using the next area", async () => {
@@ -1306,7 +1305,9 @@ describe("daily planner", () => {
     const resumed = await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
     expect(resumed.started).toBe(1);
     expect(await prisma.sourcingRun.count({ where: { planCellId: cell.id } })).toBe(1);
-    expect(await prisma.sourcingPlanCell.findUniqueOrThrow({ where: { id: cell.id } })).toMatchObject({
+    expect(
+      await prisma.sourcingPlanCell.findUniqueOrThrow({ where: { id: cell.id } }),
+    ).toMatchObject({
       status: "running",
     });
   });
@@ -1363,7 +1364,9 @@ describe("daily planner", () => {
     remote = { ...remote, status: "FAILED", usageTotalUsd: 0.1 };
     dataset = [];
     await webhook(remote.id);
-    expect(await prisma.sourcingRun.findUniqueOrThrow({ where: { id: original.id } })).toMatchObject({
+    expect(
+      await prisma.sourcingRun.findUniqueOrThrow({ where: { id: original.id } }),
+    ).toMatchObject({
       status: "failed",
     });
     await services.sourcing.tick(TOP_UP_AT);
@@ -1395,7 +1398,9 @@ describe("daily planner", () => {
     expect(await prisma.sourcingRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
       workedByAnotherOperation: 1,
     });
-    expect(await prisma.sourcingRunPlace.findFirstOrThrow({ where: { runId: run.id } })).toMatchObject({
+    expect(
+      await prisma.sourcingRunPlace.findFirstOrThrow({ where: { runId: run.id } }),
+    ).toMatchObject({
       decision: "worked_by_another_operation",
     });
   });
@@ -1409,9 +1414,11 @@ describe("daily planner", () => {
       filledFromPool: 2,
       shortage: 1,
     });
-    expect(await prisma.sourcingPlanCell.aggregate({ _sum: { targetPlaces: true } })).toMatchObject({
-      _sum: { targetPlaces: 2 },
-    });
+    expect(await prisma.sourcingPlanCell.aggregate({ _sum: { targetPlaces: true } })).toMatchObject(
+      {
+        _sum: { targetPlaces: 2 },
+      },
+    );
     expect(started[0]?.input).toMatchObject({
       searchStringsArray: ["clinic"],
       locationQuery: "Bengaluru Urban, Karnataka, India",

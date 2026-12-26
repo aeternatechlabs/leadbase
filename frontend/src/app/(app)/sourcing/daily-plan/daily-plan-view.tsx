@@ -19,12 +19,7 @@ import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { formatDate, formatDateTime } from "@/lib/format";
-import {
-  sourcingApi,
-  sourcingKeys,
-  useDailyPlan,
-  type DailyPlanRun,
-} from "@/lib/sourcing-api";
+import { sourcingApi, useDailyPlan, type DailyPlanRun } from "@/lib/sourcing-api";
 import { toast } from "@leadbase/ui";
 import { toastError } from "@/lib/admin-api";
 
@@ -78,12 +73,7 @@ function RunRow({ run }: { run: DailyPlanRun }) {
         <Status status={run.status} />
         <span className="text-13 text-text-muted">{formatDateTime(run.createdAt)}</span>
         {run.retryable ? (
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={retrying}
-            onClick={() => void retry()}
-          >
+          <Button size="sm" variant="secondary" disabled={retrying} onClick={() => void retry()}>
             {retrying ? (
               <Loader2 aria-hidden className="animate-spin" />
             ) : (
@@ -94,7 +84,7 @@ function RunRow({ run }: { run: DailyPlanRun }) {
         ) : null}
       </div>
       <p className="text-13 text-text-muted">
-        {number.format(run.created)} usable from {number.format(run.placesFound)} found · {" "}
+        {number.format(run.created)} usable from {number.format(run.placesFound)} found ·{" "}
         {run.spendUsd === null
           ? run.heldUsd
             ? `Up to $${run.heldUsd.toFixed(2)} held`
@@ -113,14 +103,16 @@ export function DailyPlanView() {
   if (plan.isError) return <ListError error={plan.error} onRetry={() => void plan.refetch()} />;
 
   const data = plan.data;
-  const totals = data.teams.flatMap((team) => team.employees).reduce(
-    (sum, employee) => ({
-      allowance: sum.allowance + employee.allowance,
-      filled: sum.filled + employee.filledFromPool + employee.bought,
-      short: sum.short + employee.short,
-    }),
-    { allowance: 0, filled: 0, short: 0 },
-  );
+  const totals = data.teams
+    .flatMap((team) => team.employees)
+    .reduce(
+      (sum, employee) => ({
+        allowance: sum.allowance + employee.allowance,
+        filled: sum.filled + employee.filledFromPool + employee.bought,
+        short: sum.short + employee.short,
+      }),
+      { allowance: 0, filled: 0, short: 0 },
+    );
 
   return (
     <>
@@ -166,8 +158,8 @@ export function DailyPlanView() {
           >
             <Table framed={false}>
               <TableCaption>
-                Allowance, carryover, pre-assigned work, pool coverage, bought prospects and shortage
-                for every eligible employee
+                Allowance, carryover, pre-assigned work, pool coverage, bought prospects and
+                shortage for every eligible employee
               </TableCaption>
               <TableHeader>
                 <TableRow>
@@ -187,7 +179,9 @@ export function DailyPlanView() {
                     <TableRow key={employee.id}>
                       <TableCell className="min-w-48">
                         {index === 0 ? (
-                          <span className="block text-13 font-medium text-text-muted">{team.name}</span>
+                          <span className="block text-13 font-medium text-text-muted">
+                            {team.name}
+                          </span>
                         ) : null}
                         <span className="font-medium text-text">{employee.name}</span>
                       </TableCell>
@@ -245,9 +239,7 @@ export function DailyPlanView() {
                         <p className="font-medium text-text">
                           {cell.industry} · {cell.district}
                         </p>
-                        <p className="mt-0.5 text-13 text-text-muted">
-                          {cell.keywords.join(", ")}
-                        </p>
+                        <p className="mt-0.5 text-13 text-text-muted">{cell.keywords.join(", ")}</p>
                         {cell.learningFlag ? (
                           <p className="mt-1 inline-flex items-center gap-1 text-13 text-warning-text">
                             <CircleAlert aria-hidden className="size-4" />
@@ -291,13 +283,11 @@ export function DailyPlanView() {
           >
             <div>
               <h2 className="font-semibold text-text">Monthly Apify budget</h2>
-              <p className="mt-0.5 text-13 text-text-muted">
-                Settled spend plus active run holds.
-              </p>
+              <p className="mt-0.5 text-13 text-text-muted">Settled spend plus active run holds.</p>
             </div>
             <p className="font-semibold tabular-nums text-text">
-              ${data.budget.usedUsd.toFixed(2)} used · ${data.budget.heldUsd.toFixed(2)} held · ${" "}
-              ${data.budget.limitUsd.toFixed(2)} limit
+              ${data.budget.usedUsd.toFixed(2)} used · ${data.budget.heldUsd.toFixed(2)} held · $
+              {data.budget.limitUsd.toFixed(2)} limit
             </p>
           </section>
         </div>
