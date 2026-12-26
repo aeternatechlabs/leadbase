@@ -115,7 +115,12 @@ export const sourcingSchema = z.object({
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
   distributionTime: time,
-  searchTime: time,
+  /** Daily planner times in IST (OUTREACH-BLUEPRINT §3.7). */
+  planTime: time.default("18:30"),
+  topUpTime: time.default("07:00"),
+  middayTime: time.default("12:30"),
+  /** Kept while older saved settings are parsed; the O3 planner uses topUpTime. */
+  searchTime: time.default("07:00"),
   attentionTime: time,
   attentionAgeDays: z.number().int().min(1).max(60),
   defaultMaxPlaces: z.number().int().min(1).max(1000),
@@ -137,6 +142,10 @@ export const sourcingSchema = z.object({
   refillDays: z.number().int().min(1).max(14).default(2),
   /** An area is searched again only after this many days */
   areaCooldownDays: z.number().int().min(1).max(365).default(90),
+  planningBufferPercent: z.number().int().min(0).max(50).default(15),
+  maxParallelRuns: z.number().int().min(1).max(10).default(3),
+  exhaustionPercent: z.number().int().min(1).max(100).default(20),
+  exhaustionRestDays: z.number().int().min(1).max(365).default(180),
   // Call modes, Phase 8A.1 (owner decision, 2 Dec 2026, §11.5 step 11).
   /** The mode of agents with no mode of their own */
   defaultCallMode: callModeSchema.default("manual"),
@@ -149,6 +158,9 @@ export const defaultSourcing: SourcingSettings = {
   recycleDays: 7,
   unansweredBeforeClose: 3,
   distributionTime: "09:00",
+  planTime: "18:30",
+  topUpTime: "07:00",
+  middayTime: "12:30",
   searchTime: "07:00",
   attentionTime: "14:00",
   attentionAgeDays: 3,
@@ -162,6 +174,10 @@ export const defaultSourcing: SourcingSettings = {
   languageStates: defaultLanguageStates,
   refillDays: 2,
   areaCooldownDays: 90,
+  planningBufferPercent: 15,
+  maxParallelRuns: 3,
+  exhaustionPercent: 20,
+  exhaustionRestDays: 180,
   defaultCallMode: "manual",
   manualFallback: true,
 };

@@ -13,6 +13,7 @@ import {
   nextWorkingDay,
   parseClock,
   stateCode,
+  states,
   districtsByState,
 } from "@leadbase/shared";
 import { createHash } from "node:crypto";
@@ -64,7 +65,20 @@ import {
   type EffectiveProfile,
   type ProfileRow,
 } from "./unified/workload.js";
-import { lineQuotas, matchesTargeting, pickByQuota, targetingWhere } from "./allocation.js";
+import {
+  lineQuotas,
+  matchesTargeting,
+  pickByQuota,
+  splitByShare,
+  targetingWhere,
+} from "./allocation.js";
+import {
+  buildSearchCells,
+  cellAvailability,
+  rankCells,
+  shortageWithBuffer,
+  usableRate,
+} from "./planner.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { backfillDistricts, districtOf } from "./districts.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
@@ -1117,12 +1131,17 @@ export function createSourcingService(
         status: "active",
         ...(teamId ? { teamId } : {}),
         OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
-        onDuty: true,
         sourcingPaused: false,
         isBreakGlass: false,
         roleRef: agentRole,
       },
-      select: { id: true, teamId: true, ...profileSelect },
+      select: {
+        id: true,
+        name: true,
+        teamId: true,
+        ...profileSelect,
+        team: { select: { ...profileSelect.team.select, name: true } },
+      },
     });
     const rules = await lineRules(tx);
     return Promise.all(
@@ -1140,7 +1159,11 @@ export function createSourcingService(
         const targeting = new Map(profile.shares.map((l) => [l.lineId, l]));
         return {
           id: u.id,
+          name: u.name,
           teamId: u.teamId,
+          teamName: u.team?.name ?? null,
+          profile,
+          workload,
           lines: profile.shares.map((l) => l.lineId),
           untouched: 0,
           limit: workload.room,
@@ -1164,6 +1187,50 @@ export function createSourcingService(
         };
       }),
     );
+  }
+
+  async function humanPool(
+    tx: Db,
+    agents: Awaited<ReturnType<typeof eligibleAgents>>,
+  ): Promise<(PoolProspect & { createdAt: Date })[]> {
+    const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
+    if (!room) return [];
+    const lineIds = [...new Set(agents.flatMap((agent) => agent.lines))];
+    return (
+      await Promise.all(
+        lineIds.map((businessLineId) =>
+          tx.prospect.findMany({
+            where: {
+              operation: "human",
+              status: "pool",
+              candidateId: null,
+              e164: { not: null },
+              businessLineId,
+            },
+            orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
+            take: Math.min(room * 4, 5_000),
+            select: {
+              id: true,
+              businessLineId: true,
+              strictTeamId: true,
+              recycled: true,
+              previousOwnerIds: true,
+              createdAt: true,
+              stateCode: true,
+              district: true,
+              industryId: true,
+              domain: true,
+            },
+          }),
+        ),
+      )
+    )
+      .flat()
+      .sort(
+        (a, b) =>
+          Number(b.recycled) - Number(a.recycled) ||
+          a.createdAt.getTime() - b.createdAt.getTime(),
+      );
   }
 
   async function assignTo(
@@ -1214,6 +1281,7 @@ export function createSourcingService(
     // Retain historical attribution, but never expose expired v2 research through the prospect endpoints.
     return {
       AND: [
+        { operation: "human" },
         await ownerScope(auth),
         {
           OR: [
@@ -3210,6 +3278,51 @@ export function createSourcingService(
     });
   }
   const strict = campaigns(prisma, settings, deps.apify, deps.webhookUrl, ledger, spend, realUsage);
+
+  async function refreshPlanState(planId: string) {
+    const plan = await prisma.sourcingDailyPlan.findUnique({
+      where: { id: planId },
+      include: { employees: true, cells: { include: { runs: true } } },
+    });
+    if (!plan) return;
+    for (const employee of plan.employees) {
+      if (!employee.shortage) {
+        if (employee.shortageReason)
+          await prisma.sourcingPlanEmployee.update({
+            where: { id: employee.id },
+            data: { shortageReason: null },
+          });
+        continue;
+      }
+      const cells = plan.cells.filter((cell) => cell.employeeIds.includes(employee.userId));
+      const statuses = new Set(cells.map((cell) => cell.status));
+      const reasons = cells.map((cell) => cell.reason ?? "").join(" ").toLowerCase();
+      const shortageReason = reasons.includes("location")
+        ? "Unresolved location"
+        : statuses.has("budget_used")
+          ? "Budget used up"
+          : statuses.has("running") || statuses.has("starting") || statuses.has("pending")
+            ? "Runs pending"
+            : statuses.has("failed")
+              ? "Run failed"
+              : statuses.has("partial")
+                ? "Partial result"
+                : "No cells left";
+      if (employee.shortageReason !== shortageReason)
+        await prisma.sourcingPlanEmployee.update({
+          where: { id: employee.id },
+          data: { shortageReason },
+        });
+    }
+    const active = plan.cells.some((cell) =>
+      ["pending", "starting", "running"].includes(cell.status),
+    );
+    await prisma.sourcingDailyPlan.update({
+      where: { id: plan.id },
+      data: { status: active ? "running" : "complete" },
+    });
+  }
+
   const service = {
     async providerIndustries(provider: string) {
       if (provider !== "crafter" && provider !== "b2bsearch")
@@ -4496,8 +4609,15 @@ export function createSourcingService(
       actorId: string | null,
       meta: AuditMeta | null,
       now = new Date(),
-      /** Refill: the area to search; the run is sized so its estimate fits under the cap */
+      /** Legacy callers may still choose a specific area; O3 removes the old refill scheduler. */
       refillAreaName?: string,
+      /** Automatic planner: cell ownership, operation and retry lineage. */
+      planner?: {
+        cellId: string;
+        operation: "human" | "ai" | "email";
+        retryOfId?: string;
+        retryCount?: number;
+      },
     ) {
       const apify = deps.apify;
       if (!apify) throw new AppError("service_unavailable", blockLabels.apify_not_configured);
@@ -4550,7 +4670,11 @@ export function createSourcingService(
             capMicroUsd: capMicro,
             ledgerMicroUsd: capMicro,
             startedById: actorId,
-            // "Run now" waits for review before its prospects go out; the refill does not.
+            operation: planner?.operation ?? "human",
+            planCellId: planner?.cellId,
+            retryOfId: planner?.retryOfId,
+            retryCount: planner?.retryCount ?? 0,
+            // "Run now" waits for review before its prospects go out; automated runs do not.
             review: trigger === "manual" ? "pending" : null,
           },
           include: { search: true },
@@ -4667,6 +4791,7 @@ export function createSourcingService(
     ) {
       const apify = deps.apify;
       if (!apify) throw new AppError("service_unavailable", blockLabels.apify_not_configured);
+      const s = await settings.sourcing();
       const run = await prisma.sourcingRun.findUnique({ where: { providerRunId } });
       if (
         recovery &&
@@ -4810,13 +4935,87 @@ export function createSourcingService(
         }
       });
       await budgetAlerts(now);
-      // A reviewed "Run now" goes out only when someone releases it.
-
-      // A refill run that left its line short starts the next area.
-      if (run.trigger === "schedule")
-        await this.refill(now).catch((err: unknown) => {
-          logger.warn({ err }, "refill after a run failed");
-        });
+      // Planner settlement records yield, exhaustion and the employee-level bought count. A
+      // terminal run also opens a parallel slot, so a restart or webhook continues pending cells.
+      if (run.planCellId) {
+        const cell = await prisma.sourcingPlanCell.findUnique({ where: { id: run.planCellId } });
+        if (cell) {
+          const unique = Math.max(0, counts.placesFound - counts.duplicates);
+          const exhausted =
+            counts.placesFound > 0 && unique / counts.placesFound < s.exhaustionPercent / 100;
+          await prisma.sourcingCellHistory.upsert({
+            where: { operation_cellKey: { operation: run.operation, cellKey: cell.cellKey } },
+            create: {
+              operation: run.operation,
+              cellKey: cell.cellKey,
+              businessLineId: cell.businessLineId,
+              industryId: cell.industryId,
+              stateCode: cell.stateCode,
+              district: cell.district,
+              lastSearchedAt: now,
+              restUntil: exhausted
+                ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
+                : null,
+              placesFound: counts.placesFound,
+              uniquePlaces: unique,
+              usablePlaces: counts.created,
+            },
+            update: {
+              lastSearchedAt: now,
+              restUntil: exhausted
+                ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
+                : undefined,
+              placesFound: { increment: counts.placesFound },
+              uniquePlaces: { increment: unique },
+              usablePlaces: { increment: counts.created },
+            },
+          });
+          const cellStatus =
+            final === "succeeded"
+              ? counts.created < cell.targetPlaces
+                ? "partial"
+                : "complete"
+              : "failed";
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: {
+              status: cellStatus,
+              reason:
+                cellStatus === "partial"
+                  ? `Partial result: ${String(counts.created)} usable of ${String(cell.targetPlaces)} needed`
+                  : cellStatus === "failed"
+                    ? `Run failed: Apify reported ${remote.status}`
+                    : null,
+            },
+          });
+          const targets = (cell.employeeTargets ?? {}) as Record<string, number>;
+          const totalTargets = Math.max(
+            1,
+            Object.values(targets).reduce((sum, value) => sum + Number(value), 0),
+          );
+          let allocated = 0;
+          const entries = Object.entries(targets);
+          for (let index = 0; index < entries.length; index++) {
+            const [userId, target] = entries[index] ?? [];
+            if (!userId) continue;
+            const bought =
+              index === entries.length - 1
+                ? Math.max(0, counts.created - allocated)
+                : Math.min(Number(target), Math.floor((counts.created * Number(target)) / totalTargets));
+            allocated += bought;
+            if (bought)
+              await prisma.sourcingPlanEmployee.updateMany({
+                where: { planId: cell.planId, userId },
+                data: { bought: { increment: bought } },
+              });
+          }
+          await refreshPlanState(cell.planId);
+          await this.planHumanDay(now, { day: (await prisma.sourcingDailyPlan.findUnique({ where: { id: cell.planId } }))?.day }).catch(
+            (err: unknown) => logger.warn({ err, planId: cell.planId }, "planner continuation failed"),
+          );
+        }
+      }
+      // A reviewed manual run goes out only when someone releases it.
     },
 
     /**
@@ -4828,7 +5027,20 @@ export function createSourcingService(
     async importPlaces(runId: string, items: ApifyPlace[]) {
       const run = await prisma.sourcingRun.findUniqueOrThrow({
         where: { id: runId },
-        include: { search: { select: { id: true, businessLineId: true, website: true } } },
+        include: {
+          search: { select: { id: true, businessLineId: true, website: true } },
+          planCell: {
+            select: {
+              id: true,
+              industryId: true,
+              stateCode: true,
+              district: true,
+              planId: true,
+              employeeIds: true,
+              employeeTargets: true,
+            },
+          },
+        },
       });
       if (run.versionId) heldBack("Strict records must be staged.");
       const line = run.search.businessLineId;
@@ -4847,7 +5059,7 @@ export function createSourcingService(
       // a place one line closed can still be a prospect for another. Discarded places count, so
       // a reviewed run that was thrown away is never imported again.
       const sel = { id: true, placeId: true, e164: true, domain: true } as const;
-      const [byPlace, byPhone, byDomain, contactPhones, companies, suppressions] =
+      const [byPlace, byPhone, byDomain, otherOperation, contactPhones, companies, suppressions] =
         await Promise.all([
           prisma.prospect.findMany({
             where: { businessLineId: line, placeId: { in: ids } },
@@ -4861,6 +5073,18 @@ export function createSourcingService(
             where: { businessLineId: line, domain: { in: domains } },
             select: sel,
           }),
+          prisma.prospect.findMany({
+            where: {
+              operation: { not: run.operation },
+              status: { in: ["review", "pool", "assigned", "follow_up", "retry"] },
+              OR: [
+                { placeId: { in: ids } },
+                { e164: { in: phones } },
+                { domain: { in: domains } },
+              ],
+            },
+            select: sel,
+          }),
           prisma.contactPhone.findMany({
             where: { e164: { in: phones } },
             select: { e164: true, contactId: true },
@@ -4872,6 +5096,15 @@ export function createSourcingService(
         prospectPlaceIds: new Set(byPlace.flatMap((x) => (x.placeId ? [x.placeId] : []))),
         prospectPhones: new Set(byPhone.flatMap((x) => (x.e164 ? [x.e164] : []))),
         prospectDomains: new Set(byDomain.flatMap((x) => (x.domain ? [x.domain] : []))),
+        otherOperationPlaceIds: new Set(
+          otherOperation.flatMap((x) => (x.placeId ? [x.placeId] : [])),
+        ),
+        otherOperationPhones: new Set(
+          otherOperation.flatMap((x) => (x.e164 ? [x.e164] : [])),
+        ),
+        otherOperationDomains: new Set(
+          otherOperation.flatMap((x) => (x.domain ? [x.domain] : [])),
+        ),
         contactPhones: new Set(contactPhones.map((x) => x.e164)),
         contactDomains: new Set(companies.flatMap((c) => websiteDomain(c.website) ?? [])),
       };
@@ -4892,6 +5125,7 @@ export function createSourcingService(
         created: 0,
         duplicates: 0,
         existingContact: 0,
+        workedByAnotherOperation: 0,
         closedDropped: 0,
         suppressed: 0,
         noPhone: 0,
@@ -4902,6 +5136,7 @@ export function createSourcingService(
       const data: Prisma.ProspectCreateManyInput[] = [];
       const record: Prisma.SourcingRunPlaceCreateManyInput[] = [];
       for (const { place, keys } of rows) {
+        const location = placeLocation(place);
         const d = decidePlace(place, keys, known, suppressed, run.search.website, lineRule);
         const base = {
           runId: run.id,
@@ -4931,6 +5166,13 @@ export function createSourcingService(
               contactPhones.find((c) => c.e164 === keys.e164 && d.matchedOn === "phone")
                 ?.contactId ?? null,
           });
+        } else if (d.action === "worked_by_another_operation") {
+          counts.workedByAnotherOperation++;
+          record.push({
+            ...base,
+            decision: "worked_by_another_operation",
+            matchedOn: d.matchedOn,
+          });
         } else if (d.action === "duplicate") {
           counts.duplicates++;
           record.push({
@@ -4944,7 +5186,9 @@ export function createSourcingService(
           if (d.suppressed) counts.suppressed++;
           record.push({ ...base, decision: "created" });
           data.push({
+            operation: run.operation,
             businessLineId: line,
+            industryId: run.planCell?.industryId ?? null,
             searchId: run.search.id,
             runId: run.id,
             placeId: keys.placeId,
@@ -4958,7 +5202,9 @@ export function createSourcingService(
             domain: keys.domain,
             address: place.address?.slice(0, 300) ?? null,
             businessCity: place.city?.slice(0, 120) ?? null,
-            ...placeLocation(place),
+            pincode: location.pincode,
+            stateCode: location.stateCode ?? run.planCell?.stateCode ?? null,
+            district: location.district ?? run.planCell?.district ?? null,
             businessCountry: place.countryCode ?? place.country ?? null,
             area: (place.neighborhood ?? run.area).slice(0, 120),
             rating: typeof place.totalScore === "number" ? place.totalScore : null,
@@ -6409,6 +6655,48 @@ export function createSourcingService(
       }
     },
     async pollRuns(now = new Date()) {
+      // Planner runs stuck for ten minutes are terminal. The budget hold and cell are released in
+      // one transaction; repeated recovery after a restart is harmless because only active rows
+      // match (OUTREACH-BLUEPRINT §3.7).
+      const abandoned = await prisma.sourcingRun.findMany({
+        where: {
+          planCellId: { not: null },
+          status: { in: ["starting", "importing"] },
+          updatedAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) },
+        },
+        select: { id: true, status: true, ledgerMicroUsd: true, planCellId: true, createdAt: true },
+      });
+      for (const run of abandoned) {
+        const failed = await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+          const changed = await tx.sourcingRun.updateMany({
+            where: { id: run.id, status: { in: ["starting", "importing"] } },
+            data: {
+              status: "failed",
+              error: `Run stuck in ${run.status} for 10 minutes.`,
+              ledgerMicroUsd: 0,
+              finishedAt: now,
+            },
+          });
+          if (!changed.count) return false;
+          await ledger(tx, -run.ledgerMicroUsd, now);
+          if (run.planCellId)
+            await tx.sourcingPlanCell.update({
+              where: { id: run.planCellId },
+              data: { status: "failed", reason: `Run stuck in ${run.status} for 10 minutes` },
+            });
+          return true;
+        });
+        if (!failed) continue;
+        for (const admin of await admins(prisma))
+          await notifications.notify(prisma, {
+            userId: admin.id,
+            kind: "sourcing",
+            title: "Daily planner run failed",
+            body: `A run was stuck in ${run.status} for 10 minutes. Its budget hold was released.`,
+            link: "/sourcing/daily-plan/",
+          });
+      }
       await prisma.sourcingRun.updateMany({
         where: {
           versionId: { not: null },
@@ -6501,44 +6789,7 @@ export function createSourcingService(
         const agents = await eligibleAgents(tx, s, now, day, opts.teamId);
         const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
         if (!room) return 0;
-        // Loaded per line, so one line's older pool can't crowd out another line's share of the
-        // limit (owner decision, 11 Dec 2026). The website rule (the line's, or the employee's own
-        // preference) and the rest of the targeting are checked per employee (§3.4).
-        const lineIdsWanted = [...new Set(agents.flatMap((a) => a.lines))];
-        const pool = (
-          await Promise.all(
-            lineIdsWanted.map((lineId) =>
-              tx.prospect.findMany({
-                where: {
-                  status: "pool",
-                  candidateId: null,
-                  e164: { not: null },
-                  businessLineId: lineId,
-                },
-                orderBy: [{ recycled: "desc" }, { createdAt: "asc" }],
-                take: Math.min(room * 4, 5_000),
-                select: {
-                  id: true,
-                  businessLineId: true,
-                  strictTeamId: true,
-                  recycled: true,
-                  previousOwnerIds: true,
-                  createdAt: true,
-                  stateCode: true,
-                  district: true,
-                  industryId: true,
-                  domain: true,
-                },
-              }),
-            ),
-          )
-        )
-          .flat()
-          .sort(
-            (a, b) =>
-              Number(b.recycled) - Number(a.recycled) ||
-              a.createdAt.getTime() - b.createdAt.getTime(),
-          );
+        const pool = await humanPool(tx, agents);
         const last = await tx.setting.findUnique({ where: { key: "sourcing.rr.last" } });
         const plan = planDistribution(
           agents,
@@ -7815,86 +8066,475 @@ export function createSourcingService(
       ]);
     },
 
-    // ---------- Automatic refill (owner decision, 2 Dec 2026) ----------
+    // ---------- Daily planner (OUTREACH-BLUEPRINT §3.7) ----------
 
-    /**
-     * Keeps each line's pool at the set days of supply for the team, only while "Prospect calls"
-     * or "Manual prospect calls" is on (owner decision, 2 Dec 2026). Supply counts every agent with the line who is not paused, on duty or not; an agent
-     * with two lines counts half toward each. A line with a run in progress waits for it. Each
-     * run searches the next area not searched within the cooldown and not tried in the last 12
-     * hours. When a line has no area left or the budget is used up, admins and team leads are told.
-     */
-    async refill(now = new Date()) {
-      const [s, compliance] = await Promise.all([settings.sourcing(), settings.compliance()]);
-      if (!refillOn(compliance) || !deps.apify || !deps.webhookUrl) return { started: 0 };
-      const strictTeams = (await policy(prisma)).strictTeams;
-      const users = await prisma.user.findMany({
-        where: {
-          status: "active",
-          sourcingPaused: false,
-          isBreakGlass: false,
-          roleRef: agentRole,
-          OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
-        },
-        select: profileSelect,
-      });
-      const need = new Map<string, number>();
-      for (const u of users) {
-        const lines = linesOf(u, s);
-        for (const l of lines)
-          need.set(l, (need.get(l) ?? 0) + (limitFor(u, s) / lines.length) * s.refillDays);
+    async planHumanDay(
+      now = new Date(),
+      options: { day?: string; retryFailed?: boolean; bufferDeficit?: number } = {},
+    ) {
+      const [s, compliance, hours] = await Promise.all([
+        settings.sourcing(),
+        settings.compliance(),
+        settings.hours(),
+      ]);
+      const today = istDay(now);
+      const day =
+        options.day ??
+        (istTime(now) >= s.planTime
+          ? nextWorkingDay(istDate(istNextDayStart(today)), hours.outbound.days, hours.holidays)
+          : nextWorkingDay(today, hours.outbound.days, hours.holidays));
+      if (!day) return { day: today, employees: 0, shortage: 0, cells: 0, started: 0 };
+      if (!refillOn(compliance) || !deps.apify || !deps.webhookUrl) {
+        const reason = !refillOn(compliance)
+          ? "Human prospect calling is off"
+          : !deps.apify
+            ? "Apify is not configured"
+            : "Apify webhook is not configured";
+        const existing = await prisma.sourcingDailyPlan.upsert({
+          where: { day_operation: { day, operation: "human" } },
+          create: { day, operation: "human", status: "blocked", bufferPercent: s.planningBufferPercent },
+          update: { status: "blocked", bufferPercent: s.planningBufferPercent },
+        });
+        await prisma.sourcingPlanEmployee.updateMany({
+          where: { planId: existing.id, shortage: { gt: 0 } },
+          data: { shortageReason: reason },
+        });
+        return { day, employees: 0, shortage: 0, cells: 0, started: 0 };
       }
-      let started = 0;
-      const short: string[] = [];
-      let budgetHit = false;
-      const rules = await lineRules();
-      for (const [lineId, target] of need) {
-        const inFlight = await prisma.sourcingRun.count({
-          where: {
-            status: { in: ["starting", "running", "importing"] },
-            search: { businessLineId: lineId },
-          },
-        });
-        if (inFlight) continue;
-        // Only pool prospects that can be handed out count: a phone and the line's website rule.
-        const pool = await prisma.prospect.count({
-          where: {
-            businessLineId: lineId,
-            status: "pool",
-            candidateId: null,
-            e164: { not: null },
-            ...websiteRuleWhere(rules.get(lineId) ?? "any"),
-          },
-        });
-        if (pool >= Math.ceil(target)) continue;
-        const searches = await prisma.savedSearch.findMany({
-          where: { kind: "maps_v1", businessLineId: lineId, autoRefill: true },
-          orderBy: { createdAt: "asc" },
-          include: {
-            runs: {
-              where: { createdAt: { gt: new Date(now.getTime() - 12 * 60 * 60 * 1000) } },
-              select: { area: true },
+
+      const calculation = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.plan'))`;
+          const plan = await tx.sourcingDailyPlan.upsert({
+            where: { day_operation: { day, operation: "human" } },
+            create: {
+              day,
+              operation: "human",
+              status: "planning",
+              bufferPercent: s.planningBufferPercent,
             },
+            update: { status: "planning", bufferPercent: s.planningBufferPercent },
+          });
+          const agents = (await eligibleAgents(tx, s, now, day)).filter(
+            (agent) => agent.limit > 0 && agent.profile.automatic && agent.workload.available,
+          );
+          const pool = await humanPool(tx, agents);
+          const assignment = planDistribution(agents, pool);
+          const assignedByEmployee = new Map<string, typeof pool>();
+          for (const [prospectId, userId] of assignment) {
+            const prospect = pool.find((item) => item.id === prospectId);
+            if (prospect)
+              assignedByEmployee.set(userId, [
+                ...(assignedByEmployee.get(userId) ?? []),
+                prospect,
+              ]);
+          }
+          const shortages = agents.map((agent) => {
+            const assigned = assignedByEmployee.get(agent.id) ?? [];
+            const shortage = Math.max(0, agent.limit - assigned.length);
+            const quotaLeft = agent.profile.shares.map((share) => ({
+              lineId: share.lineId,
+              left: Math.max(
+                0,
+                (agent.quotas.get(share.lineId) ?? 0) -
+                  assigned.filter((prospect) => prospect.businessLineId === share.lineId).length,
+              ),
+            }));
+            let remaining = shortage - quotaLeft.reduce((sum, item) => sum + item.left, 0);
+            if (remaining > 0) {
+              const extra = splitByShare(remaining, agent.profile.shares);
+              for (const item of quotaLeft) item.left += extra.get(item.lineId) ?? 0;
+              remaining = 0;
+            }
+            const byLine = new Map(quotaLeft.map((item) => [item.lineId, item.left]));
+            const preAssigned = agent.workload.used.size;
+            const carryover = Math.max(0, agent.workload.open - preAssigned);
+            return { agent, assigned, shortage, byLine, preAssigned, carryover };
+          });
+          for (const item of shortages) {
+            await tx.sourcingPlanEmployee.upsert({
+              where: { planId_userId: { planId: plan.id, userId: item.agent.id } },
+              create: {
+                planId: plan.id,
+                userId: item.agent.id,
+                teamId: item.agent.teamId,
+                employeeName: item.agent.name,
+                teamName: item.agent.teamName,
+                allowance: item.agent.workload.limit,
+                carryover: item.carryover,
+                preAssigned: item.preAssigned,
+                filledFromPool: item.assigned.length,
+                shortage: item.shortage,
+                shortageReason: item.shortage ? "Planning cells" : null,
+                lineShortages: Object.fromEntries(item.byLine),
+              },
+              update: {
+                teamId: item.agent.teamId,
+                employeeName: item.agent.name,
+                teamName: item.agent.teamName,
+                allowance: item.agent.workload.limit,
+                carryover: item.carryover,
+                preAssigned: item.preAssigned,
+                filledFromPool: item.assigned.length,
+                shortage: item.shortage,
+                lineShortages: Object.fromEntries(item.byLine),
+              },
+            });
+          }
+          const currentIds = agents.map((agent) => agent.id);
+          await tx.sourcingPlanEmployee.deleteMany({
+            where: { planId: plan.id, userId: { notIn: currentIds.length ? currentIds : [""] } },
+          });
+          const lines = await tx.businessLine.findMany({
+            where: { id: { in: [...new Set(agents.flatMap((agent) => agent.lines))] } },
+            select: { id: true, industries: true },
+          });
+          const catalogues = new Map(lines.map((line) => [line.id, industriesOf(line.industries)]));
+          const histories = await tx.sourcingCellHistory.findMany({
+            where: { operation: "human" },
+          });
+          const historyByKey = new Map(histories.map((history) => [history.cellKey, history]));
+          const proposed = buildSearchCells(
+            shortages
+              .filter((item) => item.shortage > 0)
+              .map((item) => ({
+                employee: {
+                  id: item.agent.id,
+                  teamId: item.agent.teamId,
+                  lines: item.agent.profile.shares,
+                },
+                byLine: item.byLine,
+              })),
+            catalogues,
+            s.planningBufferPercent,
+            (key) =>
+              cellAvailability(historyByKey.get(key) ?? null, now, s.areaCooldownDays) ===
+              "available",
+          );
+          const ranked = rankCells(proposed, historyByKey);
+          for (const cell of ranked) {
+            const history = historyByKey.get(cell.key) ?? null;
+            const availability = cellAvailability(history, now, s.areaCooldownDays);
+            const requestedPlaces = Math.min(
+              s.defaultMaxPlaces,
+              Math.max(1, Math.ceil(cell.target / usableRate(history))),
+            );
+            const status = availability === "available" ? "pending" : availability;
+            const reason =
+              availability === "cooldown"
+                ? `Cell searched within ${String(s.areaCooldownDays)} days`
+                : availability === "exhausted"
+                  ? "Cell rests for low new-place yield"
+                  : null;
+            await tx.sourcingPlanCell.upsert({
+              where: { planId_cellKey: { planId: plan.id, cellKey: cell.key } },
+              create: {
+                planId: plan.id,
+                cellKey: cell.key,
+                operation: "human",
+                businessLineId: cell.lineId,
+                industryId: cell.industry.id,
+                industryName: cell.industry.name,
+                keywords: cell.keywords,
+                stateCode: cell.stateCode,
+                district: cell.district,
+                employeeIds: cell.employeeIds,
+                employeeTargets: cell.employeeTargets,
+                targetPlaces: cell.target,
+                requestedPlaces,
+                status,
+                reason,
+              },
+              update: {
+                employeeIds: cell.employeeIds,
+                employeeTargets: cell.employeeTargets,
+                targetPlaces: cell.target,
+                requestedPlaces,
+              },
+            });
+          }
+          return {
+            planId: plan.id,
+            day,
+            employees: agents.length,
+            shortage: shortages.reduce((sum, item) => sum + item.shortage, 0),
+            cells: ranked.length,
+          };
+        },
+        { timeout: 30_000 },
+      );
+
+      if (options.retryFailed) {
+        const failed = await prisma.sourcingRun.findMany({
+          where: {
+            planCell: { planId: calculation.planId },
+            status: { in: ["failed", "timed_out", "refused"] },
+            retryCount: 0,
+            NOT: { id: { in: [] } },
+          },
+          orderBy: { createdAt: "asc" },
+        });
+        for (const run of failed) await this.retryPlanRun(run.id, null, now).catch(() => undefined);
+      }
+
+      let inFlight = await prisma.sourcingRun.count({
+        where: { operation: "human", status: { in: ["starting", "running", "importing"] } },
+      });
+      let started = 0;
+      const pending = await prisma.sourcingPlanCell.findMany({
+        where: { planId: calculation.planId, status: "pending", runs: { none: {} } },
+        orderBy: [{ createdAt: "asc" }, { cellKey: "asc" }],
+      });
+      for (const cell of pending) {
+        if (inFlight >= s.maxParallelRuns) break;
+        const stateName = states[cell.stateCode as keyof typeof states];
+        if (!stateName) {
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: { status: "failed", reason: "Unresolved location: unknown state" },
+          });
+          continue;
+        }
+        const area = `${cell.district}, ${stateName}, India`;
+        const terms = cell.keywords.length ? cell.keywords : [cell.industryName];
+        const search = await prisma.savedSearch.upsert({
+          where: { plannerCellKey: cell.cellKey },
+          create: {
+            plannerCellKey: cell.cellKey,
+            kind: "maps_v1",
+            name: `Daily planner: ${cell.industryName} · ${cell.district}`.slice(0, 80),
+            businessLineId: cell.businessLineId,
+            searchTerms: terms,
+            categories: [],
+            areas: [area],
+            website: "all",
+            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
+            totalPlaces: cell.requestedPlaces,
+            skipClosed: false,
+            minRating: null,
+            enrichmentRecords: 0,
+            schedule: "off",
+            autoRefill: false,
+          },
+          update: {
+            searchTerms: terms,
+            areas: [area],
+            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
+            totalPlaces: cell.requestedPlaces,
           },
         });
-        let ran = false;
-        for (const search of searches) {
-          const area = refillArea(search, s.areaCooldownDays, now);
-          if (!area) continue;
-          try {
-            await this.startRun(search.id, "schedule", null, { actorId: null }, now, area);
-            started++;
-            ran = true;
-          } catch (err) {
-            if (err instanceof AppError && err.code === "conflict") budgetHit = true;
-            logger.warn({ err, searchId: search.id }, "refill run did not start");
-          }
-          break;
+        try {
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: { status: "starting", reason: null },
+          });
+          await this.startRun(search.id, "schedule", null, null, now, area, {
+            cellId: cell.id,
+            operation: "human",
+          });
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: { status: "running" },
+          });
+          started++;
+          inFlight++;
+        } catch (error) {
+          const budgetUsed =
+            error instanceof AppError &&
+            error.code === "conflict" &&
+            /budget/i.test(error.message);
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: {
+              status: budgetUsed ? "budget_used" : "failed",
+              reason: budgetUsed ? "Monthly sourcing budget used up" : apifyErrorMessage(error),
+            },
+          });
+          if (budgetUsed) break;
         }
-        if (!ran && !budgetHit) short.push(lineId);
       }
-      if (short.length || budgetHit) await refillAlert(short, budgetHit, now);
-      return { started };
+      await refreshPlanState(calculation.planId);
+      return { ...calculation, started };
+    },
+
+    async dailyPlan(auth: AuthContext, requestedDay?: string) {
+      const scope = manageScope(auth);
+      if (!scope) throw new AppError("forbidden", "You do not have permission to view daily plans.");
+      const latest = requestedDay
+        ? await prisma.sourcingDailyPlan.findUnique({
+            where: { day_operation: { day: requestedDay, operation: "human" } },
+          })
+        : await prisma.sourcingDailyPlan.findFirst({
+            where: { operation: "human" },
+            orderBy: { day: "desc" },
+          });
+      if (!latest)
+        return {
+          day: requestedDay ?? null,
+          status: "not_planned",
+          bufferPercent: (await settings.sourcing()).planningBufferPercent,
+          teams: [],
+          cells: [],
+          budget: { usedUsd: 0, heldUsd: 0, limitUsd: (await settings.sourcing()).monthlyBudgetUsd },
+        };
+      const employees = await prisma.sourcingPlanEmployee.findMany({
+        where: {
+          planId: latest.id,
+          ...(scope === "all" ? {} : { teamId: { in: scope.teamIds } }),
+        },
+        orderBy: [{ teamName: "asc" }, { employeeName: "asc" }],
+      });
+      const employeeIds = employees.map((employee) => employee.userId);
+      const cells = employeeIds.length
+        ? await prisma.sourcingPlanCell.findMany({
+            where: { planId: latest.id, employeeIds: { hasSome: employeeIds } },
+            orderBy: [{ status: "asc" }, { industryName: "asc" }, { district: "asc" }],
+            include: {
+              runs: {
+                orderBy: { createdAt: "desc" },
+                select: {
+                  id: true,
+                  status: true,
+                  retryCount: true,
+                  chargedMicroUsd: true,
+                  ledgerMicroUsd: true,
+                  placesFound: true,
+                  created: true,
+                  error: true,
+                  createdAt: true,
+                  finishedAt: true,
+                },
+              },
+            },
+          })
+        : [];
+      const histories = await prisma.sourcingCellHistory.findMany({
+        where: { operation: "human", cellKey: { in: cells.map((cell) => cell.cellKey) } },
+      });
+      const historyByKey = new Map(histories.map((history) => [history.cellKey, history]));
+      const byTeam = new Map<
+        string,
+        { id: string | null; name: string; employees: Record<string, unknown>[] }
+      >();
+      for (const employee of employees) {
+        const key = employee.teamId ?? "unassigned";
+        const team = byTeam.get(key) ?? {
+          id: employee.teamId,
+          name: employee.teamName ?? "No team",
+          employees: [],
+        };
+        const short = Math.max(0, employee.shortage - employee.bought);
+        team.employees.push({
+          id: employee.userId,
+          name: employee.employeeName,
+          allowance: employee.allowance,
+          carryover: employee.carryover,
+          preAssigned: employee.preAssigned,
+          filledFromPool: employee.filledFromPool,
+          bought: employee.bought,
+          short,
+          shortageReason: short ? (employee.shortageReason ?? "No cells left") : null,
+        });
+        byTeam.set(key, team);
+      }
+      const s = await settings.sourcing();
+      const accounting = await spend(prisma, new Date(), null);
+      return {
+        day: latest.day,
+        status: latest.status,
+        bufferPercent: latest.bufferPercent,
+        teams: [...byTeam.values()],
+        cells: cells.map((cell) => {
+          const history = historyByKey.get(cell.cellKey);
+          return {
+            id: cell.id,
+            lineId: cell.businessLineId,
+            industry: cell.industryName,
+            district: cell.district,
+            stateCode: cell.stateCode,
+            keywords: cell.keywords,
+            targetPlaces: cell.targetPlaces,
+            requestedPlaces: cell.requestedPlaces,
+            status: cell.status,
+            reason: cell.reason,
+            learningFlag: Boolean(history && history.calls >= 200 && history.interested === 0),
+            runs: cell.runs.map((run) => ({
+              id: run.id,
+              status: run.status,
+              retryable:
+                ["failed", "timed_out", "refused"].includes(run.status) && run.retryCount === 0,
+              spendUsd:
+                run.chargedMicroUsd === null ? null : usd(run.chargedMicroUsd),
+              heldUsd: usd(run.ledgerMicroUsd),
+              placesFound: run.placesFound,
+              created: run.created,
+              error: run.error ? apifyErrorMessage(new Error(run.error)) : null,
+              createdAt: run.createdAt,
+              finishedAt: run.finishedAt,
+            })),
+          };
+        }),
+        budget: {
+          usedUsd: usd(accounting.ledgerMicro),
+          heldUsd: usd(accounting.heldMicro),
+          limitUsd: s.monthlyBudgetUsd,
+        },
+      };
+    },
+
+    async retryPlanRun(runId: string, actorId: string | null, now = new Date()) {
+      const run = await prisma.sourcingRun.findUnique({
+        where: { id: runId },
+        include: { search: true, planCell: true },
+      });
+      if (
+        !run?.planCell ||
+        !["failed", "timed_out", "refused"].includes(run.status) ||
+        run.retryCount >= 1
+      )
+        throw new AppError("conflict", "This run cannot be retried again.");
+      if (
+        await prisma.sourcingRun.count({
+          where: { retryOfId: run.id, status: { notIn: ["refused"] } },
+        })
+      )
+        throw new AppError("conflict", "This run has already been retried.");
+      await prisma.sourcingPlanCell.update({
+        where: { id: run.planCell.id },
+        data: { status: "starting", reason: null },
+      });
+      try {
+        const retried = await this.startRun(
+          run.searchId,
+          "schedule",
+          actorId,
+          actorId ? { actorId } : null,
+          now,
+          run.area,
+          {
+            cellId: run.planCell.id,
+            operation: run.operation as "human" | "ai" | "email",
+            retryOfId: run.id,
+            retryCount: 1,
+          },
+        );
+        await prisma.sourcingPlanCell.update({
+          where: { id: run.planCell.id },
+          data: { status: "running" },
+        });
+        return retried;
+      } catch (error) {
+        await prisma.sourcingPlanCell.update({
+          where: { id: run.planCell.id },
+          data: { status: "failed", reason: apifyErrorMessage(error) },
+        });
+        throw error;
+      }
+    },
+
+    /** O3 replacement for legacy callers; plans the current/next human working day. */
+    async refill(now = new Date()) {
+      return this.planHumanDay(now);
     },
 
     /** Someone stopped working prospects (deactivated, or a role without them): return them. */
@@ -8096,41 +8736,59 @@ export function createSourcingService(
       };
     },
     async tick(now = new Date()) {
-      await this.unifiedSchedules(now).catch(() => {
-        logger.warn("Review search schedules.");
-      });
       const s = await settings.sourcing();
+      const hours = await settings.hours();
       const day = istDay(now);
       const time = istTime(now);
+      const working = isWorkingDay(hours, now);
       await this.pollRuns(now);
-      await strict.tick(now).catch(() => {
-        logger.warn("Strict sourcing tick held. Check campaign status.");
-      });
-      // Existing strict campaigns retain their approved, per-campaign distribution time.
-      const autoAssign = (await rolloutOf(prisma)).autoAssign;
-      if (
-        autoAssign &&
-        (await policy(prisma)).release &&
-        (await prisma.prospect.count({ where: { status: "pool", search: { kind: "strict_v1" } } }))
-      )
-        await this.distribute(now, { strictOnly: true });
-      // Refill, recycling and distribution run on working days only
-      // (owner decision, 11 Dec 2026). Each is still marked done, so a non-working day is skipped,
-      // not carried to the next tick.
-      const working = isWorkingDay(await settings.hours(), now);
-      if (time >= s.searchTime && !(await doneToday("sourcing.done.searches", day))) {
-        await markDone("sourcing.done.searches", day);
-        if (working)
-          await this.refill(now).catch((err: unknown) => {
-            logger.warn({ err }, "morning refill failed");
-          });
+
+      // 18:30 on the previous working day: freeze tomorrow's employee demand and start cells.
+      if (working && time >= s.planTime && !(await doneToday("sourcing.done.plan", day))) {
+        const target = nextWorkingDay(
+          istDate(istNextDayStart(day)),
+          hours.outbound.days,
+          hours.holidays,
+        );
+        if (target) await this.planHumanDay(now, { day: target });
+        await markDone("sourcing.done.plan", day);
       }
-      if (time >= s.distributionTime && !(await doneToday("sourcing.done.distribution", day))) {
-        if (working) {
-          await this.recycle(now);
-          if (autoAssign) await this.distribute(now);
-          await markDone("sourcing.done.distribution", day);
-        }
+
+      // 07:00: recompute from live pool/profile facts and retry each failed run at most once.
+      if (working && time >= s.topUpTime && !(await doneToday("sourcing.done.topup", day))) {
+        await this.planHumanDay(now, { day, retryFailed: true });
+        await markDone("sourcing.done.topup", day);
+      }
+
+      // 09:00: recycling must finish before the same fair-round assignment used by the dry run.
+      if (
+        working &&
+        time >= s.distributionTime &&
+        !(await doneToday("sourcing.done.distribution", day))
+      ) {
+        await this.recycle(now);
+        await this.distribute(now);
+        await markDone("sourcing.done.distribution", day);
+      }
+
+      // 12:30: top up only while the human pool is below today's configured buffer.
+      if (working && time >= s.middayTime && !(await doneToday("sourcing.done.midday", day))) {
+        const plan = await prisma.sourcingDailyPlan.findUnique({
+          where: { day_operation: { day, operation: "human" } },
+          include: { employees: true },
+        });
+        const buffer = plan
+          ? Math.ceil(
+              (plan.employees.reduce((sum, employee) => sum + employee.allowance, 0) *
+                plan.bufferPercent) /
+                100,
+            )
+          : 0;
+        const pool = await prisma.prospect.count({
+          where: { operation: "human", status: "pool", e164: { not: null } },
+        });
+        if (pool < buffer) await this.planHumanDay(now, { day, bufferDeficit: buffer - pool });
+        await markDone("sourcing.done.midday", day);
       }
     },
 

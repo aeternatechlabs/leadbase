@@ -184,6 +184,23 @@ export function sourcingRoutes({
     }),
   );
 
+  // ---------- Daily plan (OUTREACH-BLUEPRINT §9.3) ----------
+  r.get(
+    "/sourcing/daily-plan",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      const day = z.object({ day: z.iso.date().optional() }).parse(req.query).day;
+      res.json(await s.sourcing.dailyPlan(authOf(req), day));
+    }),
+  );
+  r.post(
+    "/sourcing/daily-plan/runs/:id/retry",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      res.status(201).json(await s.sourcing.retryPlanRun(id(req), authOf(req).user.id));
+    }),
+  );
+
   // ---------- Saved searches and runs ----------
   const manage = requirePermission("sourcing.manage");
   r.get(

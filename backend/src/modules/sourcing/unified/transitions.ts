@@ -139,6 +139,11 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       });
       const lineId = req.lineId ?? locked.businessLineId;
       const transitionId = randomUUID();
+      if (req.toOwnerId && locked.operation !== "human")
+        throw new TransitionError(
+          "invalid_state",
+          "Only human-operation prospects can be assigned to employees.",
+        );
       // An attempt remains part of the prospect's history even after a line reset clears its
       // current outcome. Use recorded customer activity, including older records with incomplete
       // outcome metadata. A dial attempt that never reached the customer is not evidence of work.
