@@ -806,9 +806,16 @@ describe("distribution (§11.5 step 5)", () => {
     const paused = await member("paused@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
     });
-    // A manager pauses sourcing for a person.
+    // A manager turns automatic sourcing off through the O2 employee profile.
+    const csrf = ((await admin.get("/api/csrf")).body as { token: string }).token;
     expect(
-      (await patch(admin, `/api/sourcing/agents/${paused.id}`, { sourcingPaused: true })).status,
+      (
+        await admin
+          .put(`/api/sourcing/employees/${paused.id}/profile`)
+          .set("origin", "http://localhost:3000")
+          .set("x-csrf-token", csrf)
+          .send({ automatic: false })
+      ).status,
     ).toBe(200);
     await prospects(3);
     await services.sourcing.distribute();
@@ -1606,7 +1613,7 @@ describe("team lead and default line", () => {
       (await patch(tl.agent, `/api/sourcing/agents/${mine.id}`, { onDuty: false })).status,
     ).toBe(200);
     const outside = await patch(tl.agent, `/api/sourcing/agents/${other.id}`, {
-      sourcingPaused: true,
+      onDuty: false,
     });
     expect(outside.status).toBe(403);
   });
@@ -2784,6 +2791,9 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       assignedAt?: Date;
       lastActivityAt?: Date;
       unansweredAttempts?: number;
+      stateCode?: string | null;
+      district?: string | null;
+      pincode?: string | null;
     } = {},
   ) {
     const p = await prisma.prospect.create({
@@ -3028,13 +3038,27 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
   });
 
   it("refers a prospect to another line, or notes the one already there", async () => {
-    const p = await make({ ownerId: adminId, status: "closed", closedReason: "not_interested" });
+    const p = await make({
+      ownerId: adminId,
+      status: "closed",
+      closedReason: "not_interested",
+      stateCode: "KA",
+      district: "Bengaluru Urban",
+      pincode: "560001",
+    });
     const first = await post(admin, `/api/sourcing/prospects/${p}/refer`, { toLineId: STUDY });
     expect(first.status).toBe(201);
     const made = first.body as { prospectId: string; created: boolean };
     expect(made.created).toBe(true);
     const copy = await prisma.prospect.findUniqueOrThrow({ where: { id: made.prospectId } });
-    expect(copy).toMatchObject({ businessLineId: STUDY, status: "pool", ownerId: null });
+    expect(copy).toMatchObject({
+      businessLineId: STUDY,
+      status: "pool",
+      ownerId: null,
+      stateCode: "KA",
+      district: "Bengaluru Urban",
+      pincode: "560001",
+    });
     // The original keeps its status.
     expect((await prisma.prospect.findUniqueOrThrow({ where: { id: p } })).status).toBe("closed");
     const kinds = async (prospectId: string, kind: string) =>
@@ -3349,25 +3373,43 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
     expect(await prisma.call.count({ where: { agentId: a.id } })).toBe(0);
   });
 
-  it("returns untouched prospects and retries in a removed line; follow-ups stay, badged", async () => {
+  it("keeps owned prospects when a manager changes the employee's profile lines", async () => {
     const a = await member("a@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH, STUDY],
     });
     const untouched = await make({ businessLineId: STUDY, ownerId: a.id, status: "assigned" });
     const retry = await make({ businessLineId: STUDY, ownerId: a.id, status: "retry" });
     const follow = await make({ businessLineId: STUDY, ownerId: a.id, status: "follow_up" });
-    const res = await patch(admin, `/api/sourcing/agents/${a.id}`, { businessLineIds: [TECH] });
-    expect(res.status).toBe(200);
-    for (const id of [untouched, retry])
-      expect(await prisma.prospect.findUniqueOrThrow({ where: { id } })).toMatchObject({
-        ownerId: null,
-        status: "pool",
+    const res = await admin
+      .put(`/api/sourcing/employees/${a.id}/profile`)
+      .set("origin", "http://localhost:3000")
+      .set("x-csrf-token", ((await admin.get("/api/csrf")).body as { token: string }).token)
+      .send({
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [],
+            industryIds: [],
+            keywords: [],
+            website: null,
+          },
+        ],
       });
-    expect((await prisma.prospect.findUniqueOrThrow({ where: { id: follow } })).ownerId).toBe(a.id);
+    expect(res.status).toBe(200);
+    for (const id of [untouched, retry, follow])
+      expect(await prisma.prospect.findUniqueOrThrow({ where: { id } })).toMatchObject({
+        ownerId: a.id,
+      });
     const list = (await admin.get(`/api/sourcing/prospects?owner=${a.id}`)).body as {
       prospects: { id: string; notTheirLine: boolean }[];
     };
     expect(list.prospects.find((x) => x.id === follow)?.notTheirLine).toBe(true);
+
+    // The legacy settings endpoint no longer accepts profile fields.
+    expect(
+      (await patch(admin, `/api/sourcing/agents/${a.id}`, { businessLineIds: [STUDY] })).status,
+    ).toBe(400);
   });
 
   it("counts the tabs and sorts follow-ups by their next step", async () => {

@@ -9,6 +9,7 @@ import { Router, type Request, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
+import { scopeTeamIds } from "../access/scope.js";
 import type { Services } from "../../services.js";
 import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
@@ -642,14 +643,17 @@ export function sourcingRoutes({
       // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
       const auth = authOf(_req);
       const teamScoped = auth.permissions["sourcing.manage"] === "team";
-      if (teamScoped && !auth.user.teamId)
-        throw new AppError("forbidden", "Join a team before distributing its prospects.");
-      res.json(
-        await s.sourcing.distribute(new Date(), {
-          force: true,
-          ...(teamScoped && auth.user.teamId ? { teamId: auth.user.teamId } : {}),
-        }),
-      );
+      const teams = teamScoped ? scopeTeamIds(auth) : [];
+      if (teamScoped && !teams.length)
+        throw new AppError("forbidden", "Join or manage a team before distributing prospects.");
+      if (!teamScoped) {
+        res.json(await s.sourcing.distribute(new Date(), { force: true }));
+        return;
+      }
+      let assigned = 0;
+      for (const teamId of teams)
+        assigned += (await s.sourcing.distribute(new Date(), { force: true, teamId })).assigned;
+      res.json({ assigned });
     }),
   );
   r.get(

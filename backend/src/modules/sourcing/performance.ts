@@ -324,6 +324,7 @@ export function createPerformanceService(
           status: true,
           lastOutcome: true,
           unansweredAttempts: true,
+          firstCallAt: true,
           tasks: {
             where: { status: "open" },
             orderBy: { dueAt: "asc" },

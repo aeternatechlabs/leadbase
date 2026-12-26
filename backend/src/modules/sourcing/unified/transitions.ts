@@ -541,8 +541,12 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           : locked.status;
       const ongoing =
         statusToAssign === "retry" || statusToAssign === "follow_up" || locked.tasks.length > 0;
-      // New work needs room (allowance, holding capacity, leave, working day, active team). A slot
-      // already charged to this prospect that day is never charged twice.
+      // Leave, employee working days and inactive teams block every incoming assignment, including
+      // returned retries and follow-ups. Existing work already owned by the person returned above.
+      if (!capacity.available)
+        throw new TransitionError("capacity", "This person is unavailable for that work date.");
+      // New work also needs allowance and holding room. A slot already charged to this prospect
+      // that day is never charged twice.
       if (
         !ongoing &&
         (capacity.untouched >= capacity.holdingLimit ||
@@ -664,15 +668,13 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       const kind = ongoing ? "carryover" : fromOwnerId ? "transfer_in" : "fresh";
       if (!ongoing) {
         capacity.used.add(locked.id);
-        capacity.room = capacity.available
-          ? Math.max(
-              0,
-              Math.min(
-                capacity.limit - capacity.used.size,
-                capacity.holdingLimit - capacity.untouched - 1,
-              ),
-            )
-          : 0;
+        capacity.room = Math.max(
+          0,
+          Math.min(
+            capacity.limit - capacity.used.size,
+            capacity.holdingLimit - capacity.untouched - 1,
+          ),
+        );
       }
       const plan = await recordDayPlan(tx, targetId, planDay, capacity);
       await tx.dayPlanItem.upsert({

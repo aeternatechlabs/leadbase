@@ -144,6 +144,7 @@ export async function workloadFor(
         assignedAt: true,
         lastOutcome: true,
         unansweredAttempts: true,
+        firstCallAt: true,
         tasks: { where: { status: "open" }, select: { dueAt: true } },
       },
     }),

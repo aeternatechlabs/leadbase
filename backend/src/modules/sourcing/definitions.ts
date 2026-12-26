@@ -12,6 +12,7 @@ export const untouchedWhere = {
   ownerId: { not: null },
   lastOutcome: null,
   unansweredAttempts: 0,
+  firstCallAt: null,
   tasks: { none: { status: "open" } },
 } satisfies Prisma.ProspectWhereInput;
 
@@ -19,10 +20,15 @@ export function isUntouched(p: {
   status: string;
   lastOutcome: string | null;
   unansweredAttempts: number;
+  firstCallAt: Date | null;
   openTasks: number;
 }) {
   return (
-    p.status === "assigned" && p.lastOutcome === null && p.unansweredAttempts === 0 && !p.openTasks
+    p.status === "assigned" &&
+    p.lastOutcome === null &&
+    p.unansweredAttempts === 0 &&
+    p.firstCallAt === null &&
+    !p.openTasks
   );
 }
 

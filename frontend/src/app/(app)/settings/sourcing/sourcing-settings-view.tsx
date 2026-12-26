@@ -1,5 +1,5 @@
 "use client";
-import { Languages, PolicyEditor } from "../../sourcing/b2b";
+import { PolicyEditor } from "../../sourcing/b2b";
 import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
 import Link from "next/link";
 
@@ -505,19 +505,8 @@ function SettingsForm({
   );
 }
 
-function AgentRow({
-  a,
-  lines,
-  automaticCalling,
-}: {
-  a: SourcingAgent;
-  lines: BusinessLine[];
-  automaticCalling: boolean;
-}) {
+function AgentRow({ a, automaticCalling }: { a: SourcingAgent; automaticCalling: boolean }) {
   const qc = useQueryClient();
-  const [limit, setLimit] = useState(
-    a.dailyLimitOverride === null ? "" : String(a.dailyLimitOverride),
-  );
 
   async function update(body: Parameters<typeof sourcingApi.updateAgent>[1], msg: string) {
     try {
@@ -559,39 +548,9 @@ function AgentRow({
             <DialogTitle>{a.name}</DialogTitle>
             <p className="text-13 text-text-muted">Changes save as you edit.</p>
             <div className="space-y-4">
-              {advancedSourcingEnabled ? (
-                <Languages
-                  value={a.workingLanguages ?? []}
-                  on={(workingLanguages) =>
-                    void update({ workingLanguages }, "Working languages saved")
-                  }
-                />
-              ) : null}
-              <fieldset className="flex flex-wrap gap-2">
-                <legend className="mb-2 text-sm font-medium">Business lines</legend>
-                {lines.map((l) => {
-                  const on = a.effectiveLineIds.includes(l.id);
-                  return (
-                    <ChipToggle
-                      key={l.id}
-                      on={on}
-                      aria-label={`${l.name} for ${a.name}`}
-                      onClick={() =>
-                        void update(
-                          {
-                            businessLineIds: on
-                              ? a.effectiveLineIds.filter((x) => x !== l.id)
-                              : [...new Set([...a.effectiveLineIds, l.id])],
-                          },
-                          `${a.name}: lines saved`,
-                        )
-                      }
-                    >
-                      {l.name}
-                    </ChipToggle>
-                  );
-                })}
-              </fieldset>
+              <Button asChild variant="secondary" size="sm">
+                <Link href={`/sourcing/employees/?id=${a.id}`}>Edit sourcing profile</Link>
+              </Button>
               <label className="flex items-center gap-2 text-13">
                 <Switch
                   checked={a.onDuty}
@@ -602,38 +561,6 @@ function AgentRow({
                 />
                 On duty
               </label>
-              <label className="flex items-center gap-2 text-13">
-                <Switch
-                  checked={a.sourcingPaused}
-                  aria-label={`Pause sourcing for ${a.name}`}
-                  onCheckedChange={(v) =>
-                    void update(
-                      { sourcingPaused: v === true },
-                      v === true ? `${a.name}: paused` : `${a.name}: resumed`,
-                    )
-                  }
-                />
-                Pause sourcing
-              </label>
-              <div className="flex items-center gap-2">
-                <Label htmlFor={`ao-${a.id}`}>Daily limit override</Label>
-                <Input
-                  id={`ao-${a.id}`}
-                  type="number"
-                  min={0}
-                  max={10000}
-                  value={limit}
-                  placeholder={String(a.effectiveLimit)}
-                  onChange={(e) => setLimit(e.target.value)}
-                  onBlur={() =>
-                    void update(
-                      { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                      `${a.name}: daily new-prospect allowance saved`,
-                    )
-                  }
-                  className="h-8 w-24"
-                />
-              </div>
               <Button
                 variant="secondary"
                 size="sm"
@@ -709,7 +636,6 @@ function AgentRow({
 
 function Agents({ automaticCalling }: { automaticCalling: boolean }) {
   const agents = useSourcingAgents();
-  const lines = useBusinessLines();
   return (
     <section aria-labelledby="agents-title" className="mt-6 max-w-4xl">
       <h2 id="agents-title" className="mb-1 text-base font-semibold text-text">
@@ -718,7 +644,7 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
       <p className="mb-3 text-13 text-text-muted">
         Manage business lines, availability and call mode.
       </p>
-      {agents.isPending || lines.isPending ? (
+      {agents.isPending ? (
         <ListSkeleton label="Loading agents" rows={3} />
       ) : agents.isError ? (
         <ListError error={agents.error} onRetry={() => void agents.refetch()} />
@@ -731,12 +657,7 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
       ) : (
         <ul className="divide-y divide-border rounded-card border border-border bg-surface shadow-xs">
           {agents.data.agents.map((a) => (
-            <AgentRow
-              key={a.id}
-              a={a}
-              lines={lines.data?.lines ?? []}
-              automaticCalling={automaticCalling}
-            />
+            <AgentRow key={a.id} a={a} automaticCalling={automaticCalling} />
           ))}
         </ul>
       )}

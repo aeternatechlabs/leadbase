@@ -78,6 +78,7 @@ export type LineShare = z.infer<typeof lineShareSchema>;
 
 export const lineSharesSchema = z
   .array(lineShareSchema)
+  .min(1, "Choose at least one business line.")
   .max(10)
   .refine((l) => new Set(l.map((x) => x.lineId)).size === l.length, "Each line appears once.")
   .refine((l) => !l.length || l.reduce((sum, x) => sum + x.share, 0) === 100, {

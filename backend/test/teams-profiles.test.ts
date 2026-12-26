@@ -192,6 +192,9 @@ describe("untouched and used slots (§3.5 rules 4 and 6, §9.4)", () => {
 
     const firstNow = await services.sourcing.assignmentCapacity(admin, first.id);
     expect(firstNow).toMatchObject({ used: 1, room: 0 });
+    expect(
+      await services.sourcing.assign(admin, { ids: [id], ownerId: first.id }, meta),
+    ).toMatchObject({ updated: 0, skippedBy: { previous_owner: 1 } });
 
     await services.sourcing.assign(admin, { ids: [id], ownerId: second.id }, meta);
     const row = await prisma.prospect.findUniqueOrThrow({ where: { id } });
@@ -202,20 +205,19 @@ describe("untouched and used slots (§3.5 rules 4 and 6, §9.4)", () => {
     expect(secondNow.used).toBe(0);
   });
 
-  it("an assigned prospect that already has an attempt is not untouched", async () => {
+  it("an assigned prospect with a placed call but no outcome is not untouched", async () => {
     const agent = await makeUser("Lead gen agent", alpha);
     seq++;
     await prisma.prospect.create({
       data: {
         businessLineId: TECH,
-        name: "Older record",
-        e164: `+919811${String(seq).padStart(6, "0")}`,
+        name: "Call placed fixture",
+        e164: `+919812${String(seq).padStart(6, "0")}`,
         status: "assigned",
         ownerId: agent.id,
         assignedAt: NOW,
         workDay: istDate(NOW),
-        lastOutcome: "no_answer",
-        unansweredAttempts: 1,
+        firstCallAt: NOW,
       },
     });
     expect((await services.sourcing.assignmentCapacity(admin, agent.id)).untouched).toBe(0);
@@ -257,6 +259,38 @@ describe("availability (§3.2, §3.4)", () => {
     ).toMatchObject({ updated: 0, skippedBy: { capacity: 1 } });
     expect([await owned(onLeave.id), await owned(inactive.id)]).toEqual([0, 0]);
   });
+
+  it("returned retries still cannot be assigned on leave or into an inactive team", async () => {
+    const off = (await prisma.team.create({ data: { name: "Inactive retry team", active: false } }))
+      .id;
+    const onLeave = await makeUser("Lead gen agent", alpha, { leaveDays: [istDate(NOW)] });
+    const inactive = await makeUser("Lead gen agent", off);
+    const ids = await pool(2);
+    await prisma.prospect.updateMany({
+      where: { id: { in: ids } },
+      data: { status: "pool", lastOutcome: "no_answer", unansweredAttempts: 1 },
+    });
+
+    expect(
+      await services.sourcing.assign(admin, { ids: [ids[0]!], ownerId: onLeave.id }, meta),
+    ).toMatchObject({ updated: 0, skippedBy: { capacity: 1 } });
+    expect(
+      await services.sourcing.assign(admin, { ids: [ids[1]!], ownerId: inactive.id }, meta),
+    ).toMatchObject({ updated: 0, skippedBy: { capacity: 1 } });
+  });
+
+  it("Get more stays closed on a global outbound day off even when the employee works that day", async () => {
+    const agent = await makeUser("Lead gen agent", alpha);
+    await prisma.user.update({
+      where: { id: agent.id },
+      data: { workingDays: [0, 1, 2, 3, 4, 5, 6] },
+    });
+    await pool(1);
+    const sunday = new Date("2027-01-03T12:00:00+05:30");
+    await expect(
+      services.sourcing.getMore(await authFor(agent, "Lead gen agent"), meta, sunday),
+    ).rejects.toMatchObject({ code: "conflict" });
+  });
 });
 
 describe("district backfill (§3.4)", () => {
@@ -282,6 +316,60 @@ describe("district backfill (§3.4)", () => {
       }),
     ).toEqual({ stateCode: "TS", district: "Hyderabad" });
     expect(await services.sourcing.backfillDistricts()).toBe(0);
+  });
+});
+
+describe("profile and catalogue validation (§3.3, §3.4)", () => {
+  it("rejects districts outside the generated state table", async () => {
+    const agent = await makeUser("Lead gen agent", alpha);
+    await expect(
+      services.sourcing.updateProfile(
+        admin,
+        agent.id,
+        {
+          lineShares: [
+            {
+              lineId: TECH,
+              share: 100,
+              states: [{ code: "KA", districts: ["Not a Karnataka district"] }],
+              industryIds: [],
+              keywords: [],
+              website: null,
+            },
+          ],
+        },
+        meta,
+      ),
+    ).rejects.toMatchObject({ code: "validation_failed" });
+  });
+
+  it("does not remove catalogue industries still targeted by an employee profile", async () => {
+    const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: TECH } });
+    const industry = { id: "ind_clinic", name: "Clinics", keywords: ["clinic"], categories: [] };
+    await services.sourcing.updateCatalogue(TECH, { industries: [industry], products: [] }, meta);
+    const agent = await makeUser("Lead gen agent", alpha);
+    await services.sourcing.updateProfile(
+      admin,
+      agent.id,
+      {
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [],
+            industryIds: [industry.id],
+            keywords: [],
+            website: null,
+          },
+        ],
+      },
+      meta,
+    );
+    await expect(
+      services.sourcing.updateCatalogue(TECH, { industries: [], products: [] }, meta),
+    ).rejects.toMatchObject({ code: "conflict" });
+    // Keep the fixture independent if this test is expanded later.
+    expect(line.id).toBe(TECH);
   });
 });
 
@@ -334,9 +422,20 @@ describe("teams and the team scope (§3.2)", () => {
       expect.arrayContaining([lead.id, mine.id, managed.id]),
     );
     expect(report.rows.map((r) => r.agent.id)).not.toContain(other.id);
+    const activity = await services.unified.activity(auth, {
+      from: istDate(NOW),
+      to: istDate(NOW),
+    });
+    expect(activity.rows.map((r) => r.agent.id)).toEqual(
+      expect.arrayContaining([lead.id, mine.id, managed.id]),
+    );
+    expect(activity.rows.map((r) => r.agent.id)).not.toContain(other.id);
     await expect(services.performance.report(auth, { team: beta }, NOW)).rejects.toMatchObject({
       code: "forbidden",
     });
+    await expect(
+      services.unified.activity(auth, { from: istDate(NOW), to: istDate(NOW), team: beta }),
+    ).rejects.toMatchObject({ code: "forbidden" });
 
     await expect(
       services.sourcing.updateProfile(auth, other.id, { dailyLimitOverride: 30 }, meta),

@@ -414,14 +414,31 @@ test("a v2 company moves from release to assignment, a human call outcome and co
   const meAgent = list.agents.find((a) => a.email === email);
   expect(meAgent).toBeTruthy();
   for (const a of list.agents) {
-    const res = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+    const duty = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+      headers: h,
+      data: { onDuty: a.id === meAgent?.id },
+    });
+    expect(duty.ok()).toBe(true);
+    const profile = await page.request.put(`${API}/api/sourcing/employees/${a.id}/profile`, {
       headers: h,
       data:
         a.id === meAgent?.id
-          ? { businessLineIds: ["bl_tech_services"], onDuty: true, sourcingPaused: false }
-          : { sourcingPaused: true },
+          ? {
+              lineShares: [
+                {
+                  lineId: "bl_tech_services",
+                  share: 100,
+                  states: [],
+                  industryIds: [],
+                  keywords: [],
+                  website: null,
+                },
+              ],
+              automatic: true,
+            }
+          : { automatic: false },
     });
-    expect(res.ok()).toBe(true);
+    expect(profile.ok()).toBe(true);
   }
   expect(
     (
@@ -449,12 +466,20 @@ test("a v2 company moves from release to assignment, a human call outcome and co
     // The company search uses the workspace default line. Give the agent that same line.
     expect(
       (
-        await page.request.patch(`${API}/api/sourcing/agents/${meAgent?.id ?? ""}`, {
+        await page.request.put(`${API}/api/sourcing/employees/${meAgent?.id ?? ""}/profile`, {
           headers: h,
           data: {
-            businessLineIds: [detail.search.businessLineId],
-            onDuty: true,
-            sourcingPaused: false,
+            lineShares: [
+              {
+                lineId: detail.search.businessLineId,
+                share: 100,
+                states: [],
+                industryIds: [],
+                keywords: [],
+                website: null,
+              },
+            ],
+            automatic: true,
           },
         })
       ).ok(),

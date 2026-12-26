@@ -1225,20 +1225,8 @@ export const sourcingApi = {
     }),
   setSettings: (body: SourcingSettings) =>
     api<{ sourcing: SourcingSettings }>("/api/settings/sourcing", { method: "PUT", body }),
-  updateAgent: (
-    id: string,
-    body: Partial<
-      Pick<
-        SourcingAgent,
-        | "workingLanguages"
-        | "businessLineIds"
-        | "onDuty"
-        | "sourcingPaused"
-        | "dailyLimitOverride"
-        | "callMode"
-      >
-    >,
-  ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
+  updateAgent: (id: string, body: Partial<Pick<SourcingAgent, "onDuty" | "callMode">>) =>
+    api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
   updateProfile: ({ id, ...body }: ProfileInput & { id: string }) =>
     api<{ profile: EffectiveProfile }>(`/api/sourcing/employees/${id}/profile`, {
       method: "PUT",

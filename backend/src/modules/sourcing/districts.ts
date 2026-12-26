@@ -1,4 +1,5 @@
 import type { Prisma } from "@leadbase/db";
+import { createHash } from "node:crypto";
 import { DISTRICTS, PINCODES } from "./pincode-districts.js";
 
 // The pincode → district map (OUTREACH-BLUEPRINT §3.4), backend only so the frontend stays small.
@@ -33,8 +34,12 @@ export function districtOf(
   return { stateCode, district };
 }
 
-/** Changes when the generated table changes, so the backfill runs once per table. */
-export const districtTableVersion = `${String(DISTRICTS.length)}:${String(PINCODES.length)}`;
+/** Changes with table content, so a same-sized monthly update still re-runs the backfill. */
+export const districtTableVersion = createHash("sha256")
+  .update(PINCODES)
+  .update(JSON.stringify(DISTRICTS))
+  .digest("hex")
+  .slice(0, 16);
 
 const BACKFILL_KEY = "sourcing.districts.version";
 

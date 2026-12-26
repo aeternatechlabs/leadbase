@@ -11,6 +11,7 @@ import { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../../lib/audit.js";
 import { AppError } from "../../../lib/errors.js";
 import { ApifyError, type ApifyClient } from "../../../integrations/apify.js";
+import { scopeTeamIds } from "../../access/scope.js";
 import type { AuthContext } from "../../auth/types.js";
 import type { SettingsService } from "../../settings/service.js";
 import { effectiveProfile, profileSelect } from "./workload.js";
@@ -483,7 +484,7 @@ export function createUnifiedCampaigns(
       include: { segments: { orderBy: { pairKey: "asc" } } },
     });
     if (!plan) throw new AppError("not_found", "Campaign plan not found.");
-    if (!managesAll(auth) && plan.teamId !== auth.user.teamId) {
+    if (!managesAll(auth) && (!plan.teamId || !scopeTeamIds(auth).includes(plan.teamId))) {
       throw new AppError("not_found", "Campaign plan not found.");
     }
     return plan;
@@ -494,7 +495,7 @@ export function createUnifiedCampaigns(
       assertManager(auth);
       return prisma.sourcingCampaignPlan.findMany({
         where: {
-          ...(managesAll(auth) ? {} : { teamId: auth.user.teamId ?? "__none__" }),
+          ...(managesAll(auth) ? {} : { teamId: { in: scopeTeamIds(auth) } }),
         },
         include: { segments: { orderBy: { pairKey: "asc" } } },
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
@@ -594,9 +595,12 @@ export function createUnifiedCampaigns(
     async save(auth: AuthContext, raw: unknown, meta: AuditMeta) {
       assertManager(auth);
       const input = campaignInputSchema.parse(raw);
-      if (input.teamId === undefined) input.teamId = managesAll(auth) ? null : auth.user.teamId;
-      if (!managesAll(auth) && input.teamId !== auth.user.teamId) {
-        throw new AppError("forbidden", "You can only create campaigns for your team.");
+      if (input.teamId === undefined)
+        input.teamId = managesAll(auth)
+          ? null
+          : (auth.user.teamId ?? scopeTeamIds(auth)[0] ?? null);
+      if (!managesAll(auth) && (!input.teamId || !scopeTeamIds(auth).includes(input.teamId))) {
+        throw new AppError("forbidden", "You can only create campaigns for your managed teams.");
       }
       const line = await prisma.businessLine.findUnique({
         where: { id: input.businessLineId },

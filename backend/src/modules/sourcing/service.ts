@@ -13,6 +13,7 @@ import {
   nextWorkingDay,
   parseClock,
   stateCode,
+  districtsByState,
 } from "@leadbase/shared";
 import { createHash } from "node:crypto";
 import { allowance, issued, quote } from "./pricing.js";
@@ -88,6 +89,7 @@ import {
   callModeSchema,
   can,
   industrySchema,
+  lineSharesSchema,
   type catalogueInputSchema,
   type Industry,
   type ProfileInput,
@@ -427,15 +429,14 @@ export const lineInputSchema = z.object({
   websiteRule: websiteRuleSchema.optional(),
 });
 
-export const agentInputSchema = z.object({
-  workingLanguages: z.array(languageSchema).max(12).optional(),
-  businessLineIds: z.array(z.string().min(1).max(64)).max(10).optional(),
-  onDuty: z.boolean().optional(),
-  sourcingPaused: z.boolean().optional(),
-  dailyLimitOverride: z.number().int().min(0).max(10000).nullable().optional(),
-  /** Phase 8A.1: the agent's call mode; null goes back to the default (§11.5 step 11) */
-  callMode: callModeSchema.nullable().optional(),
-});
+export const agentInputSchema = z
+  .object({
+    onDuty: z.boolean().optional(),
+    /** Phase 8A.1: the agent's call mode; null goes back to the default (§11.5 step 11) */
+    callMode: callModeSchema.nullable().optional(),
+  })
+  .strict()
+  .refine((input) => Object.keys(input).length > 0, "Nothing to update.");
 
 export const assignInputSchema = z.object({
   ids: z.array(z.string().min(1).max(64)).min(1).max(500),
@@ -836,7 +837,7 @@ export function createSourcingService(
     const minutes = istMinutes(now);
     const open =
       availableOn(profile, day) &&
-      !hours.holidays.includes(day) &&
+      isWorkingDay(hours, now) &&
       minutes >= parseClock(profile.shiftStart) &&
       minutes < parseClock(profile.shiftEnd);
     if (!open)
@@ -954,10 +955,6 @@ export function createSourcingService(
         body,
         link: "/sourcing/searches/",
       });
-  }
-
-  async function lineIds(): Promise<string[]> {
-    return (await prisma.businessLine.findMany({ select: { id: true } })).map((l) => l.id);
   }
 
   /** Each line's website rule (owner decision, 5 Dec 2026). */
@@ -1472,6 +1469,7 @@ export function createSourcingService(
     address: true,
     businessCity: true,
     stateCode: true,
+    district: true,
     area: true,
     pincode: true,
     rating: true,
@@ -1545,7 +1543,10 @@ export function createSourcingService(
       });
     const rule = websiteRuleSchema.catch("any").parse(line.websiteRule);
     const scope = manageScope(auth);
-    let teamId = draft.teamId === undefined ? (auth.user.teamId ?? null) : draft.teamId;
+    let teamId =
+      draft.teamId === undefined
+        ? (auth.user.teamId ?? (scope !== "all" ? scope?.teamIds[0] : null) ?? null)
+        : draft.teamId;
     if (scope !== "all")
       teamId =
         draft.teamId && scope?.teamIds.includes(draft.teamId)
@@ -2710,11 +2711,8 @@ export function createSourcingService(
       where: { id: version.searchId },
       select: { businessLineId: true, strictTeamId: true, paused: true, businessLine: true },
     });
-    if (
-      search?.strictTeamId &&
-      manageScope(auth) !== "all" &&
-      auth.user.teamId !== search.strictTeamId
-    )
+    const scope = manageScope(auth);
+    if (search?.strictTeamId && scope !== "all" && !scope?.teamIds.includes(search.strictTeamId))
       throw notFound("Search");
     if (!search || (lines && !lines.includes(search.businessLineId))) throw notFound("Search");
     const rollout = await rolloutOf(prisma);
@@ -3361,9 +3359,18 @@ export function createSourcingService(
     },
     async compare(auth: AuthContext) {
       const lines = await searchLines(auth);
+      const scope = manageScope(auth);
       return comparison(
         prisma,
-        lines ? { businessLineId: { in: lines }, strictTeamId: auth.user.teamId ?? "none" } : {},
+        lines
+          ? {
+              businessLineId: { in: lines },
+              OR: [
+                { strictTeamId: null },
+                { strictTeamId: { in: scope === "all" ? [] : (scope?.teamIds ?? []) } },
+              ],
+            }
+          : {},
         await settings.sourcing(),
         new Date(),
       );
@@ -3594,10 +3601,7 @@ export function createSourcingService(
       }));
     },
 
-    /**
-     * Each agent's lines, on-duty status and limit override need sourcing.settings; pausing
-     * sourcing for a person needs sourcing.manage (§11.5 step 5).
-     */
+    /** On-duty and call mode stay in the legacy settings panel; O2 profile fields use Employees. */
     async updateAgent(
       auth: AuthContext,
       id: string,
@@ -3607,17 +3611,9 @@ export function createSourcingService(
       const m = manageScope(auth);
       const before = await prisma.user.findUnique({
         where: { id },
-        select: {
-          businessLineIds: true,
-          onDuty: true,
-          sourcingPaused: true,
-          dailyLimitOverride: true,
-          callMode: true,
-          teamId: true,
-        },
+        select: { onDuty: true, callMode: true, teamId: true },
       });
       if (!before) throw notFound("User");
-      // Admins and managers edit anyone; a team lead edits people in their own team.
       if (!m || (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId))))
         throw new AppError("forbidden", "You do not have permission to do this.");
       if (input.callMode !== undefined) {
@@ -3638,55 +3634,11 @@ export function createSourcingService(
               ? "You cannot change your own call mode. Your manager or team lead sets it."
               : "You do not have permission to do this.",
           );
-        // Automatic is locked until a calling provider is connected on this server.
         if (input.callMode === "automatic" && !(await deps.automaticAvailable()))
           throw new AppError("conflict", teamCallBlockLabels.automatic_unavailable);
       }
-      if (input.businessLineIds) {
-        const known = new Set(await lineIds());
-        if (input.businessLineIds.some((l) => !known.has(l)))
-          throw new AppError("validation_failed", "Some fields are invalid.", {
-            businessLineIds: ["Business line not found."],
-          });
-      }
-      const s = await settings.sourcing();
       await prisma.$transaction(async (tx) => {
         await tx.user.update({ where: { id }, data: input });
-        // A line taken away (owner decision, 5 Dec 2026): the person's untouched prospects and
-        // retries in it go back to the pool; their follow-ups stay with them, shown with a "Not
-        // your line any more" badge.
-        if (input.workingLanguages || input.businessLineIds) {
-          const assigned = await tx.prospect.findMany({
-            where: {
-              ownerId: id,
-              candidateId: { not: null },
-              status: { in: ["assigned", "retry", "follow_up"] },
-            },
-          });
-          for (const p of assigned)
-            if (!(await eligible(tx, p, s, new Date(), true)).some((x) => x.id === id))
-              await unassign(tx, [p.id], id, auth.user.id);
-        }
-        if (input.businessLineIds) {
-          const keep = new Set(linesOf({ businessLineIds: input.businessLineIds }, s));
-          const removed = linesOf(before, s).filter((l) => !keep.has(l));
-          if (removed.length) {
-            const back = await tx.prospect.findMany({
-              where: {
-                ownerId: id,
-                status: { in: ["assigned", "retry"] },
-                businessLineId: { in: removed },
-              },
-              select: { id: true },
-            });
-            await unassign(
-              tx,
-              back.map((p) => p.id),
-              id,
-              auth.user.id,
-            );
-          }
-        }
         await writeAudit(tx, {
           ...meta,
           action: "sourcing.agent_updated",
@@ -3722,14 +3674,21 @@ export function createSourcingService(
       if (input.lineShares?.length) {
         const lines = await prisma.businessLine.findMany({
           where: { id: { in: input.lineShares.map((l) => l.lineId) } },
-          select: { id: true, industries: true },
+          select: { id: true, active: true, industries: true },
         });
         for (const share of input.lineShares) {
           const line = lines.find((l) => l.id === share.lineId);
-          if (!line)
+          if (!line?.active)
             throw new AppError("validation_failed", "Some fields are invalid.", {
-              lineShares: ["Business line not found."],
+              lineShares: ["Choose active business lines."],
             });
+          for (const target of share.states) {
+            const knownDistricts = districtsByState[target.code] ?? [];
+            if (target.districts.some((district) => !knownDistricts.includes(district)))
+              throw new AppError("validation_failed", "Some fields are invalid.", {
+                lineShares: [`Choose districts listed for ${target.code}.`],
+              });
+          }
           const known = new Set(industriesOf(line.industries).map((i) => i.id));
           if (share.industryIds.some((i) => !known.has(i)))
             throw new AppError("validation_failed", "Some fields are invalid.", {
@@ -3891,6 +3850,34 @@ export function createSourcingService(
     ) {
       const before = await prisma.businessLine.findUnique({ where: { id } });
       if (!before) throw notFound("Business line");
+      const nextIds = new Set(input.industries.map((industry) => industry.id));
+      const removed = new Set(
+        industriesOf(before.industries)
+          .map((industry) => industry.id)
+          .filter((industryId) => !nextIds.has(industryId)),
+      );
+      if (removed.size) {
+        const profiles = await prisma.user.findMany({
+          where: { businessLineIds: { has: id } },
+          select: { name: true, lineShares: true },
+        });
+        const affected = profiles.filter((user) => {
+          const shares = lineSharesSchema.safeParse(user.lineShares).data ?? [];
+          return shares.some(
+            (share) =>
+              share.lineId === id &&
+              share.industryIds.some((industryId) => removed.has(industryId)),
+          );
+        });
+        if (affected.length)
+          throw new AppError(
+            "conflict",
+            `These industries are still used by employee profiles: ${affected
+              .slice(0, 5)
+              .map((user) => user.name)
+              .join(", ")}. Update those profiles first.`,
+          );
+      }
       const line = await prisma.businessLine.update({
         where: { id },
         data: { industries: input.industries, products: input.products },
@@ -3916,12 +3903,16 @@ export function createSourcingService(
         })
       ).map((r) => r.versionId);
       const lines = await searchLines(auth);
+      const scope = manageScope(auth);
       const rows = (
         await prisma.savedSearch.findMany({
           where: lines
             ? {
                 businessLineId: { in: lines },
-                OR: [{ strictTeamId: null }, { strictTeamId: auth.user.teamId ?? "none" }],
+                OR: [
+                  { strictTeamId: null },
+                  { strictTeamId: { in: scope === "all" ? [] : (scope?.teamIds ?? []) } },
+                ],
               }
             : {},
           orderBy: { createdAt: "desc" },
@@ -4199,7 +4190,8 @@ export function createSourcingService(
         where: { id },
         select: { businessLineId: true, strictTeamId: true },
       });
-      if (row?.strictTeamId && manageScope(auth) !== "all" && auth.user.teamId !== row.strictTeamId)
+      const scope = manageScope(auth);
+      if (row?.strictTeamId && scope !== "all" && !scope?.teamIds.includes(row.strictTeamId))
         throw notFound("Search");
       const lines = await searchLines(auth);
       if (!row || (lines && !lines.includes(row.businessLineId))) throw notFound("Search");
@@ -4267,8 +4259,8 @@ export function createSourcingService(
           ? searchWebsiteForRule[rule]
           : (input.website ?? current?.website ?? searchWebsiteForRule[rule]);
       if (input.strict) {
-        if (manageScope(auth) !== "all" && auth.user.teamId !== input.strict.team)
-          throw notFound("Team");
+        const scope = manageScope(auth);
+        if (scope !== "all" && !scope?.teamIds.includes(input.strict.team)) throw notFound("Team");
         if (input.website && input.website !== website)
           heldBack("Website conflicts with business line.");
         return strict.save(id, input.strict, input.name, line.id, website, auth.user.id, meta);
@@ -6835,6 +6827,8 @@ export function createSourcingService(
         else if (p.status === "review" || p.status === "discarded")
           skipped.push({ id: p.id, reason: p.status });
         else if (input.ownerId && !p.e164) skipped.push({ id: p.id, reason: "no_phone" });
+        else if (input.ownerId && p.previousOwnerIds.includes(input.ownerId))
+          skipped.push({ id: p.id, reason: "previous_owner" });
         else if (theirLines && !theirLines.has(p.businessLineId))
           skipped.push({ id: p.id, reason: "not_their_line" });
         else return true;
@@ -7245,6 +7239,8 @@ export function createSourcingService(
             website: p.website,
             domain: p.domain,
             address: p.address,
+            stateCode: p.stateCode,
+            district: p.district,
             area: p.area,
             pincode: p.pincode,
             rating: p.rating,

@@ -73,14 +73,31 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   ).agents;
   const me = agents.find((a) => a.email === email);
   for (const a of agents) {
-    const res = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+    const duty = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+      headers: h,
+      data: { onDuty: a.id === me?.id },
+    });
+    expect(duty.ok()).toBe(true);
+    const profile = await page.request.put(`${API}/api/sourcing/employees/${a.id}/profile`, {
       headers: h,
       data:
         a.id === me?.id
-          ? { businessLineIds: [TECH], onDuty: true, sourcingPaused: false }
-          : { sourcingPaused: true },
+          ? {
+              lineShares: [
+                {
+                  lineId: TECH,
+                  share: 100,
+                  states: [],
+                  industryIds: [],
+                  keywords: [],
+                  website: null,
+                },
+              ],
+              automatic: true,
+            }
+          : { automatic: false },
     });
-    expect(res.ok()).toBe(true);
+    expect(profile.ok()).toBe(true);
   }
 
   // A run imports three places, and the agent receives the two with a phone.
