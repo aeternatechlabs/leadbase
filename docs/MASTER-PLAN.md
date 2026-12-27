@@ -661,7 +661,12 @@ SARVAM_API_KEY=
 SARVAM_ORG_ID=
 SARVAM_WORKSPACE_ID=
 SARVAM_APP_ID=
+SARVAM_APP_VERSION=       # committed agent version for outbound campaigns
+SARVAM_AGENT_NUMBER=      # ordinary caller number in E.164
+SARVAM_CONNECTION_ID=     # telephony connection for the ordinary number
 SARVAM_WEBHOOK_TOKEN=
+SARVAM_WEBHOOK_ID=        # saved signed webhook configuration
+SARVAM_WEBHOOK_SECRET=    # signing secret from that configuration
 # Vobiz
 VOBIZ_AUTH_ID=
 VOBIZ_AUTH_TOKEN=
