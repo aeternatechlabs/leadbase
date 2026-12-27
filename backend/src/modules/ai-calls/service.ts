@@ -21,6 +21,7 @@ import {
   SARVAM_FINISHED_STATUSES,
   type SarvamAttempt,
   type SarvamClient,
+  type SarvamDndClient,
   type SarvamCohortUser,
 } from "../../integrations/sarvam.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
@@ -50,6 +51,7 @@ import { closeSamePhone } from "../sourcing/outcomes.js";
 import type { SourcingService } from "../sourcing/service.js";
 import { budgetState } from "../whatsapp/rules.js";
 import { readCallList, type CallListRow } from "./call-list.js";
+import { syncSarvamDnd } from "./dnd.js";
 import {
   aiCallingHours,
   campaignSchedule,
@@ -105,6 +107,7 @@ export function createAiCallService(
     salesRouting: SalesRoutingService;
     sourcing: SourcingService;
     sarvam: SarvamClient | null;
+    sarvamDnd?: SarvamDndClient;
     store: ObjectStore;
     logger: Logger;
   },
@@ -1249,6 +1252,10 @@ export function createAiCallService(
         });
         throw err;
       }
+    },
+
+    async sweepDnd(now = new Date()) {
+      if (deps.sarvamDnd) await syncSarvamDnd(prisma, deps.sarvamDnd, logger, now);
     },
 
     async sweepEvents() {

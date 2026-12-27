@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createSarvamClient,
+  createSarvamDndClient,
   SARVAM_MIN_START_LEAD_SEC,
   SarvamApiError,
   type SarvamConfig,
@@ -84,5 +85,69 @@ describe("Sarvam createCampaign", () => {
     expect((err as Error).message).toBe(
       "HTTP 422: start_timestamp must be at least 120.0 seconds from now.",
     );
+  });
+});
+
+describe("Sarvam DND", () => {
+  it("uses workspace-scoped DND requests with E.164 recipients", async () => {
+    const fetchImpl = vi.fn<typeof fetch>((_url, init) =>
+      Promise.resolve(
+        init?.method === "GET"
+          ? new Response(
+              "phone_number,reason,created_by,created_at\n+919000000010,Customer opted out,admin,2026-12-27\n",
+            )
+          : new Response(null, { status: 204 }),
+      ),
+    );
+    const client = createSarvamDndClient(cfg, fetchImpl);
+    const base =
+      "https://apps.sarvam.ai/api/user-context/v1/orgs/org/workspaces/ws/dnd/phone-numbers";
+    expect(await client.list()).toEqual(new Map([["+919000000010", "Customer opted out"]]));
+    await client.add("+919000000010", "Customer opted out");
+    await client.remove("+919000000010");
+    expect(
+      fetchImpl.mock.calls.map(([url, init]) => [url, init?.method, init?.headers, init?.body]),
+    ).toEqual([
+      [base + "/export", "GET", { "X-API-Key": cfg.apiKey }, undefined],
+      [
+        base,
+        "POST",
+        { "X-API-Key": cfg.apiKey, "Content-Type": "application/json" },
+        '{"phone_number":"+919000000010","reason":"Customer opted out"}',
+      ],
+      [
+        base,
+        "DELETE",
+        { "X-API-Key": cfg.apiKey, "Content-Type": "application/json" },
+        '{"phone_number":"+919000000010"}',
+      ],
+    ]);
+  });
+
+  it("handles CSV escaping and keeps uncertain ownership blocked", async () => {
+    const csv = [
+      "phone_number,reason,created_by,created_at",
+      '+919000000010,"Opt-out, manual",admin,2026-12-27',
+      '+919000000011,"Opt-out",admin,2026-12-27',
+      '+919000000011,"Second opt-out",admin,2026-12-27',
+    ].join("\r\n");
+    const provider = createSarvamDndClient(cfg, () => Promise.resolve(new Response(csv)));
+    const list = await provider.list();
+    expect(list.get("+919000000010")).toBe("Opt-out, manual");
+    expect(list.get("+919000000011")).toBe("");
+  });
+
+  it("keeps failed export and mutation diagnostics free of provider data", async () => {
+    const failed = createSarvamDndClient(cfg, () =>
+      Promise.resolve(new Response("private provider diagnostics", { status: 403 })),
+    );
+    await expect(failed.add("+919000000010", "Opt-out")).rejects.toMatchObject({
+      status: 403,
+      message: "Sarvam DND request failed",
+    });
+    const invalid = createSarvamDndClient(cfg, () =>
+      Promise.resolve(new Response("unsupported,reason\ninvalid,example\n")),
+    );
+    await expect(invalid.list()).rejects.toThrow(/unexpected Sarvam DND export columns/i);
   });
 });

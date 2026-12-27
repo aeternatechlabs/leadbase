@@ -277,6 +277,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
       salesRouting,
       sourcing,
       sarvam: integrations.sarvam,
+      sarvamDnd: integrations.sarvamDnd,
       store: integrations.store,
       logger,
     }),
@@ -300,6 +301,7 @@ export function jobHandlers(s: Services): JobHandlers {
     },
     [jobNames.aiCallSweep]: async () => {
       await s.aiCalls.sweepEvents();
+      await s.aiCalls.sweepDnd();
       await s.aiCalls.sweepCohorts();
       await s.aiCalls.sweepRetries();
       await s.aiCalls.prepareProgrammes();

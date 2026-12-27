@@ -101,6 +101,13 @@ export type SarvamTranscriptMessage = {
   language_name: string;
 };
 
+export type SarvamDndClient = {
+  scope: string;
+  list(): Promise<Map<string, string>>;
+  add(phone: string, reason: string): Promise<void>;
+  remove(phone: string): Promise<void>;
+};
+
 export type SarvamClient = {
   readonly appId: string;
   readonly appVersion?: number;
@@ -151,6 +158,56 @@ export type SarvamConfig = {
   agentNumber: string;
   webhookId: string;
 };
+
+export function createSarvamDndClient(
+  cfg: Pick<SarvamConfig, "apiKey" | "orgId" | "workspaceId">,
+  fetchImpl: typeof fetch = fetch,
+): SarvamDndClient {
+  const scoped = `orgs/${encodeURIComponent(cfg.orgId)}/workspaces/${encodeURIComponent(cfg.workspaceId)}`;
+  const dndUrl = `${BASE}/user-context/v1/${scoped}/dnd/phone-numbers`;
+  async function dndRequest(path: string, method: string, body?: Record<string, string>) {
+    const response = await fetchImpl(dndUrl + path, {
+      method,
+      headers: { "X-API-Key": cfg.apiKey, ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(8_000),
+      redirect: "error",
+    });
+    if (!response.ok) throw new SarvamApiError(response.status, "Sarvam DND request failed");
+    return response;
+  }
+
+  return {
+    scope: scoped,
+    async list() {
+      const csv = await (await dndRequest("/export", "GET")).text();
+      if (!csv.trim()) throw new Error("Empty Sarvam DND export");
+      const rows = parse<Record<string, string>>(csv, {
+        bom: true,
+        skip_empty_lines: true,
+        trim: true,
+        columns(headers) {
+          if (!headers.includes("phone_number"))
+            throw new Error("Unexpected Sarvam DND export columns");
+          return headers;
+        },
+      });
+      const numbers = new Map<string, string>();
+      for (const row of rows) {
+        if (!row.phone_number) throw new Error("Sarvam DND export row missing a recipient");
+        // A missing reason or duplicate entry cannot authorize a release.
+        numbers.set(row.phone_number, numbers.has(row.phone_number) ? "" : (row.reason ?? ""));
+      }
+      return numbers;
+    },
+    async add(phone, reason) {
+      await dndRequest("", "POST", { phone_number: phone, reason });
+    },
+    async remove(phone) {
+      await dndRequest("", "DELETE", { phone_number: phone });
+    },
+  };
+}
 
 export function createSarvamClient(
   cfg: SarvamConfig,

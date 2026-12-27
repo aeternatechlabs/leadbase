@@ -336,7 +336,20 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
       await prisma.$transaction(async (tx) => {
         const row = await tx.suppression.findUnique({ where: { id } });
         if (!row) throw notFound("Suppression");
+        if (row.e164 && row.channels.includes("ai_call"))
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sarvam.dnd'))`;
         await tx.suppression.delete({ where: { id } });
+        if (
+          row.e164 &&
+          row.channels.includes("ai_call") &&
+          !(await this.isSuppressed(tx, { e164: row.e164 }, "ai_call"))
+        ) {
+          const now = new Date();
+          await tx.sarvamDndSync.updateMany({
+            where: { e164: row.e164 },
+            data: { releaseRequestedAt: now, checkAfter: now },
+          });
+        }
         await writeAudit(tx, {
           ...meta,
           action: "suppression.removed",

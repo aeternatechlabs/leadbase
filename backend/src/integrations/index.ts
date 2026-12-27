@@ -4,7 +4,12 @@ import { createApifyClient, type ApifyClient } from "./apify.js";
 import { createGeminiModel, type AiModel } from "./gemini.js";
 import { createMetaClient, type MetaClient } from "./meta.js";
 import { createMemoryStore, createR2Store, type ObjectStore } from "./r2.js";
-import { createSarvamClient, type SarvamClient } from "./sarvam.js";
+import {
+  createSarvamClient,
+  createSarvamDndClient,
+  type SarvamClient,
+  type SarvamDndClient,
+} from "./sarvam.js";
 import { createSarvamTts, type SpeechModel } from "./sarvam-tts.js";
 import { createVobizClient, type VobizClient } from "./vobiz.js";
 import { createPlivoClient, type PlivoClient } from "./plivo.js";
@@ -14,6 +19,7 @@ export type Integrations = {
   meta: MetaClient | null;
   ai: AiModel | null;
   sarvam: SarvamClient | null;
+  sarvamDnd?: SarvamDndClient;
   vobiz: VobizClient | null;
   plivo?: PlivoClient | null;
   humanCallProvider?: "vobiz" | "plivo";
@@ -97,6 +103,14 @@ export function integrationsFromEnv(env: Env): Integrations {
         : null,
     ai: env.GEMINI_API_KEY ? createGeminiModel(env.GEMINI_API_KEY, env.GEMINI_MODEL) : null,
     sarvam,
+    sarvamDnd:
+      env.SARVAM_API_KEY && env.SARVAM_ORG_ID && env.SARVAM_WORKSPACE_ID
+        ? createSarvamDndClient({
+            apiKey: env.SARVAM_API_KEY,
+            orgId: env.SARVAM_ORG_ID,
+            workspaceId: env.SARVAM_WORKSPACE_ID,
+          })
+        : undefined,
     vobiz,
     plivo,
     humanCallProvider: env.TEAM_CALL_PROVIDER,
