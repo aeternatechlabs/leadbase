@@ -27,6 +27,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { ContactTasks, NoteForm, TaskForm, Timeline } from "@/components/activity";
+import { ContactCalls } from "@/components/ai-calls";
 import { PageHeader } from "@/components/app-shell";
 import { ConsentBadges, StageBadge } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -374,6 +375,7 @@ export function ContactDetailView() {
           ["Notes", "sec-notes"],
           ["Settings", "sec-settings"],
           ["Timeline", "sec-timeline"],
+          ...(me && can(me.permissions, "calls.read") ? [["AI calls", "sec-ai-calls"]] : []),
         ].map(([label, id]) => (
           <a
             key={id}
@@ -421,6 +423,11 @@ export function ContactDetailView() {
           <Section title="Notes" className="order-6 xl:order-none">
             {canWrite ? <NoteForm contactId={c.id} /> : null}
           </Section>
+          {me && can(me.permissions, "calls.read") ? (
+            <Section title="AI calls" className="order-8 xl:order-none">
+              <ContactCalls contactId={c.id} />
+            </Section>
+          ) : null}
           <Section title="Timeline" className="order-8 xl:order-none">
             <Timeline contactId={c.id} />
           </Section>

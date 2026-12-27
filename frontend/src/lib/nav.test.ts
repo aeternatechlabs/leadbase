@@ -32,6 +32,7 @@ describe("visibleNav", () => {
       "Find leads",
       "Prospects",
       "Daily plan",
+      "Outreach report",
       "Employees",
       "Team performance",
       "Dialer",
@@ -72,6 +73,7 @@ describe("visibleNav", () => {
       "Find leads",
       "Prospects",
       "Daily plan",
+      "Outreach report",
       "Employees",
       "Team performance",
       "Dialer",
@@ -84,6 +86,12 @@ describe("visibleNav", () => {
     expect(labels(defaultRolePermissions.Manager, settingsSections)).toContain("Cold email");
     // Managers manage their agents in Settings → Lead sourcing.
     expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
+  });
+
+  it("shows the daily plan without the Outreach report for team-scoped sourcing managers", () => {
+    const team = labels({ ...defaultRolePermissions.Manager, "sourcing.manage": "team" });
+    expect(team).toContain("Daily plan");
+    expect(team).not.toContain("Outreach report");
   });
 
   it("hides empty sections and Settings from agents", () => {

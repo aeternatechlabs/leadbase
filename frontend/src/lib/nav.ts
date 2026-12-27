@@ -1,4 +1,4 @@
-import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
+import { can, type PermissionKey, type PermissionMap, type Scope } from "@leadbase/shared";
 import {
   Mail,
   BookOpenText,
@@ -37,6 +37,7 @@ export type NavItem = {
   label: string;
   icon: LucideIcon;
   permission?: PermissionKey;
+  scope?: Scope;
   /** Shown when the user holds any of these (used instead of `permission`). */
   anyPermission?: PermissionKey[];
 };
@@ -79,6 +80,13 @@ export const navSections: NavSection[] = [
         label: "Daily plan",
         icon: CalendarDays,
         permission: "sourcing.manage",
+      },
+      {
+        href: "/sourcing/outreach/",
+        label: "Outreach report",
+        icon: ChartColumn,
+        permission: "sourcing.manage",
+        scope: "all",
       },
       {
         // Employee profiles (OUTREACH-BLUEPRINT §3.4): lines, shares, targeting and capacity.
@@ -212,7 +220,7 @@ export function visibleNav(
       items: s.items.filter((i) =>
         i.anyPermission
           ? i.anyPermission.some((p) => can(perms, p))
-          : !i.permission || can(perms, i.permission),
+          : !i.permission || can(perms, i.permission, i.scope),
       ),
     }))
     .filter((s) => s.items.length > 0);

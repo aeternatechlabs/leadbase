@@ -2,6 +2,10 @@
 
 import type {
   AiCallOutcome,
+  AiProgrammeInput,
+  Industry,
+  StateTarget,
+  WebsiteRule,
   CallRejectionReason,
   CampaignStatus,
   MemberStatus,
@@ -37,6 +41,8 @@ export type CampaignMember = {
   language: string;
   status: MemberStatus;
   rejectionReason: CallRejectionReason | null;
+  providerRejection: string | null;
+  warning: string | null;
   attempts: number;
   nextAttemptAt: string | null;
   outcome: string | null;
@@ -54,13 +60,25 @@ export type CampaignDetail = {
   endedAt: string | null;
   createdBy: Ref | null;
   callList: {
-    source: "upload" | "view";
+    source: "upload" | "view" | "programme";
     fileName: string | null;
     rowCount: number;
     acceptedCount: number;
     rejectedCount: number;
   } | null;
   members: CampaignMember[];
+  summary: {
+    rows: number;
+    attempted: number;
+    connected: number;
+    noAnswer: number;
+    busy: number;
+    failed: number;
+    totalMinutes: number;
+    averageMinutes: number;
+    costInr: number;
+    outcomes: Record<string, number>;
+  };
   calls: {
     id: string;
     memberId: string | null;
@@ -98,6 +116,20 @@ export type AiCallSettings = {
   transferNumber: string | null;
   maxAttempts: number;
   hoursBetweenAttempts: number;
+  callingWindow: { days: number[]; start: string; end: string } | null;
+  monthlyBudgetUsd: number;
+};
+
+export type AiProgramme = Omit<AiProgrammeInput, "lineId" | "states"> & {
+  id: string;
+  businessLineId: string;
+  targets: StateTarget[];
+};
+export type AiProgrammeSettings = {
+  programmes: AiProgramme[];
+  lines: { id: string; name: string; industries: Industry[]; websiteRule: WebsiteRule }[];
+  defaults: { appId: string | null; appVersion: number | null };
+  outbound: NonNullable<AiCallSettings["callingWindow"]>;
 };
 
 export type SarvamBudget = { spent: number; cap: number; currency: string };
@@ -107,6 +139,7 @@ export const callKeys = {
   campaign: (id: string) => ["ai-calls", "campaigns", id] as const,
   calls: (leadId: string) => ["calls", leadId] as const,
   settings: ["settings", "ai-calls"] as const,
+  programmes: ["settings", "ai-calls", "programmes"] as const,
 };
 
 export function useCampaigns() {
@@ -125,15 +158,20 @@ export function useCampaign(id: string | null) {
     queryFn: () => api<{ campaign: CampaignDetail }>(`/api/ai-calls/campaigns/${id ?? ""}`),
     enabled: Boolean(id),
     // Results arrive by webhook while a campaign runs.
-    refetchInterval: (q) => (q.state.data?.campaign.status === "running" ? 10_000 : false),
+    refetchInterval: (q) =>
+      ["launch_pending", "launching", "running"].includes(q.state.data?.campaign.status ?? "")
+        ? 3_000
+        : false,
   });
 }
 
-export function useLeadCalls(leadId: string, enabled: boolean) {
+export function useSubjectCalls(id: string, enabled: boolean, by: "leadId" | "contactId") {
   return useQuery({
-    queryKey: callKeys.calls(leadId),
-    queryFn: () => api<{ calls: CallRow[] }>(`/api/calls?leadId=${encodeURIComponent(leadId)}`),
-    enabled: enabled && Boolean(leadId),
+    queryKey: [...callKeys.calls(id), by],
+    queryFn: () => api<{ calls: CallRow[] }>(`/api/calls?${by}=${encodeURIComponent(id)}`),
+    enabled: enabled && Boolean(id),
+    refetchInterval: (query) =>
+      query.state.data?.calls.some((call) => call.mediaStatus === "pending") ? 10_000 : false,
   });
 }
 
@@ -145,6 +183,14 @@ export function useAiCallSettings() {
 }
 
 export const callApi = {
+  programmes: () => api<AiProgrammeSettings>("/api/settings/ai-calls/programmes"),
+  saveProgramme: (id: string | null, input: AiProgrammeInput) =>
+    api(`/api/settings/ai-calls/programmes${id ? "/" + encodeURIComponent(id) : ""}`, {
+      method: id ? "PUT" : "POST",
+      body: input,
+    }),
+  retryMedia: (id: string) =>
+    api(`/api/calls/${encodeURIComponent(id)}/media/retry`, { method: "POST" }),
   prepareUpload: (name: string, fileName: string, content: string) =>
     api<{ campaign: CampaignDetail }>("/api/ai-calls/campaigns", {
       method: "POST",

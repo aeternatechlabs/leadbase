@@ -1,11 +1,13 @@
 "use client";
 
 import { aiCallOutcomeLabels, can } from "@leadbase/shared";
-import { Badge, Collapse } from "@leadbase/ui";
+import { Badge, Button, Collapse } from "@leadbase/ui";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { PhoneCall } from "lucide-react";
 import { useId, useState } from "react";
 import { API_URL } from "@/lib/api";
-import { useLeadCalls, type CallRow } from "@/lib/ai-calls-api";
+import { toastError } from "@/lib/admin-api";
+import { callApi, useSubjectCalls, type CallRow } from "@/lib/ai-calls-api";
 import { useMe } from "@/lib/auth";
 import { formatDateTime } from "@/lib/format";
 
@@ -13,6 +15,8 @@ const statusText: Record<string, string> = {
   no_answer: "No answer",
   busy: "Busy",
   failed: "Did not connect",
+  voicemail: "Voicemail",
+  dnd_blocked: "Blocked by DND",
 };
 
 function duration(sec: number | null) {
@@ -24,6 +28,12 @@ function duration(sec: number | null) {
 function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
   const [open, setOpen] = useState(false);
   const transcriptId = useId();
+  const query = useQueryClient();
+  const fetchAgain = useMutation({
+    mutationFn: () => callApi.retryMedia(call.id),
+    onError: toastError,
+    onSuccess: () => query.invalidateQueries({ queryKey: ["calls"] }),
+  });
   return (
     <li className="flex flex-col gap-2 border-b border-border pb-3 last:border-0 last:pb-0">
       <div className="flex flex-wrap items-center gap-2">
@@ -60,6 +70,22 @@ function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
       ) : call.status === "connected" && call.mediaStatus === "pending" ? (
         <p className="text-xs text-text-muted">Fetching the recording and transcript…</p>
       ) : null}
+      {canListen && call.mediaStatus === "failed" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="text-xs text-text-muted">
+            The recording or transcript could not be fetched.
+          </p>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={fetchAgain.isPending}
+            onClick={() => fetchAgain.mutate()}
+          >
+            Fetch again
+          </Button>
+        </div>
+      ) : null}
       {call.transcript?.length ? (
         <div>
           <button
@@ -91,10 +117,18 @@ function CallItem({ call, canListen }: { call: CallRow; canListen: boolean }) {
 
 /** AI calls on a lead, with outcome, summary, recording and transcript (§11.3 done check). */
 export function LeadCalls({ leadId }: { leadId: string }) {
+  return <SubjectCalls id={leadId} by="leadId" />;
+}
+
+export function ContactCalls({ contactId }: { contactId: string }) {
+  return <SubjectCalls id={contactId} by="contactId" />;
+}
+
+function SubjectCalls({ id, by }: { id: string; by: "leadId" | "contactId" }) {
   const me = useMe().data;
   const canRead = me ? can(me.permissions, "calls.read") : false;
   const canListen = me ? can(me.permissions, "recordings.listen") : false;
-  const { data, isPending, isError } = useLeadCalls(leadId, canRead);
+  const { data, isPending, isError } = useSubjectCalls(id, canRead, by);
   if (!canRead) return null;
   if (isPending) return <p className="text-13 text-text-muted">Loading calls…</p>;
   if (isError) return <p className="text-13 text-danger">The calls didn&apos;t load.</p>;

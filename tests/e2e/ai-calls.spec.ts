@@ -65,6 +65,7 @@ async function listTestNumber(page: Page, e164: string) {
 async function sarvamResult(
   page: Page,
   memberId: string,
+  providerCampaignId: string,
   e164: string,
   outcome: string,
   said: string,
@@ -73,7 +74,7 @@ async function sarvamResult(
     app_id: "agent-e2e",
     app_version: 1,
     attempt_id: randomUUID(),
-    campaign_id: "sv-e2e",
+    campaign_id: providerCampaignId,
     cohort_id: "coh-e2e",
     completion_status: "completed",
     connectivity_status: "connected",
@@ -140,14 +141,14 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
   });
   await page.getByRole("button", { name: "Check the list" }).click();
   await expect(page.getByText("3 rows: 1 can be called, 2 rejected.")).toBeVisible();
-  await expect(page.getByText("The phone number is not valid.")).toBeVisible();
+  await expect(page.getByText("Enter a valid Indian (+91) phone number.")).toBeVisible();
   await expect(page.getByText(/No valid AI call consent/)).toBeVisible();
   await expect(page.getByText("Test numbers only")).toBeVisible();
   await expectAccessible(page);
 
   // 2. Launch. Sarvam (fake) takes the campaign; test numbers ring at any hour, even on Sunday.
   await page.getByRole("button", { name: "Call 1 number" }).click();
-  await expect(page.getByText("Campaign launched")).toBeVisible();
+  await expect(page.getByText(/Launched .* Sarvam starts/)).toBeVisible();
   const list = (await (await page.request.get(`${API}/api/ai-calls/campaigns`)).json()) as {
     campaigns: { id: string; name: string }[];
   };
@@ -155,13 +156,23 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
   const detail = (await (
     await page.request.get(`${API}/api/ai-calls/campaigns/${campaignId}`)
   ).json()) as {
-    campaign: { members: { id: string; e164: string | null; leadId: string | null }[] };
+    campaign: {
+      providerCampaignId: string;
+      members: { id: string; e164: string | null; leadId: string | null }[];
+    };
   };
   const member = detail.campaign.members.find((m) => m.e164 === tester);
   expect(member?.leadId).toBeTruthy();
 
   // 3. The call result shows on the lead: outcome, summary and transcript.
-  await sarvamResult(page, member?.id ?? "", tester, "booked", "Tuesday at 4 works for me.");
+  await sarvamResult(
+    page,
+    member?.id ?? "",
+    detail.campaign.providerCampaignId,
+    tester,
+    "booked",
+    "Tuesday at 4 works for me.",
+  );
   await page.goto(`/leads/detail/?id=${member?.leadId ?? ""}`);
   const calls = page.getByRole("region", { name: "AI calls" });
   await expect(calls.getByText("Discovery call requested")).toBeVisible();
@@ -171,7 +182,14 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
   await expectAccessible(page);
 
   // 4. "Stop calling" on a second call suppresses the number on every channel (§3.2).
-  await sarvamResult(page, member?.id ?? "", tester, "not_interested", "Please stop calling me.");
+  await sarvamResult(
+    page,
+    member?.id ?? "",
+    detail.campaign.providerCampaignId,
+    tester,
+    "not_interested",
+    "Please stop calling me.",
+  );
   // The result is processed in a job after Sarvam's 200; reload until it has landed.
   await expect(async () => {
     await page.reload();
@@ -182,4 +200,22 @@ test("a call list shows rejected rows, launches, and the result lands on the lea
   await expect(
     page.getByRole("region", { name: "AI calls" }).getByText("Asked us to stop"),
   ).toBeVisible();
+});
+
+test("AI settings and programme form pass axe", async ({ page }) => {
+  await signInAsAdmin(page);
+  await page.goto("/settings/ai/");
+  await expect(page.getByRole("heading", { name: "AI calling programmes" })).toBeVisible();
+  await page.getByRole("button", { name: "New programme" }).click();
+  await expect(page.getByLabel("Programme name")).toBeVisible();
+  await expectAccessible(page);
+});
+
+test("the Outreach report passes axe", async ({ page }) => {
+  await signInAsAdmin(page);
+  await page.goto("/sourcing/outreach/");
+  await expect(page.getByRole("heading", { name: "Outreach report", exact: true })).toBeVisible();
+  await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Cost per interested" })).toBeVisible();
+  await expectAccessible(page);
 });

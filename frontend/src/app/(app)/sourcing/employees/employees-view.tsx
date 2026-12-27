@@ -2,15 +2,11 @@
 
 import {
   defaultLanguageStates,
-  districtsByState,
   languageLabels,
   languages,
   states,
-  websiteRuleLabels,
-  websiteRules,
   type Language,
   type LineShare,
-  type WebsiteRule,
 } from "@leadbase/shared";
 import {
   Badge,
@@ -45,6 +41,7 @@ import { ArrowDown, ArrowUp, Loader2, Pencil, Plus, Trash2, UsersRound, X } from
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
+import { LineTargeting } from "@/components/line-targeting";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { WeekdayPicker, weekdayList } from "@/components/weekday-picker";
@@ -67,193 +64,10 @@ import {
 // Changes apply from the next planning run; owned prospects and scheduled work never change.
 
 type StateCode = keyof typeof states;
-const stateCodes = Object.keys(states) as StateCode[];
 
 /** Equal shares that total 100, the extra points to the first lines. */
 function evenShares(n: number) {
   return Array.from({ length: n }, (_, i) => Math.floor(100 / n) + (i < 100 % n ? 1 : 0));
-}
-
-function targetingSummary(share: LineShare, line: BusinessLine | undefined) {
-  const where = share.states.length
-    ? share.states
-        .map((s) =>
-          s.districts.length ? `${s.districts.join(", ")} (${states[s.code]})` : states[s.code],
-        )
-        .join("; ")
-    : "Any location";
-  const what = share.industryIds.length
-    ? share.industryIds
-        .map((id) => line?.industries.find((i) => i.id === id)?.name ?? id)
-        .join(", ")
-    : "All industries";
-  return `${where} · ${what}`;
-}
-
-/** One line's targeting (§3.4): states or districts, industries, extra keywords and website. */
-function LineTargeting({
-  share,
-  line,
-  onChange,
-}: {
-  share: LineShare;
-  line: BusinessLine | undefined;
-  onChange: (next: LineShare) => void;
-}) {
-  const id = `tg-${share.lineId}`;
-  const chosen = new Map(share.states.map((s) => [s.code, s]));
-  const [keywords, setKeywords] = useState(share.keywords.join(", "));
-
-  function toggleState(code: StateCode) {
-    onChange({
-      ...share,
-      states: chosen.has(code)
-        ? share.states.filter((s) => s.code !== code)
-        : [...share.states, { code, districts: [] }],
-    });
-  }
-  function toggleDistrict(code: StateCode, district: string) {
-    onChange({
-      ...share,
-      states: share.states.map((s) =>
-        s.code !== code
-          ? s
-          : {
-              ...s,
-              districts: s.districts.includes(district)
-                ? s.districts.filter((d) => d !== district)
-                : [...s.districts, district],
-            },
-      ),
-    });
-  }
-
-  return (
-    <details className="rounded-input border border-border px-3 py-2">
-      <summary className="cursor-pointer py-1 text-13 text-text-muted">
-        <span className="font-medium text-text">Targeting:</span> {targetingSummary(share, line)}
-      </summary>
-      <div className="grid gap-4 pb-2 pt-3">
-        <div className="grid gap-2">
-          <p className="text-sm font-medium text-text">States</p>
-          <p className="text-13 text-text-muted">
-            None chosen means any location. A city is chosen through its district.
-          </p>
-          <div className="flex flex-wrap gap-1.5" role="group" aria-label="States">
-            {stateCodes.map((code) => (
-              <ChipToggle key={code} on={chosen.has(code)} onClick={() => toggleState(code)}>
-                {states[code]}
-              </ChipToggle>
-            ))}
-          </div>
-        </div>
-        {share.states.map((s) => {
-          const list = districtsByState[s.code] ?? [];
-          return (
-            <div key={s.code} className="grid gap-2">
-              <p className="text-sm font-medium text-text">
-                {states[s.code]}: {s.districts.length ? "chosen districts" : "whole state"}
-              </p>
-              {list.length ? (
-                <div
-                  className="flex flex-wrap gap-1.5"
-                  role="group"
-                  aria-label={`Districts in ${states[s.code]}`}
-                >
-                  {list.map((d) => (
-                    <ChipToggle
-                      key={d}
-                      on={s.districts.includes(d)}
-                      onClick={() => toggleDistrict(s.code, d)}
-                    >
-                      {d}
-                    </ChipToggle>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-        <div className="grid gap-2">
-          <p className="text-sm font-medium text-text">Industries</p>
-          {line?.industries.length ? (
-            <>
-              <p className="text-13 text-text-muted">None chosen means all industries.</p>
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Industries">
-                {line.industries.map((i) => {
-                  const on = share.industryIds.includes(i.id);
-                  return (
-                    <ChipToggle
-                      key={i.id}
-                      on={on}
-                      onClick={() =>
-                        onChange({
-                          ...share,
-                          industryIds: on
-                            ? share.industryIds.filter((x) => x !== i.id)
-                            : [...share.industryIds, i.id],
-                        })
-                      }
-                    >
-                      {i.name}
-                    </ChipToggle>
-                  );
-                })}
-              </div>
-            </>
-          ) : (
-            <p className="text-13 text-text-muted">
-              This line has no industries yet, so all industries are used. Add them in Settings →
-              Lead sourcing → Business lines.
-            </p>
-          )}
-        </div>
-        <Field id={`${id}-kw`} label="Extra keywords" optional hint="Comma separated">
-          <Input
-            id={`${id}-kw`}
-            value={keywords}
-            onChange={(e) => setKeywords(e.target.value)}
-            onBlur={() =>
-              onChange({
-                ...share,
-                keywords: [
-                  ...new Set(
-                    keywords
-                      .split(",")
-                      .map((k) => k.trim())
-                      .filter(Boolean),
-                  ),
-                ].slice(0, 20),
-              })
-            }
-            aria-describedby={`${id}-kw-hint`}
-          />
-        </Field>
-        <Field id={`${id}-web`} label="Website">
-          <Select
-            value={share.website ?? "line"}
-            onValueChange={(v) =>
-              onChange({ ...share, website: v === "line" ? null : (v as WebsiteRule) })
-            }
-          >
-            <SelectTrigger id={`${id}-web`} className="w-full max-w-72">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="line">
-                Line&apos;s rule ({websiteRuleLabels[line?.websiteRule ?? "any"]})
-              </SelectItem>
-              {websiteRules.map((r) => (
-                <SelectItem key={r} value={r}>
-                  {websiteRuleLabels[r]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </Field>
-      </div>
-    </details>
-  );
 }
 
 function ProfileDialog({
