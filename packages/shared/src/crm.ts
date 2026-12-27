@@ -52,6 +52,8 @@ export const leadSources = [
   "manual",
   "import",
   "apify",
+  "cold_email",
+  "ai_call",
 ] as const;
 export type LeadSource = (typeof leadSources)[number];
 export const leadSourceSchema = z.enum(leadSources);
@@ -62,6 +64,8 @@ export const leadSourceLabels: Record<LeadSource, string> = {
   manual: "Manual entry",
   import: "CSV import",
   apify: "Apify prospect",
+  cold_email: "Cold email",
+  ai_call: "AI call",
 };
 
 /** Channels a consent can cover (MASTER-PLAN §7). */

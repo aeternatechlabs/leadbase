@@ -1653,6 +1653,8 @@ model SourcingRunPlace {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
+  emailKey String?
+  coldSequence ColdSequence?
   /// Outreach operation: human | ai | email. Existing prospects are human.
   operation          String          @default("human")
   workDay String?
@@ -1745,6 +1747,7 @@ model Prospect {
   @@index([e164])
   @@index([domain])
   @@index([createdAt])
+  @@index([emailKey])
   @@map("prospects")
 }
 
@@ -2289,4 +2292,102 @@ model SourcingCampaignLease {
   @@index([planId, workingDate])
   @@index([state, expiresAt])
   @@map("sourcing_campaign_leases")
+}
+
+model ColdEmailSettings {
+ id String @id @default("email")
+ postalAddress String @default("")
+ startMinute Int @default(600)
+ endMinute Int @default(1080)
+ weekdays Int[] @default([1,2,3,4,5,6])
+ monthlyBudgetUsd Float @default(10)
+ namedAllowed Boolean @default(false)
+ @@map("cold_email_settings")
+}
+
+model ColdMailbox {
+ id String @id @default(cuid())
+ address String @unique
+ senderName String
+ smtpHost String
+ smtpPort Int
+ imapHost String
+ imapPort Int
+ passwordVariable String @default("COLD_EMAIL_PASSWORD_1")
+ dailyCap Int @default(30)
+ monthlyCostUsd Float @default(2.5)
+ startedAt DateTime @default(now())
+ pausedReason String?
+ nextSendAt DateTime?
+ uidValidity String?
+ lastUid Int @default(0)
+ sequences ColdSequence[]
+ messages ColdMessage[]
+ @@map("cold_mailboxes")
+}
+
+model ColdCampaign {
+ id String @id @default(cuid())
+ name String
+ businessLineId String
+ targets Json
+ industryIds String[]
+ dailyNew Int @default(10)
+ subject String
+ steps Json
+ status String @default("draft")
+ sequences ColdSequence[]
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@map("cold_campaigns")
+}
+
+model ColdSequence {
+ id String @id @default(cuid())
+ address String @unique
+ prospectId String @unique
+ prospect Prospect @relation(fields:[prospectId], references:[id])
+ campaignId String
+ campaign ColdCampaign @relation(fields:[campaignId], references:[id])
+ mailboxId String
+ mailbox ColdMailbox @relation(fields:[mailboxId], references:[id])
+ subject String
+ steps Json
+ nextStep Int @default(0)
+ dueAt DateTime
+ startedAt DateTime
+ status String @default("active")
+ messages ColdMessage[]
+ replies ColdReply[]
+ @@index([mailboxId,status,dueAt])
+ @@index([campaignId,startedAt])
+ @@map("cold_sequences")
+}
+
+model ColdMessage {
+ id String @id
+ sequenceId String
+ sequence ColdSequence @relation(fields:[sequenceId],references:[id])
+ mailboxId String
+ mailbox ColdMailbox @relation(fields:[mailboxId],references:[id])
+ step Int
+ status String
+ sentAt DateTime
+ bouncedAt DateTime?
+ @@unique([sequenceId,step])
+ @@index([mailboxId,sentAt])
+ @@map("cold_messages")
+}
+
+model ColdReply {
+ id String @id
+ sequenceId String
+ sequence ColdSequence @relation(fields:[sequenceId],references:[id])
+ text String
+ receivedAt DateTime
+ assigneeId String
+ action String?
+ channels String[]
+ @@index([assigneeId,receivedAt])
+ @@map("cold_replies")
 }
