@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import type { z } from "zod";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
+import { AppError } from "../../lib/errors.js";
 import {
   aiCallsSchema,
   aiSchema,
@@ -96,10 +97,24 @@ export function createSettingsService(prisma: PrismaClient) {
       return write(settingKeys.whatsapp, input, meta, await this.whatsapp());
     },
     async setBudgets(input: BudgetSettings, meta: AuditMeta) {
-      return write(settingKeys.budgets, input, meta, await this.budgets());
+      const before = await this.budgets();
+      if (input.sarvamInrPerDay > 50_000 && input.sarvamInrPerDay !== before.sarvamInrPerDay)
+        throw new AppError("validation_failed", "The daily AI budget cannot exceed ₹50,000.");
+      return write(settingKeys.budgets, input, meta, before);
     },
-    async setAiCalls(input: AiCallSettings, meta: AuditMeta) {
-      return write(settingKeys.aiCalls, input, meta, await this.aiCalls());
+    async setAiCalls(input: z.input<typeof aiCallsSchema>, meta: AuditMeta) {
+      const before = await this.aiCalls();
+      const next = aiCallsSchema.parse({ ...before, ...input });
+      const outbound = (await this.hours()).outbound;
+      const window = next.callingWindow;
+      if (
+        window &&
+        (window.start < outbound.start ||
+          window.end > outbound.end ||
+          window.days.some((day) => !outbound.days.includes(day)))
+      )
+        throw new AppError("validation_failed", "AI calling hours must fit within outbound hours.");
+      return write(settingKeys.aiCalls, next, meta, before);
     },
     async setRecording(input: RecordingSettings, meta: AuditMeta) {
       return write(settingKeys.recording, input, meta, await this.recording());

@@ -1,9 +1,11 @@
 import type { PrismaClient } from "@leadbase/db";
+import { aiProgrammeSchema } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
+import { jobNames } from "../../lib/queue.js";
 import type { Services } from "../../services.js";
 import { contactOwnerWhere, requireScope } from "../access/scope.js";
 import { requireFreshSession, requirePermission } from "../auth/middleware.js";
@@ -51,6 +53,41 @@ export function aiCallRoutes({
   r.use(["/ai-calls", "/calls", "/settings/ai-calls"], requireAuth);
 
   r.get(
+    "/settings/ai-calls/programmes",
+    requirePermission("ai_calls.manage"),
+    handler(async (_req, res) => {
+      res.json(await s.aiCalls.programmes());
+    }),
+  );
+  r.post(
+    "/settings/ai-calls/programmes",
+    requirePermission("ai_calls.manage"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      const programme = await s.aiCalls.saveProgramme(
+        null,
+        aiProgrammeSchema.parse(req.body),
+        requestMeta(req),
+      );
+      res.status(201).json({ programme });
+    }),
+  );
+  r.put(
+    "/settings/ai-calls/programmes/:id",
+    requirePermission("ai_calls.manage"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      res.json({
+        programme: await s.aiCalls.saveProgramme(
+          id(req),
+          aiProgrammeSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+
+  r.get(
     "/ai-calls/campaigns",
     requirePermission("ai_calls.manage"),
     handler(async (_req, res) => {
@@ -92,7 +129,9 @@ export function aiCallRoutes({
     "/ai-calls/campaigns/:id/launch",
     requirePermission("ai_calls.manage"),
     handler(async (req, res) => {
-      res.json({ campaign: await s.aiCalls.launch(id(req), requestMeta(req)) });
+      const campaign = await s.aiCalls.requestLaunch(id(req), requestMeta(req));
+      await s.queue.send(jobNames.aiCallSweep, {});
+      res.status(202).json({ campaign });
     }),
   );
 
@@ -162,6 +201,21 @@ export function aiCallRoutes({
           hasRecording: rules.storeRecordings && c.recordings.length > 0,
         })),
       });
+    }),
+  );
+
+  r.post(
+    "/calls/:id/media/retry",
+    handler(async (req, res) => {
+      const auth = authOf(req);
+      const scope = requireScope(auth, "recordings.listen");
+      const call = await prisma.call.findFirst({
+        where: { id: id(req), channel: "ai", contact: contactOwnerWhere(auth, scope) },
+        select: { id: true },
+      });
+      if (!call) throw notFound("Call");
+      await s.aiCalls.retryMedia(call.id);
+      res.status(202).json({ accepted: true });
     }),
   );
 

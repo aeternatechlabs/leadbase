@@ -81,7 +81,7 @@ export function createOperationsService(
     }
   }
 
-  async function alertAdmins(key: string, title: string, detail: string) {
+  async function alertAdmins(key: string, title: string, detail: string, notifyInApp = true) {
     const created = await prisma.systemAlert.createMany({
       data: [{ incidentKey: key, kind: "operations", title, detail }],
       skipDuplicates: true,
@@ -91,7 +91,7 @@ export function createOperationsService(
       where: { status: "active", roleRef: { name: "Admin" } },
       select: { id: true, email: true },
     });
-    for (const admin of admins)
+    for (const admin of notifyInApp ? admins : [])
       await prisma.notification.create({
         data: {
           userId: admin.id,

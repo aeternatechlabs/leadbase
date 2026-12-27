@@ -1,6 +1,6 @@
 import type { Prospect as StoredProspect, SourcingCellHistory } from "@leadbase/db";
 import { chooseAddress, matches, eligible as eligibleEmail } from "../cold-email/rules.js";
-import { lineShareSchema } from "@leadbase/shared";
+import { aiProgrammeSchema, lineShareSchema } from "@leadbase/shared";
 import {
   sourceCandidates,
   sourceBlock,
@@ -75,6 +75,7 @@ import {
   targetingWhere,
 } from "./allocation.js";
 import { buildSearchCells, cellAvailability, rankCells, usableRate } from "./planner.js";
+import { aiCallingHours } from "../ai-calls/rules.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { backfillDistricts, districtOf } from "./districts.js";
 import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
@@ -699,7 +700,7 @@ export function createSourcingService(
     tx: Tx,
     p: StoredProspect,
     ownerId: string | null,
-    actorId: string,
+    actorId: string | null,
     meta: AuditMeta,
   ) {
     const id = p.id;
@@ -930,7 +931,7 @@ export function createSourcingService(
     historyByKey: Map<string, SourcingCellHistory>,
     s: SourcingSettings,
     now: Date,
-    operation: "human" | "email",
+    operation: "human" | "email" | "ai",
   ) {
     const ranked = rankCells(proposed, historyByKey);
     for (const cell of ranked) {
@@ -1009,17 +1010,22 @@ export function createSourcingService(
     // Account-wide usage is a backstop. Remove only real spend of other
     // operations from the legacy human meter so their ledger is never counted twice.
     const emailSpentMicro = await monthSpentMicro(db, now, "apify_email");
-    const totalMicro = Math.max(ledgerMicro + emailSpentMicro, (apifyMicro ?? 0) + heldMicro);
+    const aiSpentMicro = await monthSpentMicro(db, now, "apify_ai");
+    const totalMicro = Math.max(
+      ledgerMicro + emailSpentMicro + aiSpentMicro,
+      (apifyMicro ?? 0) + heldMicro,
+    );
 
     return {
       ledgerMicro,
       emailSpentMicro,
+      aiSpentMicro,
       totalMicro,
       heldMicro,
       apifyMicro,
       spentMicro: Math.max(
         ledgerMicro,
-        apifyMicro === null ? 0 : apifyMicro + heldMicro - emailSpentMicro,
+        apifyMicro === null ? 0 : apifyMicro + heldMicro - emailSpentMicro - aiSpentMicro,
       ),
       cycleEnd: real?.cycleEnd ?? null,
     };
@@ -1036,7 +1042,8 @@ export function createSourcingService(
 
   /** Adds (or with a negative amount, releases) spend in today's Apify ledger row (§4.1). */
   async function ledger(db: Db, deltaMicro: number, now: Date, operation = "human") {
-    const provider = operation === "email" ? "apify_email" : APIFY_PROVIDER;
+    const provider =
+      operation === "email" ? "apify_email" : operation === "ai" ? "apify_ai" : APIFY_PROVIDER;
     if (!deltaMicro) return;
     const day = istDay(now);
     await db.budgetLedger.upsert({
@@ -3890,6 +3897,14 @@ export function createSourcingService(
       const usedUsd = (await monthSpentMicro(prisma, now, "apify_email")) / MICRO;
       return { usedUsd, limitUsd: config?.monthlyBudgetUsd ?? 10, month: istMonth(now) };
     },
+    async aiBudget(now = new Date()) {
+      const usedUsd = (await monthSpentMicro(prisma, now, "apify_ai")) / MICRO;
+      return {
+        usedUsd,
+        limitUsd: (await settings.aiCalls()).monthlyBudgetUsd,
+        month: istMonth(now),
+      };
+    },
     checkBudgetAlerts: (now = new Date()) => budgetAlerts(now),
 
     // ---------- Business lines and agents ----------
@@ -4973,11 +4988,16 @@ export function createSourcingService(
         const emailLimit =
           (await tx.coldEmailSettings.findUnique({ where: { id: "email" } }))?.monthlyBudgetUsd ??
           10;
-        const local = operation === "email" ? accounting.emailSpentMicro : accounting.ledgerMicro;
-        const meter = operation === "email" ? local : accounting.spentMicro;
+        const aiLimit = (await settings.aiCalls(tx)).monthlyBudgetUsd;
+        const meter =
+          operation === "email"
+            ? accounting.emailSpentMicro
+            : operation === "ai"
+              ? accounting.aiSpentMicro
+              : accounting.spentMicro;
         if (
           accounting.totalMicro + capMicro >
-          Math.round((s.monthlyBudgetUsd + emailLimit + 20) * MICRO)
+          Math.round((s.monthlyBudgetUsd + emailLimit + aiLimit) * MICRO)
         )
           throw new AppError("conflict", "Total Apify budget exceeded.");
         await budget(
@@ -4990,7 +5010,9 @@ export function createSourcingService(
         );
         const block = runBlock(
           meter,
-          operation === "email" ? { ...s, monthlyBudgetUsd: emailLimit } : s,
+          operation === "human"
+            ? s
+            : { ...s, monthlyBudgetUsd: operation === "ai" ? aiLimit : emailLimit },
         );
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
@@ -5348,9 +5370,11 @@ export function createSourcingService(
             await prisma.sourcingDailyPlan.findUnique({ where: { id: cell.planId } })
           )?.day;
           await (
-            run.operation === "email" && planDay
-              ? this.planEmailDay(planDay, now)
-              : this.planHumanDay(now, { day: planDay })
+            run.operation === "ai" && planDay
+              ? this.planAiDay(planDay, now)
+              : run.operation === "email" && planDay
+                ? this.planEmailDay(planDay, now)
+                : this.planHumanDay(now, { day: planDay })
           ).catch(async (err: unknown) => {
             logger.warn({ err, planId: cell.planId }, "planner continuation failed");
             await refreshPlanState(cell.planId);
@@ -8225,7 +8249,7 @@ export function createSourcingService(
           if (!claim.count) continue;
           await this.startRun(search.id, "schedule", null, null, now, area, {
             cellId: cell.id,
-            operation: cell.operation as "human" | "email",
+            operation: cell.operation as "human" | "email" | "ai",
           });
           await prisma.sourcingPlanCell.update({
             where: { id: cell.id },
@@ -8248,6 +8272,118 @@ export function createSourcingService(
       }
       await refreshPlanState(planId);
       return started;
+    },
+    async planAiDay(day: string, now: Date, retryFailed = false) {
+      if (!deps.apify || !deps.webhookUrl) return;
+      const [s, hours, rules] = await Promise.all([
+        settings.sourcing(),
+        settings.hours(),
+        settings.aiCalls(),
+      ]);
+      const effective = aiCallingHours(hours, rules);
+      if (
+        !effective.outbound.days.includes(new Date(`${day}T00:00:00Z`).getUTCDay()) ||
+        effective.holidays.includes(day)
+      )
+        return;
+      const planId = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.plan'))`;
+          const programmes = await tx.aiProgramme.findMany({
+            where: { active: true, dailyNew: { gt: 0 }, businessLine: { active: true } },
+            orderBy: { id: "asc" },
+            include: { businessLine: true },
+          });
+          if (!programmes.length) return null;
+          const plan = await tx.sourcingDailyPlan.upsert({
+            where: { day_operation: { day, operation: "ai" } },
+            create: { day, operation: "ai", bufferPercent: s.planningBufferPercent },
+            update: {},
+          });
+          const pool = await tx.prospect.findMany({
+            where: {
+              operation: "ai",
+              status: "pool",
+              e164: { not: null },
+              businessLineId: { in: programmes.map((p) => p.businessLineId) },
+              calls: { none: { channel: "ai" } },
+            },
+            orderBy: { id: "asc" },
+          });
+          const suppressed = new Set(
+            (
+              await tx.suppression.findMany({
+                where: {
+                  e164: { in: pool.flatMap((p) => (p.e164 ? [p.e164] : [])) },
+                  channels: { has: "ai_call" },
+                },
+                select: { e164: true },
+              })
+            ).map((row) => row.e164),
+          );
+          const used = new Set<string>();
+          const demand = programmes.map((p) => {
+            const target = aiProgrammeSchema.parse({
+              ...p,
+              lineId: p.businessLineId,
+              states: p.targets,
+            });
+            const website = target.website ?? websiteRuleSchema.parse(p.businessLine.websiteRule);
+            let need = p.dailyNew;
+            for (const row of pool) {
+              if (!need) break;
+              if (
+                row.e164 &&
+                row.businessLineId === p.businessLineId &&
+                !used.has(row.e164) &&
+                !suppressed.has(row.e164) &&
+                matchesTargeting(row, target, website)
+              ) {
+                used.add(row.e164);
+                need--;
+              }
+            }
+            return {
+              employee: {
+                id: p.id,
+                teamId: null,
+                lines: [lineShareSchema.parse({ ...target, website, share: 100 })],
+              },
+              byLine: new Map([[p.businessLineId, need]]),
+            };
+          });
+          const catalogues = new Map(
+            programmes.map((p) => [p.businessLineId, industriesOf(p.businessLine.industries)]),
+          );
+          const history = new Map(
+            (await tx.sourcingCellHistory.findMany({ where: { operation: "ai" } })).map((h) => [
+              h.cellKey,
+              h,
+            ]),
+          );
+          const cells = buildSearchCells(
+            demand,
+            catalogues,
+            s.planningBufferPercent,
+            (key) =>
+              cellAvailability(history.get(`ai:${key}`) ?? null, now, s.areaCooldownDays) ===
+              "available",
+          );
+          for (const cell of cells) cell.key = `ai:${cell.key}`;
+          await tx.sourcingPlanCell.deleteMany({
+            where: {
+              planId: plan.id,
+              status: "pending",
+              runs: { none: {} },
+              cellKey: { notIn: cells.map((cell) => cell.key) },
+            },
+          });
+          await saveCells(tx, plan.id, cells, history, s, now, "ai");
+          return plan.id;
+        },
+        { timeout: 60_000 },
+      );
+      if (planId) await this.launchCells(planId, now, retryFailed);
     },
     async planEmailDay(day: string, now: Date, retryFailed = false) {
       if (!deps.apify || !deps.webhookUrl) return;
@@ -8852,12 +8988,20 @@ export function createSourcingService(
           await this.planEmailDay(target, now);
           await this.planHumanDay(now, { day: target });
         }
+        const aiHours = aiCallingHours(hours, await settings.aiCalls());
+        const aiDay = nextWorkingDay(
+          istDate(istNextDayStart(day)),
+          aiHours.outbound.days,
+          aiHours.holidays,
+        );
+        if (aiDay) await this.planAiDay(aiDay, now);
         await markDone("sourcing.done.plan", day);
       }
 
       // 07:00: recompute from live pool/profile facts and retry each failed run at most once.
       if (working && time >= s.topUpTime && !(await doneToday("sourcing.done.topup", day))) {
         await this.planEmailDay(day, now, true);
+        await this.planAiDay(day, now, true);
         await this.planHumanDay(now, { day, retryFailed: true });
         await markDone("sourcing.done.topup", day);
       }

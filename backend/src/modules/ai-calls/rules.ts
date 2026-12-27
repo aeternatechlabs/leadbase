@@ -1,10 +1,17 @@
 import {
   aiCallLanguages,
   aiCallOutcomes,
+  addDays,
+  istDate,
+  istDayStart,
+  istWeekday,
+  nextWorkingDay,
+  parseClock,
   type AiCallOutcome,
   type CallRejectionReason,
 } from "@leadbase/shared";
 import type { SarvamAttempt, SarvamSchedule } from "../../integrations/sarvam.js";
+import { toE164 } from "../../lib/phone.js";
 import { isActive, type ConsentState } from "../consent/rules.js";
 import type { AiCallSettings, HoursSettings } from "../settings/schema.js";
 import { isWithinHours, istDay } from "../whatsapp/rules.js";
@@ -20,12 +27,17 @@ export type RowFacts = {
   e164: string | null;
   /** The number already appears earlier in the same list */
   duplicate: boolean;
+  recentlyCalled?: boolean;
+  activeInAnotherCampaign?: boolean;
   /** "AI calls to real customers" (§3.1) */
   realCustomersEnabled: boolean;
   isTestNumber: boolean;
   suppressed: boolean;
   /** The contact or lead came from scraping (Apify) */
   prospect: boolean;
+  programme?: boolean;
+  aiProspect?: boolean;
+  callerAvailable?: boolean;
   /** The contact's ai_call consents; empty when the number matches no contact */
   consents: ConsentState[];
   /** Attempts already placed to this number in this campaign */
@@ -45,11 +57,12 @@ export function rejectionReason(
   now: Date,
   rules: Pick<AiCallSettings, "maxAttempts" | "hoursBetweenAttempts">,
 ): CallRejectionReason | null {
-  if (!f.e164) return "invalid_number";
-  if (f.duplicate) return "duplicate";
+  if (!f.e164 || !/^\+91\d{10}$/.test(f.e164) || toE164(f.e164) !== f.e164) return "invalid_number";
+  if (f.duplicate || f.recentlyCalled || f.activeInAnotherCampaign) return "duplicate";
   if (f.suppressed) return "suppressed";
-  if (f.prospect) return "prospect";
-  if (!hasValidAiCallConsent(f.consents, now)) return "no_consent";
+  if (f.programme ? !f.aiProspect : f.prospect) return "prospect";
+  if (f.callerAvailable === false) return "caller_unavailable";
+  if (!f.programme && !hasValidAiCallConsent(f.consents, now)) return "no_consent";
   if (!f.isTestNumber && !f.withinOutboundHours) return "outside_hours";
   if (!attemptAllowed(f.attempts, f.lastAttemptAt, now, rules)) return "attempt_limit";
   if (!f.realCustomersEnabled && !f.isTestNumber) return "real_customers_disabled";
@@ -59,7 +72,7 @@ export function rejectionReason(
 /** An ai_call consent that is not withdrawn and whose relationship basis is still valid (§3.1). */
 export function hasValidAiCallConsent(consents: ConsentState[], now: Date): boolean {
   return consents.some(
-    (c) => c.channel === "ai_call" && c.purpose === "enquiry" && isActive(c, now),
+    (c) => isActive(c, now) && (c.channel === "ai_call" || c.basis === "relationship"),
   );
 }
 
@@ -81,7 +94,65 @@ export function isWithinOutboundHours(hours: HoursSettings, now: Date): boolean 
   return isWithinHours(hours.outbound, now);
 }
 
+export function aiCallingHours(
+  hours: HoursSettings,
+  rules: Pick<AiCallSettings, "callingWindow">,
+): HoursSettings {
+  const window = rules.callingWindow;
+  if (!window) return hours;
+  return {
+    ...hours,
+    outbound: {
+      start: window.start > hours.outbound.start ? window.start : hours.outbound.start,
+      end: window.end < hours.outbound.end ? window.end : hours.outbound.end,
+      days: hours.outbound.days.filter((day) => window.days.includes(day)),
+    },
+  };
+}
+
+export function nextCallingSlot(at: Date, hours: HoursSettings): Date | null {
+  const { days, start, end } = hours.outbound;
+  if (start >= end || days.length === 0) return null;
+  const date = istDate(at);
+  const endToday = istDayStart(date).getTime() + parseClock(end) * 60_000;
+  const day = nextWorkingDay(
+    at.getTime() < endToday ? date : addDays(date, 1),
+    days,
+    hours.holidays,
+  );
+  if (!day) return null;
+  const opens = istDayStart(day).getTime() + parseClock(start) * 60_000;
+  return new Date(Math.max(opens, at.getTime()));
+}
+
 const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** Explicit dates and common spoken callback times are resolved in IST. */
+export function preferredTimeAt(value: string | null, now: Date): Date | null {
+  const text = value?.trim();
+  if (!text) return null;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(text)) {
+    const date = new Date(/(?:Z|[+-]\d{2}:\d{2})$/i.test(text) ? text : `${text}+05:30`);
+    return date > now ? date : null;
+  }
+  const match =
+    /^(today|tomorrow|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?: at)? (\d{1,2})(?::([0-5]\d))?\s*(am|pm)?(?: ist)?$/i.exec(
+      text,
+    );
+  if (!match) return null;
+  const day = match[1]?.toLowerCase();
+  const time = Number(match[2]);
+  const meridiem = match[4]?.toLowerCase();
+  if (meridiem ? time < 1 || time > 12 : !match[3] || time > 23) return null;
+  const hours = meridiem ? (time % 12) + (meridiem === "pm" ? 12 : 0) : time;
+  const weekday = dayNames.findIndex((entry) => entry.toLowerCase() === day);
+  let offset = day === "today" ? 0 : day === "tomorrow" ? 1 : (weekday - istWeekday(now) + 7) % 7;
+  const minutes = hours * 60 + Number(match[3] ?? 0);
+  const at = () =>
+    new Date(istDayStart(addDays(istDate(now), offset)).getTime() + minutes * 60_000);
+  if (at() <= now && weekday >= 0) offset += 7;
+  return at() > now ? at() : null;
+}
 
 /**
  * The calling window sent to Sarvam with each campaign. Campaigns of listed test numbers only run
@@ -117,7 +188,7 @@ export function transferAllowed(
 export function sarvamLanguage(
   language: string,
 ): (typeof aiCallLanguages)[keyof typeof aiCallLanguages] {
-  return language in aiCallLanguages
+  return Object.hasOwn(aiCallLanguages, language)
     ? aiCallLanguages[language as keyof typeof aiCallLanguages]
     : "English";
 }
@@ -125,8 +196,8 @@ export function sarvamLanguage(
 /** A CRM language key from a Sarvam language name, when it is one we know. */
 export function crmLanguage(name: unknown): string | null {
   if (typeof name !== "string") return null;
-  const hit = Object.entries(aiCallLanguages).find(
-    ([, label]) => label.toLowerCase() === name.trim().toLowerCase(),
+  const hit = Object.entries(aiCallLanguages).find(([code, label]) =>
+    [code, label.toLowerCase()].includes(name.trim().toLowerCase()),
   );
   return hit ? hit[0] : null;
 }
@@ -141,8 +212,10 @@ export function askedToStop(turns: { role: string; text: string }[]): boolean {
     .filter((t) => t.role === "user")
     .map((t) => t.text.toLowerCase())
     .join(" \n ");
-  return /\b(stop calling|don'?t call|do not call|never call|no more calls|stop these calls|remove my number|unsubscribe)\b/.test(
-    said,
+  return (
+    /\b(stop calling|don'?t call|do not call|never call|no more calls|stop these calls|remove my number|unsubscribe)\b/.test(
+      said,
+    ) || said.split("\n").some((turn) => /^(?:please\s+)?stop[.! ]*$/.test(turn.trim()))
   );
 }
 
@@ -178,13 +251,15 @@ export function mapAttempt(
   >,
 ): AttemptResult {
   const status = a.connectivity_status ?? "failed";
-  if (status !== "connected") return { status, outcome: null, retryable: true };
   const raw = outputVar(a, "outcome")?.toLowerCase().replace(/\s+/g, "_") ?? null;
   let outcome: AiCallOutcome | null =
     raw && (aiCallOutcomes as readonly string[]).includes(raw) ? (raw as AiCallOutcome) : null;
   const turns = (a.interaction_transcript ?? []).map((t) => ({ role: t.role, text: t.en_text }));
   if (outcome !== "opted_out" && askedToStop(turns)) outcome = "opted_out";
-  return { status, outcome, retryable: outcome === "voicemail" };
+  if (outcome === "opted_out") return { status, outcome, retryable: false };
+  if (outcome === "voicemail") return { status: "voicemail", outcome, retryable: true };
+  if (status !== "connected") return { status, outcome: null, retryable: true };
+  return { status, outcome, retryable: false };
 }
 
 /** The next attempt time, or null when the campaign may not try this number again. */
@@ -193,8 +268,10 @@ export function nextAttemptAt(
   lastAttemptAt: Date,
   campaignEndsAt: Date,
   rules: Pick<AiCallSettings, "maxAttempts" | "hoursBetweenAttempts">,
+  hours?: HoursSettings,
 ): Date | null {
   if (attempts >= rules.maxAttempts) return null;
-  const next = new Date(lastAttemptAt.getTime() + rules.hoursBetweenAttempts * HOUR_MS);
-  return next.getTime() < campaignEndsAt.getTime() ? next : null;
+  const earliest = new Date(lastAttemptAt.getTime() + rules.hoursBetweenAttempts * HOUR_MS);
+  const next = hours ? nextCallingSlot(earliest, hours) : earliest;
+  return next && next.getTime() < campaignEndsAt.getTime() ? next : null;
 }

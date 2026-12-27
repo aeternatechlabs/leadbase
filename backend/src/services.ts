@@ -159,19 +159,32 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     budgetToday: () => budget.today(),
     budgetCheck: async () => {
       await budget.check();
-      await sourcing.checkBudgetAlerts();
-      const { usedUsd, limitUsd, month } = await sourcing.emailBudget();
-      const level = usedUsd >= limitUsd ? 100 : usedUsd >= 0.8 * limitUsd ? 80 : 0;
-      if (level && (usedUsd || limitUsd))
+      for (const { day, level } of await budget.sarvamAlerts()) {
         await operations.alertAdmins(
-          "email.budget." + month + "." + String(level),
-          "Cold email sourcing reached " + String(level) + "%",
-          "Apify email sourcing spend and reservations total $" +
-            usedUsd.toFixed(2) +
-            " against $" +
-            limitUsd.toFixed(2) +
-            ".",
+          `sarvam.budget.${day}.${level}`,
+          `AI calls reached ${level}% of the daily budget`,
+          "Review the daily AI budget under Settings → AI.",
+          false,
         );
+      }
+      await sourcing.checkBudgetAlerts();
+      for (const [operation, label, entry] of [
+        ["email", "Cold email", await sourcing.emailBudget()],
+        ["ai", "AI", await sourcing.aiBudget()],
+      ] as const) {
+        const { usedUsd, limitUsd, month } = entry;
+        const level = usedUsd >= limitUsd ? 100 : usedUsd >= 0.8 * limitUsd ? 80 : 0;
+        if (level && (usedUsd || limitUsd))
+          await operations.alertAdmins(
+            operation + ".budget." + month + "." + String(level),
+            label + " sourcing reached " + String(level) + "%",
+            "Apify sourcing spend and reservations total $" +
+              usedUsd.toFixed(2) +
+              " against $" +
+              limitUsd.toFixed(2) +
+              ".",
+          );
+      }
     },
     healthChecks: [
       {
@@ -196,6 +209,9 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
   });
   return {
     integrations,
+    get queue() {
+      return queue();
+    },
     coldEmail: createColdEmailService(prisma, {
       salesRouting,
       settings,
@@ -258,6 +274,8 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
       consent,
       budget,
       notifications,
+      salesRouting,
+      sourcing,
       sarvam: integrations.sarvam,
       store: integrations.store,
       logger,
@@ -281,7 +299,11 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.aiCalls.processEvent(data);
     },
     [jobNames.aiCallSweep]: async () => {
+      await s.aiCalls.sweepEvents();
+      await s.aiCalls.sweepCohorts();
       await s.aiCalls.sweepRetries();
+      await s.aiCalls.prepareProgrammes();
+      await s.aiCalls.sweepLaunches();
       if (!s.integrations.sarvam) return;
       for (const c of await s.aiCalls.pendingMedia()) await s.aiCalls.fetchMedia(c.id);
     },

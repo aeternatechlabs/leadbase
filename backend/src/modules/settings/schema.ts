@@ -233,14 +233,14 @@ export const budgetsSchema = z.object({
   geminiUsdPerDay: z.number().min(0).max(1000),
   metaInrPerDay: z.number().min(0).max(100_000),
   /** Added in Phase 4; settings saved before then get the default. */
-  sarvamInrPerDay: z.number().min(0).max(100_000).default(500),
+  sarvamInrPerDay: z.number().min(0).max(100_000).default(1500),
 });
 export type BudgetSettings = z.infer<typeof budgetsSchema>;
 
 export const defaultBudgets: BudgetSettings = {
   geminiUsdPerDay: 1,
   metaInrPerDay: 100,
-  sarvamInrPerDay: 500,
+  sarvamInrPerDay: 1500,
 };
 
 /** AI call settings (MASTER-PLAN §3.1, §11.3, §13). */
@@ -252,10 +252,10 @@ export const aiCallsSchema = z.object({
     .string()
     .regex(/^\+[1-9]\d{7,14}$/)
     .nullable(),
-  /** No more than 2 attempts per number per campaign (§3.1). */
-  maxAttempts: z.number().int().min(1).max(2),
-  /** At least 24 hours between attempts (§3.1). */
-  hoursBetweenAttempts: z.number().int().min(24).max(168),
+  maxAttempts: z.number().int().min(1).max(3),
+  hoursBetweenAttempts: z.number().int().min(4).max(72),
+  callingWindow: window.nullable().default(null),
+  monthlyBudgetUsd: z.number().nonnegative().default(20),
   /**
    * Retention moved to the recording settings in Phase 5, one value for AI and team calls (§13).
    * Kept optional so settings saved in Phase 4 still parse.
@@ -269,6 +269,8 @@ export const defaultAiCalls: AiCallSettings = {
   transferNumber: null,
   maxAttempts: 2,
   hoursBetweenAttempts: 24,
+  callingWindow: null,
+  monthlyBudgetUsd: 20,
 };
 
 /** Call recording (MASTER-PLAN §3.4, §11.4, §13). Call types and their rules are a table. */

@@ -62,6 +62,41 @@ export function createBudgetService(
   }
 
   return {
+    async holdSarvam(tx: Prisma.TransactionClient, memberId: string, now: Date) {
+      const day = istDay(now);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"budget:sarvam:" + day}))`;
+      const ledger = await tx.budgetLedger.upsert({
+        where: { provider_day: { provider: "sarvam", day } },
+        create: { provider: "sarvam", day },
+        update: {},
+      });
+      const cap = await capMicro(tx, "sarvam");
+      if (Number(ledger.amount + ledger.heldAmount) + SARVAM_MAX_CALL_MICRO_INR > cap) return false;
+      const claimed = await tx.campaignMember.updateMany({
+        where: { id: memberId, budgetHeldDay: null, status: { in: ["accepted", "retry_wait"] } },
+        data: { budgetHeldDay: day, status: "queued" },
+      });
+      if (!claimed.count) return false;
+      await tx.budgetLedger.update({
+        where: { id: ledger.id },
+        data: { heldAmount: { increment: BigInt(SARVAM_MAX_CALL_MICRO_INR) } },
+      });
+      return true;
+    },
+
+    async releaseSarvam(tx: Prisma.TransactionClient, memberId: string, day: string | null) {
+      if (!day) return;
+      const released = await tx.campaignMember.updateMany({
+        where: { id: memberId, budgetHeldDay: day },
+        data: { budgetHeldDay: null },
+      });
+      if (released.count)
+        await tx.budgetLedger.update({
+          where: { provider_day: { provider: "sarvam", day } },
+          data: { heldAmount: { decrement: BigInt(SARVAM_MAX_CALL_MICRO_INR) } },
+        });
+    },
+
     /** True while automated use of the provider is allowed today. */
     async canSpend(provider: BudgetProvider, now = new Date(), db: Db = prisma) {
       const [spent, cap] = await Promise.all([
@@ -230,6 +265,16 @@ export function createBudgetService(
         alerts.push({ provider, level, title });
       }
       return alerts;
+    },
+
+    async sarvamAlerts(now = new Date()) {
+      const day = istDay(now);
+      const row = await prisma.budgetLedger.findUnique({
+        where: { provider_day: { provider: "sarvam", day } },
+      });
+      return [row?.alert80At ? 80 : null, row?.alert100At ? 100 : null].flatMap((level) =>
+        level === null ? [] : [{ day, level }],
+      );
     },
 
     /** Today's spend and cap per provider, in whole currency units, for the settings screen. */

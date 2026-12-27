@@ -1,6 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import request from "supertest";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../src/http/app.js";
 import type { Integrations } from "../src/integrations/index.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
@@ -41,12 +41,17 @@ const DAY = 24 * 60 * 60 * 1000;
 type Cohort = { campaignId: string; name: string; users: SarvamCohortUser[] };
 const created: { name: string; schedule: SarvamSchedule; metadata: Record<string, string> }[] = [];
 const cohorts: Cohort[] = [];
+let rejectedRows: { memberId: string; reason: string }[] = [];
 let recordingBytes: Buffer | null = Buffer.from("RIFF-wav-bytes");
 /** The campaign status the fake Sarvam reports. */
 let remoteStatus = "active";
 const cancelled: string[] = [];
 const fakeSarvam: SarvamClient = {
   appId: "agent-test",
+  appVersion: 1,
+  agentNumber: "+918000000000",
+  connectionId: "test-connection",
+  cohortResult: () => Promise.resolve({ status: "completed", rejected: rejectedRows }),
   createCampaign(input) {
     created.push({ name: input.name, schedule: input.schedule, metadata: input.metadata });
     return Promise.resolve({ campaignId: `sv-${String(created.length)}`, status: "scheduled" });
@@ -139,6 +144,7 @@ async function enquirer(
 
 async function setCompliance(over: { aiCallsToCustomers?: boolean; testNumbers?: string[] }) {
   const value = {
+    ordinaryUntil140: true,
     enquiryDays: 7,
     applicationDays: 90,
     stageBasis: { application: ["proposal_sent"], relationship: ["won"] },
@@ -181,9 +187,9 @@ function attempt(memberId: string, over: Partial<SarvamAttempt> = {}): SarvamAtt
     duration: 95,
     interaction_id: `20261130/${randomUUID()}`,
     retry_attempt: 0,
-    executed_at: new Date().toISOString(),
-    start_datetime: new Date().toISOString(),
-    end_datetime: new Date().toISOString(),
+    executed_at: SUNDAY_11.toISOString(),
+    start_datetime: SUNDAY_11.toISOString(),
+    end_datetime: new Date(SUNDAY_11.getTime() + 95_000).toISOString(),
     initial_agent_variables: { member_id: memberId },
     final_agent_variables: null,
     output_agent_variables: {
@@ -246,6 +252,7 @@ beforeEach(async () => {
   store.objects.clear();
   recordingBytes = Buffer.from("RIFF-wav-bytes");
   remoteStatus = "active";
+  rejectedRows = [];
   cancelled.length = 0;
   await setCompliance({});
   await seedAdmins(prisma, ["arun.s@aeternatechlabs.com"], env.ALLOWED_EMAIL_DOMAIN);
@@ -318,7 +325,10 @@ describe("call-list validation (Â§11.3 step 2)", () => {
     await enquirer("Arun S", TESTER);
     await enquirer("Customer One", CUSTOMER);
     const sunday = await prepare(csv(`Arun,${TESTER},`, `Customer,${CUSTOMER},`), SUNDAY_11);
-    expect(sunday.members.map((m) => m.rejectionReason)).toEqual([null, "outside_hours"]);
+    expect(sunday.members.map((m) => m.rejectionReason)).toEqual([null, null]);
+    await services.aiCalls.launch(sunday.id, meta, SUNDAY_11);
+    const launched = await services.aiCalls.get(sunday.id);
+    expect(launched.members.map((m) => m.rejectionReason)).toEqual([null, "outside_hours"]);
     const monday = await prepare(csv(`Customer,${CUSTOMER},`), MONDAY_11);
     expect(monday.members[0]?.status).toBe("accepted");
     expect(monday.testOnly).toBe(false);
@@ -376,6 +386,10 @@ describe("launch (Â§11.3 step 3)", () => {
   it("stops at 100% of the daily Sarvam cap (Â§4.1)", async () => {
     await enquirer("Arun S", TESTER);
     const c = await prepare(csv(`Arun,${TESTER},`), SUNDAY_11);
+    await services.settings.setBudgets(
+      { ...(await services.settings.budgets()), sarvamInrPerDay: 500 },
+      meta,
+    );
     await services.budget.record("sarvam", 500_000_000, SUNDAY_11);
     await expect(services.aiCalls.launch(c.id, meta, SUNDAY_11)).rejects.toThrow(/budget/i);
     expect(created).toHaveLength(0);
@@ -388,6 +402,10 @@ describe("launch (Â§11.3 step 3)", () => {
   it("refuses a launch that could pass the remaining cap", async () => {
     await enquirer("Arun S", TESTER);
     const c = await prepare(csv(`Arun,${TESTER},`), SUNDAY_11);
+    await services.settings.setBudgets(
+      { ...(await services.settings.budgets()), sarvamInrPerDay: 500 },
+      meta,
+    );
     await services.budget.record("sarvam", 490_000_000, SUNDAY_11);
     await expect(services.aiCalls.launch(c.id, meta, SUNDAY_11)).rejects.toThrow(/could cost/);
   });
@@ -401,7 +419,7 @@ describe("cancelling (Â§11.3)", () => {
     const c = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
     expect(c.status).toBe("cancelled");
     const m = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
-    expect(m).toMatchObject({ status: "done", nextAttemptAt: null });
+    expect(m).toMatchObject({ status: "not_dialled", nextAttemptAt: null });
   });
 
   it("closes a campaign already cancelled in Sarvam's dashboard without asking Sarvam again", async () => {
@@ -435,7 +453,7 @@ describe("cancelling (Â§11.3)", () => {
       "cancelled",
     );
     const m = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
-    expect(m).toMatchObject({ status: "done", nextAttemptAt: null });
+    expect(m).toMatchObject({ status: "not_dialled", nextAttemptAt: null });
   });
 });
 
@@ -519,7 +537,7 @@ describe("outcome mapping (Â§11.3 steps 6â€“7)", () => {
     expect(s.channels.sort()).toEqual(["ai_call", "call", "email", "whatsapp"]);
     expect(await prisma.consent.count({ where: { withdrawnAt: null } })).toBe(0);
     // Not even a listed test number is called again.
-    const again = await prepare(csv(`Arun,${TESTER},`), SUNDAY_11);
+    const again = await prepare(csv(`Arun,${TESTER},`), new Date(SUNDAY_11.getTime() + 2 * DAY));
     expect(again.members[0]?.rejectionReason).toBe("suppressed");
   });
 
@@ -537,7 +555,8 @@ describe("outcome mapping (Â§11.3 steps 6â€“7)", () => {
     const waiting = await prisma.campaignMember.findUniqueOrThrow({ where: { id: member.id } });
     expect(waiting.status).toBe("retry_wait");
     const lastAttempt = waiting.lastAttemptAt ?? new Date();
-    expect(await prisma.budgetLedger.count({ where: { provider: "sarvam" } })).toBe(0);
+    const ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "sarvam" } });
+    expect(ledger).toMatchObject({ amount: 0n, heldAmount: 0n });
 
     // The gap runs from the first dial: 23 hours later nothing is dialled.
     expect(waiting.nextAttemptAt).toEqual(new Date(lastAttempt.getTime() + DAY));
@@ -629,5 +648,209 @@ describe("recordings and transcripts (Â§11.3 steps 7â€“8)", () => {
     expect((await prisma.call.findUniqueOrThrow({ where: { id: call.id } })).mediaStatus).toBe(
       "done",
     );
+  });
+});
+
+async function aiProgramme() {
+  const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: "bl_tech_services" } });
+  const programme = await services.aiCalls.saveProgramme(
+    null,
+    {
+      name: "AI programme fixture",
+      lineId: line.id,
+      states: [],
+      industryIds: [],
+      website: "any",
+      dailyNew: 5,
+      startingLanguage: "ta",
+      allowedLanguages: ["ta", "en"],
+      appId: null,
+      appVersion: null,
+      active: true,
+    },
+    meta,
+  );
+  const owner = await prisma.user.findFirstOrThrow({ where: { onDuty: true } });
+  await prisma.salesRoutingRule.upsert({
+    where: { businessLineId: line.id },
+    create: { businessLineId: line.id, mode: "one_person", userIds: [owner.id] },
+    update: { mode: "one_person", userIds: [owner.id] },
+  });
+  const prospect = await prisma.prospect.create({
+    data: { businessLineId: line.id, operation: "ai", name: "Programme prospect", e164: TESTER },
+  });
+  return { programme, prospect, owner };
+}
+
+describe("O6 programme calling and accounting", () => {
+  it("prepares the 10:00 list once across concurrent sweeps", async () => {
+    const { programme, prospect } = await aiProgramme();
+    const ten = new Date("2026-11-30T04:30:00Z");
+    await services.aiCalls.prepareProgrammes(new Date(ten.getTime() - 60_000));
+    expect(await prisma.campaign.count()).toBe(0);
+    await Promise.all([
+      services.aiCalls.prepareProgrammes(ten),
+      services.aiCalls.prepareProgrammes(ten),
+    ]);
+    expect(await prisma.campaign.count({ where: { programmeId: programme.id } })).toBe(1);
+    const member = await prisma.campaignMember.findFirstOrThrow();
+    expect(member).toMatchObject({ prospectId: prospect.id, language: "ta", status: "accepted" });
+    await services.aiCalls.sweepLaunches(ten);
+    expect(cohorts).toHaveLength(1);
+    expect(cohorts[0]?.users[0]?.app_overrides?.initial_language_name).toBe("Tamil");
+  });
+
+  it("counts ledger holds under concurrent launches", async () => {
+    await setCompliance({ testNumbers: [TESTER, CUSTOMER] });
+    await enquirer("First test contact", TESTER);
+    await enquirer("Second test contact", CUSTOMER);
+    await services.settings.setBudgets(
+      { ...(await services.settings.budgets()), sarvamInrPerDay: 20 },
+      meta,
+    );
+    const first = await prepare(csv(`First,${TESTER},`));
+    const second = await prepare(csv(`Second,${CUSTOMER},`));
+    await Promise.allSettled([
+      services.aiCalls.launch(first.id, meta, MONDAY_11),
+      services.aiCalls.launch(second.id, meta, MONDAY_11),
+    ]);
+    expect(cohorts.flatMap((cohort) => cohort.users)).toHaveLength(1);
+    expect(await prisma.campaignMember.count({ where: { budgetHeldDay: { not: null } } })).toBe(1);
+    expect(await prisma.budgetLedger.findFirst({ where: { provider: "sarvam" } })).toMatchObject({
+      heldAmount: 19_500_000n,
+    });
+  });
+
+  it("allows only one campaign to queue the same number", async () => {
+    await enquirer("Shared tester", TESTER);
+    const first = await prepare(csv(`Shared,${TESTER},`));
+    const second = await prepare(csv(`Shared,${TESTER},`));
+    await Promise.allSettled([
+      services.aiCalls.launch(first.id, meta, MONDAY_11),
+      services.aiCalls.launch(second.id, meta, MONDAY_11),
+    ]);
+    expect(cohorts.flatMap((cohort) => cohort.users)).toHaveLength(1);
+    const rejected = await prisma.campaignMember.findFirst({ where: { status: "rejected" } });
+    expect(rejected?.rejectionReason).toBe("duplicate");
+  });
+
+  it("exposes a provider-rejected row and releases its hold", async () => {
+    const { member } = await launchedTesterCampaign();
+    rejectedRows = [{ memberId: member.id, reason: "Unsupported row variable" }];
+    await services.aiCalls.sweepCohorts(SUNDAY_11);
+    expect(await prisma.campaignMember.findUnique({ where: { id: member.id } })).toMatchObject({
+      status: "rejected",
+      providerRejection: "Unsupported row variable",
+      budgetHeldDay: null,
+    });
+    expect(await prisma.budgetLedger.findFirst({ where: { provider: "sarvam" } })).toMatchObject({
+      heldAmount: 0n,
+    });
+  });
+
+  it("replays a signed opt-out after the suppression transaction fails", async () => {
+    const { member } = await launchedTesterCampaign();
+    const stop = vi
+      .spyOn(services.consent, "stopAll")
+      .mockRejectedValueOnce(new Error("Injected suppression failure"));
+    try {
+      const body = attempt(member.id, { output_agent_variables: { outcome: "opted_out" } });
+      expect((await deliver(body)).status).toBe(200);
+      expect(await prisma.call.count()).toBe(0);
+      expect(await prisma.webhookEvent.findFirst({ where: { provider: "sarvam" } })).toMatchObject({
+        status: "failed",
+      });
+      await services.aiCalls.sweepEvents();
+      await services.aiCalls.sweepEvents();
+      expect(await prisma.call.count()).toBe(1);
+      expect(await prisma.suppression.findFirst({ where: { e164: TESTER } })).toMatchObject({
+        channels: expect.arrayContaining(["ai_call", "call", "email", "whatsapp"]),
+      });
+      expect(await prisma.webhookEvent.findFirst({ where: { provider: "sarvam" } })).toMatchObject({
+        status: "processed",
+      });
+    } finally {
+      stop.mockRestore();
+    }
+  });
+
+  it("routes an interested prospect through conversion and reports the known cost", async () => {
+    const { prospect, owner } = await aiProgramme();
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    const member = await prisma.campaignMember.findFirstOrThrow({
+      where: { prospectId: prospect.id },
+    });
+    const at = new Date();
+    const day = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      dateStyle: "short",
+    }).format(at);
+    await deliver(
+      attempt(member.id, {
+        executed_at: at.toISOString(),
+        start_datetime: at.toISOString(),
+        end_datetime: at.toISOString(),
+        output_agent_variables: { outcome: "booked", summary: "Interested in a discovery call" },
+      }),
+    );
+    const converted = await prisma.prospect.findUniqueOrThrow({ where: { id: prospect.id } });
+    expect(converted.status).toBe("converted");
+    const lead = await prisma.lead.findUniqueOrThrow({
+      where: { id: converted.convertedLeadId ?? "" },
+    });
+    expect(lead).toMatchObject({ source: "ai_call", ownerId: owner.id, stage: "discovery_booked" });
+    expect(await prisma.task.findFirst({ where: { leadId: lead.id } })).toMatchObject({
+      assigneeId: owner.id,
+      type: "meeting",
+    });
+    const report = await admin.get("/api/unified/outreach").query({ from: day, to: day });
+    expect(report.status).toBe(200);
+    const result = report.body as { rows: { operation: string; lineId: string }[] };
+    expect(
+      result.rows.find((r) => r.operation === "ai" && r.lineId === prospect.businessLineId),
+    ).toMatchObject({
+      interested: 1,
+      converted: 1,
+      connected: 1,
+      promotionalOrdinary: 1,
+      channelInr: 7.8,
+      costPerInterestedInr: 7.8,
+    });
+  });
+
+  it("closes not-interested in its own line only", async () => {
+    const { prospect } = await aiProgramme();
+    const other = await prisma.businessLine.findFirstOrThrow({
+      where: { id: { not: prospect.businessLineId } },
+    });
+    const otherProspect = await prisma.prospect.create({
+      data: {
+        businessLineId: other.id,
+        operation: "human",
+        e164: prospect.e164,
+        name: prospect.name,
+      },
+    });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    const member = await prisma.campaignMember.findFirstOrThrow({
+      where: { prospectId: prospect.id },
+    });
+    const at = MONDAY_11.toISOString();
+    await deliver(
+      attempt(member.id, {
+        start_datetime: at,
+        end_datetime: at,
+        output_agent_variables: { outcome: "not_interested" },
+      }),
+    );
+    expect(await prisma.prospect.findUnique({ where: { id: prospect.id } })).toMatchObject({
+      status: "closed",
+      closedReason: "not_interested",
+    });
+    expect(await prisma.prospect.findUnique({ where: { id: otherProspect.id } })).toMatchObject({
+      status: "pool",
+    });
   });
 });

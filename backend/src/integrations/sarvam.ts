@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { parse } from "csv-parse/sync";
 import { safeEqual } from "../lib/crypto.js";
 
 // Sarvam Voice Agents over plain HTTPS (MASTER-PLAN §5, §11.3). Every call sends the Voice Agents
@@ -102,6 +103,7 @@ export type SarvamTranscriptMessage = {
 
 export type SarvamClient = {
   readonly appId: string;
+  readonly appVersion?: number;
   /** The ordinary number and its connection (SARVAM_AGENT_NUMBER, SARVAM_CONNECTION_ID). */
   readonly agentNumber?: string;
   readonly connectionId?: string;
@@ -115,17 +117,26 @@ export type SarvamClient = {
     end: Date;
     schedule: SarvamSchedule;
     metadata: Record<string, string>;
+    agent?: { appId?: string; appVersion?: number };
+    caller?: { number: string; connectionId: string };
   }): Promise<{ campaignId: string; status: string }>;
   streamCohort(
     campaignId: string,
     name: string,
     users: SarvamCohortUser[],
   ): Promise<{ cohortId: string; status: string }>;
+  cohortResult?(
+    campaignId: string,
+    cohortId: string,
+  ): Promise<{
+    status: string;
+    rejected: { memberId: string; reason: string }[];
+  }>;
   cancelCampaign(campaignId: string): Promise<void>;
   /** The campaign's status at Sarvam: scheduled, active, paused, ended or cancelled. */
   getCampaignStatus(campaignId: string): Promise<string>;
-  getRecording(interactionId: string): Promise<Buffer | null>;
-  getTranscript(interactionId: string): Promise<SarvamTranscriptMessage[]>;
+  getRecording(interactionId: string, appId?: string): Promise<Buffer | null>;
+  getTranscript(interactionId: string, appId?: string): Promise<SarvamTranscriptMessage[]>;
   /** Cheap authenticated read, for Settings → Integrations "Test". */
   health(): Promise<{ campaigns: number }>;
 };
@@ -147,12 +158,18 @@ export function createSarvamClient(
   clock: () => number = Date.now,
 ): SarvamClient {
   const scoped = `orgs/${encodeURIComponent(cfg.orgId)}/workspaces/${encodeURIComponent(cfg.workspaceId)}`;
-  const analytics = `${BASE}/analytics/v1/${encodeURIComponent(cfg.orgId)}/${encodeURIComponent(cfg.workspaceId)}/${encodeURIComponent(cfg.appId)}`;
+  const analytics = (appId = cfg.appId) =>
+    `${BASE}/analytics/v1/${encodeURIComponent(cfg.orgId)}/${encodeURIComponent(cfg.workspaceId)}/${encodeURIComponent(appId)}`;
 
   async function send(url: string, init: { method?: string; body?: string } = {}) {
     const headers: Record<string, string> = { "X-API-Key": cfg.apiKey };
     if (init.body) headers["content-type"] = "application/json";
-    const res = await fetchImpl(url, { method: init.method ?? "GET", headers, body: init.body });
+    const res = await fetchImpl(url, {
+      method: init.method ?? "GET",
+      headers,
+      body: init.body,
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!res.ok && res.status !== 404) {
       const text = await res.text().catch(() => "");
       throw new SarvamApiError(res.status, describe(res.status, text));
@@ -168,6 +185,7 @@ export function createSarvamClient(
 
   return {
     appId: cfg.appId,
+    appVersion: cfg.appVersion,
     agentNumber: cfg.agentNumber,
     connectionId: cfg.connectionId,
 
@@ -183,12 +201,16 @@ export function createSarvamClient(
         end_timestamp: input.end.toISOString(),
         allowed_schedule: input.schedule,
         app_config: {
-          app_id: cfg.appId,
-          app_version: cfg.appVersion,
+          app_id: input.agent?.appId ?? cfg.appId,
+          app_version: input.agent?.appVersion ?? cfg.appVersion,
           app_type: "agent",
           attempts_per_second: 1,
           connection_configs: [
-            { connection_id: cfg.connectionId, phone_numbers: [cfg.agentNumber], weight: 1 },
+            {
+              connection_id: input.caller?.connectionId ?? cfg.connectionId,
+              phone_numbers: [input.caller?.number ?? cfg.agentNumber],
+              weight: 1,
+            },
           ],
           // Leadbase places the second attempt itself, at least 24 hours later (§3.1), so Sarvam
           // never retries. Internal errors would retry by default; that is turned off too.
@@ -222,6 +244,28 @@ export function createSarvamClient(
       return { cohortId: out.cohort_id, status: out.status };
     },
 
+    async cohortResult(campaignId, cohortId) {
+      const url = `${BASE}/scheduling/v1/${scoped}/campaigns/${encodeURIComponent(campaignId)}/cohorts/${encodeURIComponent(cohortId)}`;
+      const cohort = await json<{ status: string; result?: { rejected_records: number } }>(url);
+      if (!cohort.result?.rejected_records) return { status: cohort.status, rejected: [] };
+      const file = await send(`${url}/files?file_type=rejected_records`);
+      if (!file.ok) throw new SarvamApiError(file.status, "Cohort rejection file is unavailable");
+      const records = parse<Record<string, string>>(await file.text(), {
+        columns: true,
+        skip_empty_lines: true,
+        bom: true,
+      });
+      const rejected = records.map((row) => ({
+        memberId: row.user_identifier ?? "",
+        reason: (row.rejected_reason ?? "Rejected by Sarvam")
+          .replace(/\+?\d[\d.() -]{7,}\d/g, "[number]")
+          .slice(0, 250),
+      }));
+      if (rejected.some((row) => !row.memberId))
+        throw new Error("Sarvam did not include row identifiers in the rejection file");
+      return { status: cohort.status, rejected };
+    },
+
     async cancelCampaign(campaignId) {
       await json(
         `${BASE}/scheduling/v1/${scoped}/campaigns/${encodeURIComponent(campaignId)}/status`,
@@ -236,15 +280,15 @@ export function createSarvamClient(
       return out.status;
     },
 
-    async getRecording(interactionId) {
-      const res = await send(`${analytics}/recordings/${encodeURIComponent(interactionId)}`);
+    async getRecording(interactionId, appId) {
+      const res = await send(`${analytics(appId)}/recordings/${encodeURIComponent(interactionId)}`);
       if (res.status === 404) return null;
       return Buffer.from(await res.arrayBuffer());
     },
 
-    async getTranscript(interactionId) {
+    async getTranscript(interactionId, appId) {
       const out = await json<{ messages?: SarvamTranscriptMessage[] }>(
-        `${analytics}/transcripts/${encodeURIComponent(interactionId)}`,
+        `${analytics(appId)}/transcripts/${encodeURIComponent(interactionId)}`,
       );
       return out.messages ?? [];
     },
@@ -276,6 +320,10 @@ function describe(status: number, text: string): string {
     // Not JSON; keep the text.
   }
   // Sarvam prefixes validation messages with an empty field path (": start_timestamp must…").
-  detail = detail.replace(/^[\s:]+/, "");
+  detail = detail
+    .replace(/^[\s:]+/, "")
+    .replace(/\+?\d[\d.() -]{7,}\d/g, "[number]")
+    .replace(/whsec_[\w-]+/g, "[secret]")
+    .slice(0, 300);
   return `HTTP ${String(status)}: ${detail || "no details"}`;
 }

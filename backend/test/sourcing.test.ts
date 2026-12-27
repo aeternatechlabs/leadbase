@@ -2116,6 +2116,35 @@ describe("call modes (Phase 8A.1, §11.5 step 11)", () => {
     expect(await prisma.call.count()).toBe(0);
   });
 
+  it("counts a connected AI call toward the human prospect call limit", async () => {
+    await setSourcing({ defaultCallMode: "manual" });
+    await setCompliance({ manualProspectCalls: true });
+    const e164 = "+919845012346";
+    const id = await owned(adminId, e164);
+    const me = adminAuth();
+    const call = await prisma.call.create({
+      data: {
+        channel: "ai",
+        direction: "outbound",
+        providerCallId: "ai-same-day-fixture",
+        e164,
+        status: "voicemail",
+        outcome: "voicemail",
+        startedAt: tuesday11,
+      },
+    });
+    expect((await services.dialer.checkProspect(me, id, tuesday11)).block).toBeNull();
+    await prisma.call.update({
+      where: { id: call.id },
+      data: { status: "connected", outcome: "not_interested", answeredAt: tuesday11 },
+    });
+    expect((await services.dialer.checkProspect(me, id, tuesday11)).block).toBe("called_today");
+    expect(
+      (await services.dialer.checkProspect(me, id, new Date(tuesday11.getTime() + 86_400_000)))
+        .block,
+    ).toBeNull();
+  });
+
   it("uses updated hours for manual prospect checks and attempts", async () => {
     await setSourcing({ defaultCallMode: "manual" });
     await setCompliance({ manualProspectCalls: true });

@@ -472,22 +472,30 @@ export function createDialerService(
    * A connected call to this number today (IST) from a prospect in another business line (owner
    * decision, 5 Dec 2026, §3.1): at most one connected call per phone per day across lines.
    * Connected means answered; a Manual save is answered unless it was No answer, Busy or Declined.
-   * Calls in the same line are allowed. Null when there is none.
+   * Human calls in the same line retain their existing rule. AI calls count across lines.
    */
   async function calledToday(e164: string | null, lineId: string | null, now: Date) {
     if (!e164 || !lineId) return null;
     const c = await prisma.call.findFirst({
       where: {
-        channel: "human",
         direction: "outbound",
         e164,
-        answeredAt: { gte: new Date(`${istDay(now)}T00:00:00+05:30`) },
-        prospect: { businessLineId: { not: lineId } },
+        answeredAt: { gte: new Date(`${istDay(now)}T00:00:00+05:30`), lte: now },
+        OR: [
+          { channel: "human", prospect: { businessLineId: { not: lineId } } },
+          {
+            channel: "ai",
+            status: "connected",
+            OR: [{ outcome: null }, { outcome: { not: "voicemail" } }],
+          },
+        ],
       },
       orderBy: { answeredAt: "desc" },
       select: {
         agentId: true,
+        channel: true,
         prospect: { select: { businessLine: { select: { name: true } } } },
+        lead: { select: { businessLine: { select: { name: true } } } },
       },
     });
     if (!c) return null;
@@ -495,8 +503,10 @@ export function createDialerService(
       ? await prisma.user.findUnique({ where: { id: c.agentId }, select: { name: true } })
       : null;
     return calledTodayReason(
-      c.prospect?.businessLine.name ?? "another line",
-      agent?.name ?? "a colleague",
+      c.prospect?.businessLine.name ??
+        c.lead?.businessLine?.name ??
+        (c.channel === "ai" ? "AI outreach" : "another line"),
+      c.channel === "ai" ? "the AI caller" : (agent?.name ?? "a colleague"),
     );
   }
 

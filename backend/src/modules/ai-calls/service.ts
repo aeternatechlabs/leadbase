@@ -2,9 +2,19 @@ import { createHash } from "node:crypto";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
   aiCallOutcomeLabels,
+  aiCallLanguages,
+  aiProgrammeSchema,
   consentChannels,
+  districtsByState,
+  istMinutes,
+  websiteRuleSchema,
+  istDate,
+  istDayStart,
+  istNextDayStart,
+  parseClock,
   serviceName,
   type CallRejectionReason,
+  type AiProgrammeInput,
 } from "@leadbase/shared";
 import type { ObjectStore } from "../../integrations/r2.js";
 import {
@@ -19,6 +29,12 @@ import type { Logger } from "../../lib/logger.js";
 import { toE164 } from "../../lib/phone.js";
 import { pickAssignee } from "../assignment/service.js";
 import {
+  AUTO_PAUSE_MIN_ATTEMPTS,
+  AUTO_PAUSE_MIN_CONNECTED,
+  chooseCallerNumber,
+  promotionalNumberBlock,
+} from "../dialer/rules.js";
+import {
   SARVAM_MAX_CALL_MICRO_INR,
   sarvamCallCostMicroInr,
   type BudgetService,
@@ -26,16 +42,24 @@ import {
 import type { ConsentService } from "../consent/service.js";
 import { leadLink } from "../leads/service.js";
 import type { NotificationService } from "../notifications/service.js";
+import { addWorkingHours } from "../sales-routing/rules.js";
+import type { SalesRoutingService } from "../sales-routing/service.js";
 import type { SettingsService } from "../settings/service.js";
+import { targetingWhere } from "../sourcing/allocation.js";
+import { closeSamePhone } from "../sourcing/outcomes.js";
+import type { SourcingService } from "../sourcing/service.js";
 import { budgetState } from "../whatsapp/rules.js";
 import { readCallList, type CallListRow } from "./call-list.js";
 import {
+  aiCallingHours,
   campaignSchedule,
   crmLanguage,
   isWithinOutboundHours,
   mapAttempt,
   nextAttemptAt,
+  nextCallingSlot,
   outputVar,
+  preferredTimeAt,
   rejectionReason,
   sarvamLanguage,
   transferAllowed,
@@ -66,6 +90,7 @@ type Candidate = {
   language: string;
   contactId: string | null;
   leadId: string | null;
+  prospectId?: string | null;
   /** When this row was last dialled in its campaign; the 24-hour gap runs dial to dial (§3.1). */
   lastAttemptAt?: Date | null;
 };
@@ -77,6 +102,8 @@ export function createAiCallService(
     consent: ConsentService;
     budget: BudgetService;
     notifications: NotificationService;
+    salesRouting: SalesRoutingService;
+    sourcing: SourcingService;
     sarvam: SarvamClient | null;
     store: ObjectStore;
     logger: Logger;
@@ -170,16 +197,34 @@ export function createAiCallService(
       withinHours: boolean;
       rules: Awaited<ReturnType<SettingsService["aiCalls"]>>;
       campaignId?: string;
+      programmeId?: string | null;
+      callerAvailable?: boolean;
+      preparing?: boolean;
+      db?: Tx;
     },
   ): Promise<CallRejectionReason | null> {
     const duplicate = c.e164 ? seen.has(c.e164) : false;
     if (c.e164) seen.add(c.e164);
-    if (!c.e164) return "invalid_number";
-    const [suppressed, consents, prospect, last, attempts] = await Promise.all([
-      consent.isSuppressed(prisma, { e164: c.e164 }, "ai_call"),
+    if (!c.e164 || !/^\+91\d{10}$/.test(c.e164)) return "invalid_number";
+    const db = ctx.db ?? prisma;
+    const day = istDate(ctx.now);
+    const [
+      suppressed,
+      consents,
+      prospect,
+      last,
+      attempts,
+      activeInAnotherCampaign,
+      recentlyCalled,
+      aiProspect,
+    ] = await Promise.all([
+      consent.isSuppressed(db, { e164: c.e164 }, "ai_call"),
       c.contactId
-        ? prisma.consent.findMany({
-            where: { contactId: c.contactId, channel: "ai_call" },
+        ? db.consent.findMany({
+            where: {
+              contactId: c.contactId,
+              OR: [{ channel: "ai_call" }, { basis: "relationship" }],
+            },
             select: {
               id: true,
               channel: true,
@@ -190,40 +235,116 @@ export function createAiCallService(
             },
           })
         : Promise.resolve([]),
-      c.contactId
-        ? prisma.contact
-            .count({
-              where: {
-                id: c.contactId,
-                OR: [{ source: "apify" }, { leads: { some: { source: "apify" } } }],
-              },
-            })
-            .then((n) => n > 0)
-        : Promise.resolve(false),
+      ctx.programmeId
+        ? Promise.resolve(false)
+        : db.prospect.count({ where: { e164: c.e164 } }).then(
+            async (n) =>
+              n > 0 ||
+              Boolean(
+                c.contactId &&
+                (await db.contact
+                  .count({
+                    where: {
+                      id: c.contactId,
+                      OR: [{ source: "apify" }, { leads: { some: { source: "apify" } } }],
+                    },
+                  })
+                  .then((n) => n > 0)),
+              ),
+          ),
       // Attempt limits are per number per campaign (§3.1), so a new campaign starts at zero.
       ctx.campaignId
-        ? prisma.call.findFirst({
+        ? db.call.findFirst({
             where: { channel: "ai", campaignId: ctx.campaignId, e164: c.e164 },
             orderBy: { createdAt: "desc" },
             select: { createdAt: true },
           })
         : Promise.resolve(null),
-      ctx.campaignId
-        ? prisma.call.count({ where: { campaignId: ctx.campaignId, e164: c.e164 } })
-        : Promise.resolve(0),
+      ctx.programmeId && c.prospectId
+        ? db.call.count({ where: { channel: "ai", prospectId: c.prospectId } })
+        : ctx.campaignId
+          ? db.call.count({ where: { campaignId: ctx.campaignId, e164: c.e164 } })
+          : Promise.resolve(0),
+      db.campaignMember
+        .count({
+          where: {
+            e164: c.e164,
+            campaignId: ctx.campaignId ? { not: ctx.campaignId } : undefined,
+            campaign: { kind: "ai_call", status: { in: ["launching", "running", "failed"] } },
+            OR: [{ budgetHeldDay: { not: null } }, { status: { in: ["queued", "retry_wait"] } }],
+          },
+        })
+        .then(Boolean),
+      db.call
+        .count({
+          where: {
+            e164: c.e164,
+            OR: [
+              {
+                AND: [
+                  { OR: [{ outcome: null }, { outcome: { not: "voicemail" } }] },
+                  {
+                    OR: [
+                      { answeredAt: { gte: istDayStart(day), lt: istNextDayStart(day) } },
+                      {
+                        status: "connected",
+                        answeredAt: null,
+                        OR: [
+                          { startedAt: { gte: istDayStart(day), lt: istNextDayStart(day) } },
+                          {
+                            startedAt: null,
+                            createdAt: { gte: istDayStart(day), lt: istNextDayStart(day) },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+              {
+                channel: "ai",
+                OR: [
+                  { startedAt: { gte: new Date(ctx.now.getTime() - DAY_MS), lte: ctx.now } },
+                  {
+                    startedAt: null,
+                    createdAt: { gte: new Date(ctx.now.getTime() - DAY_MS), lte: ctx.now },
+                  },
+                ],
+                ...(ctx.programmeId
+                  ? { NOT: { campaign: { is: { programmeId: ctx.programmeId } } } }
+                  : ctx.campaignId
+                    ? { campaignId: { not: ctx.campaignId } }
+                    : {}),
+              },
+            ],
+          },
+        })
+        .then(Boolean),
+      c.prospectId
+        ? db.prospect
+            .count({
+              where: { id: c.prospectId, operation: "ai", status: { in: ["pool", "retry"] } },
+            })
+            .then(Boolean)
+        : Promise.resolve(false),
     ]);
     return rejectionReason(
       {
         e164: c.e164,
         duplicate,
+        activeInAnotherCampaign,
+        recentlyCalled,
         realCustomersEnabled: ctx.realCustomers,
         isTestNumber: ctx.testNumbers.includes(c.e164),
         suppressed,
         prospect,
+        programme: Boolean(ctx.programmeId),
+        callerAvailable: ctx.callerAvailable,
+        aiProspect,
         consents,
         attempts,
         lastAttemptAt: c.lastAttemptAt ?? last?.createdAt ?? null,
-        withinOutboundHours: ctx.withinHours,
+        withinOutboundHours: ctx.preparing || ctx.withinHours,
       },
       ctx.now,
       ctx.rules,
@@ -236,13 +357,14 @@ export function createAiCallService(
       settings.hours(),
       settings.aiCalls(),
     ]);
+    const callingHours = aiCallingHours(hours, rules);
     return {
       now,
       testNumbers: compliance.testNumbers,
       realCustomers: compliance.aiCallsToCustomers,
-      withinHours: isWithinOutboundHours(hours, now),
+      withinHours: isWithinOutboundHours(callingHours, now),
       rules,
-      hours,
+      hours: callingHours,
     };
   }
 
@@ -255,6 +377,7 @@ export function createAiCallService(
       language: string;
       leadId: string | null;
       contactId: string | null;
+      allowedLanguages?: string[];
     },
     now: Date,
   ): Promise<SarvamCohortUser> {
@@ -274,6 +397,9 @@ export function createAiCallService(
         language: sarvamLanguage(m.language),
         whatsapp_consent: whatsapp ? "yes" : "no",
         transfer_allowed: "no",
+        ...(m.allowedLanguages
+          ? { allowed_languages: m.allowedLanguages.map(sarvamLanguage).join(", ") }
+          : {}),
       },
       app_overrides: { initial_language_name: sarvamLanguage(m.language) },
     };
@@ -289,6 +415,21 @@ export function createAiCallService(
       },
     });
     return n > 0;
+  }
+
+  async function callerFor(programme: boolean, sarvam: SarvamClient) {
+    const [numbers, compliance] = await Promise.all([settings.numbers(), settings.compliance()]);
+    const choice = chooseCallerNumber({
+      purpose: programme ? "promotional" : "service",
+      ordinary: sarvam.agentNumber ?? null,
+      number140: numbers.sarvam140,
+      ordinaryAllowed: compliance.ordinaryUntil140,
+    });
+    return {
+      choice,
+      connectionId: choice.series === "140" ? numbers.sarvam140ConnectionId : sarvam.connectionId,
+      cap: numbers.caps.sarvam,
+    };
   }
 
   /** Sarvam calls a number once per launch; reserved spend keeps a launch inside the cap (§4.1). */
@@ -311,13 +452,22 @@ export function createAiCallService(
 
   /** Ends a campaign in Leadbase: no row waits for a call or a retry any more. */
   async function closeCampaign(campaignId: string, status: "ended" | "cancelled") {
-    await prisma.campaignMember.updateMany({
-      where: { campaignId, status: { in: ["accepted", "queued", "retry_wait"] } },
-      data: { status: "done", nextAttemptAt: null },
-    });
-    await prisma.campaign.updateMany({
-      where: { id: campaignId, status: { notIn: ["ended", "cancelled"] } },
-      data: { status, endedAt: new Date() },
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.dispatch'))`;
+      const open = await tx.campaignMember.findMany({
+        where: { campaignId, status: { in: ["accepted", "queued", "retry_wait"] } },
+      });
+      for (const member of open) {
+        await budget.releaseSarvam(tx, member.id, member.budgetHeldDay);
+        await tx.campaignMember.update({
+          where: { id: member.id },
+          data: { status: "not_dialled", nextAttemptAt: null },
+        });
+      }
+      await tx.campaign.updateMany({
+        where: { id: campaignId, status: { notIn: ["ended", "cancelled"] } },
+        data: { status, endedAt: new Date() },
+      });
     });
   }
 
@@ -326,26 +476,378 @@ export function createAiCallService(
     const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
     if (!campaign.providerCampaignId)
       throw new AppError("conflict", "The campaign is not launched.");
-    const members = await prisma.campaignMember.findMany({ where: { id: { in: memberIds } } });
+    const ctx = await checkContext(now);
+    const { choice, connectionId, cap } = await callerFor(Boolean(campaign.programmeId), sarvam);
+    const callerAvailable =
+      !campaign.programmeId ||
+      Boolean(connectionId && campaign.callerId && campaign.callerId === choice.callerId);
+    const dispatch = await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.dispatch'))`;
+        const requested = await tx.campaignMember.findMany({
+          where: { id: { in: memberIds }, status: { in: ["accepted", "retry_wait"] } },
+          orderBy: { rowNumber: "asc" },
+        });
+        const active = await tx.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+        if (!["launching", "running"].includes(active.status))
+          return { ready: [] as typeof requested, deferred: true };
+        const ready: typeof requested = [];
+        const seen = new Set<string>();
+        const promotional = active.purpose === "promotional" && active.numberSeries === "ordinary";
+        const from = istDayStart(istDate(now));
+        const callWhere = {
+          purpose: "promotional",
+          callerId: active.callerId,
+          createdAt: { gte: from },
+        };
+        const [attempts, connected, queued] = promotional
+          ? await Promise.all([
+              tx.call.count({ where: callWhere }),
+              tx.call.count({ where: { ...callWhere, status: "connected" } }),
+              tx.campaignMember.count({
+                where: {
+                  budgetHeldDay: istDate(now),
+                  campaign: { callerId: active.callerId, purpose: "promotional" },
+                },
+              }),
+            ])
+          : [0, 0, 0];
+        const stop = promotional ? promotionalNumberBlock({ attempts, connected, cap }) : null;
+        const lowerBound =
+          attempts < AUTO_PAUSE_MIN_ATTEMPTS
+            ? AUTO_PAUSE_MIN_ATTEMPTS
+            : Math.floor(connected / AUTO_PAUSE_MIN_CONNECTED) + 1;
+        const safeQueued = Math.min(cap, lowerBound);
+        let deferred = false;
+        if (stop && active.callerId) {
+          const callerHash = createHash("sha256")
+            .update(active.callerId)
+            .digest("hex")
+            .slice(0, 16);
+          const key = ["ai-calls", stop, istDate(now), callerHash].join(":");
+          const claimed = await tx.setting.createMany({
+            data: [{ key, value: true }],
+            skipDuplicates: true,
+          });
+          if (claimed.count) {
+            const admins = await tx.user.findMany({
+              where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+              select: { id: true },
+            });
+            for (const admin of admins)
+              await notifications.notify(tx, {
+                userId: admin.id,
+                kind: "system",
+                title: "Sarvam promotional calling paused",
+                body:
+                  stop === "promotional_paused"
+                    ? "Fewer than 5% of today's promotional calls connected."
+                    : "The caller number reached its daily cap.",
+                link: "/settings/calls/",
+              });
+          }
+        }
+        for (const member of requested) {
+          const reason = await check({ ...member, row: member.rowNumber }, seen, {
+            ...ctx,
+            db: tx,
+            campaignId,
+            programmeId: active.programmeId,
+            callerAvailable,
+          });
+          if (!reason && !stop && promotional && attempts + queued + ready.length >= safeQueued) {
+            deferred = true;
+            continue;
+          }
+          if (!reason && !stop && (await budget.holdSarvam(tx, member.id, now))) ready.push(member);
+          else
+            await tx.campaignMember.update({
+              where: { id: member.id },
+              data: {
+                status: "rejected",
+                rejectionReason: reason ?? (stop ? "promotional_cap" : "budget_used"),
+              },
+            });
+        }
+        return { ready, deferred };
+      },
+      { timeout: 60_000 },
+    );
+    const members = dispatch.ready;
+    if (!members.length && dispatch.deferred) return;
+    if (!members.length)
+      throw new AppError(
+        "conflict",
+        "No rows can be called within today's budget and calling rules.",
+      );
     const users = [];
-    for (const m of members) users.push(await cohortUser(m, now));
-    try {
-      await sarvam.streamCohort(campaign.providerCampaignId, cohortName, users);
-    } catch (err) {
-      throw providerError("Sarvam", err);
-    }
+    const programme = campaign.programmeId
+      ? await prisma.aiProgramme.findUnique({ where: { id: campaign.programmeId } })
+      : null;
+    for (const m of members)
+      users.push(await cohortUser({ ...m, allowedLanguages: programme?.allowedLanguages }, now));
+    const ids = members.map((m) => m.id);
     await prisma.campaignMember.updateMany({
-      where: { id: { in: memberIds } },
+      where: { id: { in: ids }, status: "queued" },
       data: {
-        status: "queued",
         lastAttemptAt: now,
         nextAttemptAt: null,
         attempts: { increment: 1 },
+        cohortCheckedAt: null,
+        providerCohortId: null,
       },
     });
+    try {
+      const cohort = await sarvam.streamCohort(campaign.providerCampaignId, cohortName, users);
+      await prisma.campaignMember.updateMany({
+        where: { id: { in: ids }, status: "queued" },
+        data: { providerCohortId: cohort.cohortId },
+      });
+    } catch (err) {
+      throw providerError("Sarvam", err);
+    }
   }
 
   return {
+    async programmes() {
+      const [programmes, lines, hours] = await Promise.all([
+        prisma.aiProgramme.findMany({ orderBy: [{ name: "asc" }, { id: "asc" }] }),
+        prisma.businessLine.findMany({
+          where: { active: true },
+          select: { id: true, name: true, websiteRule: true, industries: true },
+          orderBy: { name: "asc" },
+        }),
+        settings.hours(),
+      ]);
+      return {
+        programmes,
+        lines,
+        outbound: hours.outbound,
+        defaults: {
+          appId: deps.sarvam?.appId ?? null,
+          appVersion: deps.sarvam?.appVersion ?? null,
+        },
+      };
+    },
+
+    async saveProgramme(id: string | null, input: AiProgrammeInput, meta: AuditMeta) {
+      return prisma.$transaction(async (tx) => {
+        const line = await tx.businessLine.findFirst({ where: { id: input.lineId, active: true } });
+        if (!line) throw notFound("Active business line");
+        const catalogue = Array.isArray(line.industries) ? line.industries : [];
+        const industryIds = new Set(
+          catalogue.flatMap((entry) =>
+            entry && typeof entry === "object" && "id" in entry ? [entry.id] : [],
+          ),
+        );
+        if (
+          input.states.some((state) =>
+            state.districts.some((district) => !districtsByState[state.code]?.includes(district)),
+          )
+        )
+          throw new AppError("validation_failed", "Choose districts from their selected state.");
+        if (input.industryIds.some((industry) => !industryIds.has(industry)))
+          throw new AppError(
+            "validation_failed",
+            "Choose industries from the programme's business line.",
+          );
+        const { lineId, states, ...fields } = input;
+        const data = {
+          ...fields,
+          allowedLanguages: [...new Set(fields.allowedLanguages)],
+          businessLineId: lineId,
+          targets: states,
+        };
+        const programme = id
+          ? await tx.aiProgramme.update({ where: { id }, data })
+          : await tx.aiProgramme.create({ data });
+        await writeAudit(tx, {
+          ...meta,
+          action: id ? "ai_programme.updated" : "ai_programme.created",
+          entity: "ai_programme",
+          entityId: programme.id,
+          after: data,
+        });
+        return programme;
+      });
+    },
+
+    async prepareProgrammes(now = new Date()) {
+      if (!deps.sarvam) return;
+      const ctx = await checkContext(now);
+      if (
+        istMinutes(now) < 600 ||
+        !ctx.hours.outbound.days.includes(new Date(`${istDate(now)}T00:00:00Z`).getUTCDay()) ||
+        ctx.hours.holidays.includes(istDate(now))
+      )
+        return;
+      const day = istDate(now);
+      const programmes = await prisma.aiProgramme.findMany({
+        where: { active: true, businessLine: { active: true } },
+        orderBy: { id: "asc" },
+        include: { businessLine: { select: { websiteRule: true } } },
+      });
+      for (const programme of programmes) {
+        await prisma.$transaction(
+          async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.programmes'))`;
+            if (
+              await tx.campaign.findUnique({
+                where: {
+                  programmeId_programmeDay: { programmeId: programme.id, programmeDay: day },
+                },
+              })
+            )
+              return;
+            const target = aiProgrammeSchema.parse({
+              ...programme,
+              lineId: programme.businessLineId,
+              states: programme.targets,
+            });
+            const prospects = await tx.prospect.findMany({
+              where: {
+                businessLineId: programme.businessLineId,
+                operation: "ai",
+                e164: { not: null },
+                status: { in: ["pool", "retry"] },
+                ...(ctx.realCustomers ? {} : { e164: { in: ctx.testNumbers } }),
+                aiCampaignMembers: {
+                  none: {
+                    campaign: { programmeDay: day },
+                    status: { in: ["accepted", "queued", "retry_wait"] },
+                  },
+                },
+                ...targetingWhere(
+                  target,
+                  websiteRuleSchema.parse(programme.businessLine.websiteRule),
+                ),
+              },
+              orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+              include: {
+                calls: {
+                  where: { channel: "ai" },
+                  orderBy: { createdAt: "desc" },
+                  take: 3,
+                  select: { createdAt: true, startedAt: true, status: true },
+                },
+              },
+            });
+            const candidates = [];
+            let newNumbers = 0;
+            for (const p of prospects) {
+              const last = p.calls[0];
+              if (last && (p.calls.length >= ctx.rules.maxAttempts || last.status === "connected"))
+                continue;
+              if (!last && newNumbers >= programme.dailyNew) continue;
+              const due =
+                last &&
+                nextAttemptAt(
+                  p.calls.length,
+                  last.startedAt ?? last.createdAt,
+                  istNextDayStart(day),
+                  ctx.rules,
+                  ctx.hours,
+                );
+              if (last && !due) continue;
+              if (!last) newNumbers++;
+              const waiting = due && due > now;
+              candidates.push({
+                rowNumber: candidates.length + 1,
+                prospectId: p.id,
+                rawPhone: p.e164 ?? "",
+                e164: p.e164,
+                name: p.name.slice(0, 120),
+                language: programme.startingLanguage,
+                status: waiting ? "retry_wait" : "accepted",
+                attempts: p.calls.length,
+                lastAttemptAt: last?.startedAt ?? last?.createdAt,
+                nextAttemptAt: waiting ? due : null,
+              });
+            }
+            await tx.campaign.create({
+              data: {
+                name: programme.name,
+                programmeId: programme.id,
+                programmeDay: day,
+                purpose: "promotional",
+                status: candidates.length ? "launch_pending" : "ended",
+                endedAt: candidates.length ? null : now,
+                callList: {
+                  create: {
+                    source: "programme",
+                    rowCount: candidates.length,
+                    acceptedCount: candidates.length,
+                    rejectedCount: 0,
+                  },
+                },
+                members: { create: candidates },
+              },
+            });
+          },
+          { timeout: 60_000 },
+        );
+      }
+    },
+
+    async sweepLaunches(now = new Date()) {
+      if (!deps.sarvam) return;
+      const ctx = await checkContext(now);
+      await prisma.campaign.updateMany({
+        where: {
+          kind: "ai_call",
+          status: "launching",
+          providerCampaignId: null,
+          updatedAt: { lt: new Date(now.getTime() - 15 * 60_000) },
+        },
+        data: { status: "launch_pending" },
+      });
+      await prisma.campaign.updateMany({
+        where: {
+          kind: "ai_call",
+          status: "launching",
+          providerCampaignId: { not: null },
+          updatedAt: { lt: new Date(now.getTime() - 15 * 60_000) },
+        },
+        data: {
+          status: "failed",
+          error: "The worker stopped during dispatch. Check the provider before retrying.",
+        },
+      });
+      const pending = await prisma.campaign.findMany({
+        where: { kind: "ai_call", status: "launch_pending" },
+        orderBy: { createdAt: "asc" },
+        take: 50,
+      });
+      for (const campaign of pending) {
+        if (campaign.programmeDay && campaign.programmeDay !== istDate(now)) {
+          await closeCampaign(campaign.id, "ended");
+          continue;
+        }
+        if (campaign.programmeDay && !ctx.withinHours) continue;
+        await this.launch(campaign.id, { actorId: campaign.createdById }, now).catch(() => {
+          logger.warn({ campaignId: campaign.id }, "AI campaign launch did not complete");
+        });
+      }
+    },
+
+    async requestLaunch(campaignId: string, meta: AuditMeta) {
+      requireSarvam();
+      return prisma.$transaction(async (tx) => {
+        const claimed = await tx.campaign.updateMany({
+          where: { id: campaignId, kind: "ai_call", status: "draft" },
+          data: { status: "launch_pending", error: null },
+        });
+        if (!claimed.count) throw new AppError("conflict", "This campaign is not ready to launch.");
+        await writeAudit(tx, {
+          ...meta,
+          action: "ai_campaign.launch_requested",
+          entity: "campaign",
+          entityId: campaignId,
+        });
+        return tx.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+      });
+    },
+
     /**
      * Validates a call list and stores it as a draft campaign with every row and its result, so
      * the report shows why each rejected row was rejected (§11.3 step 2). Nothing is dialled yet.
@@ -359,7 +861,8 @@ export function createAiCallService(
       const ctx = await checkContext(now);
       const seen = new Set<string>();
       const results: { c: Candidate; reason: CallRejectionReason | null }[] = [];
-      for (const c of candidates) results.push({ c, reason: await check(c, seen, ctx) });
+      for (const c of candidates)
+        results.push({ c, reason: await check(c, seen, { ...ctx, preparing: true }) });
       const accepted = results.filter((r) => !r.reason);
       const testOnly =
         accepted.length > 0 &&
@@ -422,6 +925,9 @@ export function createAiCallService(
                 e164: c.e164,
                 name: c.name.slice(0, 120),
                 language: c.language,
+                warning: Object.hasOwn(aiCallLanguages, c.language)
+                  ? null
+                  : "Unsupported language. The call will start in English.",
                 status: reason ? "rejected" : "accepted",
                 rejectionReason: reason,
               })),
@@ -451,7 +957,7 @@ export function createAiCallService(
     async launch(campaignId: string, meta: AuditMeta, now = new Date()) {
       const sarvam = requireSarvam();
       const claimed = await prisma.campaign.updateMany({
-        where: { id: campaignId, status: "draft" },
+        where: { id: campaignId, kind: "ai_call", status: { in: ["draft", "launch_pending"] } },
         data: { status: "launching" },
       });
       if (!claimed.count) {
@@ -461,6 +967,14 @@ export function createAiCallService(
       }
       try {
         const ctx = await checkContext(now);
+        const batch = await prisma.campaign.findUniqueOrThrow({
+          where: { id: campaignId },
+          include: { programme: true },
+        });
+        if (batch.programmeId && !batch.programme?.active)
+          throw new AppError("conflict", "The AI programme is inactive.");
+        const { choice, connectionId } = await callerFor(Boolean(batch.programmeId), sarvam);
+        const callerAvailable = !batch.programmeId || Boolean(choice.callerId && connectionId);
         const members = await prisma.campaignMember.findMany({
           where: { campaignId, status: "accepted" },
           orderBy: { rowNumber: "asc" },
@@ -477,9 +991,10 @@ export function createAiCallService(
               language: m.language,
               contactId: m.contactId,
               leadId: m.leadId,
+              prospectId: m.prospectId,
             },
             seen,
-            ctx,
+            { ...ctx, campaignId, programmeId: batch.programmeId, callerAvailable },
           );
           if (reason)
             await prisma.campaignMember.update({
@@ -488,29 +1003,48 @@ export function createAiCallService(
             });
           else ready.push(m.id);
         }
-        if (!ready.length)
+        const waiting = batch.programmeId
+          ? await prisma.campaignMember.count({ where: { campaignId, status: "retry_wait" } })
+          : 0;
+        if (!ready.length && !waiting)
           throw new AppError(
             "conflict",
             "No rows can be called now; see the reasons in the report.",
           );
         const testOnly = (
           await prisma.campaignMember.findMany({
-            where: { id: { in: ready } },
+            where: { campaignId, OR: [{ id: { in: ready } }, { status: "retry_wait" }] },
             select: { e164: true },
           })
         ).every((m) => m.e164 && ctx.testNumbers.includes(m.e164));
-        await assertBudget(ready.length, now);
+        if (!batch.programmeId) await assertBudget(ready.length, now);
 
-        const endsAt = new Date(now.getTime() + CAMPAIGN_DAYS * DAY_MS);
+        const endsAt = batch.programmeId
+          ? new Date(
+              istDayStart(istDate(now)).getTime() + parseClock(ctx.hours.outbound.end) * 60_000,
+            )
+          : new Date(now.getTime() + CAMPAIGN_DAYS * DAY_MS);
         const schedule = campaignSchedule(testOnly, ctx.hours);
         let provider: { campaignId: string; status: string };
         try {
           provider = await sarvam.createCampaign({
             name: `leadbase-${campaignId}`,
-            description: "Leadbase AI callback campaign",
+            description: batch.programmeId
+              ? "Leadbase AI outreach programme"
+              : "Leadbase AI callback campaign",
             end: endsAt,
             schedule,
             metadata: { campaignId },
+            caller:
+              choice.callerId && connectionId
+                ? { number: choice.callerId, connectionId }
+                : undefined,
+            agent: batch.programme
+              ? {
+                  appId: batch.programme.appId ?? undefined,
+                  appVersion: batch.programme.appVersion ?? undefined,
+                }
+              : undefined,
           });
         } catch (err) {
           throw providerError("Sarvam", err);
@@ -522,10 +1056,20 @@ export function createAiCallService(
             testOnly,
             launchedAt: now,
             endsAt,
-            settings: { schedule, retries: "leadbase", maxAttempts: ctx.rules.maxAttempts },
+            callerId: choice.callerId,
+            numberSeries: choice.series,
+            settings: {
+              schedule,
+              retries: "leadbase",
+              maxAttempts: ctx.rules.maxAttempts,
+              appId: batch.programme?.appId ?? sarvam.appId,
+            },
           },
         });
-        await dial(campaignId, ready, "attempt-1", now);
+        if (ready.length) {
+          for (let i = 0; i < ready.length; i += 1000)
+            await dial(campaignId, ready.slice(i, i + 1000), `initial-${i / 1000 + 1}`, now);
+        }
         const campaign = await prisma.campaign.update({
           where: { id: campaignId },
           data: { status: "running", error: null },
@@ -543,15 +1087,16 @@ export function createAiCallService(
         // Before Sarvam has the campaign, the draft can be fixed and launched again.
         await prisma.campaign.update({
           where: { id: campaignId },
-          data: current?.providerCampaignId
-            ? {
-                status: "failed",
-                error: err instanceof Error ? err.message.slice(0, 300) : "Failed",
-              }
-            : {
-                status: "draft",
-                error: err instanceof Error ? err.message.slice(0, 300) : "Failed",
-              },
+          data:
+            current?.providerCampaignId || current?.programmeId
+              ? {
+                  status: "failed",
+                  error: err instanceof Error ? err.message.slice(0, 300) : "Failed",
+                }
+              : {
+                  status: "draft",
+                  error: err instanceof Error ? err.message.slice(0, 300) : "Failed",
+                },
         });
         throw err;
       }
@@ -562,6 +1107,8 @@ export function createAiCallService(
       if (!c) throw notFound("Campaign");
       if (["ended", "cancelled"].includes(c.status))
         throw new AppError("conflict", "This campaign has already finished.");
+      if (c.status === "launching")
+        throw new AppError("conflict", "Wait for the worker to finish launching this campaign.");
       if (c.providerCampaignId) {
         const sarvam = requireSarvam();
         try {
@@ -620,7 +1167,7 @@ export function createAiCallService(
           createdBy: { select: { id: true, name: true } },
           members: { orderBy: { rowNumber: "asc" } },
           calls: {
-            orderBy: { createdAt: "desc" },
+            orderBy: [{ startedAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
             select: {
               id: true,
               memberId: true,
@@ -628,6 +1175,7 @@ export function createAiCallService(
               outcome: true,
               summary: true,
               durationSec: true,
+              costMicroInr: true,
               createdAt: true,
               leadId: true,
             },
@@ -635,7 +1183,27 @@ export function createAiCallService(
         },
       });
       if (!c) throw notFound("Campaign");
-      return c;
+      const duration = c.calls.reduce((sum, call) => sum + (call.durationSec ?? 0), 0);
+      const count = (status: string) => c.calls.filter((call) => call.status === status).length;
+      const outcomes: Record<string, number> = {};
+      for (const call of c.calls)
+        if (call.outcome) outcomes[call.outcome] = (outcomes[call.outcome] ?? 0) + 1;
+      return {
+        ...c,
+        summary: {
+          rows: c.members.length,
+          attempted: c.calls.length,
+          connected: count("connected"),
+          noAnswer: count("no_answer"),
+          busy: count("busy"),
+          failed: count("failed"),
+          totalMinutes: duration / 60,
+          averageMinutes:
+            duration / (60 * (c.calls.filter((call) => call.durationSec !== null).length || 1)),
+          costInr: c.calls.reduce((sum, call) => sum + call.costMicroInr, 0) / 1_000_000,
+          outcomes,
+        },
+      };
     },
 
     /**
@@ -663,17 +1231,17 @@ export function createAiCallService(
      */
     async processEvent({ eventId }: { eventId: string }) {
       const event = await prisma.webhookEvent.findUnique({ where: { id: eventId } });
-      if (!event || event.status === "processed") return;
+      if (!event || event.provider !== SARVAM_PROVIDER || event.status === "processed") return;
       const a = event.payload as unknown as SarvamAttempt;
       try {
         await this.recordAttempt(a);
-        await prisma.webhookEvent.update({
-          where: { id: eventId },
+        await prisma.webhookEvent.updateMany({
+          where: { id: eventId, status: { not: "processed" } },
           data: { status: "processed", processedAt: new Date(), error: null },
         });
       } catch (err) {
-        await prisma.webhookEvent.update({
-          where: { id: eventId },
+        await prisma.webhookEvent.updateMany({
+          where: { id: eventId, status: { not: "processed" } },
           data: {
             status: "failed",
             error: err instanceof Error ? err.message.slice(0, 500) : "Failed",
@@ -683,26 +1251,100 @@ export function createAiCallService(
       }
     },
 
-    async recordAttempt(a: SarvamAttempt) {
-      const member = await prisma.campaignMember.findUnique({
-        where: { id: a.user_identifier },
-        include: { campaign: true },
+    async sweepEvents() {
+      const events = await prisma.webhookEvent.findMany({
+        where: { provider: SARVAM_PROVIDER, status: { in: ["received", "failed"] } },
+        orderBy: { updatedAt: "asc" },
+        take: 50,
+        select: { id: true },
       });
-      if (!member) {
-        logger.warn({ attemptId: a.attempt_id }, "sarvam attempt for an unknown member");
-        return;
+      for (const event of events) {
+        await this.processEvent({ eventId: event.id }).catch(() => {
+          logger.warn({ eventId: event.id }, "Sarvam result processing will retry");
+        });
       }
+    },
+
+    async sweepCohorts(now = new Date()) {
+      const sarvam = deps.sarvam;
+      if (!sarvam?.cohortResult) return;
+      const cohorts = await prisma.campaignMember.findMany({
+        where: { providerCohortId: { not: null }, cohortCheckedAt: null, status: "queued" },
+        distinct: ["campaignId", "providerCohortId"],
+        select: {
+          campaignId: true,
+          providerCohortId: true,
+          campaign: { select: { providerCampaignId: true } },
+        },
+        take: 50,
+      });
+      for (const row of cohorts) {
+        if (!row.providerCohortId || !row.campaign.providerCampaignId) continue;
+        const remote = await sarvam
+          .cohortResult(row.campaign.providerCampaignId, row.providerCohortId)
+          .catch(() => null);
+        if (!remote || remote.status === "processing") continue;
+        const rejected = new Map(remote.rejected.map((member) => [member.memberId, member.reason]));
+        await prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.dispatch'))`;
+          const members = await tx.campaignMember.findMany({
+            where: {
+              campaignId: row.campaignId,
+              providerCohortId: row.providerCohortId,
+              status: "queued",
+              cohortCheckedAt: null,
+            },
+          });
+          for (const member of members) {
+            const reason =
+              rejected.get(member.id) ??
+              (remote.status === "failed" ? "Sarvam could not process this cohort." : null);
+            if (reason) await budget.releaseSarvam(tx, member.id, member.budgetHeldDay);
+            await tx.campaignMember.update({
+              where: { id: member.id },
+              data: {
+                cohortCheckedAt: now,
+                ...(reason ? { status: "rejected", providerRejection: reason } : {}),
+              },
+            });
+            if (reason && providerDnd(reason))
+              await closeSamePhone(tx, {
+                e164: member.e164,
+                exceptId: null,
+                reason: "dnd_blocked",
+                actorId: null,
+                now,
+              });
+          }
+        });
+        await this.closeIfFinished(row.campaignId);
+      }
+    },
+
+    async recordAttempt(a: SarvamAttempt) {
       const result = mapAttempt(a);
-      const rules = await settings.aiCalls();
-      const startedAt = a.start_datetime ? new Date(a.start_datetime) : null;
-      const endedAt = a.end_datetime ? new Date(a.end_datetime) : null;
+      const [rules, hours] = await Promise.all([settings.aiCalls(), settings.hours()]);
+      const startedAt = parseDate(a.start_datetime ?? a.executed_at);
+      const endedAt = parseDate(a.end_datetime);
       const durationSec = a.duration ? Math.round(a.duration) : null;
-      const cost = sarvamCallCostMicroInr(result.status === "connected" ? durationSec : null);
-      const now = new Date();
+      const cost = sarvamCallCostMicroInr(
+        result.status === "connected" || result.status === "voicemail" ? durationSec : null,
+      );
+      const now = startedAt ?? new Date();
+      const dnd = providerDnd(a.failure_reason ?? "");
 
       const out = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.dispatch'))`;
         const existing = await tx.call.findUnique({ where: { providerCallId: a.attempt_id } });
         if (existing) return null;
+        const member = await tx.campaignMember.findUnique({
+          where: { id: a.user_identifier },
+          include: { campaign: true },
+        });
+        if (!member || member.campaign.providerCampaignId !== a.campaign_id) {
+          logger.warn({ attemptId: a.attempt_id }, "Sarvam result did not match a campaign member");
+          return null;
+        }
         const call = await tx.call.create({
           data: {
             channel: "ai",
@@ -711,11 +1353,14 @@ export function createAiCallService(
             leadId: member.leadId,
             campaignId: member.campaignId,
             memberId: member.id,
-            numberSeries: "ordinary",
+            prospectId: member.prospectId,
+            numberSeries: member.campaign.numberSeries ?? "ordinary",
+            callerId: member.campaign.callerId ?? a.agent_phone_number,
+            purpose: member.campaign.purpose,
             providerCallId: a.attempt_id,
             interactionId: a.interaction_id,
             e164: member.e164 ?? a.user_phone_number,
-            status: result.status,
+            status: dnd ? "dnd_blocked" : result.status,
             outcome: result.outcome,
             summary: outputVar(a, "summary")?.slice(0, 2000) ?? null,
             serviceInterest: outputVar(a, "service_interest")?.slice(0, 200) ?? null,
@@ -752,15 +1397,21 @@ export function createAiCallService(
             },
           });
         }
+        const retry = !dnd && result.retryable && member.attempts < rules.maxAttempts;
         const retryAt =
-          result.retryable && member.campaign.endsAt
+          retry &&
+          member.campaign.endsAt &&
+          ["running", "launching"].includes(member.campaign.status)
             ? nextAttemptAt(
                 member.attempts,
-                member.lastAttemptAt ?? now,
+                startedAt ?? member.lastAttemptAt ?? now,
                 member.campaign.endsAt,
                 rules,
+                member.campaign.testOnly ? undefined : aiCallingHours(hours, rules),
               )
             : null;
+        await budget.releaseSarvam(tx, member.id, member.budgetHeldDay);
+        await budget.record("sarvam", cost, now, tx);
         await tx.campaignMember.update({
           where: { id: member.id },
           data: retryAt
@@ -770,29 +1421,67 @@ export function createAiCallService(
                 outcome: result.outcome ?? result.status,
               }
             : {
-                status: result.status === "connected" ? "done" : "failed",
+                status: result.status === "connected" || dnd ? "done" : "failed",
                 nextAttemptAt: null,
-                outcome: result.outcome ?? result.status,
+                outcome: dnd
+                  ? "dnd_blocked"
+                  : member.prospectId && result.retryable && !retry
+                    ? "unreachable_ai"
+                    : (result.outcome ?? result.status),
               },
         });
-        if (result.status === "connected") await applyOutcome(tx, call, member);
+        const phone = member.e164;
+        if (result.outcome === "opted_out" && phone) {
+          const contacts = await tx.contactPhone.findMany({
+            where: { e164: phone, contact: { mergedIntoId: null } },
+            select: { contactId: true },
+            distinct: ["contactId"],
+          });
+          for (const { contactId } of contacts)
+            await consent.stopAll(
+              contactId,
+              "Asked the AI caller to stop calling",
+              { actorId: null },
+              tx,
+            );
+          if (!contacts.length)
+            await tx.suppression.create({
+              data: {
+                e164: phone,
+                channels: [...consentChannels],
+                reason: "Asked the AI caller to stop calling",
+              },
+            });
+          await closeSamePhone(tx, {
+            e164: phone,
+            exceptId: null,
+            reason: "do_not_contact",
+            actorId: null,
+            now,
+          });
+        } else if (dnd || result.outcome === "wrong_number") {
+          await closeSamePhone(tx, {
+            e164: phone,
+            exceptId: null,
+            reason: dnd ? "dnd_blocked" : "wrong_number",
+            actorId: null,
+            now,
+          });
+        } else if (member.prospectId && member.campaign.programmeId) {
+          await applyProgrammeOutcome(tx, call, member.prospectId, retry, now, hours);
+        }
+        if (!member.prospectId && result.status === "connected")
+          await applyOutcome(tx, call, member);
         return call;
       });
       if (!out) return;
-      await budget.record("sarvam", cost, now);
-      if (result.outcome === "opted_out" && member.contactId) {
-        // Every channel at once (§3.2), with its own audit row.
-        await consent.stopAll(member.contactId, "Asked the AI caller to stop calling", {
-          actorId: null,
-        });
-      }
-      await this.closeIfFinished(member.campaignId);
+      if (out.campaignId) await this.closeIfFinished(out.campaignId);
     },
 
     /** Ends a campaign once no row is waiting for a call or a retry. */
     async closeIfFinished(campaignId: string) {
       const open = await prisma.campaignMember.count({
-        where: { campaignId, status: { in: ["queued", "retry_wait"] } },
+        where: { campaignId, status: { in: ["accepted", "queued", "retry_wait"] } },
       });
       if (open === 0)
         await prisma.campaign.updateMany({
@@ -808,8 +1497,10 @@ export function createAiCallService(
     async sweepRetries(now = new Date()) {
       const due = await prisma.campaignMember.findMany({
         where: {
-          status: "retry_wait",
-          nextAttemptAt: { lte: now },
+          OR: [
+            { status: "retry_wait", nextAttemptAt: { lte: now } },
+            { status: "accepted", campaign: { programmeId: { not: null } } },
+          ],
           campaign: { status: "running" },
         },
         take: 200,
@@ -821,6 +1512,10 @@ export function createAiCallService(
       for (const [campaignId, members] of byCampaign) {
         // A campaign stopped in Sarvam's dashboard refuses new rows; close it here to match.
         const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
+        if (campaign.endsAt && campaign.endsAt <= now) {
+          await closeCampaign(campaignId, "ended");
+          continue;
+        }
         if (campaign.providerCampaignId && deps.sarvam) {
           let remote: string;
           try {
@@ -845,11 +1540,21 @@ export function createAiCallService(
               language: m.language,
               contactId: m.contactId,
               leadId: m.leadId,
+              prospectId: m.prospectId,
               lastAttemptAt: m.lastAttemptAt,
             },
             new Set(),
-            { ...ctx, campaignId },
+            { ...ctx, campaignId, programmeId: campaign.programmeId },
           );
+          if (reason === "outside_hours") {
+            const next = nextCallingSlot(now, ctx.hours);
+            if (next && next < (campaign.endsAt ?? now))
+              await prisma.campaignMember.updateMany({
+                where: { id: m.id, status: "retry_wait" },
+                data: { nextAttemptAt: next },
+              });
+            continue;
+          }
           if (reason)
             await prisma.campaignMember.update({
               where: { id: m.id },
@@ -859,8 +1564,16 @@ export function createAiCallService(
         }
         if (ready.length) {
           try {
-            await assertBudget(ready.length, now);
-            await dial(campaignId, ready, `attempt-2-${now.toISOString().slice(0, 16)}`, now);
+            const fingerprint = createHash("sha256")
+              .update(ready.sort().join(","))
+              .digest("hex")
+              .slice(0, 12);
+            await dial(
+              campaignId,
+              ready,
+              `dispatch-${now.toISOString().slice(0, 16)}-${fingerprint}`,
+              now,
+            );
           } catch (err) {
             // Over budget or Sarvam unavailable: the rows wait and the next sweep tries again.
             logger.warn({ err, campaignId }, "ai call retry not placed");
@@ -868,10 +1581,11 @@ export function createAiCallService(
         }
         await this.closeIfFinished(campaignId);
       }
-      await prisma.campaign.updateMany({
-        where: { status: "running", endsAt: { lt: now } },
-        data: { status: "ended", endedAt: now },
+      const expired = await prisma.campaign.findMany({
+        where: { kind: "ai_call", status: { in: ["running", "failed"] }, endsAt: { lte: now } },
+        select: { id: true },
       });
+      for (const campaign of expired) await closeCampaign(campaign.id, "ended");
     },
 
     /**
@@ -883,10 +1597,18 @@ export function createAiCallService(
       const sarvam = requireSarvam();
       const call = await prisma.call.findUnique({
         where: { id: callId },
-        include: { transcript: true, recordings: true },
+        include: { transcript: true, recordings: true, campaign: { select: { settings: true } } },
       });
       if (!call?.interactionId || call.mediaStatus === "done") return;
       const [rules, recording] = await Promise.all([settings.aiCalls(), settings.recording()]);
+      const snapshot = call.campaign?.settings;
+      const appId =
+        snapshot &&
+        typeof snapshot === "object" &&
+        "appId" in snapshot &&
+        typeof snapshot.appId === "string"
+          ? snapshot.appId
+          : undefined;
       try {
         const month = call.createdAt.toISOString().slice(0, 7);
         if (
@@ -894,7 +1616,7 @@ export function createAiCallService(
           call.recordingDecision === "record" &&
           call.recordings.length === 0
         ) {
-          const wav = await sarvam.getRecording(call.interactionId);
+          const wav = await sarvam.getRecording(call.interactionId, appId);
           if (!wav) throw new Error("The recording is not ready yet.");
           const key = `recordings/ai/${month}/${call.id}.wav`;
           await deps.store.put(key, wav, "audio/wav");
@@ -919,7 +1641,7 @@ export function createAiCallService(
             },
           });
         }
-        const messages = await sarvam.getTranscript(call.interactionId);
+        const messages = await sarvam.getTranscript(call.interactionId, appId);
         if (messages.length) {
           const turns = messages.map((m) => ({
             role: m.role === "user" ? "user" : "agent",
@@ -950,7 +1672,10 @@ export function createAiCallService(
         } else if (!call.transcript) {
           throw new Error("The transcript is not ready yet.");
         }
-        await prisma.call.update({ where: { id: call.id }, data: { mediaStatus: "done" } });
+        await prisma.call.update({
+          where: { id: call.id },
+          data: { mediaStatus: "done", mediaNextAt: null },
+        });
         await announceRecording(call.id);
       } catch (err) {
         const attempts = call.mediaAttempts + 1;
@@ -959,6 +1684,9 @@ export function createAiCallService(
           data: {
             mediaAttempts: attempts,
             mediaStatus: attempts >= MEDIA_MAX_ATTEMPTS ? "failed" : "pending",
+            mediaNextAt: new Date(
+              Date.now() + ([5, 15, 60, 180, 360][attempts - 1] ?? 720) * 60_000,
+            ),
           },
         });
         logger.warn({ err, callId }, "ai call media fetch failed");
@@ -971,11 +1699,26 @@ export function createAiCallService(
         where: {
           mediaStatus: "pending",
           // Sarvam builds the stitched recording after the call; give it a minute.
-          OR: [{ endedAt: null }, { endedAt: { lte: new Date(now.getTime() - 60_000) } }],
+          AND: [
+            { OR: [{ endedAt: null }, { endedAt: { lte: new Date(now.getTime() - 60_000) } }] },
+            { OR: [{ mediaNextAt: null }, { mediaNextAt: { lte: now } }] },
+          ],
         },
         orderBy: { createdAt: "asc" },
         take: 20,
         select: { id: true },
+      });
+    },
+
+    async retryMedia(callId: string) {
+      await prisma.call.updateMany({
+        where: {
+          id: callId,
+          channel: "ai",
+          interactionId: { not: null },
+          mediaStatus: { in: ["failed", "pending"] },
+        },
+        data: { mediaStatus: "pending", mediaAttempts: 0, mediaNextAt: null },
       });
     },
 
@@ -992,6 +1735,104 @@ export function createAiCallService(
       return { file: rec.file, bytes: await deps.store.get(rec.file.key) };
     },
   };
+
+  async function applyProgrammeOutcome(
+    tx: Tx,
+    call: {
+      id: string;
+      status: string;
+      outcome: string | null;
+      preferredTime: string | null;
+      summary: string | null;
+    },
+    prospectId: string,
+    retry: boolean,
+    at: Date,
+    hours: Awaited<ReturnType<SettingsService["hours"]>>,
+  ) {
+    const p = await tx.prospect.findUnique({
+      where: { id: prospectId },
+      include: { businessLine: true, run: { select: { planCell: { select: { cellKey: true } } } } },
+    });
+    if (!p || p.operation !== "ai" || !["pool", "retry"].includes(p.status)) return;
+    const interested = ["booked", "callback", "transferred"].includes(call.outcome ?? "");
+    const now = new Date();
+    const cellKey = p.run?.planCell?.cellKey;
+    if (cellKey)
+      await tx.sourcingCellHistory.updateMany({
+        where: { operation: "ai", cellKey },
+        data: { calls: { increment: 1 }, ...(interested ? { interested: { increment: 1 } } : {}) },
+      });
+    await tx.prospectEvent.create({
+      data: {
+        prospectId,
+        kind: "call_outcome",
+        result: interested ? "interested" : (call.outcome ?? call.status),
+        data: { callId: call.id },
+        createdAt: at,
+      },
+    });
+    if (interested) {
+      const route = await deps.salesRouting.route(tx, p.businessLineId, {
+        idempotencyKey: `ai:${call.id}`,
+      });
+      await tx.prospect.update({ where: { id: prospectId }, data: { qualifiedAt: at } });
+      const converted = await deps.sourcing.convertProspect(tx, p, route.ownerId, null, {
+        actorId: null,
+      });
+      const stages = p.businessLine.stages as { key: string; kind: string }[];
+      const booked = call.outcome === "booked";
+      const stage =
+        (booked ? stages.find((s) => s.kind === "open" && s.key.endsWith("_booked")) : null)?.key ??
+        stages.find((s) => s.kind === "open")?.key ??
+        "new";
+      const lead = await tx.lead.findUniqueOrThrow({ where: { id: converted.leadId } });
+      if (lead.stage !== stage) {
+        await tx.lead.update({ where: { id: lead.id }, data: { stage } });
+        await tx.leadStageHistory.create({
+          data: { leadId: lead.id, fromStage: lead.stage, toStage: stage },
+        });
+      }
+      const dueAt =
+        preferredTimeAt(call.preferredTime, at) ??
+        addWorkingHours(at, route.firstResponseHours, hours);
+      const assigneeId = lead.ownerId ?? route.triageAssigneeId;
+      await tx.task.create({
+        data: {
+          type: booked ? "meeting" : "callback",
+          title: `${booked ? "Confirm booking with" : "Call back"} ${p.name}`.slice(0, 200),
+          assigneeId,
+          contactId: converted.contactId,
+          leadId: lead.id,
+          dueAt,
+        },
+      });
+      await tx.call.update({ where: { id: call.id }, data: { leadId: lead.id } });
+      await tx.lead.update({ where: { id: lead.id }, data: { nextActionAt: dueAt } });
+      await notifications.notify(tx, {
+        userId: assigneeId,
+        kind: "ai_call_result",
+        title: `Interested AI prospect: ${p.name}`.slice(0, 200),
+        body: call.summary,
+        link: leadLink(lead.id),
+      });
+      return;
+    }
+    const closedReason =
+      call.outcome === "not_interested"
+        ? "not_interested"
+        : !retry && call.status !== "connected"
+          ? "unreachable_ai"
+          : null;
+    await tx.prospect.update({
+      where: { id: prospectId },
+      data: {
+        firstCallAt: p.firstCallAt ?? at,
+        lastActivityAt: now,
+        ...(closedReason ? { status: "closed", closedReason } : retry ? { status: "retry" } : {}),
+      },
+    });
+  }
 
   /** The lead owner, or the next on-duty agent, gets an in-app note when a recording is ready. */
   async function announceRecording(callId: string) {
@@ -1088,6 +1929,16 @@ export function createAiCallService(
 }
 
 export type AiCallService = ReturnType<typeof createAiCallService>;
+
+function parseDate(value: string | null): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function providerDnd(reason: string) {
+  return /\b(?:dnd|do[_\s-]+not[_\s-]+disturb)\b/i.test(reason.replaceAll("_", " "));
+}
 
 /** Channels a stop request ends, for the record (§3.2). */
 export const STOP_CHANNELS = consentChannels;

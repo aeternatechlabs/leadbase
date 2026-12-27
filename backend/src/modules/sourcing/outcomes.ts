@@ -99,8 +99,8 @@ export async function closeSamePhone(
   tx: Tx,
   input: {
     e164: string | null;
-    exceptId: string;
-    reason: "wrong_number" | "dnd_blocked";
+    exceptId: string | null;
+    reason: "wrong_number" | "dnd_blocked" | "do_not_contact";
     actorId: string | null;
     now?: Date;
   },
@@ -108,7 +108,11 @@ export async function closeSamePhone(
   if (!input.e164) return 0;
   const now = input.now ?? new Date();
   const others = await tx.prospect.findMany({
-    where: { e164: input.e164, id: { not: input.exceptId }, status: { in: OPEN_STATUSES } },
+    where: {
+      e164: input.e164,
+      ...(input.exceptId ? { id: { not: input.exceptId } } : {}),
+      status: { in: OPEN_STATUSES },
+    },
     select: { id: true, ownerId: true },
   });
   if (!others.length) return 0;
