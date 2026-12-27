@@ -83,7 +83,7 @@ test.describe("signed-in pages pass axe", () => {
     await dialog.getByLabel("Name").fill(name);
     await dialog.getByRole("button", { name: "Add team" }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole("cell", { name: new RegExp(name) })).toBeVisible();
+    await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
 
     await page.goto("/settings/users/");
     const team = page.getByRole("combobox", { name: "Team for Ravi M" });
