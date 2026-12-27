@@ -188,6 +188,7 @@ async function setHours(over: { days?: number[]; holidays?: string[] } = {}) {
   const value = {
     ...current,
     outbound: { ...current.outbound, ...(over.days ? { days: over.days } : {}) },
+    staffShift: { ...current.staffShift, ...(over.days ? { days: over.days } : {}) },
     holidays: over.holidays ?? current.holidays,
   };
   await prisma.setting.upsert({
@@ -275,7 +276,11 @@ async function member(email: string, role: string, data: Record<string, unknown>
     { email, name: email.split("@")[0] ?? email, tid: env.MS_TENANT_ID },
     { inviteToken: token },
   );
-  const user = await prisma.user.update({ where: { email }, data: { onDuty: true, ...data } });
+  // Keep employee availability aligned with the seven-day test workspace on Sundays too.
+  const user = await prisma.user.update({
+    where: { email },
+    data: { onDuty: true, workingDays: [0, 1, 2, 3, 4, 5, 6], ...data },
+  });
   return { agent, id: user.id };
 }
 

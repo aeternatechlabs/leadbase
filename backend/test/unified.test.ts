@@ -86,7 +86,10 @@ let teamId: string;
 
 beforeEach(async () => {
   await resetDatabase();
-  const team = await prisma.team.create({ data: { name: "Team Alpha" } });
+  // Synthetic distribution runs every day, including Sunday.
+  const team = await prisma.team.create({
+    data: { name: "Team Alpha", workingDays: [0, 1, 2, 3, 4, 5, 6] },
+  });
   teamId = team.id;
 });
 
