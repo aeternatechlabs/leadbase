@@ -698,7 +698,7 @@ export function createSourcingService(
   async function convertProspect(
     tx: Tx,
     p: StoredProspect,
-    ownerId: string,
+    ownerId: string | null,
     actorId: string,
     meta: AuditMeta,
   ) {
@@ -712,7 +712,8 @@ export function createSourcingService(
       heldBack("Prospect is no longer open.");
     if (p.candidateId) {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
-      await guard(tx, id, ownerId, await settings.sourcing(), new Date(), true);
+      if (!p.ownerId) heldBack("Prospect no longer has an eligible owner.");
+      await guard(tx, id, p.ownerId, await settings.sourcing(), new Date(), true);
       const latest = await tx.prospect.findUniqueOrThrow({ where: { id } });
       if (!latest.qualifiedAt || latest.status === "converted" || latest.status === "closed")
         heldBack("Already converted or no longer eligible.");

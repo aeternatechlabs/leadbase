@@ -165,7 +165,7 @@ export function render(
   p: {
     name: string;
     category: string | null;
-    businessCity: string | null;
+    area: string | null;
     district: string | null;
   },
   sender: string,
@@ -173,7 +173,7 @@ export function render(
   const values: Record<string, string> = {
     business_name: p.name,
     category: p.category ?? "",
-    city: p.businessCity?.trim() || p.district || "",
+    city: p.area?.trim() || p.district || "",
     sender_first_name: sender.split(/\s+/)[0] ?? "",
   };
   return source.replace(/{{(\w+)}}/g, (_, key: string) =>

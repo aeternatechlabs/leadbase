@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { chooseAddress, allowance, shouldPause } from "./rules.js";
+import { chooseAddress, allowance, render, shouldPause } from "./rules.js";
 import { parseReply } from "./transport.js";
 
 describe("O5 address eligibility", () => {
@@ -58,5 +58,19 @@ describe("recorded reply classification", () => {
       Buffer.from("From: info@example.in\r\nSubject: " + subject + "\r\n\r\n" + body),
     );
     expect(msg.type).toBe(expected);
+  });
+});
+describe("campaign personalization", () => {
+  const prospect = {
+    name: "Example Works",
+    category: "Healthcare",
+    area: "Pune",
+    district: "Pune District",
+  };
+  it("uses the prospect's stored area for the city variable", () => {
+    expect(render("{{city}}", prospect, "Asha Rao")).toBe("Pune");
+  });
+  it("falls back to district when the stored area is empty", () => {
+    expect(render("{{city}}", { ...prospect, area: " " }, "Asha Rao")).toBe("Pune District");
   });
 });

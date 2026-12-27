@@ -80,7 +80,9 @@ beforeEach(async () => {
       name: "Example",
       domain: "example.in",
       emailKey: target,
-      district: "Pune",
+      area: "Pune",
+      businessCity: "Mumbai",
+      district: "Bengaluru Urban",
     },
   });
 });
@@ -122,6 +124,10 @@ describe("O5 worker, offline", () => {
     expect(await db.coldSequence.count()).toBe(1);
   });
   it("routes a real reply once and records reply evidence on the converted lead", async () => {
+    await db.salesRoutingRule.update({
+      where: { businessLineId: line },
+      data: { mode: "unassigned", userIds: [] },
+    });
     await cold.send(at);
     inbound("Yes please email me");
     await cold.read(later(2));
@@ -147,8 +153,12 @@ describe("O5 worker, offline", () => {
       permissions: defaultRolePermissions.Admin,
     };
     await cold.act(auth, reply.id, "interested", [], { actorId: userId });
-    await cold.act(auth, reply.id, "consent", ["email"], { actorId: userId });
-    expect(await db.lead.findFirst()).toMatchObject({ ownerId: userId, source: "cold_email" });
+    const meta = { actorId: userId };
+    await expect(
+      cold.act(auth, reply.id, "consent", ["email"], meta, later(2 + 7 * 1440)),
+    ).rejects.toThrow("The seven-day enquiry consent window has expired.");
+    await cold.act(auth, reply.id, "consent", ["email"], meta, later(2 + 6 * 1440));
+    expect(await db.lead.findFirst()).toMatchObject({ ownerId: null, source: "cold_email" });
     expect(await db.consent.findFirst()).toMatchObject({
       channel: "email",
       wordingText: reply.text,

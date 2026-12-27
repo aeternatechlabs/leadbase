@@ -442,6 +442,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
       action: "interested" | "consent" | "stop",
       channels: ConsentChannel[],
       meta: AuditMeta,
+      now = new Date(),
     ) {
       return db.$transaction(async (tx) => {
         await lock(tx);
@@ -464,11 +465,14 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
               (await deps.consent.isSuppressed(tx, p, "email"))
             )
               throw new AppError("conflict", "This prospect is no longer eligible.");
-            await tx.prospect.update({ where: { id: p.id }, data: { qualifiedAt: new Date() } });
+            const route = await deps.salesRouting.route(tx, p.businessLineId, {
+              idempotencyKey: "cold:" + reply.id,
+            });
+            await tx.prospect.update({ where: { id: p.id }, data: { qualifiedAt: now } });
             const converted = await deps.sourcing.convertProspect(
               tx,
               p,
-              auth.user.id,
+              route.ownerId,
               auth.user.id,
               meta,
             );
@@ -478,7 +482,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
             });
           }
           if (action === "consent") {
-            if (reply.receivedAt.getTime() + 7 * dayMs <= Date.now())
+            if (reply.receivedAt.getTime() + 7 * dayMs <= now.getTime())
               throw new AppError("conflict", "The seven-day enquiry consent window has expired.");
             if (channels.some((channel) => channel !== "email") && !p.e164)
               throw new AppError(
