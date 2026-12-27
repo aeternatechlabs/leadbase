@@ -159,21 +159,33 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     budgetToday: () => budget.today(),
     budgetCheck: async () => {
       await budget.check();
-      for (const { day, level } of await budget.sarvamAlerts()) {
+      for (const { day, level, label, provider } of await budget.alertedDaily()) {
         await operations.alertAdmins(
-          `sarvam.budget.${day}.${level}`,
-          `AI calls reached ${level}% of the daily budget`,
-          "Review the daily AI budget under Settings → AI.",
+          `${provider}.budget.${day}.${level}`,
+          `${label} reached ${level}% of the daily budget`,
+          "Review daily provider usage in Settings.",
           false,
         );
       }
-      await sourcing.checkBudgetAlerts();
-      for (const [operation, label, entry] of [
-        ["email", "Cold email", await sourcing.emailBudget()],
-        ["ai", "AI", await sourcing.aiBudget()],
+      const human = await sourcing.checkBudgetAlerts();
+      const email = await sourcing.emailBudget();
+      const ai = await sourcing.aiBudget();
+      for (const [operation, label, entry, level] of [
+        ["human", "Human", human, human.level],
+        [
+          "email",
+          "Cold email",
+          email,
+          email.usedUsd >= email.limitUsd ? 100 : email.usedUsd >= 0.8 * email.limitUsd ? 80 : 0,
+        ],
+        [
+          "ai",
+          "AI",
+          ai,
+          ai.usedUsd >= ai.limitUsd ? 100 : ai.usedUsd >= 0.8 * ai.limitUsd ? 80 : 0,
+        ],
       ] as const) {
         const { usedUsd, limitUsd, month } = entry;
-        const level = usedUsd >= limitUsd ? 100 : usedUsd >= 0.8 * limitUsd ? 80 : 0;
         if (level && (usedUsd || limitUsd))
           await operations.alertAdmins(
             operation + ".budget." + month + "." + String(level),
@@ -183,6 +195,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
               " against $" +
               limitUsd.toFixed(2) +
               ".",
+            operation !== "human",
           );
       }
     },

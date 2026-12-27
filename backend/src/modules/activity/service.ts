@@ -651,6 +651,11 @@ export function createActivityService(
               where: { id: task.id, status: "open", escalationHandledAt: null },
             });
             if (!locked) return;
+            const rule = await tx.salesRoutingRule.findUnique({ where: { businessLineId } });
+            if (rule?.mode !== "round_robin") {
+              await tx.task.update({ where: { id: task.id }, data: { escalationHandledAt: now } });
+              return;
+            }
             const routed = await salesRouting.route(tx, businessLineId, {
               idempotencyKey: `enquiry-escalation:${task.id}`,
               excludeUserId: locked.assigneeId,

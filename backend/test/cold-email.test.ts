@@ -124,6 +124,16 @@ describe("O5 worker, offline", () => {
     expect(await db.coldSequence.count()).toBe(1);
   });
   it("routes a real reply once and records reply evidence on the converted lead", async () => {
+    const businessLine = await db.businessLine.findUniqueOrThrow({ where: { id: line } });
+    await db.businessLine.update({
+      where: { id: line },
+      data: {
+        stages: [
+          { key: "intake", label: "Intake", kind: "open" },
+          ...(businessLine.stages as { key: string; label: string; kind: string }[]),
+        ],
+      },
+    });
     await db.salesRoutingRule.update({
       where: { businessLineId: line },
       data: { mode: "unassigned", userIds: [] },
@@ -158,7 +168,11 @@ describe("O5 worker, offline", () => {
       cold.act(auth, reply.id, "consent", ["email"], meta, later(2 + 7 * 1440)),
     ).rejects.toThrow("The seven-day enquiry consent window has expired.");
     await cold.act(auth, reply.id, "consent", ["email"], meta, later(2 + 6 * 1440));
-    expect(await db.lead.findFirst()).toMatchObject({ ownerId: null, source: "cold_email" });
+    expect(await db.lead.findFirst()).toMatchObject({
+      ownerId: null,
+      source: "cold_email",
+      stage: "intake",
+    });
     expect(await db.consent.findFirst()).toMatchObject({
       channel: "email",
       wordingText: reply.text,
@@ -259,5 +273,18 @@ describe("O5 worker, offline", () => {
     await cold.send(later(15));
     expect(sent).toHaveLength(1);
     expect(await db.coldSequence.findFirst()).toMatchObject({ status: "uncertain" });
+  });
+  it("reconciles a committed send reservation after the sending worker stops", async () => {
+    await cold.send(at);
+    await db.coldMessage.updateMany({ data: { status: "sending" } });
+    await db.coldSequence.updateMany({ data: { status: "sending", nextStep: 0 } });
+
+    await cold.send(later(15));
+    expect(sent).toHaveLength(1);
+    expect(await db.coldSequence.findFirst()).toMatchObject({ status: "uncertain" });
+    expect(await db.coldMessage.findFirst()).toMatchObject({ status: "unknown" });
+    expect(
+      await db.systemAlert.count({ where: { incidentKey: { startsWith: "cold-uncertain:" } } }),
+    ).toBe(1);
   });
 });

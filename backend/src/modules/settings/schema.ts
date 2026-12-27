@@ -169,7 +169,7 @@ export const defaultSourcing: SourcingSettings = {
   pricePer1000Usd: 4,
   filterPricePer1000Usd: 1,
   runCapUsd: 1,
-  monthlyBudgetUsd: 5,
+  monthlyBudgetUsd: 150,
   companySizeEnrichment: false,
   defaultLineId: "bl_study_abroad",
   languageStates: defaultLanguageStates,

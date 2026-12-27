@@ -46,6 +46,7 @@ describe("recorded reply classification", () => {
     ["Re: Follow-up", "Unsubscribe please", "unsubscribe"],
     ["Remove me", "Thanks", "unsubscribe"],
     ["Report domain: example.in", "DMARC aggregate report", "dmarc"],
+    ["Re: DMARC setup", "Yes, could you send pricing for our DMARC setup?", "reply"],
     ["Re: Plans", "Yes, please call me.\n> unsubscribe", "reply"],
     [
       "Delivery status notification",

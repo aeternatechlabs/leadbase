@@ -1,7 +1,7 @@
 import type { PrismaClient } from "@leadbase/db";
 import type { JobQueue } from "../../lib/queue.js";
 import { jobNames } from "../../lib/queue.js";
-import type { Mailer } from "../../lib/mailer.js";
+import { escapeHtml, type Mailer } from "../../lib/mailer.js";
 import type { ObjectStore } from "../../integrations/r2.js";
 import { istDate } from "@leadbase/shared";
 
@@ -17,6 +17,7 @@ function slotFor(job: string, now: Date) {
     return `${day}:${Math.floor(now.getTime() / (15 * 60_000))}`;
   if (job === jobNames.budgetsCheck || job === jobNames.templatesSync)
     return `${day}:${Math.floor(now.getTime() / 3_600_000)}`;
+  if (job === jobNames.coldRead) return `${day}:${Math.floor(now.getTime() / 120_000)}`;
   return `${day}:${Math.floor(now.getTime() / 60_000)}`;
 }
 
@@ -82,25 +83,26 @@ export function createOperationsService(
   }
 
   async function alertAdmins(key: string, title: string, detail: string, notifyInApp = true) {
-    const created = await prisma.systemAlert.createMany({
-      data: [{ incidentKey: key, kind: "operations", title, detail }],
-      skipDuplicates: true,
-    });
-    if (!created.count) return;
     const admins = await prisma.user.findMany({
       where: { status: "active", roleRef: { name: "Admin" } },
       select: { id: true, email: true },
     });
-    for (const admin of notifyInApp ? admins : [])
-      await prisma.notification.create({
-        data: {
-          userId: admin.id,
-          kind: "system",
-          title,
-          body: detail,
-          link: "/settings/integrations/",
-        },
+    await prisma.$transaction(async (tx) => {
+      const created = await tx.systemAlert.createMany({
+        data: [{ incidentKey: key, kind: "operations", title, detail }],
+        skipDuplicates: true,
       });
+      if (created.count && notifyInApp && admins.length)
+        await tx.notification.createMany({
+          data: admins.map((admin) => ({
+            userId: admin.id,
+            kind: "system",
+            title,
+            body: detail,
+            link: "/settings/integrations/",
+          })),
+        });
+    });
     if (admins.length) {
       const recipients = admins.map((admin) => admin.email).sort();
       const deliveryKey = `admin-alert:${key}:${recipients.join(",")}`;
@@ -119,7 +121,7 @@ export function createOperationsService(
           to: recipients,
           subject: title,
           text: detail,
-          html: `<p>${detail}</p>`,
+          html: `<p>${escapeHtml(detail)}</p>`,
         });
         await prisma.systemMailDelivery.update({
           where: { id: delivery.id },
@@ -182,7 +184,7 @@ export function createOperationsService(
             to: recipients,
             subject: `Leadbase daily summary — ${slot}`,
             text,
-            html: `<pre>${text}</pre>`,
+            html: `<pre>${escapeHtml(text)}</pre>`,
           });
           await prisma.systemMailDelivery.update({
             where: { id: delivery.id },
@@ -199,8 +201,10 @@ export function createOperationsService(
         async () => {
           const events = await prisma.webhookEvent.findMany({
             where: {
-              provider: "meta",
-              status: { in: ["received", "processing", "failed"] },
+              OR: [
+                { provider: "meta", status: { in: ["received", "processing", "failed"] } },
+                { provider: "website-form", status: { in: ["received", "failed"] } },
+              ],
               attempts: { lt: 10 },
             },
             orderBy: { createdAt: "asc" },
@@ -211,7 +215,12 @@ export function createOperationsService(
               where: { id: event.id, attempts: event.attempts },
               data: { attempts: { increment: 1 }, lastQueuedAt: now },
             });
-            if (claimed.count) await deps.queue().send(jobNames.metaWebhook, { eventId: event.id });
+            if (claimed.count)
+              await deps
+                .queue()
+                .send(event.provider === "meta" ? jobNames.metaWebhook : jobNames.websiteForm, {
+                  eventId: event.id,
+                });
           }
         },
         now,
@@ -446,7 +455,7 @@ export function createOperationsService(
                 to: [user.email],
                 subject: `Overdue tasks — ${slot}`,
                 text,
-                html: `<pre>${text}</pre>`,
+                html: `<pre>${escapeHtml(text)}</pre>`,
               });
               await prisma.systemMailDelivery.update({
                 where: { id: delivery.id },

@@ -14,6 +14,7 @@ import {
 
 const SECRET = "e2e-apify-webhook-secret-0123456789abcdef";
 const TECH = "bl_tech_services";
+const allDays = [0, 1, 2, 3, 4, 5, 6];
 
 async function csrf(page: Page) {
   const res = await page.request.get(`${API}/api/csrf`);
@@ -94,6 +95,9 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
                 },
               ],
               automatic: true,
+              workingDays: allDays,
+              shiftStart: "08:00",
+              shiftEnd: "22:00",
             }
           : { automatic: false },
     });
@@ -147,7 +151,6 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     testNumbers: [prospect.e164],
   });
   const beforeHours = (await (await page.request.get(`${API}/api/settings/hours`)).json()).hours;
-  const allDays = [0, 1, 2, 3, 4, 5, 6];
   // Leave the compliance settings as they were for the other specs, even if a step fails.
   try {
     expect(

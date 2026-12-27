@@ -18,7 +18,6 @@ const eligibleWhere = {
   isBreakGlass: false,
   roleRef: {
     permissions: { some: { permission: "leads.write" } },
-    OR: [{ name: "Admin" }, { permissions: { none: { permission: "sourcing.work" } } }],
   },
 };
 
@@ -105,7 +104,7 @@ export function createSalesRoutingService(prisma: PrismaClient) {
     async route(
       tx: Tx,
       businessLineId: string,
-      options: { idempotencyKey: string; excludeUserId?: string },
+      options: { idempotencyKey: string; excludeUserId?: string; keepUnassigned?: boolean },
     ): Promise<RouteResult> {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"sales-routing:" + businessLineId}))`;
       const receipt = await tx.salesRoutingReceipt.findUnique({
@@ -118,7 +117,7 @@ export function createSalesRoutingService(prisma: PrismaClient) {
       const users = await eligible(tx);
       const userById = new Map(users.map((user) => [user.id, user]));
       const ownerId = selectAssignee(
-        rule.mode as SalesRoutingMode,
+        options.keepUnassigned ? "unassigned" : (rule.mode as SalesRoutingMode),
         rule.userIds,
         users.map((user) => ({ id: user.id, eligible: true, onDuty: user.onDuty })),
         rule.lastAssigneeId,

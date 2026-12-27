@@ -359,7 +359,7 @@ beforeEach(async () => {
   await setHours({ days: [0, 1, 2, 3, 4, 5, 6], holidays: [] });
   // These tests exercise the dialer (Automatic); Vobiz is connected here, so it can be the
   // default. The call mode tests set Manual where they need it.
-  await setSourcing({ defaultCallMode: "automatic" });
+  await setSourcing({ defaultCallMode: "automatic", monthlyBudgetUsd: 5 });
 });
 
 afterEach(() => {
@@ -544,7 +544,7 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
   });
 
   it("releases the hold when Apify refuses a run below its minimum cap", async () => {
-    refuse = "Apify 400: max-total-charge-usd-below-minimum";
+    refuse = new ApifyError(400, "max-total-charge-usd-below-minimum", "Minimum run cap not met");
     const id = await search();
     const res = await post(admin, `/api/sourcing/searches/${id}/run`);
     expect(res.status).toBe(503);
@@ -559,6 +559,18 @@ describe("runs: charge cap and monthly budget (§11.5 step 2)", () => {
     const list = await admin.get("/api/sourcing/searches");
     const card = (list.body as { searches: { id: string; waiting: { runs: number } }[] }).searches;
     expect(card.find((c) => c.id === id)?.waiting.runs).toBe(0);
+  });
+
+  it("keeps the run reservation when no definitive response comes back from Apify", async () => {
+    refuse = new ApifyError(408, "request-timeout", "Provider did not return a run ID");
+    const id = await search();
+    expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(503);
+    expect(await prisma.sourcingRun.findFirst()).toMatchObject({
+      status: "uncertain",
+      providerRunId: null,
+      ledgerMicroUsd: 1_000_000,
+      chargedMicroUsd: null,
+    });
   });
 
   it("records a run stopped at its cap with what Apify charged, keeping its places", async () => {
@@ -1314,6 +1326,35 @@ describe("daily planner", () => {
       await prisma.sourcingPlanCell.findUniqueOrThrow({ where: { id: cell.id } }),
     ).toMatchObject({
       status: "running",
+    });
+  });
+
+  it("keeps planned targeting for the day when a manager edits the employee profile after planning", async () => {
+    const employee = await setupPlanner(1, 1);
+    await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
+    await services.sourcing.updateProfile(
+      adminAuth(),
+      employee.id,
+      {
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [{ code: "KA", districts: ["Mysuru"] }],
+            industryIds: [clinic.id],
+            keywords: [],
+            website: null,
+          },
+        ],
+      },
+      { actorId: null },
+    );
+    await services.sourcing.planHumanDay(TOP_UP_AT, { day: PLAN_DAY, retryFailed: true });
+    const at = new Date(`${PLAN_DAY}T09:00:00+05:30`);
+    expect(await services.sourcing.distribute(at)).toEqual({ assigned: 1 });
+    expect(await prisma.prospect.findFirst()).toMatchObject({
+      ownerId: employee.id,
+      district: "Bengaluru Urban",
     });
   });
 
@@ -2626,14 +2667,21 @@ describe("sourcing and calling flow (owner decisions, 4 Dec 2026)", () => {
     expect(got.prospect.otherLines.map((o) => o.businessLine.name)).toEqual(["Aeterna Overseas"]);
   });
 
-  it("checks the budget against Apify's real usage, and falls back to the ledger", async () => {
+  it("keeps the human ledger separate and checks Apify's real usage against the combined budget", async () => {
     const id = await search();
     apifyUsed = 4.8;
+    const withinSharedCap = (await admin.get(`/api/sourcing/searches/${id}/estimate`)).body as {
+      block: string | null;
+      spentUsd: number;
+      apifyUsedUsd: number;
+    };
+    expect(withinSharedCap).toMatchObject({ block: null, spentUsd: 0, apifyUsedUsd: 4.8 });
+    apifyUsed = 34.8;
     const est = (await admin.get(`/api/sourcing/searches/${id}/estimate`)).body as {
       block: string | null;
       apifyUsedUsd: number;
     };
-    expect(est).toMatchObject({ block: "cap_exceeds_budget", apifyUsedUsd: 4.8 });
+    expect(est).toMatchObject({ block: "cap_exceeds_budget", apifyUsedUsd: 34.8 });
     expect((await post(admin, `/api/sourcing/searches/${id}/run`)).status).toBe(409);
     apifyUsed = null;
     const fallback = (await admin.get(`/api/sourcing/searches/${id}/estimate`)).body as {

@@ -42,6 +42,11 @@ import { istDay } from "../whatsapp/rules.js";
 import type { NoticeService } from "./notice.js";
 import { plivoConfirmNoticeXml, plivoDialXml, plivoHangupXml } from "./plivo-xml.js";
 import {
+  lockPromotionalNumber,
+  ordinaryPromotionalUsage,
+  promotionalStopKey,
+} from "./promotional-usage.js";
+import {
   applyProspectOutcome,
   closeSamePhone,
   followUpTask,
@@ -64,7 +69,6 @@ import {
   hasCallBasis,
   noticeLanguage,
   numberSeries,
-  promotionalNumberBlock,
   recordingPlan,
   teamAttemptAllowed,
   xmlEscape,
@@ -177,32 +181,13 @@ export function createDialerService(
     return isVobiz140(ordinary) ? null : ordinary;
   }
 
-  /** Promotional attempts and connected calls from one number today, IST (§2.3). */
-  async function promotionalToday(callerId: string, now: Date) {
-    const where = {
-      channel: "human",
-      direction: "outbound",
-      manual: false,
-      purpose: "promotional",
-      callerId,
-      createdAt: { gte: new Date(`${istDay(now)}T00:00:00+05:30`) },
-      // The agent's own phone not answering never reached the customer.
-      status: { not: "agent_no_answer" },
-    } satisfies Prisma.CallWhereInput;
-    const [attempts, connected] = await Promise.all([
-      prisma.call.count({ where }),
-      prisma.call.count({ where: { ...where, answeredAt: { not: null } } }),
-    ]);
-    return { attempts, connected };
-  }
-
   /** Alerts the admins once a day per number when its promotional calls stop (§2.3). */
   async function alertNumberStop(
     callerId: string,
     block: "promotional_cap_reached" | "promotional_paused",
     now: Date,
   ) {
-    const key = `calls.number_stop.${istDay(now)}.${callerId}.${block}`;
+    const key = promotionalStopKey(callerId, now, block);
     const { count } = await prisma.setting.createMany({
       data: [{ key, value: { block } }],
       skipDuplicates: true,
@@ -225,6 +210,30 @@ export function createDialerService(
         link: "/settings/calls/",
       });
     logger.warn({ callerId, block }, "promotional calls stopped on a number");
+  }
+
+  async function createOutboundCall(
+    data: Prisma.CallUncheckedCreateInput,
+    provider: "vobiz" | "plivo",
+    now: Date,
+    reserve?: (tx: Tx) => Promise<void>,
+  ) {
+    const callerId =
+      data.purpose === "promotional" && data.numberSeries === "ordinary" ? data.callerId : null;
+    if (!callerId && !reserve) return prisma.call.create({ data });
+    const result = await prisma.$transaction(async (tx) => {
+      if (callerId) {
+        await lockPromotionalNumber(tx, callerId, now);
+        const { caps } = await settings.numbers(tx);
+        const { block } = await ordinaryPromotionalUsage(tx, callerId, now, caps[provider]);
+        if (block) return { callerId, block };
+      }
+      if (reserve) await reserve(tx);
+      return { call: await tx.call.create({ data }) };
+    });
+    if (result.call) return result.call;
+    await alertNumberStop(result.callerId, result.block, now);
+    throw new AppError("conflict", await blockText(result.block), { block: result.block });
   }
 
   /**
@@ -251,10 +260,12 @@ export function createDialerService(
         compliance.ordinaryUntil140 || (e164 !== null && compliance.testNumbers.includes(e164)),
     });
     if (choice.block || purpose !== "promotional" || choice.series !== "ordinary") return choice;
-    const block = promotionalNumberBlock({
-      ...(await promotionalToday(choice.callerId, now)),
-      cap: numbers.caps[provider],
-    });
+    const { block } = await ordinaryPromotionalUsage(
+      prisma,
+      choice.callerId,
+      now,
+      numbers.caps[provider],
+    );
     if (!block) return choice;
     await alertNumberStop(choice.callerId, block, now);
     return { callerId: null, series: "ordinary", block };
@@ -421,6 +432,7 @@ export function createDialerService(
   ) {
     const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
     if (!p) throw notFound("Prospect");
+    if (p.operation !== "human") throw notFound("Human outreach prospect");
     if (p.candidateId)
       await guard(prisma, p.id, auth.user.id, await settings.sourcing(), new Date(), true);
     // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026). A
@@ -895,7 +907,11 @@ export function createDialerService(
    */
   async function inboundProspect(e164: string) {
     const rows = await prisma.prospect.findMany({
-      where: { e164, status: { in: ["pool", "assigned", "retry", "follow_up", "closed"] } },
+      where: {
+        e164,
+        operation: "human",
+        status: { in: ["pool", "assigned", "retry", "follow_up", "closed"] },
+      },
       orderBy: [{ lastActivityAt: { sort: "desc", nulls: "last" } }, { createdAt: "desc" }],
       take: 20,
       select: { id: true, ownerId: true, status: true },
@@ -1502,33 +1518,33 @@ export function createDialerService(
             "The configured Plivo caller ID is not owned by this account.",
           );
         const correlation = randomUUID();
-        const call = await prisma.$transaction(async (tx) => {
-          await reservePlivoCapacity(tx, 2, true, now, correlation);
-          return tx.call.create({
-            data: {
-              channel: "human",
-              direction: "outbound",
-              callType: type.name,
-              callTypeId: type.id,
-              agentId: auth.user.id,
-              contactId: contact.id,
-              leadId,
-              numberSeries: series,
-              purpose,
-              telephonyProvider: "plivo",
-              providerCallId: `pending:${correlation}`,
-              providerAttemptId: correlation,
-              providerReservedLegs: 2,
-              e164,
-              callerId,
-              status: "dialing_agent" satisfies TeamCallStatus,
-              language: contact.language,
-              recordingDecision: plan.reason,
-              recordingControl: false,
-              startedAt: now,
-            },
-          });
-        });
+        const call = await createOutboundCall(
+          {
+            channel: "human",
+            direction: "outbound",
+            callType: type.name,
+            callTypeId: type.id,
+            agentId: auth.user.id,
+            contactId: contact.id,
+            leadId,
+            numberSeries: series,
+            purpose,
+            telephonyProvider: "plivo",
+            providerCallId: `pending:${correlation}`,
+            providerAttemptId: correlation,
+            providerReservedLegs: 2,
+            e164,
+            callerId,
+            status: "dialing_agent" satisfies TeamCallStatus,
+            language: contact.language,
+            recordingDecision: plan.reason,
+            recordingControl: false,
+            startedAt: now,
+          },
+          provider,
+          now,
+          (tx) => reservePlivoCapacity(tx, 2, true, now, correlation),
+        );
         try {
           const answerUrl = new URL(urls.answer);
           answerUrl.searchParams.set("attempt", correlation);
@@ -1596,8 +1612,8 @@ export function createDialerService(
           block: "outside_provider_hours",
         });
 
-      const call = await prisma.call.create({
-        data: {
+      const call = await createOutboundCall(
+        {
           channel: "human",
           direction: "outbound",
           callType: type.name,
@@ -1618,7 +1634,9 @@ export function createDialerService(
           recordingControl: plan.control,
           startedAt: now,
         },
-      });
+        provider,
+        now,
+      );
       try {
         const res = await vobiz.makeCall({
           to: mobile,
@@ -2178,34 +2196,34 @@ export function createDialerService(
             "The configured Plivo caller ID is not owned by this account.",
           );
         const correlation = randomUUID();
-        const call = await prisma.$transaction(async (tx) => {
-          await reservePlivoCapacity(tx, 2, true, now, correlation);
-          return tx.call.create({
-            data: {
-              channel: "human",
-              direction: "outbound",
-              callType: type.name,
-              callTypeId: type.id,
-              agentId: auth.user.id,
-              prospectId: p.id,
-              contactId: p.convertedContactId,
-              leadId: p.convertedLeadId,
-              numberSeries: series,
-              purpose: "promotional",
-              telephonyProvider: "plivo",
-              providerCallId: `pending:${correlation}`,
-              providerAttemptId: correlation,
-              providerReservedLegs: 2,
-              callerId,
-              e164: destination,
-              status: "dialing_agent" satisfies TeamCallStatus,
-              language: "en",
-              recordingDecision: plan.reason,
-              recordingControl: false,
-              startedAt: now,
-            },
-          });
-        });
+        const call = await createOutboundCall(
+          {
+            channel: "human",
+            direction: "outbound",
+            callType: type.name,
+            callTypeId: type.id,
+            agentId: auth.user.id,
+            prospectId: p.id,
+            contactId: p.convertedContactId,
+            leadId: p.convertedLeadId,
+            numberSeries: series,
+            purpose: "promotional",
+            telephonyProvider: "plivo",
+            providerCallId: `pending:${correlation}`,
+            providerAttemptId: correlation,
+            providerReservedLegs: 2,
+            callerId,
+            e164: destination,
+            status: "dialing_agent" satisfies TeamCallStatus,
+            language: "en",
+            recordingDecision: plan.reason,
+            recordingControl: false,
+            startedAt: now,
+          },
+          provider,
+          now,
+          (tx) => reservePlivoCapacity(tx, 2, true, now, correlation),
+        );
         try {
           const answerUrl = new URL(urls.answer);
           answerUrl.searchParams.set("attempt", correlation);
@@ -2277,8 +2295,8 @@ export function createDialerService(
         throw new AppError("conflict", teamCallBlockLabels.outside_provider_hours, {
           block: "outside_provider_hours",
         });
-      const call = await prisma.call.create({
-        data: {
+      const call = await createOutboundCall(
+        {
           channel: "human",
           direction: "outbound",
           callType: type.name,
@@ -2299,7 +2317,9 @@ export function createDialerService(
           recordingControl: plan.control,
           startedAt: now,
         },
-      });
+        provider,
+        now,
+      );
       try {
         const res = await vobiz.makeCall({
           to: agent.mobileE164 ?? "",

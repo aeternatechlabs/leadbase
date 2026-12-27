@@ -683,6 +683,56 @@ async function aiProgramme() {
 }
 
 describe("O6 programme calling and accounting", () => {
+  it("records the requested callback basis for the follow-up salesperson", async () => {
+    const { prospect } = await aiProgramme();
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    const member = await prisma.campaignMember.findFirstOrThrow({
+      where: { prospectId: prospect.id },
+    });
+    const at = MONDAY_11.toISOString();
+    await deliver(
+      attempt(member.id, {
+        executed_at: at,
+        start_datetime: at,
+        end_datetime: at,
+        output_agent_variables: { outcome: "callback", summary: "Asked for a callback" },
+      }),
+    );
+    const lead = await prisma.lead.findFirstOrThrow({ where: { source: "ai_call" } });
+    expect(await prisma.consent.findFirst({ where: { leadId: lead.id } })).toMatchObject({
+      basis: "enquiry",
+      channel: "call",
+      source: "ai_call_callback",
+    });
+    expect(await prisma.task.findFirst({ where: { leadId: lead.id } })).toMatchObject({
+      type: "callback",
+      assigneeId: lead.ownerId,
+    });
+  });
+
+  it("cancels provider work and releases queued holds when its programme is switched off", async () => {
+    const { programme } = await aiProgramme();
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    const campaign = await prisma.campaign.findFirstOrThrow({
+      where: { programmeId: programme.id },
+    });
+    const member = await prisma.campaignMember.findFirstOrThrow({
+      where: { campaignId: campaign.id },
+    });
+    expect(member).toMatchObject({ status: "queued" });
+    expect(member.budgetHeldDay).not.toBeNull();
+
+    await prisma.aiProgramme.update({ where: { id: programme.id }, data: { active: false } });
+    await services.aiCalls.sweepRetries(MONDAY_11);
+    expect(cancelled).toEqual([campaign.providerCampaignId]);
+    expect(await prisma.campaignMember.findUnique({ where: { id: member.id } })).toMatchObject({
+      status: "not_dialled",
+      budgetHeldDay: null,
+    });
+  });
+
   it("prepares the 10:00 list once across concurrent sweeps", async () => {
     const { programme, prospect } = await aiProgramme();
     const ten = new Date("2026-11-30T04:30:00Z");
@@ -792,6 +842,18 @@ describe("O6 programme calling and accounting", () => {
 
   it("routes an interested prospect through conversion and reports the known cost", async () => {
     const { prospect, owner } = await aiProgramme();
+    const line = await prisma.businessLine.findUniqueOrThrow({
+      where: { id: prospect.businessLineId },
+    });
+    const stages = line.stages as { key: string; label: string; kind: string }[];
+    await prisma.businessLine.update({
+      where: { id: line.id },
+      data: {
+        stages: stages.map((stage) =>
+          stage.key === "discovery_booked" ? { ...stage, key: "booked" } : stage,
+        ),
+      },
+    });
     await services.aiCalls.prepareProgrammes(MONDAY_11);
     await services.aiCalls.sweepLaunches(MONDAY_11);
     const member = await prisma.campaignMember.findFirstOrThrow({
@@ -815,7 +877,7 @@ describe("O6 programme calling and accounting", () => {
     const lead = await prisma.lead.findUniqueOrThrow({
       where: { id: converted.convertedLeadId ?? "" },
     });
-    expect(lead).toMatchObject({ source: "ai_call", ownerId: owner.id, stage: "discovery_booked" });
+    expect(lead).toMatchObject({ source: "ai_call", ownerId: owner.id, stage: "booked" });
     expect(await prisma.task.findFirst({ where: { leadId: lead.id } })).toMatchObject({
       assigneeId: owner.id,
       type: "meeting",

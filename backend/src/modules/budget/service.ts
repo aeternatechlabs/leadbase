@@ -267,13 +267,24 @@ export function createBudgetService(
       return alerts;
     },
 
-    async sarvamAlerts(now = new Date()) {
+    async alertedDaily(now = new Date()) {
       const day = istDay(now);
-      const row = await prisma.budgetLedger.findUnique({
-        where: { provider_day: { provider: "sarvam", day } },
+      const rows = await prisma.budgetLedger.findMany({
+        where: { day, provider: { in: providers.map((item) => item.id) } },
       });
-      return [row?.alert80At ? 80 : null, row?.alert100At ? 100 : null].flatMap((level) =>
-        level === null ? [] : [{ day, level }],
+      return rows.flatMap((row) =>
+        [row.alert80At ? 80 : null, row.alert100At ? 100 : null].flatMap((level) =>
+          level === null
+            ? []
+            : [
+                {
+                  day,
+                  level,
+                  provider: row.provider,
+                  label: info(row.provider as BudgetProvider).label,
+                },
+              ],
+        ),
       );
     },
 

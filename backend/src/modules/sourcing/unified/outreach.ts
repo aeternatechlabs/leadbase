@@ -89,6 +89,7 @@ export async function outreachReport(
           channel: true,
           outcome: true,
           status: true,
+          answeredAt: true,
           purpose: true,
           numberSeries: true,
           costMicroInr: true,
@@ -128,7 +129,7 @@ export async function outreachReport(
         select: { id: true, startedAt: true, monthlyCostUsd: true },
       }),
       prisma.coldMessage.findMany({
-        where: { sentAt: range, status: { in: ["sent", "bounced"] } },
+        where: { sentAt: range, status: { in: ["sent", "bounce"] } },
         select: {
           mailboxId: true,
           sentAt: true,
@@ -227,7 +228,8 @@ export async function outreachReport(
         null,
     );
     r.attempts++;
-    if (call.status === "connected") r.connected++;
+    if (call.outcome !== "voicemail" && (call.answeredAt || call.status === "connected"))
+      r.connected++;
     if (call.purpose === "promotional" && call.numberSeries === "ordinary") r.promotionalOrdinary++;
     if (operation === "ai") r.channelMicroInr += call.costMicroInr;
     const interested = operation === "ai" ? aiInterestedOutcomes : interestedOutcomes;
@@ -290,12 +292,39 @@ export async function outreachReport(
     if (remainder > 0) entry(op, null)[key] += remainder;
   }
 
-  const breakdown = await prisma.prospect.groupBy({
+  const breakdownGroups = await prisma.prospect.groupBy({
     by: ["operation", "businessLineId", "industryId", "district"],
     where: touched,
-    _count: { _all: true, qualifiedAt: true, convertedLeadId: true },
+    _count: { _all: true },
     orderBy: [{ businessLineId: "asc" }, { district: "asc" }],
   });
+  const breakdownKey = (item: (typeof breakdownGroups)[number]) =>
+    JSON.stringify([item.operation, item.businessLineId, item.industryId, item.district]);
+  const breakdownByDate = async (where: Prisma.ProspectWhereInput) =>
+    new Map(
+      (
+        await prisma.prospect.groupBy({
+          by: ["operation", "businessLineId", "industryId", "district"],
+          where,
+          _count: { _all: true },
+        })
+      ).map((item) => [breakdownKey(item), item._count._all]),
+    );
+  const [interestedByCell, convertedByCell] = await Promise.all([
+    breakdownByDate({ qualifiedAt: range }),
+    breakdownByDate({
+      ...convertedWhere,
+      events: { some: { kind: "converted", createdAt: range } },
+    }),
+  ]);
+  const breakdown = breakdownGroups.map((item) => ({
+    ...item,
+    _count: {
+      ...item._count,
+      qualifiedAt: interestedByCell.get(breakdownKey(item)) ?? 0,
+      convertedLeadId: convertedByCell.get(breakdownKey(item)) ?? 0,
+    },
+  }));
   return {
     from,
     to,

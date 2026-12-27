@@ -122,7 +122,7 @@ export async function workloadFor(
   const start = istDayStart(day);
   const end = istNextDayStart(day);
   const activeStatuses = ["assigned", "retry", "follow_up"];
-  const [row, records, items, outcomes] = await Promise.all([
+  const [row, records, items, outcomes, planned] = await Promise.all([
     tx.user.findUnique({ where: { id: agent.id }, select: profileSelect }),
     tx.prospect.findMany({
       where: {
@@ -163,8 +163,14 @@ export async function workloadFor(
           select: { prospectId: true, data: true },
         })
       : [],
+    tx.sourcingPlanEmployee.findFirst({
+      where: { userId: agent.id, plan: { day, operation: "human" } },
+      select: { plannedShares: true },
+    }),
   ]);
   const profile = row ? effectiveProfile(row, settings.defaultLineId) : null;
+  const plannedShares = lineSharesSchema.safeParse(planned?.plannedShares).data;
+  if (profile && plannedShares?.length) profile.shares = plannedShares;
   const limit = profile?.allowance ?? 0;
   const holdingLimit = profile?.holding ?? 0;
   const available = Boolean(profile && availableOn(profile, day));

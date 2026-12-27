@@ -18,6 +18,49 @@ beforeEach(async () => resetDatabase(prisma));
 afterAll(async () => prisma.$disconnect());
 
 describe("O4 durable operational jobs", () => {
+  it("retries failed admin mail without duplicating the in-app alert", async () => {
+    const admin = await user("admin@aeternatechlabs.com");
+    const mailer = memoryMailer();
+    let attempts = 0;
+    const services = createServices(prisma, {
+      logger: silentLogger,
+      queue: () => nullQueue,
+      mailer: {
+        async send(message) {
+          if (++attempts === 1) throw new Error("Temporary transport failure");
+          await mailer.send(message);
+        },
+      },
+    });
+    const alert = () => services.operations.alertAdmins("retry-test", "Test alert", "<test>");
+    await expect(alert()).rejects.toThrow("Temporary transport failure");
+    await alert();
+    await alert();
+    expect(await prisma.notification.count({ where: { userId: admin.id } })).toBe(1);
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]?.html).toContain("&lt;test&gt;");
+  });
+
+  it("redrives stored website submissions that were never queued", async () => {
+    const event = await prisma.webhookEvent.create({
+      data: { provider: "website-form", eventKey: "missed-website", payload: {} },
+    });
+    const jobs: unknown[] = [];
+    const services = createServices(prisma, {
+      logger: silentLogger,
+      queue: () => ({
+        send: (name, data) => {
+          jobs.push({ name, data });
+          return Promise.resolve();
+        },
+      }),
+    });
+    const now = new Date();
+    await services.operations.redrive(now);
+    await services.operations.redrive(now);
+    expect(jobs).toEqual([{ name: "website-form.process", data: { eventId: event.id } }]);
+  });
+
   it("runs daily mail once per slot across recreated services", async () => {
     await user("admin@aeternatechlabs.com");
     const mailer = memoryMailer();

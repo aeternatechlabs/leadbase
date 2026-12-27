@@ -88,7 +88,7 @@ export function followUpTask(
 const keepsTask = (o: TeamCallOutcome) => isUnansweredOutcome(o);
 
 /** Statuses of a prospect still being worked or waiting to be. */
-const OPEN_STATUSES = ["pool", "assigned", "retry", "follow_up"];
+const OPEN_STATUSES = ["review", "pool", "assigned", "retry", "follow_up"];
 
 /**
  * Wrong number and DND blocked are facts about the phone, not the line (owner decision, 5 Dec
@@ -107,20 +107,17 @@ export async function closeSamePhone(
 ): Promise<number> {
   if (!input.e164) return 0;
   const now = input.now ?? new Date();
-  const others = await tx.prospect.findMany({
+  const others = await tx.prospect.updateManyAndReturn({
     where: {
       e164: input.e164,
       ...(input.exceptId ? { id: { not: input.exceptId } } : {}),
       status: { in: OPEN_STATUSES },
     },
+    data: { status: "closed", closedReason: input.reason, lastActivityAt: now },
     select: { id: true, ownerId: true },
   });
   if (!others.length) return 0;
   const ids = others.map((o) => o.id);
-  await tx.prospect.updateMany({
-    where: { id: { in: ids } },
-    data: { status: "closed", closedReason: input.reason, lastActivityAt: now },
-  });
   await tx.prospectEvent.createMany({
     data: others.map((o) => ({
       prospectId: o.id,

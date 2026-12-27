@@ -55,6 +55,7 @@ export const websiteFormSchema = z
     name: z.string().trim().min(1).max(100),
     email: z.string().trim().max(254).pipe(z.email()),
     phone: z.string().trim().max(30).nullable().optional(),
+    businessLineId: z.string().trim().min(1).max(64).optional(),
     services: z.array(serviceSlugSchema).min(1).max(9),
     message: z.string().trim().max(5000).nullable().optional(),
     reply: replyChoiceSchema,
@@ -109,6 +110,14 @@ export function websiteFormRoutes({
         throw new AppError("bad_request", "Malformed request.");
       }
       const form = websiteFormSchema.parse(json);
+      if (
+        form.businessLineId &&
+        !(await prisma.businessLine.findFirst({
+          where: { id: form.businessLineId, active: true },
+          select: { id: true },
+        }))
+      )
+        throw new AppError("validation_failed", "Choose an active business line for the enquiry.");
       const eventKey = `${PROVIDER}:${form.submissionId}`;
       const stored = await prisma.webhookEvent.createManyAndReturn({
         data: [{ provider: PROVIDER, eventKey, payload: form }],
@@ -286,10 +295,11 @@ export function createWebsiteFormProcessor(
         }
 
         // Checked before consents are stored: a form never lifts an earlier suppression.
-        const suppressed = await tx.suppression.findMany({
-          where: { OR: [...(e164 ? [{ e164 }] : []), ...(key ? [{ emailKey: key }] : [])] },
-          select: { channels: true },
-        });
+        const suppressed = await deps.consent.isSuppressed(
+          tx,
+          { e164, emailKey: key },
+          form.reply === "phone" ? "call" : form.reply,
+        );
         const contact = await findOrCreateContact(tx, {
           name: form.name,
           email: form.email,
@@ -297,11 +307,12 @@ export function createWebsiteFormProcessor(
           source: "website",
           ownerId: null,
         });
+        const lineId = form.businessLineId ?? DEFAULT_LINE_ID;
         const line = await tx.businessLine.findUnique({
-          where: { id: DEFAULT_LINE_ID },
+          where: { id: lineId },
           select: { stages: true },
         });
-        if (!line) throw new AppError("conflict", "The default business line is not configured.");
+        if (!line) throw new AppError("conflict", "The enquiry business line is not configured.");
         const openStages = Array.isArray(line.stages)
           ? line.stages.flatMap((stage) => {
               if (!stage || typeof stage !== "object" || !("key" in stage) || !("kind" in stage))
@@ -313,16 +324,20 @@ export function createWebsiteFormProcessor(
           where: {
             contactId: contact.id,
             stage: { in: openStages },
-            OR: [{ businessLineId: DEFAULT_LINE_ID }, { businessLineId: null }],
+            OR: [
+              { businessLineId: lineId },
+              ...(lineId === DEFAULT_LINE_ID ? [{ businessLineId: null }] : []),
+            ],
           },
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         });
-        const routing = existingLead
+        const routing = existingLead?.ownerId
           ? null
-          : await deps.salesRouting.route(tx, DEFAULT_LINE_ID, {
+          : await deps.salesRouting.route(tx, lineId, {
               idempotencyKey: `website-form:${form.submissionId}`,
+              keepUnassigned: Boolean(existingLead),
             });
-        const ownerId = existingLead?.ownerId ?? routing?.ownerId ?? null;
+        const ownerId = existingLead ? existingLead.ownerId : (routing?.ownerId ?? null);
         if (contact.created && ownerId)
           await tx.contact.update({ where: { id: contact.id }, data: { ownerId } });
 
@@ -339,7 +354,8 @@ export function createWebsiteFormProcessor(
                 contactId: contact.id,
                 source: "website",
                 ownerId,
-                businessLineId: DEFAULT_LINE_ID,
+                businessLineId: lineId,
+                stage: openStages[0] ?? "new",
                 serviceInterest: form.services,
                 preferredChannel: form.reply,
                 message: form.message ?? null,
@@ -399,43 +415,17 @@ export function createWebsiteFormProcessor(
         const hours = await deps.settings.hours(tx);
         const savedRule = routing
           ? null
-          : await tx.salesRoutingRule.findUnique({ where: { businessLineId: DEFAULT_LINE_ID } });
+          : await tx.salesRoutingRule.findUnique({ where: { businessLineId: lineId } });
         const firstResponseHours =
           routing?.firstResponseHours ?? savedRule?.firstResponseHours ?? 2;
-        const ownerProfile = ownerId
-          ? await tx.user.findUnique({
-              where: { id: ownerId },
-              select: {
-                shiftStart: true,
-                shiftEnd: true,
-                workingDays: true,
-                team: { select: { shiftStart: true, shiftEnd: true, workingDays: true } },
-              },
-            })
-          : null;
-        const effectiveProfile = ownerProfile
-          ? {
-              shiftStart:
-                ownerProfile.shiftStart ?? ownerProfile.team?.shiftStart ?? hours.staffShift.start,
-              shiftEnd:
-                ownerProfile.shiftEnd ?? ownerProfile.team?.shiftEnd ?? hours.staffShift.end,
-              workingDays: ownerProfile.workingDays.length
-                ? ownerProfile.workingDays
-                : (ownerProfile.team?.workingDays ?? hours.staffShift.days),
-            }
-          : undefined;
-        const dueAt = addWorkingHours(at, firstResponseHours, hours, effectiveProfile);
-        const escalateAt = addWorkingHours(dueAt, 2, hours, effectiveProfile);
+        const dueAt = addWorkingHours(at, firstResponseHours, hours);
+        const escalateAt = addWorkingHours(dueAt, 2, hours);
         const taskAssigneeId = ownerId ?? routing?.triageAssigneeId;
         const existingTask = await tx.task.findFirst({
           where: { leadId: lead.id, status: "open", source: "website_enquiry" },
           orderBy: [{ dueAt: "asc" }, { id: "asc" }],
         });
-        if (
-          (form.reply === "phone" || form.reply === "email") &&
-          suppressed.length === 0 &&
-          taskAssigneeId
-        ) {
+        if ((form.reply === "phone" || form.reply === "email") && !suppressed && taskAssigneeId) {
           const taskData = {
             type: form.reply === "phone" ? "callback" : "follow_up",
             title: form.reply === "phone" ? "Call back" : "Reply by email",
@@ -477,7 +467,7 @@ export function createWebsiteFormProcessor(
           });
         }
 
-        if (suppressed.length)
+        if (suppressed)
           await ensureOwnerTask(tx, {
             leadId: lead.id,
             title: SUPPRESSED_FORM_TASK,
@@ -499,7 +489,7 @@ export function createWebsiteFormProcessor(
             source: "website_enquiry",
             sourceRef: form.submissionId,
           });
-        if (form.reply === "whatsapp" && e164 && suppressed.length === 0) {
+        if (form.reply === "whatsapp" && e164 && !suppressed) {
           const flow = await tx.whatsappEnquiryFlow.create({
             data: {
               sourceRef: form.submissionId,
@@ -524,11 +514,7 @@ export function createWebsiteFormProcessor(
             skipDuplicates: true,
           });
         }
-        const recipients = existingLead
-          ? ownerId
-            ? [ownerId]
-            : []
-          : (routing?.notificationUserIds ?? []);
+        const recipients = ownerId ? [ownerId] : (routing?.notificationUserIds ?? []);
         for (const userId of [...new Set(recipients)])
           await deps.notifications.notify(tx, {
             userId,
@@ -539,8 +525,8 @@ export function createWebsiteFormProcessor(
           });
       });
     } catch (err) {
-      await prisma.webhookEvent.update({
-        where: { id: eventId },
+      await prisma.webhookEvent.updateMany({
+        where: { id: eventId, status: { not: "processed" } },
         data: {
           status: "failed",
           error: err instanceof Error ? err.message.slice(0, 500) : "unknown",

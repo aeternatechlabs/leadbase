@@ -33,8 +33,12 @@ import {
   AUTO_PAUSE_MIN_ATTEMPTS,
   AUTO_PAUSE_MIN_CONNECTED,
   chooseCallerNumber,
-  promotionalNumberBlock,
 } from "../dialer/rules.js";
+import {
+  lockPromotionalNumber,
+  ordinaryPromotionalUsage,
+  promotionalStopKey,
+} from "../dialer/promotional-usage.js";
 import {
   SARVAM_MAX_CALL_MICRO_INR,
   sarvamCallCostMicroInr,
@@ -498,38 +502,27 @@ export function createAiCallService(
           return { ready: [] as typeof requested, deferred: true };
         const ready: typeof requested = [];
         const seen = new Set<string>();
-        const promotional = active.purpose === "promotional" && active.numberSeries === "ordinary";
-        const from = istDayStart(istDate(now));
-        const callWhere = {
-          purpose: "promotional",
-          callerId: active.callerId,
-          createdAt: { gte: from },
-        };
-        const [attempts, connected, queued] = promotional
-          ? await Promise.all([
-              tx.call.count({ where: callWhere }),
-              tx.call.count({ where: { ...callWhere, status: "connected" } }),
-              tx.campaignMember.count({
-                where: {
-                  budgetHeldDay: istDate(now),
-                  campaign: { callerId: active.callerId, purpose: "promotional" },
-                },
-              }),
-            ])
-          : [0, 0, 0];
-        const stop = promotional ? promotionalNumberBlock({ attempts, connected, cap }) : null;
+        const promotionalCaller =
+          active.purpose === "promotional" && active.numberSeries === "ordinary"
+            ? active.callerId
+            : null;
+        if (promotionalCaller) await lockPromotionalNumber(tx, promotionalCaller, now);
+        const {
+          attempts,
+          connected,
+          queued,
+          block: stop,
+        } = promotionalCaller
+          ? await ordinaryPromotionalUsage(tx, promotionalCaller, now, cap)
+          : { attempts: 0, connected: 0, queued: 0, block: null };
         const lowerBound =
           attempts < AUTO_PAUSE_MIN_ATTEMPTS
             ? AUTO_PAUSE_MIN_ATTEMPTS
             : Math.floor(connected / AUTO_PAUSE_MIN_CONNECTED) + 1;
         const safeQueued = Math.min(cap, lowerBound);
         let deferred = false;
-        if (stop && active.callerId) {
-          const callerHash = createHash("sha256")
-            .update(active.callerId)
-            .digest("hex")
-            .slice(0, 16);
-          const key = ["ai-calls", stop, istDate(now), callerHash].join(":");
+        if (stop && promotionalCaller) {
+          const key = promotionalStopKey(promotionalCaller, now, stop);
           const claimed = await tx.setting.createMany({
             data: [{ key, value: true }],
             skipDuplicates: true,
@@ -560,7 +553,12 @@ export function createAiCallService(
             programmeId: active.programmeId,
             callerAvailable,
           });
-          if (!reason && !stop && promotional && attempts + queued + ready.length >= safeQueued) {
+          if (
+            !reason &&
+            !stop &&
+            promotionalCaller &&
+            attempts + queued + ready.length >= safeQueued
+          ) {
             deferred = true;
             continue;
           }
@@ -680,12 +678,7 @@ export function createAiCallService(
     async prepareProgrammes(now = new Date()) {
       if (!deps.sarvam) return;
       const ctx = await checkContext(now);
-      if (
-        istMinutes(now) < 600 ||
-        !ctx.hours.outbound.days.includes(new Date(`${istDate(now)}T00:00:00Z`).getUTCDay()) ||
-        ctx.hours.holidays.includes(istDate(now))
-      )
-        return;
+      if (istMinutes(now) < 600 || !ctx.withinHours) return;
       const day = istDate(now);
       const programmes = await prisma.aiProgramme.findMany({
         where: { active: true, businessLine: { active: true } },
@@ -1504,20 +1497,48 @@ export function createAiCallService(
      * again first, and the budget cap stops the sweep at 100% (§4.1). Runs every minute.
      */
     async sweepRetries(now = new Date()) {
+      const ctx = await checkContext(now);
+      const paused = await prisma.campaign.findMany({
+        where: {
+          kind: "ai_call",
+          status: { in: ["launch_pending", "running", "failed"] },
+          OR: [
+            { programme: { is: { OR: [{ active: false }, { businessLine: { active: false } }] } } },
+            ...(!ctx.realCustomers ? [{ providerCampaignId: { not: null }, testOnly: false }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+      for (const campaign of paused) {
+        try {
+          await this.cancel(campaign.id, { actorId: null });
+        } catch (err) {
+          logger.warn(
+            { err, campaignId: campaign.id },
+            "paused AI campaign not cancelled; will retry",
+          );
+        }
+      }
       const due = await prisma.campaignMember.findMany({
         where: {
           OR: [
             { status: "retry_wait", nextAttemptAt: { lte: now } },
             { status: "accepted", campaign: { programmeId: { not: null } } },
           ],
-          campaign: { status: "running" },
+          campaign: {
+            status: "running",
+            ...(!ctx.realCustomers ? { testOnly: true } : {}),
+            OR: [
+              { programmeId: null },
+              { programme: { active: true, businessLine: { active: true } } },
+            ],
+          },
         },
         take: 200,
       });
       const byCampaign = new Map<string, typeof due>();
       for (const m of due)
         byCampaign.set(m.campaignId, [...(byCampaign.get(m.campaignId) ?? []), m]);
-      const ctx = await checkContext(now);
       for (const [campaignId, members] of byCampaign) {
         // A campaign stopped in Sarvam's dashboard refuses new rows; close it here to match.
         const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
@@ -1753,6 +1774,7 @@ export function createAiCallService(
       outcome: string | null;
       preferredTime: string | null;
       summary: string | null;
+      e164: string;
     },
     prospectId: string,
     retry: boolean,
@@ -1792,7 +1814,12 @@ export function createAiCallService(
       const stages = p.businessLine.stages as { key: string; kind: string }[];
       const booked = call.outcome === "booked";
       const stage =
-        (booked ? stages.find((s) => s.kind === "open" && s.key.endsWith("_booked")) : null)?.key ??
+        (booked
+          ? stages.find(
+              (s) => s.kind === "open" && (s.key === "booked" || s.key.endsWith("_booked")),
+            )
+          : null
+        )?.key ??
         stages.find((s) => s.kind === "open")?.key ??
         "new";
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: converted.leadId } });
@@ -1800,6 +1827,27 @@ export function createAiCallService(
         await tx.lead.update({ where: { id: lead.id }, data: { stage } });
         await tx.leadStageHistory.create({
           data: { leadId: lead.id, fromStage: lead.stage, toStage: stage },
+        });
+      }
+      if (
+        call.outcome === "callback" &&
+        !(await consent.isSuppressed(tx, { e164: call.e164 }, "call"))
+      ) {
+        const transcript = await tx.callTranscript.findUnique({ where: { callId: call.id } });
+        await consent.record(tx, {
+          contactId: converted.contactId,
+          leadId: lead.id,
+          channels: ["call"],
+          at,
+          evidence: {
+            source: "ai_call_callback",
+            sourceRef: call.id,
+            wordingVersion: "sarvam-callback-v1",
+            wordingText:
+              transcript?.text.slice(0, 5000) ||
+              call.summary ||
+              "Sarvam recorded a customer callback request.",
+          },
         });
       }
       const dueAt =

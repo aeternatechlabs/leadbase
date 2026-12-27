@@ -123,6 +123,35 @@ beforeEach(async () => {
 });
 
 describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
+  it("keeps same-line repeats together and uses the explicitly supplied line and its stage", async () => {
+    const otherLine = "bl_study_abroad";
+    const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: otherLine } });
+    const stages = line.stages as { key: string; label: string; kind: string }[];
+    await prisma.businessLine.update({
+      where: { id: otherLine },
+      data: { stages: [{ key: "intake", label: "Intake", kind: "open" }, ...stages] },
+    });
+    for (const businessLineId of [undefined, otherLine, otherLine]) {
+      expect((await sendForm(form({ businessLineId, reply: "email" }))).status).toBe(200);
+      await queue.drain();
+    }
+    expect(await prisma.contact.count()).toBe(1);
+    expect(await prisma.lead.count()).toBe(2);
+    const otherLead = await prisma.lead.findFirstOrThrow({ where: { businessLineId: otherLine } });
+    expect(otherLead).toMatchObject({ stage: "intake", ownerId: null });
+    expect(await prisma.task.count({ where: { leadId: otherLead.id, status: "open" } })).toBe(1);
+    expect(await prisma.note.count({ where: { leadId: otherLead.id } })).toBe(1);
+  });
+
+  it("allows a requested phone callback after an email-only unsubscribe", async () => {
+    await prisma.suppression.create({
+      data: { emailKey: "meera@example.com", channels: ["email"], reason: "Email unsubscribe" },
+    });
+    expect((await sendForm(form())).status).toBe(200);
+    await queue.drain();
+    expect(await prisma.task.findFirst()).toMatchObject({ title: "Call back", priority: "high" });
+  });
+
   it("rejects a wrong signature, a stale timestamp and a missing header, storing nothing", async () => {
     expect((await sendForm(form(), { secret: "wrong-secret-wrong-secret-wrong" })).status).toBe(
       401,

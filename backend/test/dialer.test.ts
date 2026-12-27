@@ -609,6 +609,11 @@ describe("calling numbers (OUTREACH-BLUEPRINT §2)", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.title).toMatch(/paused/);
     expect(await serviceCheck(contactId)).toMatchObject({ block: null, callerId: DID });
+    await prisma.call.updateMany({
+      where: { callerId: DID, purpose: "promotional" },
+      data: { status: "completed", answeredAt: new Date() },
+    });
+    expect(await salesCheck(contactId)).toMatchObject({ block: "promotional_paused" });
   });
 });
 

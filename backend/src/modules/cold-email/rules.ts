@@ -181,7 +181,7 @@ export function render(
   );
 }
 export function classify(input: { subject: string; text: string; auto: string; report: string }) {
-  if (/dmarc|report domain:|aggregate report/i.test(input.subject + " " + input.report))
+  if (/^(?:report domain:|dmarc (?:aggregate|failure|report)\b)/i.test(input.subject.trim()))
     return "dmarc";
   if (/^Status:\s*5\.\d+\.\d+/im.test(input.report)) return "bounce";
   if (

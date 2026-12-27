@@ -8,6 +8,7 @@ import {
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { SettingsService } from "../settings/service.js";
+import { closeSamePhone } from "../sourcing/outcomes.js";
 import {
   channelStatus,
   enquiryRenewals,
@@ -261,10 +262,36 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
             : []),
         ];
         if (rows.length) await tx.suppression.createMany({ data: rows });
-        await tx.lead.updateMany({
-          where: { contactId, stage: { notIn: ["won", "lost"] } },
-          data: { stage: "do_not_contact" },
+        const leads = await tx.lead.findMany({
+          where: { contactId, stage: { not: "do_not_contact" } },
+          select: { id: true, stage: true, businessLine: { select: { stages: true } } },
         });
+        for (const lead of leads) {
+          const stages = lead.businessLine?.stages as { key: string; kind: string }[] | undefined;
+          const stageKind = stages?.find((stage) => stage.key === lead.stage)?.kind;
+          if (stageKind ? stageKind !== "open" : ["won", "lost"].includes(lead.stage)) continue;
+          await tx.lead.update({
+            where: { id: lead.id },
+            data: {
+              stage: "do_not_contact",
+              stageHistory: {
+                create: {
+                  fromStage: lead.stage,
+                  toStage: "do_not_contact",
+                  changedById: meta.actorId,
+                },
+              },
+            },
+          });
+        }
+        for (const { e164 } of contact.phones)
+          await closeSamePhone(tx, {
+            e164,
+            exceptId: null,
+            reason: "do_not_contact",
+            actorId: meta.actorId ?? null,
+            now,
+          });
         await writeAudit(tx, {
           ...meta,
           action: "contact.suppressed",

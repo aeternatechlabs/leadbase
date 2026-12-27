@@ -1620,6 +1620,7 @@ model SourcingPlanEmployee {
   shortage       Int                 @default(0)
   shortageReason String?
   lineShortages  Json                @default("{}")
+  plannedShares  Json?
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
   plan           SourcingDailyPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)

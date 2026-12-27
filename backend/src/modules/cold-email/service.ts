@@ -94,12 +94,17 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
           where: { mailboxId: id, sentAt: { gte: today, lt: tomorrow }, status: { not: "retry" } },
         });
         if (count >= allowance(box.startedAt, box.dailyCap, now)) return;
+        const lines = await tx.businessLine.findMany({
+          where: { active: true },
+          select: { id: true },
+        });
+        const businessLineId = { in: lines.map((line) => line.id) };
         let seq = await tx.coldSequence.findFirst({
           where: {
             mailboxId: id,
             status: "active",
             dueAt: { lte: now },
-            campaign: { status: "active" },
+            campaign: { status: "active", businessLineId },
             nextStep: { gt: 0 },
           },
           include: { prospect: true, messages: { orderBy: { step: "asc" } } },
@@ -107,7 +112,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
         });
         if (!seq) {
           const campaigns = await tx.coldCampaign.findMany({
-            where: { status: "active", dailyNew: { gt: 0 } },
+            where: { status: "active", dailyNew: { gt: 0 }, businessLineId },
             orderBy: { createdAt: "asc" },
           });
           for (const campaign of campaigns) {
@@ -237,13 +242,22 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
     // A queued reply or suppression may have committed while this worker was reserving the slot.
     const current = await db.coldSequence.findUniqueOrThrow({
       where: { id: seq.id },
-      include: { prospect: true, campaign: true, mailbox: true },
+      include: {
+        prospect: true,
+        campaign: true,
+        mailbox: true,
+      },
     });
     const config = await db.coldEmailSettings.findUniqueOrThrow({ where: { id: "email" } });
     const canDeliver =
       current.status === "sending" &&
       current.campaign.status === "active" &&
       !current.mailbox.pausedReason &&
+      Boolean(
+        await db.businessLine.count({
+          where: { id: current.campaign.businessLineId, active: true },
+        }),
+      ) &&
       (await allowed(db, current.prospect, current.address, config, now));
     const status = canDeliver
       ? await mail.send(claim.box, letter).catch(() => "unknown" as const)
@@ -280,6 +294,33 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
         "cold-uncertain:" + letter.id,
         "Confirm the mailbox delivery result",
         "The SMTP server disconnected before confirmation. Sending is stopped for this address to prevent duplicates.",
+      );
+  }
+
+  async function recoverInterruptedSends(now: Date) {
+    const recovered = await db.$transaction(async (tx) => {
+      await lock(tx);
+      const stale = await tx.coldMessage.findMany({
+        where: { status: "sending", sentAt: { lt: new Date(+now - 10 * 60_000) } },
+        select: { id: true, sequenceId: true },
+        take: 100,
+      });
+      if (!stale.length) return [];
+      await tx.coldMessage.updateMany({
+        where: { id: { in: stale.map((message) => message.id) } },
+        data: { status: "unknown" },
+      });
+      await tx.coldSequence.updateMany({
+        where: { id: { in: stale.map((message) => message.sequenceId) }, status: "sending" },
+        data: { status: "uncertain" },
+      });
+      return stale;
+    });
+    for (const message of recovered)
+      await deps.operations.alertAdmins(
+        "cold-uncertain:" + message.id,
+        "Confirm the mailbox delivery result",
+        "The sending worker stopped before recording the delivery result. Automatic sending is stopped for this address.",
       );
   }
 
@@ -413,6 +454,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
       return deps.operations.runOnce(
         "cold-email.send",
         async () => {
+          await recoverInterruptedSends(now);
           const boxes = await db.coldMailbox.findMany({ where: { pausedReason: null } });
           for (const box of boxes) await sendOne(box, now);
         },
