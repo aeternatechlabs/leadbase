@@ -773,6 +773,20 @@ model Suppression {
   @@map("suppressions")
 }
 
+/// The last DND reconciliation for a number in one Sarvam workspace.
+model SarvamDndSync {
+  scope              String
+  e164               String
+  checkAfter         DateTime
+  releaseRequestedAt DateTime?
+  /// Set only after our own successful add. A matching provider entry alone does not confer ownership.
+  managedReason      String?
+
+  @@id([scope, e164])
+  @@index([scope, checkAfter])
+  @@map("sarvam_dnd_sync")
+}
+
 // ---------- Files ----------
 
 /// Objects in Cloudflare R2 (§2). WhatsApp media is copied here at once, because Meta links expire.
