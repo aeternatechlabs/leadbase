@@ -1054,6 +1054,28 @@ enum HandoffStatus {
 // ---------- AI calls (§11.3) ----------
 
 /// An AI call campaign run through Sarvam. `testOnly` campaigns dial only listed test numbers.
+model AiProgramme {
+  id               String       @id @default(cuid())
+  name             String
+  businessLineId   String
+  targets          Json         @default("[]")
+  industryIds      String[]     @default([])
+  website          String?
+  startingLanguage String       @default("en")
+  allowedLanguages String[]     @default(["en"])
+  appId            String?
+  appVersion       Int?
+  dailyNew         Int          @default(50)
+  active           Boolean      @default(false)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  businessLine     BusinessLine @relation(fields: [businessLineId], references: [id])
+  campaigns        Campaign[]
+
+  @@index([active, businessLineId])
+  @@map("ai_programmes")
+}
+
 model Campaign {
   id                 String           @id @default(cuid())
   name               String
@@ -1069,6 +1091,11 @@ model Campaign {
   settings           Json             @default("{}")
   error              String?
   createdById        String?
+  programmeId        String?
+  programmeDay       String?
+  purpose            String           @default("service")
+  callerId           String?
+  numberSeries       String?
   launchedAt         DateTime?
   /// Sarvam stops dialling at this time; the sweep then ends the campaign
   endsAt             DateTime?
@@ -1076,11 +1103,13 @@ model Campaign {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
   createdBy          User?            @relation("CampaignCreatedBy", fields: [createdById], references: [id])
+  programme          AiProgramme?     @relation(fields: [programmeId], references: [id])
   callList           CallList?
   members            CampaignMember[]
   calls              Call[]
 
   @@index([status, createdAt])
+  @@unique([programmeId, programmeDay])
   @@map("campaigns")
 }
 
@@ -1111,6 +1140,7 @@ model CampaignMember {
   rowNumber       Int
   contactId       String?
   leadId          String?
+  prospectId      String?
   /// The number as given, and normalised when valid
   rawPhone        String
   e164            String?
@@ -1121,6 +1151,11 @@ model CampaignMember {
   status          String
   /// A key from @leadbase/shared callRejectionReasons
   rejectionReason String?
+  providerRejection String?
+  warning         String?
+  budgetHeldDay   String?
+  providerCohortId String?
+  cohortCheckedAt DateTime?
   attempts        Int       @default(0)
   lastAttemptAt   DateTime?
   /// When Leadbase may place the next attempt (24 hours after the last, §3.1)
@@ -1131,11 +1166,14 @@ model CampaignMember {
   campaign        Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   contact         Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
   lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  prospect        Prospect? @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   calls           Call[]
 
   @@index([campaignId, status])
   @@index([e164])
   @@index([status, nextAttemptAt])
+  @@index([prospectId, createdAt])
+  @@index([providerCohortId, cohortCheckedAt])
   @@map("campaign_members")
 }
 
@@ -1227,6 +1265,7 @@ model Call {
   /// Fetching the recording and transcript from Sarvam: "pending" | "done" | "failed"
   mediaStatus       String?
   mediaAttempts     Int             @default(0)
+  mediaNextAt       DateTime?
   /// Estimated provider cost in micro-INR, recorded in the budget ledger
   costMicroInr      Int             @default(0)
   /// Phase 8A: a call to an Apify prospect (§11.5), and the caller ID the customer saw
@@ -1260,6 +1299,7 @@ model Call {
   @@index([prospectId])
   @@index([telephonyProvider, endedAt])
   @@index([callerId, createdAt])
+  @@index([e164, createdAt])
   @@unique([telephonyProvider, providerRequestId])
   @@unique([telephonyProvider, providerAttemptId])
   @@map("calls")
@@ -1386,6 +1426,7 @@ model BusinessLine {
   prospects       Prospect[]
   salesRoutingRule SalesRoutingRule?
   routingReceipts  SalesRoutingReceipt[]
+  aiProgrammes     AiProgramme[]
 
   @@map("business_lines")
 }
@@ -1737,6 +1778,7 @@ model Prospect {
   obligations        WorkObligation[]
   conversations      Conversation[]
   messages           Message[]
+  aiCampaignMembers  CampaignMember[]
 
   @@unique([businessLineId, placeId])
   @@index([strictTeamId, status, territoryId, expiresAt])
