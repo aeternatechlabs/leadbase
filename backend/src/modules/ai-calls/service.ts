@@ -400,7 +400,9 @@ export function createAiCallService(
         language: sarvamLanguage(m.language),
         whatsapp_consent: whatsapp ? "yes" : "no",
         transfer_allowed: "no",
-        ...(m.allowedLanguages
+        // Single-language agents already receive the starting language. Sarvam rejects
+        // undeclared app variables, so only send the list for language switching.
+        ...(m.allowedLanguages && m.allowedLanguages.length > 1
           ? { allowed_languages: m.allowedLanguages.map(sarvamLanguage).join(", ") }
           : {}),
       },

@@ -698,6 +698,22 @@ describe("O6 programme calling and accounting", () => {
     await services.aiCalls.sweepLaunches(ten);
     expect(cohorts).toHaveLength(1);
     expect(cohorts[0]?.users[0]?.app_overrides?.initial_language_name).toBe("Tamil");
+    expect(cohorts[0]?.users[0]?.app_variables.allowed_languages).toBe("Tamil, English");
+  });
+
+  it("launches a single-language programme without requiring an allowed_languages agent variable", async () => {
+    const { programme } = await aiProgramme();
+    await prisma.aiProgramme.update({
+      where: { id: programme.id },
+      data: { allowedLanguages: ["ta"] },
+    });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    expect(cohorts).toHaveLength(1);
+    const user = cohorts[0]?.users[0];
+    expect(user?.app_overrides?.initial_language_name).toBe("Tamil");
+    expect(user?.app_variables.language).toBe("Tamil");
+    expect(user?.app_variables).not.toHaveProperty("allowed_languages");
   });
 
   it("counts ledger holds under concurrent launches", async () => {
