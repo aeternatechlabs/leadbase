@@ -139,4 +139,3 @@ ALTER TABLE "cold_messages" ADD CONSTRAINT "cold_messages_mailboxId_fkey" FOREIG
 
 -- AddForeignKey
 ALTER TABLE "cold_replies" ADD CONSTRAINT "cold_replies_sequenceId_fkey" FOREIGN KEY ("sequenceId") REFERENCES "cold_sequences"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
