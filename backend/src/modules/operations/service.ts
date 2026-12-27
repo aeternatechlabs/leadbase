@@ -130,6 +130,8 @@ export function createOperationsService(
   }
 
   return {
+    runOnce,
+    alertAdmins,
     dailySummary(now = new Date()) {
       return runOnce(
         jobNames.dailySummary,

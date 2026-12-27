@@ -187,12 +187,14 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
         purpose?: "enquiry" | "promotional";
         at: Date;
         evidence: ConsentEvidence;
+        replyExpiry?: Date;
       },
     ) {
       const rules = await settings.compliance(tx);
       const plan = planEnquiry({ choice: "email", updates: false, at: input.at }, [], rules);
       const purpose = input.purpose ?? "enquiry";
-      const expiresAt = purpose === "enquiry" ? (plan.create[0]?.expiresAt ?? null) : null;
+      const expiresAt =
+        purpose === "enquiry" ? (input.replyExpiry ?? plan.create[0]?.expiresAt ?? null) : null;
       for (const channel of input.channels) {
         await tx.consent.create({
           data: {
@@ -214,8 +216,8 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
      * Withdrawal is as easy as giving consent (§3.2): one action stops every channel, withdraws
      * every consent and adds the contact's phones and email to the suppression list.
      */
-    async stopAll(contactId: string, reason: string, meta: AuditMeta) {
-      return prisma.$transaction(async (tx) => {
+    async stopAll(contactId: string, reason: string, meta: AuditMeta, db?: Tx) {
+      const stop = async (tx: Tx) => {
         const contact = await tx.contact.findUnique({
           where: { id: contactId },
           include: { phones: true },
@@ -271,7 +273,8 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
           after: { reason, consentsWithdrawn: count, suppressions: rows.length },
         });
         return { consentsWithdrawn: count, suppressions: rows.length };
-      });
+      };
+      return db ? stop(db) : prisma.$transaction(stop);
     },
 
     /** True when a phone or email is on the suppression list for the channel (§4.1). */

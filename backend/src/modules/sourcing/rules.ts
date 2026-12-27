@@ -123,11 +123,12 @@ export function decidePlace(
   searchWebsite: string = "all",
   /** The line's rule decides when it isn't "any"; only then does the search's option count (D2) */
   lineRule: WebsiteRule = "any",
+  email?: string | null,
 ): ImportDecision {
   const websiteFilter = lineRule === "any" ? searchWebsite : lineRule;
   if (isClosedPlace(place)) return { action: "drop_closed" };
   // A place with no phone can never be called, so it is not stored (owner decision, 11 Dec 2026).
-  if (!keys.e164) return { action: "no_phone" };
+  if (!keys.e164 && !email) return { action: "no_phone" };
   // Its own website is a domain: a social page or listing is no website (5 Dec 2026).
   if (websiteFilter === "without" && keys.domain) return { action: "website_filter" };
   if (websiteFilter === "with" && !keys.domain) return { action: "website_filter" };

@@ -1,0 +1,253 @@
+import { afterAll, beforeEach, describe, it, expect } from "vitest";
+import { defaultRolePermissions } from "@leadbase/shared";
+import { createServices } from "../src/services.js";
+import { createColdEmailService } from "../src/modules/cold-email/service.js";
+import { parseReply, type Transport, type Letter } from "../src/modules/cold-email/transport.js";
+import { memoryMailer, nullQueue, resetDatabase, silentLogger, testPrisma } from "./helpers.js";
+
+const db = testPrisma();
+let line: string;
+const at = new Date("2026-12-28T05:30:00.000Z");
+const later = (minutes: number) => new Date(+at + minutes * 60000);
+const target = "info@example.in";
+const sent: Letter[] = [];
+const inbox: Buffer[] = [];
+const services = createServices(db, {
+  mailer: memoryMailer(),
+  logger: silentLogger,
+  queue: () => nullQueue,
+});
+const offline: Transport = {
+  send(_box, letter) {
+    sent.push(letter);
+    return Promise.resolve("sent" as const);
+  },
+  async read(_box, receive) {
+    for (const [i, raw] of inbox.entries()) await receive("1", i + 1, await parseReply(raw));
+  },
+};
+const cold = createColdEmailService(db, services, offline);
+let userId: string;
+beforeEach(async () => {
+  await resetDatabase(db);
+  line = (await db.businessLine.findFirstOrThrow()).id;
+  sent.length = 0;
+  inbox.length = 0;
+  const role = await db.role.findUniqueOrThrow({ where: { name: "Admin" } });
+  const user = await db.user.create({
+    data: {
+      roleId: role.id,
+      name: "Reply owner",
+      email: "agent@example.invalid",
+      status: "active",
+      onDuty: true,
+    },
+  });
+  userId = user.id;
+  await db.salesRoutingRule.update({
+    where: { businessLineId: line },
+    data: { mode: "one_person", userIds: [user.id] },
+  });
+  await db.coldEmailSettings.create({ data: { postalAddress: "12 Test Road, Bengaluru" } });
+  await db.coldMailbox.create({
+    data: {
+      address: "sender@example.test",
+      senderName: "Sample Sender",
+      smtpHost: "smtp.example.test",
+      smtpPort: 465,
+      imapHost: "imap.example.test",
+      imapPort: 993,
+      startedAt: at,
+    },
+  });
+  await db.coldCampaign.create({
+    data: {
+      name: "Catalogue",
+      businessLineId: line,
+      targets: [],
+      subject: "Hi {{business_name}}",
+      steps: [
+        { day: 0, body: "Hello {{city}}" },
+        { day: 3, body: "Following up" },
+      ],
+      status: "active",
+    },
+  });
+  await db.prospect.create({
+    data: {
+      businessLineId: line,
+      operation: "email",
+      name: "Example",
+      domain: "example.in",
+      emailKey: target,
+      district: "Pune",
+    },
+  });
+});
+afterAll(async () => db.$disconnect());
+function inbound(text: string, from = target, extra = "") {
+  inbox.push(
+    Buffer.from(
+      [
+        "From: " + from,
+        "To: sender@example.test",
+        "Message-ID: <test-" + String(inbox.length) + "@example.in>",
+        "Subject: Re: Hi Example",
+        "In-Reply-To: " + (sent.at(0)?.id ?? "<missing>"),
+        extra,
+        "",
+        text,
+      ]
+        .filter((line, i) => i !== 5 || line)
+        .join("\r\n"),
+    ),
+  );
+}
+describe("O5 worker, offline", () => {
+  it("reserves once per slot across workers and only one sequence per address, ever", async () => {
+    await Promise.all([cold.send(at), cold.send(at)]);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text).toContain("Hello Pune");
+    await db.prospect.create({
+      data: {
+        businessLineId: line,
+        operation: "email",
+        name: "Duplicate",
+        domain: "example.in",
+        emailKey: target,
+      },
+    });
+    await cold.send(later(20));
+    expect(sent).toHaveLength(1);
+    expect(await db.coldSequence.count()).toBe(1);
+  });
+  it("routes a real reply once and records reply evidence on the converted lead", async () => {
+    await cold.send(at);
+    inbound("Yes please email me");
+    await cold.read(later(2));
+    await cold.read(later(4));
+    const [task] = await db.task.findMany({ where: { source: "cold_email" } });
+    expect(task).toMatchObject({ assigneeId: userId, title: "Reply to Example" });
+    expect(await db.coldSequence.findFirst()).toMatchObject({ status: "replied" });
+    const reply = await db.coldReply.findFirstOrThrow();
+    expect(reply.text).toContain("Yes please email me");
+    const auth = {
+      user: {
+        id: userId,
+        name: "Admin",
+        email: "agent@example.invalid",
+        image: null,
+        roleId: "",
+        roleName: "Admin",
+        teamId: null,
+        isBreakGlass: false,
+        onDuty: true,
+      },
+      session: { id: "s", createdAt: at, updatedAt: at, expiresAt: later(90) },
+      permissions: defaultRolePermissions.Admin,
+    };
+    await cold.act(auth, reply.id, "interested", [], { actorId: userId });
+    await cold.act(auth, reply.id, "consent", ["email"], { actorId: userId });
+    expect(await db.lead.findFirst()).toMatchObject({ ownerId: userId, source: "cold_email" });
+    expect(await db.consent.findFirst()).toMatchObject({
+      channel: "email",
+      wordingText: reply.text,
+      expiresAt: later(2 + 7 * 1440),
+    });
+  });
+  it("suppresses email only after unsubscribe", async () => {
+    await cold.send(at);
+    inbound("Unsubscribe");
+    await cold.read(later(2));
+    expect(await db.suppression.findFirst()).toMatchObject({
+      emailKey: target,
+      channels: ["email"],
+    });
+    expect(await db.task.count()).toBe(0);
+  });
+  it("matches a permanent DSN by message reference and suppresses the address", async () => {
+    await cold.send(at);
+    inbound("Final-Recipient: rfc822; " + target + "\r\nStatus: 5.1.1", "mailer-daemon@example.in");
+    await cold.read(later(2));
+    expect(await db.suppression.findFirst()).toMatchObject({
+      emailKey: target,
+      channels: ["email"],
+    });
+    expect(await db.coldMessage.findFirst()).toMatchObject({ status: "bounce" });
+  });
+  it("rechecks suppression immediately before the follow-up", async () => {
+    await cold.send(at);
+    await db.suppression.create({
+      data: { emailKey: target, reason: "Opt out", channels: ["email"] },
+    });
+    await cold.send(later(3 * 1440));
+    expect(sent).toHaveLength(1);
+    expect(await db.coldSequence.findFirst()).toMatchObject({ status: "stopped" });
+  });
+  it("honours IST window, holidays, mailbox gap and first-week allowance", async () => {
+    await db.coldCampaign.updateMany({ data: { steps: [{ day: 0, body: "Hello" }] } });
+    for (let i = 0; i < 8; i++)
+      await db.prospect.create({
+        data: {
+          businessLineId: line,
+          operation: "email",
+          name: "New",
+          domain: "example.in",
+          emailKey: "info" + String(i) + "@example.in",
+        },
+      });
+    await cold.send(later(-61));
+    await cold.send(later(420));
+    await db.coldEmailSettings.updateMany({ data: { weekdays: [2] } });
+    await cold.send(at);
+    expect(sent).toHaveLength(0);
+    await db.coldEmailSettings.updateMany({ data: { weekdays: [1] } });
+    const hours = await services.settings.hours();
+    await db.setting.upsert({
+      where: { key: "hours" },
+      create: { key: "hours", value: { ...hours, holidays: ["2026-12-28"] } },
+      update: { value: { ...hours, holidays: ["2026-12-28"] } },
+    });
+    await cold.send(later(1));
+    expect(sent).toHaveLength(0);
+    await db.setting.update({ where: { key: "hours" }, data: { value: hours } });
+    await cold.send(later(2));
+    await cold.send(later(3));
+    expect(sent).toHaveLength(1);
+    for (let n = 1; n <= 7; n++) await cold.send(later(2 + 15 * n));
+    expect(sent).toHaveLength(5);
+  });
+
+  it("ignores out-of-office messages without interrupting the thread", async () => {
+    await cold.send(at);
+    inbound("Out of office", target, "Auto-Submitted: auto-replied");
+    await cold.read(later(2));
+    expect(await db.coldReply.count()).toBe(0);
+    await cold.send(later(3 * 1440));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.references).toEqual([sent[0]?.id]);
+    expect(sent[1]?.subject).toBe("Re: " + (sent[0]?.subject ?? ""));
+  });
+  it("suppresses every channel and closes matching prospects after a global stop", async () => {
+    await cold.send(at);
+    inbound("Stop contacting us");
+    await cold.read(later(2));
+    const suppression = await db.suppression.findFirstOrThrow({ where: { emailKey: target } });
+    expect(suppression.channels.sort()).toEqual(["ai_call", "call", "email", "whatsapp"]);
+    expect(await db.prospect.findFirst()).toMatchObject({ status: "closed" });
+    expect(await db.task.count()).toBe(0);
+  });
+  it("keeps an ambiguous SMTP result from being retried automatically", async () => {
+    const uncertain = createColdEmailService(db, services, {
+      ...offline,
+      send: (_b, m) => {
+        sent.push(m);
+        return Promise.resolve("unknown" as const);
+      },
+    });
+    await uncertain.send(at);
+    await cold.send(later(15));
+    expect(sent).toHaveLength(1);
+    expect(await db.coldSequence.findFirst()).toMatchObject({ status: "uncertain" });
+  });
+});

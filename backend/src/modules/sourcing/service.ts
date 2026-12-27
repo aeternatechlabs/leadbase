@@ -1,3 +1,6 @@
+import type { Prospect as StoredProspect, SourcingCellHistory } from "@leadbase/db";
+import { chooseAddress, matches, eligible as eligibleEmail } from "../cold-email/rules.js";
+import { lineShareSchema } from "@leadbase/shared";
 import {
   sourceCandidates,
   sourceBlock,
@@ -200,6 +203,7 @@ function placeLocation(place: ApifyPlace) {
   const pincode = pincodeOf(place);
   const state = stateCode(place.state ?? place.region, place.address);
   const found = districtOf(pincode, state);
+
   return {
     pincode,
     stateCode: state ?? found?.stateCode ?? null,
@@ -691,7 +695,286 @@ export function createSourcingService(
   },
 ) {
   const { settings, notifications, logger } = deps;
+  async function convertProspect(
+    tx: Tx,
+    p: StoredProspect,
+    ownerId: string,
+    actorId: string,
+    meta: AuditMeta,
+  ) {
+    const id = p.id;
+    const source =
+      p.operation === "email" ? "cold_email" : p.operation === "ai" ? "ai_call" : "apify";
+    if (
+      p.operation !== "human" &&
+      ((!p.emailKey && !p.e164) || p.status === "converted" || p.status === "closed")
+    )
+      heldBack("Prospect is no longer open.");
+    if (p.candidateId) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
+      await guard(tx, id, ownerId, await settings.sourcing(), new Date(), true);
+      const latest = await tx.prospect.findUniqueOrThrow({ where: { id } });
+      if (!latest.qualifiedAt || latest.status === "converted" || latest.status === "closed")
+        heldBack("Already converted or no longer eligible.");
+    }
+    // A contact who already has this phone gets the lead (owner decision, 5 Dec 2026); if
+    // they already have an open lead in the same line, the prospect is linked to it instead.
+    let known = p.e164
+      ? await tx.contactPhone.findFirst({
+          where: { e164: p.e164, contact: { mergedIntoId: null } },
+          orderBy: [{ primary: "desc" }, { createdAt: "asc" }],
+          select: { contactId: true },
+        })
+      : null;
+    if (p.emailKey) {
+      const byEmail = await tx.contact.findFirst({
+        where: { emailKey: p.emailKey, mergedIntoId: null },
+        select: { id: true },
+      });
+      if (byEmail && known && byEmail.id !== known.contactId)
+        heldBack("Phone and email belong to different contacts.");
+      if (byEmail) known = { contactId: byEmail.id };
+    }
+    if (known && p.candidateId) {
+      const matched = await tx.contact.findUniqueOrThrow({
+        where: { id: known.contactId },
+        include: { company: true },
+      });
+      if (p.contactName) {
+        if (matched.name !== p.contactName || matched.company?.name !== p.name)
+          heldBack("Contact identity conflict.");
+      } else if (!(matched.isOrganization && matched.company?.name === p.name)) {
+        // A shared switchboard can belong to an unrelated contact. Never reuse or overwrite it.
+        known = null;
+      }
+    }
+    let contactId: string;
+    let leadId: string | null = null;
+    let linked = false;
+    if (known) {
+      contactId = known.contactId;
+      if (p.emailKey)
+        await tx.contact.updateMany({
+          where: { id: contactId, emailKey: null },
+          data: { email: p.emailKey, emailKey: p.emailKey },
+        });
+      const line = await tx.businessLine.findUnique({
+        where: { id: p.businessLineId },
+        select: { stages: true },
+      });
+      const ended = ((line?.stages ?? []) as { key: string; kind: string }[])
+        .filter((x) => x.kind !== "open")
+        .map((x) => x.key);
+      const open = await tx.lead.findFirst({
+        where: { contactId, businessLineId: p.businessLineId, stage: { notIn: ended } },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      if (open) {
+        leadId = open.id;
+        linked = true;
+      }
+    } else {
+      const company = p.candidateId
+        ? await tx.company.upsert({
+            where: { employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase() },
+            create: {
+              name: p.name,
+              website: p.website,
+              employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase(),
+              employeeEvidence: {
+                min: p.sizeLow,
+                max: p.sizeHigh,
+                verified: p.verified,
+                candidate: p.candidateId,
+                source: p.runId,
+                retrieved: p.createdAt.toISOString(),
+              },
+            },
+            update: {},
+          })
+        : p.website
+          ? await tx.company.create({ data: { name: p.name, website: p.website } })
+          : null;
+      const organisation = !p.contactName;
+      const contact = await tx.contact.create({
+        data: {
+          email: p.emailKey,
+          emailKey: p.emailKey,
+          name: p.contactName ?? `${p.name} · Main office`,
+          jobTitle: p.jobTitle,
+          isOrganization: organisation,
+          ...(p.preferredLanguage
+            ? { language: p.preferredLanguage, languageConfirmedAt: new Date() }
+            : {}),
+          source,
+          ownerId,
+          companyId: company?.id ?? null,
+          phones: p.e164 ? { create: { e164: p.e164, primary: true, label: "work" } } : undefined,
+        },
+      });
+      contactId = contact.id;
+    }
+    const lead = leadId
+      ? { id: leadId }
+      : await tx.lead.create({
+          data: {
+            contactId,
+            // No consent basis: called only as a prospect call until one is recorded.
+            source,
+            ownerId,
+            businessLineId: p.businessLineId,
+            serviceInterest: [],
+            message: [p.category, p.address].filter(Boolean).join(" · ").slice(0, 5000) || null,
+            stageHistory: { create: { toStage: "new", changedById: actorId } },
+          },
+        });
+    const contact = { id: contactId };
+    // Move outstanding commitments into the CRM task workflow in the same transaction. The
+    // new CRM task keeps assignee, due time, title and reminder state; the old prospect task is
+    // closed as transferred, never as a completed follow-up.
+    const openTasks = await tx.task.findMany({
+      where: { prospectId: id, status: "open" },
+      orderBy: { dueAt: "asc" },
+    });
+    for (const t of openTasks) {
+      const moved = await tx.task.create({
+        data: {
+          type: t.type,
+          title: t.title,
+          dueAt: t.dueAt,
+          assigneeId: t.assigneeId,
+          dueNotifiedAt: t.dueNotifiedAt,
+          createdById: t.createdById ?? actorId,
+          contactId,
+          leadId: lead.id,
+          prospectId: null,
+        },
+      });
+      await tx.task.update({
+        where: { id: t.id },
+        data: { status: "done", completedAt: new Date() },
+      });
+      await tx.workObligation.upsert({
+        where: { taskId: t.id },
+        create: {
+          prospectId: id,
+          taskId: t.id,
+          originalDueAt: t.dueAt,
+          accountableOwnerId: t.assigneeId,
+          state: "transferred",
+          completedAt: new Date(),
+          movedToCrmTaskId: moved.id,
+        },
+        update: { state: "transferred", movedToCrmTaskId: moved.id },
+      });
+    }
+    await tx.prospect.update({
+      where: { id },
+      data: {
+        status: "converted",
+        convertedContactId: contact.id,
+        convertedLeadId: lead.id,
+        lastActivityAt: new Date(),
+      },
+    });
+    await tx.prospectEvent.create({
+      data: { prospectId: id, userId: ownerId, actorId: actorId, kind: "converted" },
+    });
+    if (p.runId) {
+      const source = await tx.sourcingRun.findUnique({
+        where: { id: p.runId },
+        select: { operation: true, planCell: { select: { cellKey: true } } },
+      });
+      if (source?.planCell)
+        await tx.sourcingCellHistory.updateMany({
+          where: { operation: source.operation, cellKey: source.planCell.cellKey },
+          data: { converted: { increment: 1 } },
+        });
+    }
+    // Converted work leaves active ownership: end the period and record one exit movement.
+    await closeOwnership(tx, {
+      prospectId: id,
+      action: "converted",
+      reason: linked ? "linked_existing" : "new_lead",
+      actorId: actorId,
+      occurredAt: new Date(),
+    });
+    await tx.call.updateMany({ where: { prospectId: id }, data: { contactId: contact.id } });
+    await writeAudit(tx, {
+      ...meta,
+      action: "sourcing.prospect_converted",
+      entity: "prospect",
+      entityId: id,
+      after: {
+        contactId: contact.id,
+        leadId: lead.id,
+        ownerId,
+        existingContact: Boolean(known),
+        linkedToOpenLead: linked,
+      },
+    });
+    return {
+      contactId: contact.id,
+      leadId: lead.id,
+      existingContact: Boolean(known),
+      linkedToOpenLead: linked,
+    };
+  }
 
+  async function saveCells(
+    tx: Tx,
+    planId: string,
+    proposed: ReturnType<typeof buildSearchCells>,
+    historyByKey: Map<string, SourcingCellHistory>,
+    s: SourcingSettings,
+    now: Date,
+    operation: "human" | "email",
+  ) {
+    const ranked = rankCells(proposed, historyByKey);
+    for (const cell of ranked) {
+      const history = historyByKey.get(cell.key) ?? null;
+      const availability = cellAvailability(history, now, s.areaCooldownDays);
+      const requestedPlaces = Math.min(
+        s.defaultMaxPlaces,
+        Math.max(1, Math.ceil(cell.target / usableRate(history))),
+      );
+      const status = availability === "available" ? "pending" : availability;
+      const reason =
+        availability === "cooldown"
+          ? `Cell searched within ${String(s.areaCooldownDays)} days`
+          : availability === "exhausted"
+            ? "Cell rests for low new-place yield"
+            : null;
+      await tx.sourcingPlanCell.upsert({
+        where: { planId_cellKey: { planId: planId, cellKey: cell.key } },
+        create: {
+          planId: planId,
+          cellKey: cell.key,
+          operation,
+          businessLineId: cell.lineId,
+          industryId: cell.industry.id,
+          industryName: cell.industry.name,
+          keywords: cell.keywords,
+          stateCode: cell.stateCode,
+          district: cell.district,
+          employeeIds: cell.employeeIds,
+          employeeTargets: cell.employeeTargets,
+          targetPlaces: cell.target,
+          requestedPlaces,
+          status,
+          reason,
+        },
+        update: {
+          employeeIds: cell.employeeIds,
+          employeeTargets: cell.employeeTargets,
+          targetPlaces: cell.target,
+          requestedPlaces,
+        },
+      });
+    }
+    return ranked;
+  }
   // ---------- Helpers ----------
 
   /** Apify's real usage this billing cycle, or null when Apify cannot be reached now. */
@@ -722,31 +1005,42 @@ export function createSourcingService(
     });
     const heldMicro = held._sum.ledgerMicroUsd ?? 0;
     const apifyMicro = real ? Math.round(real.usedUsd * MICRO) : null;
+    // Account-wide usage is a backstop. Remove only real spend of other
+    // operations from the legacy human meter so their ledger is never counted twice.
+    const emailSpentMicro = await monthSpentMicro(db, now, "apify_email");
+    const totalMicro = Math.max(ledgerMicro + emailSpentMicro, (apifyMicro ?? 0) + heldMicro);
+
     return {
       ledgerMicro,
+      emailSpentMicro,
+      totalMicro,
       heldMicro,
       apifyMicro,
-      spentMicro: Math.max(ledgerMicro, apifyMicro === null ? 0 : apifyMicro + heldMicro),
+      spentMicro: Math.max(
+        ledgerMicro,
+        apifyMicro === null ? 0 : apifyMicro + heldMicro - emailSpentMicro,
+      ),
       cycleEnd: real?.cycleEnd ?? null,
     };
   }
 
-  async function monthSpentMicro(db: Db, now: Date): Promise<number> {
+  async function monthSpentMicro(db: Db, now: Date, provider = APIFY_PROVIDER): Promise<number> {
     const month = istMonth(now);
     const rows = await db.budgetLedger.findMany({
-      where: { provider: APIFY_PROVIDER, day: { startsWith: month } },
+      where: { provider, day: { startsWith: month } },
       select: { amount: true },
     });
     return rows.reduce((s, r) => s + Number(r.amount), 0);
   }
 
   /** Adds (or with a negative amount, releases) spend in today's Apify ledger row (§4.1). */
-  async function ledger(db: Db, deltaMicro: number, now: Date) {
+  async function ledger(db: Db, deltaMicro: number, now: Date, operation = "human") {
+    const provider = operation === "email" ? "apify_email" : APIFY_PROVIDER;
     if (!deltaMicro) return;
     const day = istDay(now);
     await db.budgetLedger.upsert({
-      where: { provider_day: { provider: APIFY_PROVIDER, day } },
-      create: { provider: APIFY_PROVIDER, day, amount: BigInt(deltaMicro) },
+      where: { provider_day: { provider, day } },
+      create: { provider, day, amount: BigInt(deltaMicro) },
       update: { amount: { increment: BigInt(deltaMicro) } },
     });
   }
@@ -2284,7 +2578,7 @@ export function createSourcingService(
               finishedAt: now,
             },
           });
-          if (cancelled.count) await ledger(tx, -run.ledgerMicroUsd, run.createdAt);
+          if (cancelled.count) await ledger(tx, -run.ledgerMicroUsd, run.createdAt, run.operation);
         });
         continue;
       }
@@ -2359,7 +2653,7 @@ export function createSourcingService(
                 : {}),
             },
           });
-          if (refused) await ledger(tx, -run.ledgerMicroUsd, run.createdAt);
+          if (refused) await ledger(tx, -run.ledgerMicroUsd, run.createdAt, run.operation);
         });
       }
     }
@@ -3590,6 +3884,11 @@ export function createSourcingService(
     blockLabels,
     /** Automatic call mode can be chosen only with a calling provider connected (§11.5 step 11) */
     automaticAvailable: deps.automaticAvailable,
+    async emailBudget(now = new Date()) {
+      const config = await prisma.coldEmailSettings.findUnique({ where: { id: "email" } });
+      const usedUsd = (await monthSpentMicro(prisma, now, "apify_email")) / MICRO;
+      return { usedUsd, limitUsd: config?.monthlyBudgetUsd ?? 10, month: istMonth(now) };
+    },
     checkBudgetAlerts: (now = new Date()) => budgetAlerts(now),
 
     // ---------- Business lines and agents ----------
@@ -4669,9 +4968,29 @@ export function createSourcingService(
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
         if (search.versionId) heldBack("Reload campaign.");
         const accounting = await spend(tx, now, real);
-        const meter = accounting.spentMicro;
-        await budget(tx, real, meter / MICRO, capMicro / MICRO, now, accounting.heldMicro / MICRO);
-        const block = runBlock(meter, s);
+        const operation = planner?.operation ?? "human";
+        const emailLimit =
+          (await tx.coldEmailSettings.findUnique({ where: { id: "email" } }))?.monthlyBudgetUsd ??
+          10;
+        const local = operation === "email" ? accounting.emailSpentMicro : accounting.ledgerMicro;
+        const meter = operation === "email" ? local : accounting.spentMicro;
+        if (
+          accounting.totalMicro + capMicro >
+          Math.round((s.monthlyBudgetUsd + emailLimit + 20) * MICRO)
+        )
+          throw new AppError("conflict", "Total Apify budget exceeded.");
+        await budget(
+          tx,
+          real,
+          accounting.totalMicro / MICRO,
+          capMicro / MICRO,
+          now,
+          accounting.heldMicro / MICRO,
+        );
+        const block = runBlock(
+          meter,
+          operation === "email" ? { ...s, monthlyBudgetUsd: emailLimit } : s,
+        );
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
         const index = at >= 0 ? at : search.nextAreaIndex % search.areas.length;
@@ -4682,15 +5001,23 @@ export function createSourcingService(
         });
         // Every run is sized to fit under the cap, start fee included, so it finishes and its
         // area counts as searched (owner decision, 11 Dec 2026).
-        const maxPlaces = fitPlacesPerTerm(placesPerTerm(search), capMicro, search, s);
-        await ledger(tx, capMicro, now);
+        let maxPlaces = fitPlacesPerTerm(placesPerTerm(search), capMicro, search, s);
+        const estimate = (maxPlaces: number) =>
+          runCostMicroUsd({ ...search, maxPlaces }, s) +
+          (operation === "email" ? 2000 * maxPlaces * search.searchTerms.length : 0);
+        if (operation === "email") {
+          while (maxPlaces > 0 && estimate(maxPlaces) > capMicro) maxPlaces--;
+          if (!maxPlaces)
+            throw new AppError("conflict", "Email contact add-on exceeds the run budget.");
+        }
+        await ledger(tx, capMicro, now, operation);
         const created = await tx.sourcingRun.create({
           data: {
             kind: "maps_v1",
             searchId,
             area,
             trigger,
-            estimateMicroUsd: runCostMicroUsd({ ...search, maxPlaces }, s),
+            estimateMicroUsd: estimate(maxPlaces),
             capMicroUsd: capMicro,
             ledgerMicroUsd: capMicro,
             startedById: actorId,
@@ -4709,11 +5036,16 @@ export function createSourcingService(
       try {
         const started = await apify.startRun({
           actor: run.search.actor,
-          input: actorInput(
-            { ...run.search, maxPlaces: run.sizedMaxPlaces },
-            run.area,
-            s.companySizeEnrichment,
-          ),
+          input: {
+            ...actorInput(
+              { ...run.search, maxPlaces: run.sizedMaxPlaces },
+              run.area,
+              s.companySizeEnrichment,
+            ),
+            ...(run.operation === "email"
+              ? { scrapeContacts: true, scrapePlaceDetailPage: true }
+              : {}),
+          },
           maxTotalChargeUsd: capMicro / MICRO,
           webhookUrl: deps.webhookUrl,
         });
@@ -4742,7 +5074,7 @@ export function createSourcingService(
               finishedAt: new Date(),
             },
           });
-          await ledger(tx, -capMicro, now);
+          await ledger(tx, -capMicro, now, run.operation);
         });
         logger.warn({ runId: run.id, err }, "apify refused a run");
         if (meta)
@@ -4944,7 +5276,7 @@ export function createSourcingService(
                   : null,
           },
         });
-        await ledger(tx, charged - run.ledgerMicroUsd, now);
+        await ledger(tx, charged - run.ledgerMicroUsd, run.createdAt, run.operation);
         // Only a run that finished counts its area as searched; one stopped at the cap is retried.
         if (final === "succeeded") {
           const search = await tx.savedSearch.findUnique({
@@ -5014,7 +5346,11 @@ export function createSourcingService(
           const planDay = (
             await prisma.sourcingDailyPlan.findUnique({ where: { id: cell.planId } })
           )?.day;
-          await this.planHumanDay(now, { day: planDay }).catch(async (err: unknown) => {
+          await (
+            run.operation === "email" && planDay
+              ? this.planEmailDay(planDay, now)
+              : this.planHumanDay(now, { day: planDay })
+          ).catch(async (err: unknown) => {
             logger.warn({ err, planId: cell.planId }, "planner continuation failed");
             await refreshPlanState(cell.planId);
           });
@@ -5049,6 +5385,10 @@ export function createSourcingService(
       });
       if (run.versionId) heldBack("Strict records must be staged.");
       const line = run.search.businessLineId;
+      const config =
+        run.operation === "email"
+          ? await prisma.coldEmailSettings.findUnique({ where: { id: "email" } })
+          : null;
       const rows = items.map((p) => ({
         place: p,
         keys: {
@@ -5057,6 +5397,35 @@ export function createSourcingService(
           domain: websiteDomain(p.website),
         },
       }));
+      const addresses = new Map<ApifyPlace, string>();
+      const selected = new Set<string>();
+      if (run.operation === "email") {
+        for (const { place, keys } of rows) {
+          const country = place.countryCode ?? place.country ?? "India";
+          if (country && !/^(IN|India)$/i.test(country)) continue;
+          const address = await chooseAddress(
+            keys.domain,
+            place.emails,
+            config?.namedAllowed ?? false,
+            new Date(),
+          );
+          if (
+            address &&
+            !selected.has(address) &&
+            !(await prisma.prospect.findFirst({ where: { emailKey: address } })) &&
+            !(await prisma.contact.findFirst({
+              where: { emailKey: address, mergedIntoId: null },
+            })) &&
+            !(await prisma.suppression.findFirst({
+              where: { emailKey: address, channels: { has: "email" } },
+            })) &&
+            !(await prisma.coldSequence.findUnique({ where: { address } }))
+          ) {
+            addresses.set(place, address);
+            selected.add(address);
+          }
+        }
+      }
       const ids = rows.flatMap((r) => (r.keys.placeId ? [r.keys.placeId] : []));
       const phones = rows.flatMap((r) => (r.keys.e164 ? [r.keys.e164] : []));
       const domains = rows.flatMap((r) => (r.keys.domain ? [r.keys.domain] : []));
@@ -5080,7 +5449,7 @@ export function createSourcingService(
           }),
           prisma.prospect.findMany({
             where: {
-              operation: { not: run.operation },
+              ...(run.operation === "email" ? {} : { operation: { not: run.operation } }),
               status: { in: ["review", "pool", "assigned", "follow_up", "retry"] },
               OR: [{ placeId: { in: ids } }, { e164: { in: phones } }, { domain: { in: domains } }],
             },
@@ -5134,7 +5503,24 @@ export function createSourcingService(
       const record: Prisma.SourcingRunPlaceCreateManyInput[] = [];
       for (const { place, keys } of rows) {
         const location = placeLocation(place);
-        const d = decidePlace(place, keys, known, suppressed, run.search.website, lineRule);
+        const emailKey = addresses.get(place);
+        const otherCountry =
+          run.operation === "email" &&
+          Boolean(place.countryCode || place.country) &&
+          !/^(IN|India)$/i.test(place.countryCode || place.country || "");
+        const operation = run.operation === "email" && !emailKey ? "human" : run.operation;
+        // Route phone-only fallback through the human line policy, including its website filter.
+        const d = otherCountry
+          ? { action: "website_filter" as const }
+          : decidePlace(
+              place,
+              keys,
+              known,
+              suppressed,
+              emailKey ? "with" : run.operation === "email" ? "all" : run.search.website,
+              emailKey ? "any" : lineRule,
+              emailKey,
+            );
         const base = {
           runId: run.id,
           placeId: keys.placeId,
@@ -5183,7 +5569,8 @@ export function createSourcingService(
           if (d.suppressed) counts.suppressed++;
           record.push({ ...base, decision: "created" });
           data.push({
-            operation: run.operation,
+            operation,
+            emailKey,
             businessLineId: line,
             industryId: run.planCell?.industryId ?? null,
             searchId: run.search.id,
@@ -5226,7 +5613,7 @@ export function createSourcingService(
                   OR: [
                     { businessLineId: line },
                     {
-                      operation: { not: run.operation },
+                      ...(run.operation === "email" ? {} : { operation: { not: run.operation } }),
                       status: { in: ["review", "pool", "assigned", "follow_up", "retry"] },
                     },
                   ],
@@ -5249,7 +5636,20 @@ export function createSourcingService(
               placeId: true,
             },
           });
+          const alreadyTaken = new Set(
+            (
+              await tx.prospect.findMany({
+                where: { emailKey: { in: [...selected] } },
+                select: { emailKey: true },
+              })
+            ).map((p) => p.emailKey),
+          );
           const safe = data.filter((item) => {
+            if (item.emailKey && alreadyTaken.has(item.emailKey)) {
+              counts.created--;
+              counts.duplicates++;
+              return false;
+            }
             const matchedOn = (existing: (typeof claimed)[number]): MatchedOn | null =>
               existing.placeId && existing.placeId === item.placeId
                 ? "place"
@@ -6496,7 +6896,14 @@ export function createSourcingService(
           status: { in: ["starting", "importing"] },
           updatedAt: { lt: new Date(now.getTime() - 10 * 60 * 1000) },
         },
-        select: { id: true, status: true, ledgerMicroUsd: true, planCellId: true, createdAt: true },
+        select: {
+          id: true,
+          operation: true,
+          status: true,
+          ledgerMicroUsd: true,
+          planCellId: true,
+          createdAt: true,
+        },
       });
       for (const run of abandoned) {
         const failed = await prisma.$transaction(async (tx) => {
@@ -6511,7 +6918,7 @@ export function createSourcingService(
             },
           });
           if (!changed.count) return false;
-          await ledger(tx, -run.ledgerMicroUsd, run.createdAt);
+          await ledger(tx, -run.ledgerMicroUsd, run.createdAt, run.operation);
           if (run.planCellId)
             await tx.sourcingPlanCell.update({
               where: { id: run.planCellId },
@@ -7618,12 +8025,13 @@ export function createSourcingService(
      * the same business line, owned by the same agent, source "Apify prospect", with no consent
      * basis, so they are called only as prospect calls until a basis is recorded.
      */
+    convertProspect,
     async convert(auth: RequestAuth, id: string, meta: AuditMeta) {
       const p = await prisma.prospect.findFirst({
         where: { AND: [{ id }, await scopeWhere(auth)] },
       });
       if (!p) throw notFound("Prospect");
-      if (p.ownerId !== auth.user.id)
+      if (p.operation !== "human" || p.ownerId !== auth.user.id)
         throw new AppError("forbidden", "Only the prospect's owner can convert it.");
       if (p.status === "converted") throw new AppError("conflict", "Already converted to a lead.");
       // Interested once, then closed later (Not interested, Wrong number, Do not contact): the
@@ -7637,202 +8045,7 @@ export function createSourcingService(
         );
       const ownerId = auth.user.id;
       const result = await prisma.$transaction(async (tx) => {
-        if (p.candidateId) {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
-          await guard(tx, id, ownerId, await settings.sourcing(), new Date(), true);
-          const latest = await tx.prospect.findUniqueOrThrow({ where: { id } });
-          if (!latest.qualifiedAt || latest.status === "converted" || latest.status === "closed")
-            heldBack("Already converted or no longer eligible.");
-        }
-        // A contact who already has this phone gets the lead (owner decision, 5 Dec 2026); if
-        // they already have an open lead in the same line, the prospect is linked to it instead.
-        let known = p.e164
-          ? await tx.contactPhone.findFirst({
-              where: { e164: p.e164, contact: { mergedIntoId: null } },
-              orderBy: [{ primary: "desc" }, { createdAt: "asc" }],
-              select: { contactId: true },
-            })
-          : null;
-        if (known && p.candidateId) {
-          const matched = await tx.contact.findUniqueOrThrow({
-            where: { id: known.contactId },
-            include: { company: true },
-          });
-          if (p.contactName) {
-            if (matched.name !== p.contactName || matched.company?.name !== p.name)
-              heldBack("Contact identity conflict.");
-          } else if (!(matched.isOrganization && matched.company?.name === p.name)) {
-            // A shared switchboard can belong to an unrelated contact. Never reuse or overwrite it.
-            known = null;
-          }
-        }
-        let contactId: string;
-        let leadId: string | null = null;
-        let linked = false;
-        if (known) {
-          contactId = known.contactId;
-          const line = await tx.businessLine.findUnique({
-            where: { id: p.businessLineId },
-            select: { stages: true },
-          });
-          const ended = ((line?.stages ?? []) as { key: string; kind: string }[])
-            .filter((x) => x.kind !== "open")
-            .map((x) => x.key);
-          const open = await tx.lead.findFirst({
-            where: { contactId, businessLineId: p.businessLineId, stage: { notIn: ended } },
-            orderBy: { createdAt: "desc" },
-            select: { id: true },
-          });
-          if (open) {
-            leadId = open.id;
-            linked = true;
-          }
-        } else {
-          const company = p.candidateId
-            ? await tx.company.upsert({
-                where: { employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase() },
-                create: {
-                  name: p.name,
-                  website: p.website,
-                  employerKey: p.domain ?? (p.name + " " + (p.area ?? "")).toLowerCase(),
-                  employeeEvidence: {
-                    min: p.sizeLow,
-                    max: p.sizeHigh,
-                    verified: p.verified,
-                    candidate: p.candidateId,
-                    source: p.runId,
-                    retrieved: p.createdAt.toISOString(),
-                  },
-                },
-                update: {},
-              })
-            : p.website
-              ? await tx.company.create({ data: { name: p.name, website: p.website } })
-              : null;
-          const organisation = !p.contactName;
-          const contact = await tx.contact.create({
-            data: {
-              name: p.contactName ?? `${p.name} · Main office`,
-              jobTitle: p.jobTitle,
-              isOrganization: organisation,
-              ...(p.preferredLanguage
-                ? { language: p.preferredLanguage, languageConfirmedAt: new Date() }
-                : {}),
-              source: "apify",
-              ownerId,
-              companyId: company?.id ?? null,
-              phones: p.e164
-                ? { create: { e164: p.e164, primary: true, label: "work" } }
-                : undefined,
-            },
-          });
-          contactId = contact.id;
-        }
-        const lead = leadId
-          ? { id: leadId }
-          : await tx.lead.create({
-              data: {
-                contactId,
-                // No consent basis: called only as a prospect call until one is recorded.
-                source: "apify",
-                ownerId,
-                businessLineId: p.businessLineId,
-                serviceInterest: [],
-                message: [p.category, p.address].filter(Boolean).join(" · ").slice(0, 5000) || null,
-                stageHistory: { create: { toStage: "new", changedById: auth.user.id } },
-              },
-            });
-        const contact = { id: contactId };
-        // Move outstanding commitments into the CRM task workflow in the same transaction. The
-        // new CRM task keeps assignee, due time, title and reminder state; the old prospect task is
-        // closed as transferred, never as a completed follow-up.
-        const openTasks = await tx.task.findMany({
-          where: { prospectId: id, status: "open" },
-          orderBy: { dueAt: "asc" },
-        });
-        for (const t of openTasks) {
-          const moved = await tx.task.create({
-            data: {
-              type: t.type,
-              title: t.title,
-              dueAt: t.dueAt,
-              assigneeId: t.assigneeId,
-              dueNotifiedAt: t.dueNotifiedAt,
-              createdById: t.createdById ?? auth.user.id,
-              contactId,
-              leadId: lead.id,
-              prospectId: null,
-            },
-          });
-          await tx.task.update({
-            where: { id: t.id },
-            data: { status: "done", completedAt: new Date() },
-          });
-          await tx.workObligation.upsert({
-            where: { taskId: t.id },
-            create: {
-              prospectId: id,
-              taskId: t.id,
-              originalDueAt: t.dueAt,
-              accountableOwnerId: t.assigneeId,
-              state: "transferred",
-              completedAt: new Date(),
-              movedToCrmTaskId: moved.id,
-            },
-            update: { state: "transferred", movedToCrmTaskId: moved.id },
-          });
-        }
-        await tx.prospect.update({
-          where: { id },
-          data: {
-            status: "converted",
-            convertedContactId: contact.id,
-            convertedLeadId: lead.id,
-            lastActivityAt: new Date(),
-          },
-        });
-        await tx.prospectEvent.create({
-          data: { prospectId: id, userId: ownerId, actorId: auth.user.id, kind: "converted" },
-        });
-        if (p.runId) {
-          const source = await tx.sourcingRun.findUnique({
-            where: { id: p.runId },
-            select: { operation: true, planCell: { select: { cellKey: true } } },
-          });
-          if (source?.planCell)
-            await tx.sourcingCellHistory.updateMany({
-              where: { operation: source.operation, cellKey: source.planCell.cellKey },
-              data: { converted: { increment: 1 } },
-            });
-        }
-        // Converted work leaves active ownership: end the period and record one exit movement.
-        await closeOwnership(tx, {
-          prospectId: id,
-          action: "converted",
-          reason: linked ? "linked_existing" : "new_lead",
-          actorId: auth.user.id,
-          occurredAt: new Date(),
-        });
-        await tx.call.updateMany({ where: { prospectId: id }, data: { contactId: contact.id } });
-        await writeAudit(tx, {
-          ...meta,
-          action: "sourcing.prospect_converted",
-          entity: "prospect",
-          entityId: id,
-          after: {
-            contactId: contact.id,
-            leadId: lead.id,
-            ownerId,
-            existingContact: Boolean(known),
-            linkedToOpenLead: linked,
-          },
-        });
-        return {
-          contactId: contact.id,
-          leadId: lead.id,
-          existingContact: Boolean(known),
-          linkedToOpenLead: linked,
-        };
+        return convertProspect(tx, p, ownerId, auth.user.id, meta);
       });
       const access = await leadAccess(auth, result.leadId);
       return { ...result, canOpenLead: access.canOpen, leadOwner: access.owner };
@@ -7943,6 +8156,204 @@ export function createSourcingService(
 
     // ---------- Daily planner (OUTREACH-BLUEPRINT §3.7) ----------
 
+    async launchCells(planId: string, now: Date, retryFailed: boolean) {
+      const s = await settings.sourcing();
+      if (retryFailed) {
+        const failed = await prisma.sourcingRun.findMany({
+          where: {
+            planCell: { planId: planId },
+            status: { in: ["failed", "timed_out", "refused"] },
+            retryCount: 0,
+          },
+          orderBy: { createdAt: "asc" },
+        });
+        for (const run of failed) await this.retryPlanRun(run.id, null, now).catch(() => undefined);
+      }
+
+      let inFlight = await prisma.sourcingRun.count({
+        where: { status: { in: ["starting", "running", "importing"] } },
+      });
+      let started = 0;
+      const pending = await prisma.sourcingPlanCell.findMany({
+        where: { planId: planId, status: "pending", runs: { none: {} } },
+        orderBy: [{ createdAt: "asc" }, { cellKey: "asc" }],
+      });
+      for (const cell of pending) {
+        if (inFlight >= s.maxParallelRuns) break;
+        const stateName = states[cell.stateCode as keyof typeof states];
+        if (!stateName) {
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: { status: "failed", reason: "Unresolved location: unknown state" },
+          });
+          continue;
+        }
+        const area = `${cell.district}, ${stateName}, India`;
+        const terms = cell.keywords.length ? cell.keywords : [cell.industryName];
+        const search = await prisma.savedSearch.upsert({
+          where: { plannerCellKey: cell.cellKey },
+          create: {
+            plannerCellKey: cell.cellKey,
+            kind: "maps_v1",
+            name: `Daily planner: ${cell.industryName} · ${cell.district}`.slice(0, 80),
+            businessLineId: cell.businessLineId,
+            searchTerms: terms,
+            categories: [],
+            areas: [area],
+            website: cell.operation === "email" ? "with" : "all",
+            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
+            totalPlaces: cell.requestedPlaces,
+            skipClosed: false,
+            minRating: null,
+            enrichmentRecords: 0,
+            schedule: "off",
+            autoRefill: false,
+          },
+          update: {
+            searchTerms: terms,
+            areas: [area],
+            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
+            totalPlaces: cell.requestedPlaces,
+          },
+        });
+        try {
+          const claim = await prisma.sourcingPlanCell.updateMany({
+            where: { id: cell.id, status: "pending" },
+            data: { status: "starting", reason: null },
+          });
+          if (!claim.count) continue;
+          await this.startRun(search.id, "schedule", null, null, now, area, {
+            cellId: cell.id,
+            operation: cell.operation as "human" | "email",
+          });
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: { status: "running" },
+          });
+          started++;
+          inFlight++;
+        } catch (error) {
+          const budgetUsed =
+            error instanceof AppError && error.code === "conflict" && /budget/i.test(error.message);
+          await prisma.sourcingPlanCell.update({
+            where: { id: cell.id },
+            data: {
+              status: budgetUsed ? "budget_used" : "failed",
+              reason: budgetUsed ? "Monthly sourcing budget used up" : apifyErrorMessage(error),
+            },
+          });
+          if (budgetUsed) break;
+        }
+      }
+      await refreshPlanState(planId);
+      return started;
+    },
+    async planEmailDay(day: string, now: Date, retryFailed = false) {
+      if (!deps.apify || !deps.webhookUrl) return;
+      const cfg = await prisma.coldEmailSettings.findUnique({ where: { id: "email" } });
+      const [s, hours] = await Promise.all([settings.sourcing(), settings.hours()]);
+      if (
+        !cfg?.postalAddress ||
+        hours.holidays.includes(day) ||
+        !cfg.weekdays.includes(new Date(day + "T00:00:00Z").getUTCDay())
+      )
+        return;
+      const planId = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.plan'))`;
+        const campaigns = await tx.coldCampaign.findMany({
+          where: { status: "active", dailyNew: { gt: 0 } },
+          orderBy: { id: "asc" },
+        });
+        if (!campaigns.length) return null;
+        // Planner jobs are shared across operations, but their campaign gates and ledger are independent.
+        if (!(await tx.coldMailbox.count({ where: { pausedReason: null } }))) return null;
+        const plan = await tx.sourcingDailyPlan.upsert({
+          where: { day_operation: { day, operation: "email" } },
+          create: { day, operation: "email", bufferPercent: s.planningBufferPercent },
+          update: {},
+        });
+        const lines = await tx.businessLine.findMany({
+          where: { active: true, id: { in: campaigns.map((c) => c.businessLineId) } },
+        });
+        const catalogues = new Map(lines.map((l) => [l.id, industriesOf(l.industries)]));
+        const pool = await tx.prospect.findMany({
+          where: {
+            operation: "email",
+            status: "pool",
+            coldSequence: null,
+            emailKey: { not: null },
+            domain: { not: null },
+          },
+        });
+        const blocked = new Set(
+          (
+            await tx.suppression.findMany({
+              where: {
+                emailKey: { in: pool.flatMap((p) => (p.emailKey ? [p.emailKey] : [])) },
+                channels: { has: "email" },
+              },
+              select: { emailKey: true },
+            })
+          ).map((r) => r.emailKey),
+        );
+        const reserved = new Set<string>();
+        // Reserve a matching address once even where campaign targets overlap.
+        const demand = campaigns.map((c) => {
+          let need = c.dailyNew;
+          if (!catalogues.has(c.businessLineId)) need = 0;
+          for (const p of pool) {
+            if (!need) break;
+            if (
+              !p.emailKey ||
+              reserved.has(p.emailKey) ||
+              !matches(p, c) ||
+              !eligibleEmail(p.emailKey, p.domain, cfg.namedAllowed, now) ||
+              blocked.has(p.emailKey)
+            )
+              continue;
+            reserved.add(p.emailKey);
+            need--;
+          }
+          const share = lineShareSchema.parse({
+            lineId: c.businessLineId,
+            industryIds: c.industryIds,
+            share: 100,
+            states: c.targets,
+            website: "with",
+          });
+          return {
+            employee: { id: c.id, teamId: null, lines: [share] },
+            byLine: new Map([[c.businessLineId, need]]),
+          };
+        });
+        const history = new Map(
+          (await tx.sourcingCellHistory.findMany({ where: { operation: "email" } })).map((h) => [
+            h.cellKey,
+            h,
+          ]),
+        );
+        const cells = buildSearchCells(
+          demand,
+          catalogues,
+          s.planningBufferPercent,
+          (key) =>
+            cellAvailability(history.get("email:" + key) ?? null, now, s.areaCooldownDays) ===
+            "available",
+        );
+        for (const cell of cells) cell.key = "email:" + cell.key;
+        await tx.sourcingPlanCell.deleteMany({
+          where: {
+            planId: plan.id,
+            status: "pending",
+            runs: { none: {} },
+            cellKey: { notIn: cells.map((c) => c.key) },
+          },
+        });
+        await saveCells(tx, plan.id, cells, history, s, now, "email");
+        return plan.id;
+      });
+      if (planId) await this.launchCells(planId, now, retryFailed);
+    },
     async planHumanDay(
       now = new Date(),
       options: { day?: string; retryFailed?: boolean; bufferDeficit?: number } = {},
@@ -8155,48 +8566,7 @@ export function createSourcingService(
                 existing.employeeTargets[userId] = (existing.employeeTargets[userId] ?? 0) + target;
             }
           }
-          const ranked = rankCells(proposed, historyByKey);
-          for (const cell of ranked) {
-            const history = historyByKey.get(cell.key) ?? null;
-            const availability = cellAvailability(history, now, s.areaCooldownDays);
-            const requestedPlaces = Math.min(
-              s.defaultMaxPlaces,
-              Math.max(1, Math.ceil(cell.target / usableRate(history))),
-            );
-            const status = availability === "available" ? "pending" : availability;
-            const reason =
-              availability === "cooldown"
-                ? `Cell searched within ${String(s.areaCooldownDays)} days`
-                : availability === "exhausted"
-                  ? "Cell rests for low new-place yield"
-                  : null;
-            await tx.sourcingPlanCell.upsert({
-              where: { planId_cellKey: { planId: plan.id, cellKey: cell.key } },
-              create: {
-                planId: plan.id,
-                cellKey: cell.key,
-                operation: "human",
-                businessLineId: cell.lineId,
-                industryId: cell.industry.id,
-                industryName: cell.industry.name,
-                keywords: cell.keywords,
-                stateCode: cell.stateCode,
-                district: cell.district,
-                employeeIds: cell.employeeIds,
-                employeeTargets: cell.employeeTargets,
-                targetPlaces: cell.target,
-                requestedPlaces,
-                status,
-                reason,
-              },
-              update: {
-                employeeIds: cell.employeeIds,
-                employeeTargets: cell.employeeTargets,
-                targetPlaces: cell.target,
-                requestedPlaces,
-              },
-            });
-          }
+          const ranked = await saveCells(tx, plan.id, proposed, historyByKey, s, now, "human");
           return {
             planId: plan.id,
             day,
@@ -8208,93 +8578,7 @@ export function createSourcingService(
         { timeout: 30_000 },
       );
 
-      if (options.retryFailed) {
-        const failed = await prisma.sourcingRun.findMany({
-          where: {
-            planCell: { planId: calculation.planId },
-            status: { in: ["failed", "timed_out", "refused"] },
-            retryCount: 0,
-          },
-          orderBy: { createdAt: "asc" },
-        });
-        for (const run of failed) await this.retryPlanRun(run.id, null, now).catch(() => undefined);
-      }
-
-      let inFlight = await prisma.sourcingRun.count({
-        where: { operation: "human", status: { in: ["starting", "running", "importing"] } },
-      });
-      let started = 0;
-      const pending = await prisma.sourcingPlanCell.findMany({
-        where: { planId: calculation.planId, status: "pending", runs: { none: {} } },
-        orderBy: [{ createdAt: "asc" }, { cellKey: "asc" }],
-      });
-      for (const cell of pending) {
-        if (inFlight >= s.maxParallelRuns) break;
-        const stateName = states[cell.stateCode as keyof typeof states];
-        if (!stateName) {
-          await prisma.sourcingPlanCell.update({
-            where: { id: cell.id },
-            data: { status: "failed", reason: "Unresolved location: unknown state" },
-          });
-          continue;
-        }
-        const area = `${cell.district}, ${stateName}, India`;
-        const terms = cell.keywords.length ? cell.keywords : [cell.industryName];
-        const search = await prisma.savedSearch.upsert({
-          where: { plannerCellKey: cell.cellKey },
-          create: {
-            plannerCellKey: cell.cellKey,
-            kind: "maps_v1",
-            name: `Daily planner: ${cell.industryName} · ${cell.district}`.slice(0, 80),
-            businessLineId: cell.businessLineId,
-            searchTerms: terms,
-            categories: [],
-            areas: [area],
-            website: "all",
-            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
-            totalPlaces: cell.requestedPlaces,
-            skipClosed: false,
-            minRating: null,
-            enrichmentRecords: 0,
-            schedule: "off",
-            autoRefill: false,
-          },
-          update: {
-            searchTerms: terms,
-            areas: [area],
-            maxPlaces: Math.max(1, Math.ceil(cell.requestedPlaces / terms.length)),
-            totalPlaces: cell.requestedPlaces,
-          },
-        });
-        try {
-          await prisma.sourcingPlanCell.update({
-            where: { id: cell.id },
-            data: { status: "starting", reason: null },
-          });
-          await this.startRun(search.id, "schedule", null, null, now, area, {
-            cellId: cell.id,
-            operation: "human",
-          });
-          await prisma.sourcingPlanCell.update({
-            where: { id: cell.id },
-            data: { status: "running" },
-          });
-          started++;
-          inFlight++;
-        } catch (error) {
-          const budgetUsed =
-            error instanceof AppError && error.code === "conflict" && /budget/i.test(error.message);
-          await prisma.sourcingPlanCell.update({
-            where: { id: cell.id },
-            data: {
-              status: budgetUsed ? "budget_used" : "failed",
-              reason: budgetUsed ? "Monthly sourcing budget used up" : apifyErrorMessage(error),
-            },
-          });
-          if (budgetUsed) break;
-        }
-      }
-      await refreshPlanState(calculation.planId);
+      const started = await this.launchCells(calculation.planId, now, !!options.retryFailed);
       return { ...calculation, started };
     },
 
@@ -8563,12 +8847,16 @@ export function createSourcingService(
           hours.outbound.days,
           hours.holidays,
         );
-        if (target) await this.planHumanDay(now, { day: target });
+        if (target) {
+          await this.planEmailDay(target, now);
+          await this.planHumanDay(now, { day: target });
+        }
         await markDone("sourcing.done.plan", day);
       }
 
       // 07:00: recompute from live pool/profile facts and retry each failed run at most once.
       if (working && time >= s.topUpTime && !(await doneToday("sourcing.done.topup", day))) {
+        await this.planEmailDay(day, now, true);
         await this.planHumanDay(now, { day, retryFailed: true });
         await markDone("sourcing.done.topup", day);
       }

@@ -8,6 +8,7 @@ import { createActivityService } from "./modules/activity/service.js";
 import { createAiCallService } from "./modules/ai-calls/service.js";
 import { createBudgetService } from "./modules/budget/service.js";
 import { createCompanyService } from "./modules/companies/service.js";
+import { createColdEmailService } from "./modules/cold-email/service.js";
 import { createConsentService } from "./modules/consent/service.js";
 import { createContactService } from "./modules/contacts/service.js";
 import { createNoticeService } from "./modules/dialer/notice.js";
@@ -159,6 +160,18 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     budgetCheck: async () => {
       await budget.check();
       await sourcing.checkBudgetAlerts();
+      const { usedUsd, limitUsd, month } = await sourcing.emailBudget();
+      const level = usedUsd >= limitUsd ? 100 : usedUsd >= 0.8 * limitUsd ? 80 : 0;
+      if (level && (usedUsd || limitUsd))
+        await operations.alertAdmins(
+          "email.budget." + month + "." + String(level),
+          "Cold email sourcing reached " + String(level) + "%",
+          "Apify email sourcing spend and reservations total $" +
+            usedUsd.toFixed(2) +
+            " against $" +
+            limitUsd.toFixed(2) +
+            ".",
+        );
     },
     healthChecks: [
       {
@@ -183,6 +196,14 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
   });
   return {
     integrations,
+    coldEmail: createColdEmailService(prisma, {
+      salesRouting,
+      settings,
+      consent,
+      notifications,
+      sourcing,
+      operations,
+    }),
     operations,
     notice,
     sourcing,
@@ -275,6 +296,12 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.operations.overdueDigest();
     },
     [jobNames.apifyWebhook]: (data) => s.sourcing.processWebhook(data),
+    [jobNames.coldSend]: async () => {
+      await s.coldEmail.send();
+    },
+    [jobNames.coldRead]: async () => {
+      await s.coldEmail.read();
+    },
     [jobNames.sourcingTick]: async () => {
       await s.sourcing.tick();
       await s.sourcing.settleCharges();

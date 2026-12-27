@@ -39,6 +39,8 @@ export const jobNames = {
    * Lead sourcing every minute: runs missing their webhook, and once a day at their set times
    * the scheduled searches, recycling and distribution, and the "Needs attention" alerts.
    */
+  coldSend: "cold-email.send",
+  coldRead: "cold-email.read",
   sourcingTick: "sourcing.tick",
   /** The automatic first WhatsApp reply to a website lead that chose WhatsApp (§11.1 step 6). */
   whatsappFirstReply: "whatsapp.first-reply",
@@ -68,6 +70,8 @@ export type JobData = {
   [jobNames.dialerSweep]: Record<string, never>;
   [jobNames.recordingRetention]: Record<string, never>;
   [jobNames.apifyWebhook]: { eventId: string };
+  [jobNames.coldSend]: Record<string, never>;
+  [jobNames.coldRead]: Record<string, never>;
   [jobNames.sourcingTick]: Record<string, never>;
   // `kind` is part of the original payload because pg-boss copies that payload unchanged to the
   // dead-letter queue after the last retry.
@@ -174,6 +178,8 @@ export async function startWorkers(
   await boss.schedule(jobNames.aiCallSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.dialerSweep, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.recordingRetention, RETENTION_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.coldSend, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
+  await boss.schedule(jobNames.coldRead, "*/2 * * * *", {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.sourcingTick, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.dailySummary, "0 9 * * *", {}, { tz: "Asia/Kolkata" });
   await boss.schedule(jobNames.webhookRedrive, DUE_SWEEP_CRON, {}, { tz: "Asia/Kolkata" });

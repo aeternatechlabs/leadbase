@@ -17,6 +17,7 @@ export type ApifyRunState = {
 
 /** One Google Maps place as the actor returns it (only the fields Leadbase reads). */
 export type ApifyPlace = {
+  emails?: string[];
   placeId?: string | null;
   title?: string | null;
   categoryName?: string | null;

@@ -32,6 +32,7 @@ import { crmRoutes } from "../modules/crm/routes.js";
 import { whatsappRoutes } from "../modules/whatsapp/routes.js";
 import { apifyWebhookUrl, createServices, type Services } from "../services.js";
 import { apifyWebhookRoutes } from "../webhooks/apify.js";
+import { coldEmailRoutes } from "../modules/cold-email/routes.js";
 import { sourcingRoutes } from "../modules/sourcing/routes.js";
 import { unifiedRoutes } from "../modules/sourcing/unified/routes.js";
 import { salesRoutingRoutes } from "../modules/sales-routing/routes.js";
@@ -276,6 +277,7 @@ export function createApp(deps: AppDeps): Express {
   app.use("/api", whatsappRoutes({ prisma, services, requireAuth }));
   app.use("/api", aiCallRoutes({ prisma, services, requireAuth }));
   app.use("/api", dialerRoutes({ prisma, services, requireAuth }));
+  app.use("/api", coldEmailRoutes(prisma, services, requireAuth));
   app.use("/api", sourcingRoutes({ services, requireAuth }));
   app.use("/api", unifiedRoutes({ services, requireAuth }));
   app.use("/api", salesRoutingRoutes({ service: services.salesRouting, requireAuth }));
