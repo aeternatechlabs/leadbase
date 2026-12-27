@@ -1,5 +1,6 @@
 import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
 import {
+  Mail,
   BookOpenText,
   BrainCircuit,
   Building2,
@@ -166,6 +167,12 @@ export const settingsSections: NavSection[] = [
         icon: Target,
         // Admins edit the settings; managers and team leads manage their agents here.
         anyPermission: ["sourcing.settings", "sourcing.manage"],
+      },
+      {
+        href: "/settings/cold-email/",
+        label: "Cold email",
+        icon: Mail,
+        permission: "campaigns.manage",
       },
     ],
   },

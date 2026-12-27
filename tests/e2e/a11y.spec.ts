@@ -39,6 +39,12 @@ test.describe("signed-in pages pass axe", () => {
     await expectAccessible(page);
   });
 
+  test("Settings - Cold email", async ({ page }) => {
+    await page.goto("/settings/cold-email/");
+    await expect(page.getByRole("heading", { name: "Cold email", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save draft" })).toBeVisible();
+    await expectAccessible(page);
+  });
   test("users and the invite dialog", async ({ page }) => {
     await page.goto("/settings/users/");
     await expect(page.getByRole("table")).toBeVisible();

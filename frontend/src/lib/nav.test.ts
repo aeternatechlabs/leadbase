@@ -54,6 +54,7 @@ describe("visibleNav", () => {
       "Calls and dialer",
       "AI settings",
       "Lead sourcing",
+      "Cold email",
       "Compliance",
       "Audit log",
       "Integrations",
@@ -80,6 +81,7 @@ describe("visibleNav", () => {
       "Templates",
       "Knowledge base",
     ]);
+    expect(labels(defaultRolePermissions.Manager, settingsSections)).toContain("Cold email");
     // Managers manage their agents in Settings → Lead sourcing.
     expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
   });

@@ -173,6 +173,14 @@ function TasksMobileList({
                     )}
                   >
                     {t.title}
+                    {t.source === "cold_email" && t.sourceRef && (
+                      <Link
+                        className="ml-2 underline"
+                        href={"/cold-email/?reply=" + encodeURIComponent(t.sourceRef)}
+                      >
+                        Read reply
+                      </Link>
+                    )}{" "}
                     {t.source === "website_enquiry" ? (
                       <span className="ml-2 inline-flex align-middle">
                         <Badge tone="warning">Enquiry</Badge>
@@ -583,6 +591,14 @@ export function TasksView() {
                           >
                             {t.title}
                           </span>
+                          {t.source === "cold_email" && t.sourceRef && (
+                            <Link
+                              className="ml-2 underline"
+                              href={"/cold-email/?reply=" + encodeURIComponent(t.sourceRef)}
+                            >
+                              Read reply
+                            </Link>
+                          )}{" "}
                           {t.source === "website_enquiry" ? (
                             <span className="ml-2 inline-flex align-middle">
                               <Badge tone="warning">Enquiry</Badge>
