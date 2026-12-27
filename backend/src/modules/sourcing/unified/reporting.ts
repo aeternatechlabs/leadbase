@@ -24,6 +24,7 @@ import { scopeTeamIds } from "../../access/scope.js";
 import type { AuthContext } from "../../auth/types.js";
 import type { SettingsService } from "../../settings/service.js";
 import { createUnifiedTransitions } from "./transitions.js";
+import { outreachReport, type outreachRangeSchema } from "./outreach.js";
 
 // Unified reporting service (docs/LEADBASE-UNIFIED-WORKFLOW.md §7, §8, §9 phases 4 and 7).
 // Every figure is computed from one canonical predicate for totals, lists and exports.
@@ -140,6 +141,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
   }
 
   return {
+    outreach: (auth: AuthContext, query: z.infer<typeof outreachRangeSchema>) =>
+      outreachReport(prisma, auth, query),
     transitions,
 
     /** Canonical six-bucket inventory (§4.1). All = sum of the six buckets exactly once. */

@@ -70,8 +70,9 @@ export const completedWhere = {
   status: { in: ["closed", "converted"] },
 } satisfies Prisma.ProspectWhereInput;
 
-/** Interested: the outcome Interested or Booked (AI and email results join in O5 and O6). */
+/** Interested: human Interested/Booked, AI booked/callback/transferred, or a qualified email reply. */
 export const interestedOutcomes = ["interested", "booked"] as const;
+export const aiInterestedOutcomes = ["booked", "callback", "transferred"] as const;
 export const interestedWhere = {
   OR: [{ qualifiedAt: { not: null } }, { lastOutcome: { in: [...interestedOutcomes] } }],
 } satisfies Prisma.ProspectWhereInput;
