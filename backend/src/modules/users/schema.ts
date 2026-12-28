@@ -7,6 +7,7 @@ export const updateUserSchema = z
     name: z.string().trim().min(1, "Enter a name.").max(120).optional(),
     roleId: z.string().min(1).optional(),
     teamId: z.string().min(1).nullable().optional(),
+    businessLineIds: z.array(z.string().min(1).max(64)).min(1).max(10).optional(),
     onDuty: z.boolean().optional(),
     mobileE164: z
       .string()

@@ -48,6 +48,7 @@ import { FilterMenu, SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListSortTrigger,
   ListToolbar,
   Pager,
   countSet,
@@ -369,6 +370,9 @@ function CallsMobileList({
                       {formatDuration(c.durationSec)}
                     </span>
                   ) : null}
+                  {visible("language") && c.language ? (
+                    <span>{languageLabels[c.language as Language] ?? c.language}</span>
+                  ) : null}
                   {visible("recording") ? (
                     c.manual ? (
                       <Badge>{MANUAL_CALL_LABEL}</Badge>
@@ -463,7 +467,7 @@ export function CallsView() {
     <>
       <PageHeader
         title="Call history"
-        description="Every team and AI call, with recordings and transcripts. Playback is logged."
+        description="Team and AI calls. Recording playback is logged."
         actions={
           canExport ? (
             <Button variant="secondary" onClick={() => void onExport()}>
@@ -480,14 +484,17 @@ export function CallsView() {
               Search transcripts
             </label>
             <div className="relative">
-              <Search aria-hidden className="absolute left-2.5 top-2.5 size-4 text-text-muted" />
+              <Search
+                aria-hidden
+                className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-text-muted"
+              />
               <Input
                 id="calls-search"
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search transcripts…"
-                className="h-8 w-full pl-8 sm:w-56"
+                className="h-9 w-full pl-9 lg:max-w-sm"
               />
             </div>
           </form>
@@ -599,12 +606,21 @@ export function CallsView() {
                   tags.data.tags.map((t) => ({ value: t.id, label: t.name })),
                 )
               : null}
-            {pick("sort", "Sort", [
-              { value: "createdAt", label: "Oldest first" },
-              { value: "-durationSec", label: "Longest first" },
-              { value: "durationSec", label: "Shortest first" },
-            ])}
           </>
+        }
+        sort={
+          <Select
+            value={url.get("sort") || "-createdAt"}
+            onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
+          >
+            <ListSortTrigger />
+            <SelectContent>
+              <SelectItem value="-createdAt">Newest first</SelectItem>
+              <SelectItem value="createdAt">Oldest first</SelectItem>
+              <SelectItem value="-durationSec">Longest first</SelectItem>
+              <SelectItem value="durationSec">Shortest first</SelectItem>
+            </SelectContent>
+          </Select>
         }
         moreCount={countSet(url, moreKeys)}
         filterCount={countSet(url, [...mainKeys, ...moreKeys])}
@@ -623,7 +639,17 @@ export function CallsView() {
               onApply={url.replaceAll}
               builtIn={builtIn}
             />
-            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+            <ColumnPicker
+              columns={
+                wideList
+                  ? columns
+                  : columns.filter(
+                      (c) => c.id === "duration" || c.id === "recording" || c.id === "language",
+                    )
+              }
+              isVisible={cols.isVisible}
+              onToggle={cols.toggle}
+            />
           </>
         }
       />

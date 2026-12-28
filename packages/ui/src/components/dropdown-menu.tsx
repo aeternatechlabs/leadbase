@@ -18,7 +18,7 @@ export function DropdownMenuContent({
         data-slot="dropdown-menu-content"
         sideOffset={sideOffset}
         className={cn(
-          "z-50 min-w-44 rounded-card border border-border bg-surface p-1 shadow-popover data-[state=open]:animate-pop-in",
+          "z-50 max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-44 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-card border border-border bg-surface p-1 shadow-popover data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}
@@ -35,7 +35,7 @@ export function DropdownMenuItem({
     <MenuPrimitive.Item
       data-slot="dropdown-menu-item"
       className={cn(
-        "flex min-h-8 cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle [&_svg]:size-4 [&_svg]:text-text-muted",
+        "flex min-h-8 max-lg:min-h-11 cursor-default select-none items-center gap-2 rounded-md px-2 py-1.5 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-primary-tint data-[highlighted]:text-primary-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary [&_svg]:size-4 [&_svg]:text-text-muted",
         className,
       )}
       {...props}
@@ -54,7 +54,7 @@ export function DropdownMenuCheckboxItem({
     <MenuPrimitive.CheckboxItem
       data-slot="dropdown-menu-checkbox-item"
       className={cn(
-        "relative flex min-h-8 cursor-default select-none items-center gap-2 rounded-md py-1.5 pl-8 pr-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
+        "relative flex min-h-8 max-lg:min-h-11 cursor-default select-none items-center gap-2 rounded-md py-1.5 pl-8 pr-2 text-sm text-text outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-primary-tint data-[highlighted]:text-primary-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
         className,
       )}
       onSelect={(e) => {

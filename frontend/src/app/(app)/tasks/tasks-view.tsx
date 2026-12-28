@@ -44,6 +44,7 @@ import { FilterMenu, SavedViews, ViewSwitch, downloadFromApi } from "@/component
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListSortTrigger,
   ListToolbar,
   Pager,
   countSet,
@@ -357,7 +358,7 @@ export function TasksView() {
   const status = url.get("status") || "open";
   const assignee = url.get("assignee") || "me";
   // Seeing colleagues' tasks needs more than "own" contact scope (§8.2).
-  const isManager = me ? can(me.permissions, "contacts.read", "team") : false;
+  const isManager = me && !me.user.isGuest ? can(me.permissions, "contacts.read", "team") : false;
   const canExport = me ? can(me.permissions, "data.export") : false;
   const rows = tasks.data?.tasks ?? [];
   const wideList = useMediaQuery("(min-width: 640px)");
@@ -386,7 +387,7 @@ export function TasksView() {
     <>
       <PageHeader
         title="Tasks"
-        description="Follow-ups and callbacks, in IST."
+        description="Follow-ups in IST"
         actions={
           canExport ? (
             <DropdownMenu>
@@ -406,13 +407,38 @@ export function TasksView() {
           ) : undefined
         }
       />
-      <ViewSwitch<string>
-        label="Show tasks"
-        value={view}
-        options={builtInViews.map((v) => ({ value: v.key, label: v.name }))}
-        onChange={(key) => url.replaceAll(builtInViews.find((v) => v.key === key)?.query ?? "")}
-        className="mb-4"
-      />
+      {wideList ? (
+        <ViewSwitch<string>
+          label="Show tasks"
+          value={view}
+          options={builtInViews.map((v) => ({ value: v.key, label: v.name }))}
+          onChange={(key) => url.replaceAll(builtInViews.find((v) => v.key === key)?.query ?? "")}
+          className="mb-4"
+        />
+      ) : (
+        <Select
+          value={view}
+          onValueChange={(key) =>
+            url.replaceAll(builtInViews.find((v) => v.key === key)?.query ?? "")
+          }
+        >
+          <SelectTrigger aria-label="Show tasks" className="mb-2">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {view === "custom" ? (
+              <SelectItem value="custom" disabled>
+                Filtered tasks
+              </SelectItem>
+            ) : null}
+            {builtInViews.map((v) => (
+              <SelectItem key={v.key} value={v.key}>
+                {v.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
 
       <ListToolbar
         search={
@@ -431,7 +457,7 @@ export function TasksView() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Task or contact…"
-                className="h-9 w-full pl-9 sm:w-52"
+                className="h-9 w-full pl-9 lg:max-w-sm"
               />
             </div>
           </form>
@@ -498,26 +524,32 @@ export function TasksView() {
             </Button>
           ) : null
         }
+        sort={
+          <Select
+            value={url.get("sort") || (status === "done" ? "-completedAt" : "dueAt")}
+            onValueChange={(v) => url.set({ sort: v })}
+          >
+            <ListSortTrigger />
+            <SelectContent>
+              <SelectItem value="dueAt">Due soonest first</SelectItem>
+              <SelectItem value="-dueAt">Due latest first</SelectItem>
+              <SelectItem value="-completedAt">Recently completed</SelectItem>
+              <SelectItem value="-createdAt">Newest first</SelectItem>
+              <SelectItem value="title">Title A–Z</SelectItem>
+            </SelectContent>
+          </Select>
+        }
         end={
           <>
-            <Select
-              value={url.get("sort") || (status === "done" ? "-completedAt" : "dueAt")}
-              onValueChange={(v) => url.set({ sort: v })}
-            >
-              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Sort">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="dueAt">Due soonest first</SelectItem>
-                <SelectItem value="-dueAt">Due latest first</SelectItem>
-                <SelectItem value="-completedAt">Recently completed</SelectItem>
-                <SelectItem value="-createdAt">Newest first</SelectItem>
-                <SelectItem value="title">Title A–Z</SelectItem>
-              </SelectContent>
-            </Select>
             {/* The strip above already offers the built-in views, so this menu holds only saved ones. */}
             <SavedViews module="tasks" query={current} onApply={url.replaceAll} />
-            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+            <ColumnPicker
+              columns={
+                wideList ? columns : columns.filter((c) => c.id !== "status" && c.id !== "due")
+              }
+              isVisible={cols.isVisible}
+              onToggle={cols.toggle}
+            />
           </>
         }
       />
@@ -538,7 +570,7 @@ export function TasksView() {
         />
       ) : (
         <>
-          {selection.ids.length ? (
+          {selection.ids.length && !me?.user.isGuest ? (
             <TaskBulkBar ids={selection.ids} onDone={selection.clear} />
           ) : null}
           <div className="overflow-hidden rounded-card border border-border bg-surface shadow-xs">

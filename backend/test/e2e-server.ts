@@ -84,6 +84,7 @@ await prisma.setting.upsert({
   update: {},
 });
 
+await prisma.team.create({ data: { name: "Partner CRM team" } });
 await seedDefaultTags(prisma);
 await seedCallTypes(prisma);
 // One scraped prospect, as Phase 8's Apify import will create them, so the dialer spec can show
@@ -120,11 +121,18 @@ const services = createServices(prisma, {
 const queue = createInlineQueue(() => jobHandlers(services), logger);
 const events = createEventHub(env.DATABASE_URL, logger);
 
-await startMockIdp({ port: 4456, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
+const idp = await startMockIdp({
+  port: 4456,
+  clientId: env.MS_CLIENT_ID,
+  tenantId: env.MS_TENANT_ID,
+});
 const app = createApp({
   env,
   prisma,
   logger,
+  guestDirectory: {
+    invite: (email, returnUrl) => Promise.resolve(idp.provisionGuest(email, returnUrl)),
+  },
   mailer: createOutboxMailer(outbox, env.MAIL_SENDER),
   queue,
   services,

@@ -11,6 +11,9 @@ import { renderEmail, type Mailer } from "../../lib/mailer.js";
 import { currentRequestMeta, getRequestValue, setRequestValue } from "../../lib/request-context.js";
 import { cookieConfig } from "./cookies.js";
 import { authDiagnosticLogger } from "./diagnostics.js";
+import { isDirectoryMember } from "./entra-member.js";
+import { activeGuestLines, validateGuestAccess } from "../access/guest.js";
+import { AppError } from "../../lib/errors.js";
 import {
   isAllowedEmail,
   isMethodAllowed,
@@ -24,6 +27,9 @@ import {
 export type AuthDeps = { env: Env; prisma: PrismaClient; logger: Logger; mailer: Mailer };
 
 const PROFILE_REFUSAL = "auth.profileRefusal";
+const PROFILE_GUEST = "auth.profileGuest";
+const PROFILE_OBJECT_ID = "auth.profileObjectId";
+export const MICROSOFT_INVITE_TOKEN = "auth.microsoftInviteToken";
 
 /** Better Auth endpoints we do not use. Everything else about users goes through our own API. */
 const disabledPaths = [
@@ -105,6 +111,75 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
     return invite;
   }
 
+  async function activateGuest(
+    invite: NonNullable<Awaited<ReturnType<typeof findPendingInvite>>>,
+    oid: string,
+    name: string,
+  ) {
+    return prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"invite:" + invite.email}))`;
+      const existing = await tx.account.findFirst({
+        where: { providerId: "microsoft", accountId: oid },
+        select: { id: true },
+      });
+      if (
+        existing ||
+        (await tx.user.findUnique({ where: { email: invite.email }, select: { id: true } }))
+      )
+        return null;
+      const now = new Date();
+      const accepted = await tx.invite.updateMany({
+        where: {
+          id: invite.id,
+          entraGuestOid: oid,
+          revokedAt: null,
+          acceptedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { acceptedAt: now },
+      });
+      if (accepted.count !== 1) return null;
+      await validateGuestAccess(tx, invite);
+      const user = await tx.user.create({
+        data: {
+          name: name.trim().slice(0, 120) || invite.email,
+          email: invite.email,
+          emailVerified: true,
+          entraGuestOid: oid,
+          roleId: invite.roleId,
+          teamId: invite.teamId,
+          businessLineIds: invite.businessLineIds,
+          sourcingPaused: true,
+          accounts: { create: { providerId: "microsoft", accountId: oid } },
+        },
+      });
+      const meta = currentRequestMeta();
+      await writeAudit(tx, {
+        ...meta,
+        actorId: user.id,
+        action: "invite.accepted",
+        entity: "invite",
+        entityId: invite.id,
+        after: { email: user.email, external: true },
+      });
+      await writeAudit(tx, {
+        ...meta,
+        actorId: user.id,
+        action: "user.created",
+        entity: "user",
+        entityId: user.id,
+        after: {
+          email: user.email,
+          roleId: user.roleId,
+          teamId: user.teamId,
+          businessLineIds: user.businessLineIds,
+          external: true,
+        },
+      });
+      return user;
+    });
+  }
+
   async function notifyBreakGlassUse(userId: string, email: string) {
     const admins = await prisma.user.findMany({
       where: {
@@ -161,8 +236,42 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
         authority: env.MS_AUTHORITY,
         prompt: "select_account",
         disableProfilePhoto: true,
-        mapProfileToUser(profile) {
-          const email = (profile.email ?? profile.preferred_username).toLowerCase();
+        async mapProfileToUser(profile) {
+          const display: { email?: string; preferred_username?: string; name?: string } = profile;
+          const email = (display.email ?? display.preferred_username ?? "").toLowerCase();
+          const oid = profile.oid.toLowerCase();
+          setRequestValue(PROFILE_OBJECT_ID, oid);
+          if (profile.tid === env.MS_TENANT_ID) {
+            const token = getRequestValue(MICROSOFT_INVITE_TOKEN);
+            const invite = typeof token === "string" ? await findPendingInvite(token) : null;
+            if (invite?.entraGuestOid && invite.entraGuestOid !== oid) {
+              setRequestValue(PROFILE_REFUSAL, "invite_email_mismatch");
+              return { email: invite.email, emailVerified: false };
+            }
+            let guest = await prisma.user.findUnique({ where: { entraGuestOid: oid } });
+            if (!guest && invite?.entraGuestOid === oid) {
+              try {
+                guest = await activateGuest(invite, oid, display.name ?? "");
+              } catch (err) {
+                if (!(err instanceof AppError)) throw err;
+              }
+              if (!guest) {
+                setRequestValue(PROFILE_REFUSAL, "guest_access_unavailable");
+                return { email: invite.email, emailVerified: false };
+              }
+            }
+            if (guest) {
+              setRequestValue(PROFILE_GUEST, oid);
+              return { email: guest.email, name: guest.name, emailVerified: true };
+            }
+            // A known guest can never be treated as a company member, including after invite revocation.
+            if (
+              await prisma.invite.findFirst({ where: { entraGuestOid: oid }, select: { id: true } })
+            ) {
+              setRequestValue(PROFILE_REFUSAL, "not_invited");
+              return { email: email || "unknown@invalid.example", emailVerified: false };
+            }
+          }
           // Errors thrown here become a JSON 403 instead of a redirect to the login page, so the
           // decision is recorded and enforced by the account, user and session hooks below.
           const reason: RefusalCode | null =
@@ -173,7 +282,31 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
                 : null;
           setRequestValue(PROFILE_REFUSAL, reason);
           // Accounts from the company tenant on the company domain are verified by Microsoft.
-          return { email, name: profile.name, emailVerified: reason === null };
+          return {
+            email: email || "unknown@invalid.example",
+            name: profile.name,
+            emailVerified: reason === null,
+          };
+        },
+        async getAccountFields(tokens, userInfo) {
+          if (getRequestValue(PROFILE_REFUSAL) || getRequestValue(PROFILE_GUEST)) return {};
+          const oid = getRequestValue(PROFILE_OBJECT_ID);
+          if (typeof oid !== "string") {
+            setRequestValue(PROFILE_REFUSAL, "not_invited");
+            return {};
+          }
+          const linked = await prisma.account.findFirst({
+            where: { providerId: "microsoft", accountId: oid },
+            select: { id: true },
+          });
+          if (
+            !linked &&
+            (!tokens.accessToken ||
+              !userInfo.email ||
+              !(await isDirectoryMember(env, tokens.accessToken, oid, userInfo.email)))
+          )
+            setRequestValue(PROFILE_REFUSAL, "not_invited");
+          return {};
         },
       },
     },
@@ -216,6 +349,15 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
             if (account.providerId !== "microsoft") return;
             const user = await prisma.user.findUnique({ where: { id: account.userId } });
             await enforceProfile(user?.email ?? null, account.userId);
+            if (user?.entraGuestOid || getRequestValue(PROFILE_GUEST))
+              await refuse("invite_email_mismatch", user?.email ?? null, account.userId);
+            const alreadyLinked = await prisma.account.findFirst({
+              where: { userId: account.userId, providerId: "microsoft" },
+              select: { id: true },
+            });
+            if (user?.isBreakGlass) await refuse("method_not_allowed", user.email, user.id);
+            if (alreadyLinked)
+              await refuse("invite_email_mismatch", user?.email ?? null, account.userId);
           },
         },
       },
@@ -226,7 +368,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
             const email = user.email.toLowerCase();
             await enforceProfile(email);
             const invite = await findPendingInvite(ctx?.getCookie(cookies.invite.name));
-            if (!invite) return refuse("not_invited", email);
+            if (!invite || invite.entraGuestOid) return refuse("not_invited", email);
             if (invite.email !== email) return refuse("invite_email_mismatch", email);
             return { data: { ...user, email, roleId: invite.roleId, teamId: invite.teamId } };
           },
@@ -274,10 +416,23 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
       session: {
         create: {
           async before(session, ctx) {
-            const user = await prisma.user.findUnique({ where: { id: session.userId } });
+            const user = await prisma.user.findUnique({
+              where: { id: session.userId },
+              include: { roleRef: { select: { name: true } }, team: { select: { active: true } } },
+            });
             if (!user) return false;
             await enforceProfile(user.email, user.id);
+            const guestOid = getRequestValue(PROFILE_GUEST);
+            if ((user.entraGuestOid ?? undefined) !== guestOid)
+              return refuse("invite_email_mismatch", user.email, user.id);
             if (user.status !== "active") return refuse("account_deactivated", user.email, user.id);
+            if (
+              user.entraGuestOid &&
+              (user.roleRef.name === "Admin" ||
+                !user.team?.active ||
+                !(await activeGuestLines(prisma, user.businessLineIds)).length)
+            )
+              return refuse("guest_access_unavailable", user.email, user.id);
             const method = signInMethodForPath(ctx?.path);
             if (
               !isMethodAllowed(

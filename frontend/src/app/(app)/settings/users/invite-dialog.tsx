@@ -29,6 +29,7 @@ const NO_TEAM = "none";
 
 export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] }) {
   const [open, setOpen] = useState(false);
+  const [external, setExternal] = useState(false);
   const [roleId, setRoleId] = useState("");
   const [teamId, setTeamId] = useState(NO_TEAM);
   // The lines the person sells (owner decision, 4 Dec 2026); none means the default line.
@@ -45,6 +46,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     setOpen(next);
     if (!next) {
       setRoleId("");
+      setExternal(false);
       setTeamId(NO_TEAM);
       setLineIds([]);
       setErrors({});
@@ -61,7 +63,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
   function chooseRole(id: string) {
     setRoleId(id);
     const role = roles.find((r) => r.id === id);
-    if (!role || !worksProspects(role.permissions, role.name)) setLineIds([]);
+    if (!external && (!role || !worksProspects(role.permissions, role.name))) setLineIds([]);
   }
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
@@ -70,14 +72,17 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     const next: Record<string, string | undefined> = {};
     if (!email) next.email = "Enter an email address.";
     if (!roleId) next.roleId = "Choose a role.";
+    if (external && teamId === NO_TEAM) next.teamId = "Choose an active team.";
+    if (external && !lineIds.length) next.businessLineIds = "Choose one or more business lines.";
     setErrors(next);
     if (Object.keys(next).length) return;
     try {
       await invite.mutateAsync({
         email,
         roleId,
+        external,
         teamId: teamId === NO_TEAM ? null : teamId,
-        businessLineIds: sellsProspects ? lineIds : [],
+        businessLineIds: external || sellsProspects ? lineIds : [],
       });
       reset(false);
     } catch (err) {
@@ -110,7 +115,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
             </h3>
             <Field
               id="invite-email"
-              label="Office email"
+              label="Work email"
               hint="Required. They sign in with Microsoft using this address."
               error={errors.email}
             >
@@ -125,6 +130,26 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
                 aria-required
               />
             </Field>
+            <label className="flex items-center gap-2 text-sm">
+              <input
+                type="checkbox"
+                checked={external}
+                onChange={(event) => {
+                  setExternal(event.target.checked);
+                  if (event.target.checked && selectedRole?.name === "Admin") setRoleId("");
+                  if (event.target.checked && !teams.find((team) => team.id === teamId)?.active)
+                    setTeamId(NO_TEAM);
+                  setLineIds([]);
+                }}
+              />
+              Invite as a Microsoft guest
+            </label>
+            {external ? (
+              <p className="text-13 text-text-muted">
+                Guests can use the lead pipeline, linked contacts, and lead tasks within their
+                assigned access.
+              </p>
+            ) : null}
           </section>
           <section
             aria-labelledby="invite-access"
@@ -149,11 +174,13 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
                   <SelectValue placeholder="Choose a role" />
                 </SelectTrigger>
                 <SelectContent>
-                  {roles.map((r) => (
-                    <SelectItem key={r.id} value={r.id}>
-                      {r.name}
-                    </SelectItem>
-                  ))}
+                  {roles
+                    .filter((r) => !external || r.name !== "Admin")
+                    .map((r) => (
+                      <SelectItem key={r.id} value={r.id}>
+                        {r.name}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </Field>
@@ -165,44 +192,61 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
             <h3 id="invite-assign" className="text-sm font-semibold text-text">
               Assignment
             </h3>
-            <Field id="invite-team" label="Team (optional)" error={errors.teamId}>
+            <Field
+              id="invite-team"
+              label={external ? "Team" : "Team (optional)"}
+              error={errors.teamId}
+            >
               <Select value={teamId} onValueChange={setTeamId}>
                 <SelectTrigger id="invite-team">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NO_TEAM}>No team</SelectItem>
-                  {teams.map((t) => (
-                    <SelectItem key={t.id} value={t.id}>
-                      {t.name}
-                    </SelectItem>
-                  ))}
+                  {teams
+                    .filter((t) => !external || t.active)
+                    .map((t) => (
+                      <SelectItem key={t.id} value={t.id}>
+                        {t.name}
+                      </SelectItem>
+                    ))}
                 </SelectContent>
               </Select>
             </Field>
-            {sellsProspects && lines.data?.lines.length ? (
+            {external || (sellsProspects && lines.data?.lines.length) ? (
               <fieldset className="flex flex-col gap-2">
-                <legend className="text-sm font-medium text-text">Business lines (optional)</legend>
+                <legend className="text-sm font-medium text-text">
+                  {external ? "Business lines" : "Business lines (optional)"}
+                </legend>
                 <p className="text-13 text-text-muted">
-                  Shown because this role works prospects. What they sell. They receive prospects
-                  from these lines once they accept and go on duty. None chosen means the default
-                  line.
+                  {external
+                    ? "Choose the business lines this guest can work in."
+                    : "Choose which lines they receive prospects from while on duty. Leaving this empty uses the default line."}
                 </p>
+                {errors.businessLineIds ? (
+                  <p role="alert" className="text-sm text-danger">
+                    {errors.businessLineIds}
+                  </p>
+                ) : null}
                 <div className="flex flex-wrap gap-x-6 gap-y-2">
-                  {lines.data.lines.map((l) => {
-                    const on = lineIds.includes(l.id);
-                    return (
-                      <ChipToggle
-                        key={l.id}
-                        on={on}
-                        onClick={() =>
-                          setLineIds((cur) => (on ? cur.filter((x) => x !== l.id) : [...cur, l.id]))
-                        }
-                      >
-                        {l.name}
-                      </ChipToggle>
-                    );
-                  })}
+                  {lines.data?.lines
+                    .filter((l) => !external || l.active)
+                    .map((l) => {
+                      const on = lineIds.includes(l.id);
+                      return (
+                        <ChipToggle
+                          key={l.id}
+                          on={on}
+                          onClick={() =>
+                            setLineIds((cur) =>
+                              on ? cur.filter((x) => x !== l.id) : [...cur, l.id],
+                            )
+                          }
+                        >
+                          {l.name}
+                        </ChipToggle>
+                      );
+                    })}
                 </div>
               </fieldset>
             ) : null}

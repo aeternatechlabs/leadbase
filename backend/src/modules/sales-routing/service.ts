@@ -22,11 +22,19 @@ const eligibleWhere = {
 };
 
 export function createSalesRoutingService(prisma: PrismaClient) {
-  async function eligible(db: PrismaClient | Tx) {
+  async function eligible(db: PrismaClient | Tx, businessLineId?: string) {
     return db.user.findMany({
-      where: eligibleWhere,
+      where: {
+        ...eligibleWhere,
+        OR: [
+          { entraGuestOid: null },
+          ...(businessLineId
+            ? [{ businessLineIds: { has: businessLineId }, team: { active: true } }]
+            : [{ team: { active: true } }]),
+        ],
+      },
       orderBy: [{ name: "asc" }, { id: "asc" }],
-      select: { id: true, name: true, onDuty: true },
+      select: { id: true, name: true, onDuty: true, entraGuestOid: true, businessLineIds: true },
     });
   }
 
@@ -49,9 +57,8 @@ export function createSalesRoutingService(prisma: PrismaClient) {
           }),
           eligible(tx),
         ]);
-        const eligibleIds = new Set(users.map((user) => user.id));
         return {
-          users,
+          users: users.map(({ id, name, onDuty }) => ({ id, name, onDuty })),
           lines: lines.map((line) => ({
             id: line.id,
             name: line.name,
@@ -60,7 +67,14 @@ export function createSalesRoutingService(prisma: PrismaClient) {
             userIds: line.salesRoutingRule?.userIds ?? [],
             firstResponseHours: line.salesRoutingRule?.firstResponseHours ?? 2,
             warnings: (line.salesRoutingRule?.userIds ?? [])
-              .filter((id) => !eligibleIds.has(id))
+              .filter(
+                (id) =>
+                  !users.some(
+                    (user) =>
+                      user.id === id &&
+                      (!user.entraGuestOid || user.businessLineIds.includes(line.id)),
+                  ),
+              )
               .map((id) => `Selected user ${id} is no longer eligible.`),
           })),
         };
@@ -76,7 +90,7 @@ export function createSalesRoutingService(prisma: PrismaClient) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"sales-routing:" + businessLineId}))`;
         if (!(await tx.businessLine.findUnique({ where: { id: businessLineId } })))
           throw notFound("Business line");
-        const users = await eligible(tx);
+        const users = await eligible(tx, businessLineId);
         const eligibleIds = new Set(users.map((user) => user.id));
         const invalid = input.userIds.filter((id) => !eligibleIds.has(id));
         if (invalid.length)
@@ -114,7 +128,7 @@ export function createSalesRoutingService(prisma: PrismaClient) {
       const rule = await tx.salesRoutingRule.findUnique({ where: { businessLineId } });
       if (!rule)
         throw new AppError("conflict", "Sales routing is not configured for this business line.");
-      const users = await eligible(tx);
+      const users = await eligible(tx, businessLineId);
       const userById = new Map(users.map((user) => [user.id, user]));
       const ownerId = selectAssignee(
         options.keepUnassigned ? "unassigned" : (rule.mode as SalesRoutingMode),
@@ -127,6 +141,7 @@ export function createSalesRoutingService(prisma: PrismaClient) {
         where: {
           status: "active",
           isBreakGlass: false,
+          entraGuestOid: null,
           roleRef: { permissions: { some: { permission: "leads.assign" } } },
         },
         orderBy: { id: "asc" },

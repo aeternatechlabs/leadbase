@@ -1,5 +1,7 @@
 "use client";
 
+import { allowsCharacterShortcut, useCharacterShortcuts } from "@/lib/list-keys";
+
 import {
   can,
   conversationStatusLabels,
@@ -588,12 +590,11 @@ function Thread({
     }
   }
 
-  // "e" closes the conversation (§9), unless the user is typing.
+  const shortcuts = useCharacterShortcuts();
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      if (e.key === "e" && canReply && data && data.conversation.status !== "closed")
+      if (!allowsCharacterShortcut(e)) return;
+      if (e.key === "e" && !e.repeat && canReply && data && data.conversation.status !== "closed")
         void setStatus("closed");
     }
     window.addEventListener("keydown", onKey);
@@ -669,13 +670,16 @@ function Thread({
                   </Button>
                 )}
                 {c.status !== "closed" ? (
-                  <Tooltip content="Close conversation (E)" side="left">
+                  <Tooltip
+                    content={shortcuts ? "Close conversation (E)" : "Close conversation"}
+                    side="left"
+                  >
                     <Button
                       size="icon"
                       variant="ghost"
-                      className="size-8"
+                      className="size-9 max-lg:size-11"
                       onClick={() => void setStatus("closed")}
-                      aria-keyshortcuts="e"
+                      aria-keyshortcuts={shortcuts ? "e" : undefined}
                       aria-label="Close conversation"
                     >
                       <X aria-hidden className="size-4" />
@@ -768,8 +772,7 @@ export function InboxView() {
   // j/k move through the list (§9).
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      const t = e.target as HTMLElement | null;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if (!allowsCharacterShortcut(e)) return;
       if (e.key !== "j" && e.key !== "k") return;
       const i = rows.findIndex((r) => r.id === selected);
       const next = rows[e.key === "j" ? Math.min(rows.length - 1, i + 1) : Math.max(0, i - 1)];
@@ -780,7 +783,7 @@ export function InboxView() {
   });
 
   return (
-    <div className="flex h-[calc(100dvh-4rem)] min-h-0 bg-bg lg:p-4">
+    <div className="flex h-[calc(100dvh-3.5rem)] min-h-0 bg-bg md:h-[calc(100dvh-4rem)] lg:p-4">
       <div
         ref={paneRef}
         className="flex min-h-0 w-full overflow-hidden bg-surface lg:rounded-card lg:border lg:border-border lg:shadow-xs"
@@ -821,7 +824,10 @@ export function InboxView() {
                 className="pl-9"
               />
             </div>
-            <SegmentedControl label="Show conversations" className="w-fit max-w-full">
+            <SegmentedControl
+              label="Show conversations"
+              className="w-fit max-w-full max-[360px]:flex-wrap"
+            >
               {filters.map((f) => (
                 <SegmentedItem
                   key={f.value}

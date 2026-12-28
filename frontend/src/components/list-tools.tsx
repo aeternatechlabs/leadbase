@@ -17,11 +17,14 @@ import {
   DropdownMenuTrigger,
   Field,
   Input,
+  SelectTrigger,
+  SelectValue,
   cn,
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowUpDown,
   Ban,
   ChevronDown,
   ChevronLeft,
@@ -271,12 +274,26 @@ export function countSet(url: { get: (key: string) => string }, keys: readonly s
   return keys.filter((k) => url.get(k)).length;
 }
 
-/**
- * The filter bar above every list (§12): search, the main filters inline, and the rest behind
- * "More filters" so the bar stays one row. On phones the main filters join them behind one
- * "Filters" button. The panel starts open when one of its filters is already set, so a filter
- * restored from the URL or a saved view is always visible.
- */
+/** Preserve the selected sort description even when the visible label is compact. */
+export function ListSortTrigger({ label = "Sort", active }: { label?: string; active?: boolean }) {
+  const valueId = useId();
+  return (
+    <SelectTrigger
+      aria-label={label}
+      aria-describedby={valueId}
+      data-active={active}
+      className="h-9 w-auto max-w-64 gap-1.5 px-2 text-sm sm:min-w-32 sm:px-3"
+    >
+      <ArrowUpDown aria-hidden className="hidden min-[360px]:block sm:hidden size-4" />
+      <span className="sm:hidden">Sort</span>
+      <span id={valueId} className="max-sm:sr-only">
+        <SelectValue />
+      </span>
+    </SelectTrigger>
+  );
+}
+
+/** Keep search and sorting near the results. View settings expand in place on narrow screens. */
 export function ListToolbar({
   search,
   filters,
@@ -284,74 +301,96 @@ export function ListToolbar({
   moreCount = 0,
   filterCount = 0,
   clear,
+  sort,
   end,
 }: {
   search: ReactNode;
   filters?: ReactNode;
   more?: ReactNode;
-  /** Active filters inside the More filters panel. */
   moreCount?: number;
-  /** All active filters, shown on the phone-size Filters button. */
   filterCount?: number;
   clear?: ReactNode;
+  sort?: ReactNode;
   end?: ReactNode;
 }) {
   const panelId = useId();
+  const optionsId = useId();
   const [open, setOpen] = useState(moreCount > 0);
-  const hasPanel = !!filters || !!more;
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const desktop = useMediaQuery("(min-width: 1024px)");
+  const count = desktop ? moreCount : filterCount;
+  const expandable = more || (!desktop && filters);
+  const toggle = expandable ? (
+    <Button
+      variant="filter"
+      size="sm"
+      className="max-sm:px-2.5"
+      data-active={count > 0}
+      aria-expanded={open}
+      aria-controls={panelId}
+      onClick={() => setOpen(!open)}
+    >
+      <SlidersHorizontal aria-hidden />
+      {desktop ? "More filters" : "Filters"}
+      {count > 0 ? (
+        <span className="rounded-full bg-primary-tint px-1.5 text-xs text-primary">{count}</span>
+      ) : null}
+    </Button>
+  ) : null;
   return (
-    <div className="mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
-      {/* Tier one: search on the left, the view and column controls on the right. */}
-      <div className="flex flex-col gap-3 md:flex-row md:items-center">
-        <div className="min-w-0 flex-1">{search}</div>
-        {end ? (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{end}</div>
+    <div className="mb-3 min-w-0 md:mb-4 lg:rounded-card lg:border lg:border-border lg:bg-surface lg:p-3">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="min-w-0 basis-full sm:flex-1">{search}</div>
+        {!desktop ? toggle : null}
+        {sort}
+        {desktop ? (
+          end
+        ) : end ? (
+          <Button
+            variant="filter"
+            size="sm"
+            className="ml-auto max-sm:px-2.5"
+            aria-label="View options"
+            aria-expanded={optionsOpen}
+            aria-controls={optionsId}
+            onClick={() => setOptionsOpen(!optionsOpen)}
+          >
+            <Columns3 aria-hidden className="hidden min-[360px]:block" />
+            <span className="sm:hidden">Options</span>
+            <span className="hidden sm:inline">View options</span>
+          </Button>
         ) : null}
+        {!desktop ? clear : null}
       </div>
-      {/* Tier two: the filters, beside the list they narrow. On phones they open on demand. */}
-
-      {hasPanel ? (
-        <div className="grid min-w-0 gap-3 border-t border-border pt-4">
-          <div className="flex min-w-0 flex-wrap items-center gap-3">
-            {desktop ? (
-              <div className="flex min-w-0 flex-wrap items-center gap-3">{filters}</div>
-            ) : null}
-            {!desktop || more ? (
-              <Button
-                variant="filter"
-                size="sm"
-                data-active={(desktop ? moreCount : filterCount) > 0}
-                aria-expanded={open}
-                aria-controls={panelId}
-                onClick={() => setOpen((value) => !value)}
-              >
-                <SlidersHorizontal aria-hidden />
-                {desktop ? "More filters" : "Filters"}
-                {(desktop ? moreCount : filterCount) > 0 ? (
-                  <span className="rounded-full bg-primary-tint px-1.5 text-xs text-primary">
-                    {desktop ? moreCount : filterCount}
-                  </span>
-                ) : null}
-              </Button>
-            ) : null}
-            {clear ? <div className="ml-auto">{clear}</div> : null}
+      {!desktop && end ? (
+        <Collapse id={optionsId} open={optionsOpen}>
+          <div
+            role="group"
+            aria-label="View options"
+            className="flex flex-wrap items-center gap-2 px-1 pt-3 pb-1"
+          >
+            {end}
           </div>
-          {more || (!desktop && filters) ? (
-            <Collapse id={panelId} open={open} className={open ? undefined : "-mb-3"}>
-              <div
-                role="group"
-                aria-label={desktop ? "More filters" : "Filters"}
-                className="flex flex-wrap items-end gap-3 rounded-input bg-subtle p-4"
-              >
-                {desktop ? null : filters}
-                {more}
-              </div>
-            </Collapse>
-          ) : null}
+        </Collapse>
+      ) : null}
+      {desktop && (filters || toggle || clear) ? (
+        <div className="mt-3 flex min-w-0 flex-wrap items-center gap-2 border-t border-border pt-3">
+          {filters}
+          {toggle}
+          {clear ? <div className="ml-auto">{clear}</div> : null}
         </div>
-      ) : clear ? (
-        <div className="flex justify-end border-t border-border pt-2">{clear}</div>
+      ) : null}
+      {expandable ? (
+        <Collapse id={panelId} open={open}>
+          <div
+            role="group"
+            aria-label={desktop ? "More filters" : "Filters"}
+            className="mt-3 flex flex-wrap items-end gap-2 rounded-input border border-border bg-surface p-3 lg:border-0 lg:bg-subtle"
+          >
+            {desktop ? null : filters}
+            {more}
+          </div>
+        </Collapse>
       ) : null}
     </div>
   );

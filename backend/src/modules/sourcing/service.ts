@@ -196,6 +196,12 @@ export const agentRole = {
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
 
+// Guest roles may work CRM leads. Prospect assignment has separate workflows.
+const prospectAgentFilter = {
+  entraGuestOid: null,
+  roleRef: agentRole,
+} satisfies Prisma.UserWhereInput;
+
 /**
  * A place's pincode, state and district (OUTREACH-BLUEPRINT §3.4, §3.6). The district comes from
  * the pincode directory; a pincode in another state than the one Apify gave is ignored.
@@ -1147,7 +1153,7 @@ export function createSourcingService(
       where: {
         teamId: { in: Array.isArray(teamIds) ? teamIds : [teamIds] },
         status: "active",
-        roleRef: agentRole,
+        ...prospectAgentFilter,
       },
       select: { businessLineIds: true },
     });
@@ -1252,6 +1258,7 @@ export function createSourcingService(
             teamId: user.teamId,
             id: { notIn: [userId, ...(toId ? [toId] : [])] },
             status: "active",
+            entraGuestOid: null,
             roleRef: { name: TEAM_LEAD },
           },
           orderBy: { name: "asc" },
@@ -1259,7 +1266,10 @@ export function createSourcingService(
         })
       : [];
     const chosen = toId
-      ? await db.user.findUnique({ where: { id: toId }, select: { businessLineIds: true } })
+      ? await db.user.findFirst({
+          where: { id: toId, ...prospectAgentFilter },
+          select: { businessLineIds: true },
+        })
       : null;
     const chosenLines = chosen ? new Set(linesOf(chosen, s)) : null;
     const back: string[] = [];
@@ -1346,7 +1356,7 @@ export function createSourcingService(
       where: {
         status: "active",
         isBreakGlass: false,
-        roleRef: agentRole,
+        ...prospectAgentFilter,
         ...(teamId ? { teamId: Array.isArray(teamId) ? { in: teamId } : teamId } : {}),
       },
       select: { id: true, name: true, onDuty: true, sourcingPaused: true },
@@ -1376,7 +1386,7 @@ export function createSourcingService(
         OR: [{ teamId: null }, { teamId: { notIn: strictTeams } }],
         sourcingPaused: false,
         isBreakGlass: false,
-        roleRef: agentRole,
+        ...prospectAgentFilter,
       },
       select: {
         id: true,
@@ -4009,7 +4019,7 @@ export function createSourcingService(
         where: {
           status: "active",
           isBreakGlass: false,
-          roleRef: agentRole,
+          ...prospectAgentFilter,
           ...(m === "all"
             ? {}
             : m.teamIds.length
@@ -4125,7 +4135,12 @@ export function createSourcingService(
     async updateProfile(auth: AuthContext, id: string, input: ProfileInput, meta: AuditMeta) {
       const m = manageScope(auth);
       const before = await prisma.user.findFirst({
-        where: { id, status: "active", isBreakGlass: false, roleRef: agentRole },
+        where: {
+          id,
+          status: "active",
+          isBreakGlass: false,
+          ...prospectAgentFilter,
+        },
         select: { teamId: true, workingLanguages: true, ...profileSelect },
       });
       if (!before || !m || (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId))))
@@ -6730,7 +6745,7 @@ export function createSourcingService(
           where: {
             id: input.ownerId,
             status: "active",
-            roleRef: agentRole,
+            ...prospectAgentFilter,
             ...(m === "all" || !m ? {} : { teamId: { in: m.teamIds } }),
           },
           select: { name: true, ...profileSelect },
@@ -7339,7 +7354,7 @@ export function createSourcingService(
           status: "active",
           sourcingPaused: false,
           isBreakGlass: false,
-          roleRef: agentRole,
+          ...prospectAgentFilter,
           ...(scope === "all" ? {} : { teamId: { in: scope.teamIds } }),
         },
         include: { roleRef: { select: { name: true } } },
@@ -7409,7 +7424,7 @@ export function createSourcingService(
             status: "active",
             sourcingPaused: false,
             isBreakGlass: false,
-            roleRef: agentRole,
+            ...prospectAgentFilter,
             // A team lead assigns only to people in their own and managed teams.
             ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
           },
@@ -7546,7 +7561,7 @@ export function createSourcingService(
           status: "active",
           isBreakGlass: false,
           sourcingPaused: false,
-          roleRef: agentRole,
+          ...prospectAgentFilter,
           ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
         },
         orderBy: { name: "asc" },
@@ -7610,7 +7625,7 @@ export function createSourcingService(
           where: {
             id: input.ownerId,
             status: "active",
-            roleRef: agentRole,
+            ...prospectAgentFilter,
             ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
           },
           select: { id: true, businessLineIds: true },
@@ -9236,7 +9251,7 @@ export function createSourcingService(
           id: input.userId,
           status: "active",
           isBreakGlass: false,
-          roleRef: agentRole,
+          ...prospectAgentFilter,
           ...(m === "all" ? {} : { teamId: { in: m.teamIds } }),
         },
         select: {

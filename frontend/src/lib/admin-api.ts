@@ -38,6 +38,8 @@ export type User = {
   onDuty: boolean;
   mobileE164: string | null;
   isBreakGlass: boolean;
+  isGuest: boolean;
+  businessLineIds: string[];
   lastSignInAt: string | null;
   role: { id: string; name: string };
   team: { id: string; name: string } | null;
@@ -123,6 +125,7 @@ export const adminApi = {
     roleId: string;
     teamId?: string | null;
     businessLineIds?: string[];
+    external?: boolean;
   }) => api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
   revokeInvite: (id: string) => api(`/api/invites/${id}/revoke`, { method: "POST" }),
   updateUser: ({
@@ -133,6 +136,7 @@ export const adminApi = {
     roleId?: string;
     teamId?: string | null;
     onDuty?: boolean;
+    businessLineIds?: string[];
     /** Who takes the follow-ups when the new role does not work prospects */
     handOverTo?: string | null;
   }) => api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),

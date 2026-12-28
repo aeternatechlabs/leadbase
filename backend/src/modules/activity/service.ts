@@ -9,6 +9,7 @@ import {
   assertInScope,
   contactOwnerWhere,
   inScope,
+  ownerWhere,
   requireScope,
   scopeFor,
 } from "../access/scope.js";
@@ -226,6 +227,18 @@ const taskInclude = {
  * The tasks a user may see (§8.2): their own, plus tasks on contacts inside their contact read
  * scope. Then the list filters (§12) narrow that set.
  */
+export function guestTaskWhere(auth: AuthContext): Prisma.TaskWhereInput {
+  const leadScope = scopeFor(auth, "leads.read");
+  const contactScope = scopeFor(auth, "contacts.read");
+  if (!leadScope || !contactScope) return { id: { in: [] } };
+  return {
+    assigneeId: auth.user.id,
+    prospectId: null,
+    lead: ownerWhere(auth, leadScope),
+    contact: { mergedIntoId: null, AND: [contactOwnerWhere(auth, contactScope)] },
+  };
+}
+
 export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.TaskWhereInput {
   const readScope = scopeFor(auth, "contacts.read");
   const visible: Prisma.TaskWhereInput = readScope
@@ -236,7 +249,7 @@ export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.Task
         ],
       }
     : { assigneeId: auth.user.id };
-  const and: Prisma.TaskWhereInput[] = [visible];
+  const and: Prisma.TaskWhereInput[] = [auth.user.isGuest ? guestTaskWhere(auth) : visible];
 
   const assignee = q.assignee ?? "me";
   if (assignee === "me") and.push({ assigneeId: auth.user.id });
@@ -328,9 +341,27 @@ export function createActivityService(
     },
 
     async createTask(auth: AuthContext, input: z.infer<typeof createTaskSchema>, meta: AuditMeta) {
-      const contact = await contactFor(auth, input.contactId, input.leadId);
       const assigneeId = input.assigneeId ?? auth.user.id;
+      if (auth.user.isGuest) {
+        if (assigneeId !== auth.user.id)
+          throw new AppError("forbidden", "Guests can create tasks for themselves.");
+        const scope = requireScope(auth, "leads.write");
+        const contactScope = requireScope(auth, "contacts.read");
+        if (
+          !input.leadId ||
+          !(await prisma.lead.count({
+            where: {
+              id: input.leadId,
+              contactId: input.contactId,
+              ...ownerWhere(auth, scope),
+              contact: { mergedIntoId: null, AND: [contactOwnerWhere(auth, contactScope)] },
+            },
+          }))
+        )
+          throw notFound("Lead");
+      }
       if (assigneeId !== auth.user.id) {
+        const contact = await contactFor(auth, input.contactId, input.leadId);
         // Giving work to someone else is an assignment (§8.2).
         assertInScope(auth, "contacts.assign", contact);
         const active = await prisma.user.count({ where: { id: assigneeId, status: "active" } });
@@ -339,6 +370,8 @@ export function createActivityService(
             assigneeId: ["Choose an active colleague."],
           });
       }
+      if (!auth.user.isGuest && assigneeId === auth.user.id)
+        await contactFor(auth, input.contactId, input.leadId);
       return prisma.$transaction(async (tx) => {
         const task = await tx.task.create({
           data: {
@@ -369,8 +402,9 @@ export function createActivityService(
       input: z.infer<typeof updateTaskSchema>,
       meta: AuditMeta,
     ) {
-      const task = await prisma.task.findUnique({
-        where: { id },
+      const scope = auth.user.isGuest ? guestTaskWhere(auth) : {};
+      const task = await prisma.task.findFirst({
+        where: { id, AND: [scope] },
         include: { contact: { include: { owner: { select: { teamId: true } } } } },
       });
       if (!task) throw notFound("Task");
@@ -384,7 +418,7 @@ export function createActivityService(
       return prisma.$transaction(async (tx) => {
         if (input.status === "done" && task.status === "open") await afterInfoSent(tx, task);
         const after = await tx.task.update({
-          where: { id },
+          where: { id, AND: [scope] },
           data: {
             ...(input.title ? { title: input.title } : {}),
             ...(input.dueAt ? { dueAt: new Date(input.dueAt), dueNotifiedAt: null } : {}),
@@ -420,8 +454,13 @@ export function createActivityService(
 
     async listTasks(auth: AuthContext, q: TaskQuery) {
       if (q.contactId) {
-        const c = await prisma.contact.findUnique({
-          where: { id: q.contactId },
+        const c = await prisma.contact.findFirst({
+          where: {
+            id: q.contactId,
+            ...(auth.user.isGuest
+              ? contactOwnerWhere(auth, requireScope(auth, "contacts.read"))
+              : {}),
+          },
           include: { owner: { select: { teamId: true } } },
         });
         if (!c) throw notFound("Contact");

@@ -9,14 +9,22 @@ A failed backend deploy rolls itself back. If the migration, the seed, the conta
 Use this when a release deployed fine but misbehaves. In the browser terminal:
 
 ```bash
+sudo bash -euo pipefail <<'BASH'
 cd /opt/leadbase
-cat state/release.env state/previous.env            # live, then previous
-sudo cp state/previous.env state/release.env
-sudo docker compose -p leadbase -f docker-compose.yml --env-file state/release.env up -d --no-deps leadbase-api leadbase-worker
+source bin/lib.sh
+exec 9>state/deploy.lock
+flock -n 9 || die "another deploy is running"
+target=$(sed -n 's/^LEADBASE_IMAGE=//p' state/previous.env)
+prepare_guest_rollback "$target" || die "Guest rollback check failed. Do not start the previous image."
+cp state/previous.env state/release.env
+dc up -d --no-deps leadbase-api leadbase-worker
+BASH
 curl -s http://127.0.0.1:4000/ready
 ```
 
 Then revert the bad change with a PR to `main`, so the next deploy doesn't bring it back. To go back further than one release, revert on `main` and let the deploy build it.
+
+Before enabling Entra guest onboarding, install the updated server scripts from `infra/`. A rollback to an image without guest controls stops the API and worker, suspends guest accounts and revokes guest sessions and pending invitations. After a guest-aware release is restored, review and reactivate guests and resend pending invitations from Settings. Employee accounts and sessions are unaffected.
 
 ## Frontend
 

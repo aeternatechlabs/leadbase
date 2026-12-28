@@ -46,6 +46,8 @@ model User {
   mobileE164       String?
   /// The single local password + TOTP account for Microsoft outages (§8.1).
   isBreakGlass     Boolean         @default(false)
+  /// Object ID of the B2B guest in the Leadbase Entra tenant.
+  entraGuestOid    String?         @unique
   lastSignInAt     DateTime?
   deactivatedAt    DateTime?
   // Better Auth admin plugin
@@ -176,6 +178,7 @@ model TeamManager {
 model Invite {
   id              String    @id @default(cuid())
   email           String
+  entraGuestOid   String?
   roleId          String
   teamId          String?
   /// SHA-256 of the token sent by email; the token itself is never stored.
@@ -193,6 +196,7 @@ model Invite {
   invitedBy       User      @relation("InvitedBy", fields: [invitedById], references: [id])
 
   @@index([email])
+  @@index([entraGuestOid])
   @@map("invites")
 }
 

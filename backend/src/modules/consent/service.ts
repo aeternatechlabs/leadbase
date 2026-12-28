@@ -28,9 +28,9 @@ export type ConsentEvidence = {
 };
 
 export function createConsentService(prisma: PrismaClient, settings: SettingsService) {
-  async function existing(tx: Tx, contactId: string) {
+  async function existing(tx: Tx, contactId: string, leadId?: string) {
     return tx.consent.findMany({
-      where: { contactId },
+      where: { contactId, leadId },
       select: {
         id: true,
         channel: true,
@@ -160,9 +160,21 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
     },
 
     /** A lead stage change that starts a longer basis (§3.1). */
-    async applyStage(tx: Tx, contactId: string, stage: LeadStage, at: Date, leadId: string) {
+    async applyStage(
+      tx: Tx,
+      contactId: string,
+      stage: LeadStage,
+      at: Date,
+      leadId: string,
+      leadOnly = false,
+    ) {
       const rules = await settings.compliance(tx);
-      const upgrades = stageUpgrades(stage, await existing(tx, contactId), at, rules);
+      const upgrades = stageUpgrades(
+        stage,
+        await existing(tx, contactId, leadOnly ? leadId : undefined),
+        at,
+        rules,
+      );
       for (const u of upgrades) {
         await tx.consent.update({
           where: { id: u.id },
@@ -330,9 +342,10 @@ export function createConsentService(prisma: PrismaClient, settings: SettingsSer
     async badges(
       db: PrismaClient | Tx,
       contactId: string,
+      leadIds?: string[],
     ): Promise<Record<ConsentChannel, ChannelStatus>> {
       const list = await db.consent.findMany({
-        where: { contactId },
+        where: { contactId, ...(leadIds ? { leadId: { in: leadIds } } : {}) },
         select: {
           id: true,
           channel: true,

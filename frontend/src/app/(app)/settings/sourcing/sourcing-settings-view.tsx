@@ -1590,10 +1590,9 @@ function WorkClock() {
           </button>
         </p>
       ) : (
-        <div
-          className="mt-3 h-10 animate-pulse rounded-input bg-subtle"
-          aria-label="Loading work clock"
-        />
+        <div className="mt-3 h-10 animate-pulse rounded-input bg-subtle" role="status">
+          <span className="sr-only">Loading work clock</span>
+        </div>
       )}
     </section>
   );

@@ -13,7 +13,6 @@ import {
   Button,
   Checkbox,
   DropdownMenu,
-  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
@@ -53,7 +52,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Columns3,
   Download,
   FileUp,
   KanbanSquare,
@@ -64,11 +62,11 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FilterMenu, SavedViews, StageBadge, ViewSwitch, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
-import { ListToolbar, countSet } from "@/components/list-tools";
+import { ColumnPicker, ListSortTrigger, ListToolbar, countSet } from "@/components/list-tools";
 import { toastError } from "@/lib/admin-api";
 import { callApi } from "@/lib/ai-calls-api";
 import { API_URL } from "@/lib/api";
@@ -77,6 +75,7 @@ import { crmApi, useAgents, useLeadCounts, useLeads, useTags, type LeadRow } fro
 import { useBusinessLines } from "@/lib/sourcing-api";
 import { formatDate, formatPhone, servicesLabel, sourceLabel, stageLabel } from "@/lib/format";
 import { useListKeys } from "@/lib/list-keys";
+import { useMediaQuery } from "@/lib/use-media";
 import { useUrlState } from "@/lib/url-state";
 import { NewLeadDialog } from "./new-lead-dialog";
 
@@ -96,10 +95,8 @@ const optionalColumns = [
   { id: "created", label: "Created" },
 ] as const;
 
-/** The pipeline shown on the board, in order (§10). Nurture and Do not contact stay in the table. */
-/** "1 lead" or "12 leads" in your view. */
 function leadCountLabel(n: number): string {
-  return `${n} ${n === 1 ? "lead" : "leads"} in your view`;
+  return `${n} ${n === 1 ? "lead" : "leads"}`;
 }
 
 /** Every stage of every line, in order, for the stage filter and bulk move (§10). */
@@ -133,9 +130,11 @@ function SortHeader({
   return (
     <button
       type="button"
-      onClick={() => onSort(active && !desc ? `-${field}` : field)}
-      className="inline-flex items-center gap-1 hover:text-text"
-      aria-label={`Sort by ${label}${active ? (desc ? ", sorted newest first" : ", sorted ascending") : ""}`}
+      onClick={() =>
+        onSort(active && !desc ? (field === "stage" ? "-createdAt" : `-${field}`) : field)
+      }
+      className="inline-flex min-h-9 items-center gap-1 font-semibold hover:text-text max-lg:min-h-11"
+      aria-label={active && field === "stage" ? "Clear Stage sort" : `Sort by ${label}`}
     >
       {label}
       {active ? (
@@ -202,7 +201,7 @@ function LeadsTable({
                 href={`/leads/detail/?id=${row.original.id}`}
                 data-row-link
                 title={row.original.contact.name}
-                className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-40 lg:max-w-56"
               >
                 {row.original.contact.name}
               </Link>
@@ -213,6 +212,13 @@ function LeadsTable({
           id: "stage",
           header: () => <SortHeader label="Stage" field="stage" sort={sort} onSort={onSort} />,
           cell: ({ row }) => <StageBadge stage={row.original.stage} />,
+        }),
+        helper.display({
+          id: "next",
+          header: () => (
+            <SortHeader label="Next action" field="nextActionAt" sort={sort} onSort={onSort} />
+          ),
+          cell: ({ row }) => formatDate(row.original.nextActionAt),
         }),
         helper.display({
           id: "owner",
@@ -247,13 +253,6 @@ function LeadsTable({
           cell: ({ row }) => sourceLabel(row.original.source),
         }),
         helper.display({
-          id: "next",
-          header: () => (
-            <SortHeader label="Next action" field="nextActionAt" sort={sort} onSort={onSort} />
-          ),
-          cell: ({ row }) => formatDate(row.original.nextActionAt),
-        }),
-        helper.display({
           id: "created",
           header: () => (
             <SortHeader label="Created" field="createdAt" sort={sort} onSort={onSort} />
@@ -281,7 +280,21 @@ function LeadsTable({
         {table.getHeaderGroups().map((group) => (
           <TableRow key={group.id} className="hover:bg-transparent">
             {group.headers.map((header) => (
-              <TableHead key={header.id} pin={leadPin(header.column.id)}>
+              <TableHead
+                key={header.id}
+                pin={leadPin(header.column.id)}
+                aria-sort={
+                  (header.column.id === "next"
+                    ? "nextActionAt"
+                    : header.column.id === "created"
+                      ? "createdAt"
+                      : header.column.id) === sort.replace(/^-/, "")
+                    ? sort.startsWith("-")
+                      ? "descending"
+                      : "ascending"
+                    : undefined
+                }
+              >
                 {header.isPlaceholder ? null : <table.FlexRender header={header} />}
               </TableHead>
             ))}
@@ -300,19 +313,6 @@ function LeadsTable({
         ))}
       </TableBody>
     </Table>
-  );
-}
-
-/** True at 640 px and wider, where the full table fits. Below that, leads show as a divided list. */
-function useWideList(): boolean {
-  return useSyncExternalStore(
-    (onChange) => {
-      const mq = window.matchMedia("(min-width: 640px)");
-      mq.addEventListener("change", onChange);
-      return () => mq.removeEventListener("change", onChange);
-    },
-    () => window.matchMedia("(min-width: 640px)").matches,
-    () => true,
   );
 }
 
@@ -354,22 +354,32 @@ function LeadsMobileList({
                   <Link
                     href={`/leads/detail/?id=${lead.id}`}
                     data-row-link
-                    className="break-words text-sm font-semibold text-text hover:text-primary hover:underline"
+                    className="min-w-0 break-words text-base font-semibold text-text hover:text-primary hover:underline"
                   >
                     {lead.contact.name}
                   </Link>
                   <StageBadge stage={lead.stage} />
                 </div>
                 <p className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-13 text-text-muted">
-                  <span className="font-mono text-text">{formatPhone(lead.contact.phone)}</span>
-                  <span>{lead.owner?.name ?? "Unassigned"}</span>
-                  <span>Next: {formatDate(lead.nextActionAt)}</span>
+                  <span className="font-medium text-text">
+                    {lead.nextActionAt
+                      ? `Next: ${formatDate(lead.nextActionAt)}`
+                      : "No next action"}
+                  </span>
+                  <span className="min-w-0 break-words">{lead.owner?.name ?? "Unassigned"}</span>
+                  {lead.contact.phone ? (
+                    <span className="font-mono">{formatPhone(lead.contact.phone)}</span>
+                  ) : null}
                 </p>
               </div>
             </div>
-            <details className="group mt-1 pl-11">
+            <details className="group pl-14">
               <summary className="inline-flex min-h-11 cursor-pointer items-center text-13 font-medium text-primary">
-                Details
+                Details{" "}
+                <ChevronDown
+                  aria-hidden
+                  className="ml-1 size-4 group-open:rotate-180 motion-safe:transition-transform"
+                />
               </summary>
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 pt-1 text-13">
                 <dt className="text-text-muted">Company</dt>
@@ -750,7 +760,7 @@ export function LeadsView() {
   const [visibility, setVisibility] = useState<ColumnVisibilityState>(readVisibility);
   const q = url.get("q");
   const [search, setSearch] = useState(q);
-  const wideList = useWideList();
+  const wideList = useMediaQuery("(min-width: 640px)");
   useListKeys();
 
   // When the URL changes (a saved view, a shared link, the top-bar search), the search box follows
@@ -804,17 +814,17 @@ export function LeadsView() {
         description={
           counts.data
             ? leadCountLabel(Object.values(counts.data.counts).reduce((a, b) => a + (b ?? 0), 0))
-            : "Every enquiry, from first contact to won or lost."
+            : "Loading leads…"
         }
         actions={
           <>
             {canWrite ? <NewLeadDialog /> : null}
-            {canExport || canWrite ? (
+            {canExport || (canWrite && !me?.user.isGuest) ? (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
-                  <Button variant="secondary">
+                  <Button variant="secondary" aria-label="More" className="max-sm:w-11 max-sm:px-0">
                     <MoreHorizontal aria-hidden />
-                    More
+                    <span className="max-sm:sr-only">More</span>
                   </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" className="w-52">
@@ -843,6 +853,22 @@ export function LeadsView() {
       />
 
       <ListToolbar
+        sort={
+          !wideList && view === "table" ? (
+            <Select value={sort} onValueChange={(value) => url.set({ sort: value })}>
+              <ListSortTrigger label="Sort leads" active={sort !== "-createdAt"} />
+              <SelectContent>
+                <SelectItem value="-createdAt">Newest first</SelectItem>
+                <SelectItem value="createdAt">Oldest first</SelectItem>
+                <SelectItem value="nextActionAt">Next action, earliest first</SelectItem>
+                <SelectItem value="-nextActionAt">Next action, latest first</SelectItem>
+                <SelectItem value="name">Name A–Z</SelectItem>
+                <SelectItem value="-name">Name Z–A</SelectItem>
+                <SelectItem value="stage">Stage</SelectItem>
+              </SelectContent>
+            </Select>
+          ) : null
+        }
         search={
           <form role="search" onSubmit={onSearch}>
             <label htmlFor="leads-search" className="sr-only">
@@ -859,7 +885,7 @@ export function LeadsView() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name, phone, email…"
-                className="h-9 w-full pl-9 sm:w-56"
+                className="h-9 w-full pl-9 lg:max-w-sm"
               />
             </div>
           </form>
@@ -945,7 +971,7 @@ export function LeadsView() {
           </>
         }
         moreCount={countSet(url, ["service", "tag"])}
-        filterCount={countSet(url, ["stage", "owner", "source", "service", "tag"])}
+        filterCount={countSet(url, ["stage", "line", "owner", "source", "service", "tag"])}
         clear={
           filtered ? (
             <Button
@@ -966,26 +992,12 @@ export function LeadsView() {
                 url.replaceAll(view === "board" ? (q ? `${q}&view=board` : "view=board") : q)
               }
             />
-            {view === "table" ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <Button variant="filter" size="sm">
-                    <Columns3 aria-hidden />
-                    Columns
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
-                  {optionalColumns.map((c) => (
-                    <DropdownMenuCheckboxItem
-                      key={c.id}
-                      checked={visibility[c.id] !== false}
-                      onCheckedChange={(on) => toggleColumn(c.id, on === true)}
-                    >
-                      {c.label}
-                    </DropdownMenuCheckboxItem>
-                  ))}
-                </DropdownMenuContent>
-              </DropdownMenu>
+            {view === "table" && wideList ? (
+              <ColumnPicker
+                columns={optionalColumns}
+                isVisible={(id) => visibility[id] !== false}
+                onToggle={toggleColumn}
+              />
             ) : null}
             <ViewSwitch
               label="Show leads as"
@@ -1025,7 +1037,9 @@ export function LeadsView() {
         />
       ) : (
         <>
-          {ids.length ? <BulkBar ids={ids} onDone={() => setSelection({})} /> : null}
+          {ids.length && !me?.user.isGuest ? (
+            <BulkBar ids={ids} onDone={() => setSelection({})} />
+          ) : null}
           <div className="overflow-hidden rounded-card border border-border bg-surface shadow-xs">
             {wideList ? (
               <LeadsTable

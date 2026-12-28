@@ -33,6 +33,7 @@ import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListSortTrigger,
   ListToolbar,
   Pager,
   countSet,
@@ -192,7 +193,9 @@ export function CompaniesView() {
     <>
       <PageHeader
         title="Companies"
-        description="Organisations your contacts work for, with their people and leads."
+        description={
+          companies.data ? `${total} ${total === 1 ? "company" : "companies"}` : undefined
+        }
         actions={
           canExport ? (
             <DropdownMenu>
@@ -229,7 +232,7 @@ export function CompaniesView() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name or website…"
-                className="h-9 w-full pl-9 sm:w-56"
+                className="h-9 w-full pl-9 lg:max-w-sm"
               />
             </div>
           </form>
@@ -294,22 +297,22 @@ export function CompaniesView() {
             </Button>
           ) : null
         }
+        sort={
+          <Select
+            value={url.get("sort") || "name"}
+            onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
+          >
+            <ListSortTrigger />
+            <SelectContent>
+              <SelectItem value="name">Name A–Z</SelectItem>
+              <SelectItem value="-name">Name Z–A</SelectItem>
+              <SelectItem value="-createdAt">Newest first</SelectItem>
+              <SelectItem value="createdAt">Oldest first</SelectItem>
+            </SelectContent>
+          </Select>
+        }
         end={
           <>
-            <Select
-              value={url.get("sort") || "name"}
-              onValueChange={(v) => url.set({ sort: v === "name" ? null : v })}
-            >
-              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Sort">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="name">Name A–Z</SelectItem>
-                <SelectItem value="-name">Name Z–A</SelectItem>
-                <SelectItem value="-createdAt">Newest first</SelectItem>
-                <SelectItem value="createdAt">Oldest first</SelectItem>
-              </SelectContent>
-            </Select>
             <SavedViews module="companies" query={url.query} onApply={url.replaceAll} />
             <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
           </>

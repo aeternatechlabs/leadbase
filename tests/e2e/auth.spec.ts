@@ -29,7 +29,7 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   await page.getByRole("button", { name: "Invite colleague" }).click();
   const dialog = page.getByRole("dialog", { name: "Invite a colleague" });
   const email = uniqueEmail("priya");
-  await dialog.getByLabel("Office email").fill(email);
+  await dialog.getByLabel("Work email").fill(email);
   await dialog.getByLabel("Role").click();
   await page.getByRole("option", { name: "Lead gen agent" }).click();
   await dialog.getByRole("button", { name: "Send invite" }).click();
@@ -77,6 +77,45 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   await expect(page.getByRole("combobox", { name: "Filter events" })).toHaveText("Invites");
 });
 
+test("invites an Entra guest through the existing user screen", async ({ page, browser }) => {
+  await signInAsAdmin(page);
+  await page.goto("/settings/users/");
+  await page.getByRole("button", { name: "Invite colleague" }).click();
+  const dialog = page.getByRole("dialog", { name: "Invite a colleague" });
+  const email = uniqueEmail("guest", "partner.example");
+  await dialog.getByLabel("Work email").fill(email);
+  await dialog.getByLabel("Invite as a Microsoft guest").check();
+  await dialog.getByLabel("Role").click();
+  await page.getByRole("option", { name: "Viewer" }).click();
+  await dialog.getByRole("combobox").nth(1).click();
+  await page.getByRole("option", { name: "Partner CRM team" }).click();
+  await dialog.getByRole("button", { name: "Aeterna Overseas" }).click();
+  await dialog.getByRole("button", { name: "Tech Labs services" }).click();
+  await dialog.getByRole("button", { name: "Send invite" }).click();
+  await expect(page.getByText("Invite sent")).toBeVisible();
+  const mail = await latestEmailTo(email);
+  const link = /http:\/\/127\.0\.0\.1:4456\/redeem\?id=[\w-]+/.exec(mail.text)?.[0];
+  if (!link) throw new Error("Missing guest redemption link");
+
+  const context = await browser.newContext();
+  const guest = await context.newPage();
+  await guest.goto(link);
+  await expect(guest.getByRole("heading", { name: "Accept your invite" })).toBeVisible();
+  await guest.getByRole("button", { name: "Sign in with Microsoft" }).click();
+  await completeMicrosoft(guest, { name: "Partner Agent" });
+  await guest.waitForURL(/\/home\/$/);
+  await expect(guest.getByRole("heading", { level: 1 })).toContainText("Partner");
+  const response = await guest.request.get(API + "/api/me");
+  expect(response.status()).toBe(200);
+  expect((await response.json()).user).toMatchObject({
+    email,
+    isGuest: true,
+    businessLineIds: expect.arrayContaining(["bl_study_abroad", "bl_tech_services"]),
+  });
+  expect((await guest.request.get(API + "/api/leads/export")).status()).toBe(403);
+  await context.close();
+});
+
 const refusals = [
   {
     name: "an uninvited company account",
@@ -90,14 +129,14 @@ const refusals = [
     email: () => uniqueEmail("someone", "gmail.com"),
     tid: TENANT,
     code: "domain_not_allowed",
-    text: "Only @aeternatechlabs.com",
+    text: "an invited Microsoft guest account",
   },
   {
     name: "another Microsoft tenant",
     email: () => uniqueEmail("outsider"),
     tid: OTHER_TENANT,
     code: "wrong_tenant",
-    text: "Microsoft 365 organisation",
+    text: "redeem your Microsoft guest invitation",
   },
 ];
 

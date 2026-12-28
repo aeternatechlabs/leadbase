@@ -53,7 +53,9 @@ function Section({
   return (
     <Card aria-labelledby={id} className={className}>
       <CardHeader className="flex-wrap justify-between">
-        <CardTitle id={id}>{title}</CardTitle>
+        <CardTitle id={id} tabIndex={-1}>
+          {title}
+        </CardTitle>
         {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
       </CardHeader>
       <CardBody>{children}</CardBody>
@@ -344,6 +346,7 @@ export function ContactDetailView() {
   if (contact.isError)
     return <ListError error={contact.error} onRetry={() => void contact.refetch()} />;
   const c = contact.data.contact;
+  const isGuest = me?.user.isGuest;
   const canWrite = me ? can(me.permissions, "contacts.write") : false;
 
   return (
@@ -365,30 +368,45 @@ export function ContactDetailView() {
           </>
         }
       />
-      <nav aria-label="On this page" className="mb-5 flex flex-wrap gap-x-4 gap-y-1 text-13">
+      <nav
+        aria-label="On this page"
+        className="mb-4 flex flex-wrap gap-x-4 border-y border-border text-13"
+      >
         {[
           ["Phones", "sec-phones"],
           ["Consent", "sec-consent"],
           ["Leads", "sec-leads"],
           ["Tasks", "sec-tasks"],
-          ["Profile", "sec-profile"],
-          ["Notes", "sec-notes"],
+          ...(canWrite
+            ? [
+                ["Profile", "sec-profile"],
+                ["Notes", "sec-notes"],
+              ]
+            : []),
           ["Settings", "sec-settings"],
           ["Timeline", "sec-timeline"],
           ...(me && can(me.permissions, "calls.read") ? [["AI calls", "sec-ai-calls"]] : []),
-        ].map(([label, id]) => (
-          <a
-            key={id}
-            href={`#${id}`}
-            className="inline-flex min-h-8 items-center text-text-muted hover:text-text hover:underline"
-          >
-            {label}
-          </a>
-        ))}
+        ]
+          .filter(
+            ([, section]) =>
+              !isGuest ||
+              ["sec-phones", "sec-consent", "sec-leads", "sec-tasks"].includes(section ?? ""),
+          )
+          .map(([label, id]) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              className="inline-flex min-h-11 items-center font-medium text-primary hover:underline"
+            >
+              {label}
+            </a>
+          ))}
       </nav>
-      <div className="mb-5">
-        <Duplicates contact={c} />
-      </div>
+      {!isGuest ? (
+        <div className="mb-5">
+          <Duplicates contact={c} />
+        </div>
+      ) : null}
       {/* Below 1280 the two columns dissolve into one list: how to reach them first, then details.
           The side column scrolls with the page; it is never an independently scrolling rail. */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:items-start">
@@ -416,29 +434,37 @@ export function ContactDetailView() {
                 This person asked us to stop. Leadbase blocks every call and message to them.
               </p>
             ) : null}
-            <div className="mt-4">
-              <ConsentRecords contactId={c.id} />
-            </div>
+            {!isGuest ? (
+              <div className="mt-4">
+                <ConsentRecords contactId={c.id} />
+              </div>
+            ) : null}
           </Section>
-          <Section title="Notes" className="order-6 xl:order-none">
-            {canWrite ? <NoteForm contactId={c.id} /> : null}
-          </Section>
+          {!isGuest && canWrite ? (
+            <Section title="Notes" className="order-6 xl:order-none">
+              <NoteForm contactId={c.id} />
+            </Section>
+          ) : null}
           {me && can(me.permissions, "calls.read") ? (
             <Section title="AI calls" className="order-8 xl:order-none">
               <ContactCalls contactId={c.id} />
             </Section>
           ) : null}
-          <Section title="Timeline" className="order-8 xl:order-none">
-            <Timeline contactId={c.id} />
-          </Section>
+          {!isGuest ? (
+            <Section title="Timeline" className="order-8 xl:order-none">
+              <Timeline contactId={c.id} />
+            </Section>
+          ) : null}
         </div>
         <div className="contents xl:flex xl:flex-col xl:gap-5">
           <Section title="Phones" className="order-1 xl:order-none">
             <Phones contact={c} canWrite={canWrite} />
           </Section>
-          <Section title="Settings" className="order-7 xl:order-none">
-            <Flags contact={c} />
-          </Section>
+          {!isGuest ? (
+            <Section title="Settings" className="order-7 xl:order-none">
+              <Flags contact={c} />
+            </Section>
+          ) : null}
           <Section title="Leads" className="order-3 xl:order-none">
             {c.leads.length ? (
               <ul className="flex flex-col gap-2">

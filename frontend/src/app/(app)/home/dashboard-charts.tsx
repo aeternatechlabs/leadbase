@@ -44,7 +44,7 @@ export function TeamTrend({ team }: { team: boolean }) {
           </CardTitle>
           <p className="mt-1 text-13 text-text-muted">Daily prospects over the last 7 days, IST</p>
         </div>
-        <SegmentedControl label="Activity metric" className="w-fit max-w-full">
+        <SegmentedControl label="Activity metric" className="w-fit max-w-full flex-wrap">
           {series.map((s) => (
             <SegmentedItem
               key={s.key}
@@ -88,25 +88,28 @@ export function TeamTrend({ team }: { team: boolean }) {
                 />
               </BarChart>
             </ChartContainer>
-            <div className="sr-only left-0 top-0">
-              <table>
-                <caption>Daily prospects {metric}</caption>
+            <details className="mt-3 text-13">
+              <summary className="min-h-11 cursor-pointer py-3 font-medium text-primary underline underline-offset-4">
+                View daily figures
+              </summary>
+              <table className="w-full text-left [&_th]:font-medium [&_tr]:border-b [&_td]:py-2 [&_td]:text-right [&_th:last-child]:text-right">
+                <caption className="sr-only">Daily prospects {metric}</caption>
                 <thead>
                   <tr>
-                    <th>Date</th>
-                    <th>{label}</th>
+                    <th scope="col">Date</th>
+                    <th scope="col">{label}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((r) => (
                     <tr key={r.day}>
-                      <th>{r.day}</th>
+                      <th scope="row">{r.day}</th>
                       <td>{r.value}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
-            </div>
+            </details>
           </>
         ) : (
           <p className="rounded-input bg-subtle px-4 py-5 text-sm text-text-muted">

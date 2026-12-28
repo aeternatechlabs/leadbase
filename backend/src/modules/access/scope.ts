@@ -16,6 +16,7 @@ export function scopeFor(auth: AuthContext, key: PermissionKey): Scope | null {
 
 /** The teams the "team" scope covers: the user's own team and the teams they manage (§3.2). */
 export function scopeTeamIds(auth: Pick<AuthContext, "user">): string[] {
+  if (auth.user.isGuest) return auth.user.teamId ? [auth.user.teamId] : [];
   return [
     ...new Set([
       ...(auth.user.teamId ? [auth.user.teamId] : []),
@@ -26,6 +27,14 @@ export function scopeTeamIds(auth: Pick<AuthContext, "user">): string[] {
 
 /** Prisma filter on `ownerId` for the given scope. Unowned records are visible only with "all". */
 export function ownerWhere(auth: AuthContext, scope: Scope): Prisma.LeadWhereInput {
+  if (auth.user.isGuest) {
+    return {
+      businessLineId: { in: auth.user.businessLineIds ?? [] },
+      ...(scope === "own"
+        ? { ownerId: auth.user.id }
+        : { owner: { teamId: auth.user.teamId ?? "" } }),
+    };
+  }
   if (scope === "all") return {};
   const teams = scopeTeamIds(auth);
   if (scope === "team" && teams.length) {
@@ -36,6 +45,15 @@ export function ownerWhere(auth: AuthContext, scope: Scope): Prisma.LeadWhereInp
 
 /** Same filter for contacts. */
 export function contactOwnerWhere(auth: AuthContext, scope: Scope): Prisma.ContactWhereInput {
+  if (auth.user.isGuest) {
+    const leadScope = scopeFor(auth, "leads.read");
+    return {
+      ...(scope === "own"
+        ? { ownerId: auth.user.id }
+        : { owner: { teamId: auth.user.teamId ?? "" } }),
+      leads: leadScope ? { some: ownerWhere(auth, leadScope) } : { some: { id: { in: [] } } },
+    };
+  }
   if (scope === "all") return {};
   const teams = scopeTeamIds(auth);
   if (scope === "team" && teams.length) {

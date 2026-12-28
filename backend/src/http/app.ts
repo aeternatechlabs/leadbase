@@ -11,13 +11,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Env } from "../config/env.js";
 import type { Logger } from "../lib/logger.js";
 import type { Mailer } from "../lib/mailer.js";
-import { requestContext } from "../lib/request-context.js";
-import { createAuth, type Auth } from "../modules/auth/auth.js";
+import { requestContext, setRequestValue } from "../lib/request-context.js";
+import { createAuth, MICROSOFT_INVITE_TOKEN, type Auth } from "../modules/auth/auth.js";
 import { cookieConfig } from "../modules/auth/cookies.js";
 import { createRequireAuth } from "../modules/auth/middleware.js";
 import { meRoutes } from "../modules/auth/routes.js";
 import { inviteRoutes } from "../modules/invites/routes.js";
 import { createInviteService } from "../modules/invites/service.js";
+import { createGuestDirectory, type GuestDirectory } from "../modules/invites/entra.js";
 import { auditRoutes } from "../modules/audit/routes.js";
 import { roleRoutes } from "../modules/roles/routes.js";
 import { createRoleService } from "../modules/roles/service.js";
@@ -61,6 +62,7 @@ export type AppDeps = {
   events?: EventHub;
   rateLimits?: RateLimits;
   auth?: Auth;
+  guestDirectory?: GuestDirectory;
 };
 
 /** CORS allows only the CRM origin, plus localhost:3000 outside production (MASTER-PLAN §4.2). */
@@ -78,7 +80,13 @@ export function createApp(deps: AppDeps): Express {
   const csrf = createCsrf({ secure: cookies.secure, allowedOrigins: origins });
   const auth = deps.auth ?? createAuth({ env, prisma, logger, mailer });
   const requireAuth = createRequireAuth({ auth, prisma });
-  const invites = createInviteService({ env, prisma, mailer, logger });
+  const invites = createInviteService({
+    env,
+    prisma,
+    mailer,
+    logger,
+    guestDirectory: deps.guestDirectory ?? createGuestDirectory(env),
+  });
   const services =
     deps.services ??
     (() => {
@@ -247,7 +255,14 @@ export function createApp(deps: AppDeps): Express {
   );
 
   // Better Auth parses its own body and checks Origin on state-changing requests.
-  app.all("/api/auth/{*path}", limits.auth, toNodeHandler(auth));
+  app.all("/api/auth/{*path}", limits.auth, (req, res) => {
+    if (req.method === "GET" && req.path === "/api/auth/callback/microsoft") {
+      const token = (req.cookies as Record<string, unknown>)[cookies.invite.name];
+      if (typeof token === "string" && /^[\w-]{20,200}$/.test(token))
+        setRequestValue(MICROSOFT_INVITE_TOKEN, token);
+    }
+    return toNodeHandler(auth)(req, res);
+  });
 
   app.use("/api", limits.api);
   // CSV import sends the file's text (up to 2,000 rows); everything else stays small.

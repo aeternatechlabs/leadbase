@@ -14,7 +14,14 @@ import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { publish } from "../../lib/events.js";
 import { AppError, notFound } from "../../lib/errors.js";
-import { assertInScope, inScope, ownerWhere, requireScope, scopeFor } from "../access/scope.js";
+import {
+  assertInScope,
+  contactOwnerWhere,
+  inScope,
+  ownerWhere,
+  requireScope,
+  scopeFor,
+} from "../access/scope.js";
 import { pickAssignee } from "../assignment/service.js";
 import type { AuthContext } from "../auth/types.js";
 import type { ConsentService } from "../consent/service.js";
@@ -88,15 +95,23 @@ export function createLeadService(
   }
 
   /** The owner must be an active user who can work leads (§10). */
-  async function assertOwner(tx: Tx | PrismaClient, ownerId: string) {
+  async function assertOwner(tx: Tx | PrismaClient, ownerId: string, lineId: string | null) {
     const ok = await tx.user.count({
       where: {
         id: ownerId,
         status: "active",
+        OR: [
+          { entraGuestOid: null },
+          ...(lineId ? [{ businessLineIds: { has: lineId }, team: { active: true } }] : []),
+        ],
         roleRef: { permissions: { some: { permission: "leads.write" } } },
       },
     });
-    if (!ok) throw invalid("ownerId", "Choose an active colleague who can work leads.");
+    if (!ok)
+      throw invalid(
+        "ownerId",
+        "Choose an active colleague who can work leads in this business line.",
+      );
   }
 
   async function notifyAssigned(
@@ -132,6 +147,7 @@ export function createLeadService(
     to: string,
     lostReason: string | null | undefined,
     actorId: string | null,
+    leadOnly = false,
   ) {
     const stages = await lineStages(tx, lead.businessLineId);
     const target = stages.find((s) => s.key === to);
@@ -142,7 +158,7 @@ export function createLeadService(
       data: { leadId: lead.id, fromStage: lead.stage, toStage: to, changedById: actorId },
     });
     // Any line's "won" stage (Won, Enrolled) makes the contact an existing client (§3.1).
-    if (target.kind === "won") {
+    if (target.kind === "won" && !leadOnly) {
       await tx.contact.update({ where: { id: lead.contactId }, data: { existingClient: true } });
     }
     const basisStage = target.kind === "won" ? "won" : to;
@@ -153,6 +169,7 @@ export function createLeadService(
         basisStage as LeadStage,
         new Date(),
         lead.id,
+        leadOnly,
       );
   }
 
@@ -230,12 +247,20 @@ export function createLeadService(
     },
 
     async get(auth: AuthContext, id: string) {
-      const row = await load(id);
+      const row = auth.user.isGuest
+        ? await prisma.lead.findFirst({
+            where: { id, ...where(auth, {}) },
+            include,
+          })
+        : await load(id);
+      if (!row) throw notFound("Lead");
       assertInScope(auth, "leads.read", row);
-      const history = await prisma.leadStageHistory.findMany({
-        where: { leadId: id },
-        orderBy: { createdAt: "asc" },
-      });
+      const history = auth.user.isGuest
+        ? []
+        : await prisma.leadStageHistory.findMany({
+            where: { leadId: id },
+            orderBy: { createdAt: "asc" },
+          });
       // A lead converted onto a contact someone else owns (owner decision, 5 Dec 2026) is the
       // agent's, but its contact is not: the page names the owner instead of loading what it
       // cannot read.
@@ -244,12 +269,22 @@ export function createLeadService(
         select: { ownerId: true, owner: { select: { name: true, teamId: true } } },
       });
       const scope = scopeFor(auth, "contacts.read");
+      const canReadContact =
+        scope &&
+        (auth.user.isGuest
+          ? (await prisma.contact.count({
+              where: { id: row.contactId, ...contactOwnerWhere(auth, scope) },
+            })) > 0
+          : inScope(auth, scope, contact));
       return {
         ...serialize(row),
         stageHistory: history,
         contactAccess: {
-          canRead: Boolean(scope && inScope(auth, scope, contact)),
-          owner: contact.owner ? { name: contact.owner.name } : null,
+          canRead: Boolean(canReadContact),
+          owner:
+            contact.owner && (!auth.user.isGuest || canReadContact)
+              ? { name: contact.owner.name }
+              : null,
         },
       };
     },
@@ -257,6 +292,11 @@ export function createLeadService(
     /** Manual entry (§10): the entering user must give the consent source. */
     async create(auth: AuthContext, input: CreateLeadInput, meta: AuditMeta) {
       requireScope(auth, "leads.write");
+      if (
+        auth.user.isGuest &&
+        (!input.businessLineId || !auth.user.businessLineIds?.includes(input.businessLineId))
+      )
+        throw invalid("businessLineId", "Choose an assigned business line.");
       if (
         input.businessLineId &&
         !(await prisma.businessLine.count({ where: { id: input.businessLineId } }))
@@ -269,7 +309,8 @@ export function createLeadService(
       if (input.ownerId && !canAssign && input.ownerId !== auth.user.id)
         throw new AppError("forbidden", "You can't assign leads to others.");
       return prisma.$transaction(async (tx) => {
-        if (input.ownerId) await assertOwner(tx, input.ownerId);
+        if (input.ownerId)
+          await assertOwner(tx, input.ownerId, input.businessLineId ?? DEFAULT_LINE_ID);
         // Without assign permission, a lead you enter is yours (§8.2: own, no assign).
         const ownerId = input.ownerId ?? (canAssign ? await pickAssignee(tx) : auth.user.id);
         const contact = await findOrCreateContact(tx, {
@@ -278,7 +319,18 @@ export function createLeadService(
           e164,
           source: "manual",
           ownerId,
+          updateExisting: !auth.user.isGuest,
         });
+        if (auth.user.isGuest && !contact.created) {
+          const readable = await tx.contact.count({
+            where: { id: contact.id, ...contactOwnerWhere(auth, "own") },
+          });
+          if (!readable)
+            throw new AppError(
+              "conflict",
+              "This contact could not be added. Ask your Leadbase administrator.",
+            );
+        }
         if (!contact.created && contact.ownerId && contact.ownerId !== auth.user.id && !canAssign) {
           // The contact belongs to someone else; don't leak it, and don't attach a lead to it.
           throw new AppError(
@@ -286,7 +338,7 @@ export function createLeadService(
             "This person is already in Leadbase. Ask a manager to add the lead.",
           );
         }
-        if (input.companyName) {
+        if (input.companyName && (!auth.user.isGuest || contact.created)) {
           const company =
             (await tx.company.findFirst({
               where: { name: { equals: input.companyName, mode: "insensitive" } },
@@ -336,14 +388,39 @@ export function createLeadService(
     },
 
     async update(auth: AuthContext, id: string, input: UpdateLeadInput, meta: AuditMeta) {
-      const before = await load(id);
+      const guestWhere = auth.user.isGuest
+        ? ownerWhere(auth, requireScope(auth, "leads.write"))
+        : {};
+      const before = auth.user.isGuest
+        ? await prisma.lead.findFirst({
+            where: { id, ...guestWhere, contact: { mergedIntoId: null } },
+            include,
+          })
+        : await load(id);
+      if (!before) throw notFound("Lead");
       assertInScope(auth, "leads.write", before);
+      if (
+        auth.user.isGuest &&
+        input.businessLineId !== undefined &&
+        input.businessLineId !== before.businessLineId
+      )
+        throw new AppError(
+          "forbidden",
+          "Only an administrator can move a guest's lead to another business line.",
+        );
       if (input.ownerId !== undefined && input.ownerId !== before.ownerId) {
         assertInScope(auth, "leads.assign", before);
       }
       return prisma.$transaction(async (tx) => {
-        if (input.ownerId) await assertOwner(tx, input.ownerId);
         const lineId = input.businessLineId ?? before.businessLineId;
+        if (input.ownerId) await assertOwner(tx, input.ownerId, lineId);
+        if (input.ownerId === undefined && before.ownerId && lineId !== before.businessLineId) {
+          const guest = await tx.user.findUnique({
+            where: { id: before.ownerId },
+            select: { entraGuestOid: true },
+          });
+          if (guest?.entraGuestOid) await assertOwner(tx, before.ownerId, lineId);
+        }
         if (input.businessLineId && input.businessLineId !== before.businessLineId) {
           // A new line must hold the lead's stage (or the stage set in the same change).
           const stages = await lineStages(tx, input.businessLineId);
@@ -358,6 +435,7 @@ export function createLeadService(
             input.stage,
             input.lostReason ?? before.lostReason,
             auth.user.id,
+            auth.user.isGuest === true,
           );
         }
         const data: Prisma.LeadUncheckedUpdateInput = {};
@@ -372,7 +450,7 @@ export function createLeadService(
           data.valueEstimatePaise = input.valueEstimatePaise;
         if (input.nextActionAt !== undefined)
           data.nextActionAt = input.nextActionAt ? new Date(input.nextActionAt) : null;
-        const after = await tx.lead.update({ where: { id }, data, include });
+        const after = await tx.lead.update({ where: { id, AND: [guestWhere] }, data, include });
         const keys = Object.keys(input) as (keyof UpdateLeadInput)[];
         const pick = (l: LeadRow) =>
           Object.fromEntries(keys.map((k) => [k, (l as Record<string, unknown>)[k]]));
@@ -413,7 +491,10 @@ export function createLeadService(
       const allowed = leads.filter((l) => inScope(auth, scope, l));
       const skipped = input.ids.length - allowed.length;
       await prisma.$transaction(async (tx) => {
-        if (input.action === "assign" && input.ownerId) await assertOwner(tx, input.ownerId);
+        if (input.action === "assign" && input.ownerId) {
+          for (const lineId of new Set(allowed.map((lead) => lead.businessLineId)))
+            await assertOwner(tx, input.ownerId, lineId);
+        }
         if (input.action === "tag" && !(await tx.tag.findUnique({ where: { id: input.tagId } }))) {
           throw invalid("tagId", "Tag not found.");
         }

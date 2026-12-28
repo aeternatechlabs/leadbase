@@ -39,7 +39,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { InlineAlert } from "@/components/inline-alert";
 import { ListError, ListSkeleton } from "@/components/list-states";
@@ -96,7 +96,7 @@ function RecentRuns() {
           href="/sourcing/searches/?tab=runs"
           className="text-13 font-medium text-primary hover:underline"
         >
-          View run history
+          All runs
         </Link>
       </div>
       <ul className="divide-y divide-border rounded-card border border-border bg-surface">
@@ -573,10 +573,20 @@ export function SearchesView() {
     nonce: number;
   } | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const historyTab = url.get("tab");
+  useEffect(() => {
+    if (historyTab !== "runs" && historyTab !== "plans") return;
+    const tab = historyRef.current?.querySelector<HTMLElement>(
+      '[role="tab"][aria-selected="true"]',
+    );
+    tab?.focus({ preventScroll: true });
+    tab?.scrollIntoView({ block: "start" });
+  }, [historyTab]);
 
   function useAsCompanySearch(draft: LegacySearchDraft) {
     setPrefill({ draft, nonce: Date.now() });
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    formRef.current?.scrollIntoView({ block: "start" });
   }
 
   const allSearches = searches.data?.searches ?? [];
@@ -646,7 +656,7 @@ export function SearchesView() {
               </Button>
             ) : null}
             <Button asChild variant="secondary">
-              <Link href="/sourcing/searches/?tab=runs">Run history</Link>
+              <Link href="/sourcing/searches/?tab=runs">View run history</Link>
             </Button>
           </div>
         }
@@ -801,7 +811,7 @@ export function SearchesView() {
             )}
           </>
         ) : null}
-        <div className="mt-5 border-t border-border pt-4">
+        <div ref={historyRef} className="mt-5 border-t border-border pt-4">
           <CampaignHistoryView embedded />
         </div>
       </details>

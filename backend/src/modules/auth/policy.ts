@@ -6,6 +6,7 @@ export const refusalCodes = [
   "wrong_tenant",
   "account_deactivated",
   "method_not_allowed",
+  "guest_access_unavailable",
 ] as const;
 export type RefusalCode = (typeof refusalCodes)[number];
 
@@ -16,10 +17,12 @@ export function isRefusalCode(value: unknown): value is RefusalCode {
 export const refusalMessages: Record<RefusalCode, string> = {
   not_invited: "This account has not been invited to Leadbase.",
   invite_email_mismatch: "The Microsoft account does not match the invited email address.",
-  domain_not_allowed: "Only Aeterna Tech Labs accounts can sign in.",
-  wrong_tenant: "Only accounts from the Aeterna Tech Labs Microsoft 365 organisation can sign in.",
+  domain_not_allowed: "Use your company account or an invited Microsoft guest account.",
+  wrong_tenant: "Use your company account or redeem your Microsoft guest invitation first.",
   account_deactivated: "This account has been deactivated.",
   method_not_allowed: "This sign-in method is not allowed for this account.",
+  guest_access_unavailable:
+    "Guest access is unavailable. Ask a Leadbase administrator to check your invitation and access.",
 };
 
 /** Session lifetime (MASTER-PLAN §8.1): 12 hours idle, 7 days maximum. */

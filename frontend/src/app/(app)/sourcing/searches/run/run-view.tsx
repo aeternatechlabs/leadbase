@@ -18,6 +18,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  EmptyState,
   Table,
   TableBody,
   TableCell,
@@ -27,7 +28,7 @@ import {
   toast,
 } from "@leadbase/ui";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Loader2, UserPlus } from "lucide-react";
+import { ArrowLeft, History, Loader2, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { PageHeader } from "@/components/app-shell";
@@ -115,6 +116,20 @@ export function RunView() {
     }
   }
 
+  if (!id) {
+    return (
+      <EmptyState
+        icon={History}
+        title="No run selected"
+        description="Open a run from the history to see its results."
+        action={
+          <Button asChild variant="secondary">
+            <Link href="/sourcing/searches/?tab=runs">View run history</Link>
+          </Button>
+        }
+      />
+    );
+  }
   if (q.isPending) return <ListSkeleton label="Loading the results" rows={5} />;
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   // Company search v2 results share this route and have their own company view.

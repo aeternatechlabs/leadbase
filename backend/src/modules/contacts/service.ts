@@ -4,7 +4,14 @@ import { writeAudit, type AuditMeta } from "../../lib/audit.js";
 import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { emailKey, toE164 } from "../../lib/phone.js";
-import { assertInScope, contactOwnerWhere, inScope, requireScope } from "../access/scope.js";
+import {
+  assertInScope,
+  contactOwnerWhere,
+  inScope,
+  ownerWhere,
+  requireScope,
+  scopeFor,
+} from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { ConsentService } from "../consent/service.js";
 import type { ContactBulkInput, ContactQuery, UpdateContactInput } from "./schema.js";
@@ -42,6 +49,7 @@ export async function findOrCreateContact(
     e164: string | null;
     source: string;
     ownerId: string | null;
+    updateExisting?: boolean;
   },
 ): Promise<{ id: string; created: boolean; ownerId: string | null }> {
   const key = emailKey(input.email);
@@ -56,6 +64,8 @@ export async function findOrCreateContact(
       })
     : null;
   if (match) {
+    if (input.updateExisting === false)
+      return { id: match.id, created: false, ownerId: match.ownerId };
     if (input.e164) {
       await tx.contactPhone.upsert({
         where: { contactId_e164: { contactId: match.id, e164: input.e164 } },
@@ -160,14 +170,18 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
     async get(auth: AuthContext, id: string) {
       const row = await load(id);
       assertInScope(auth, "contacts.read", row);
-      const full = await prisma.contact.findUniqueOrThrow({
-        where: { id },
+      const leadScope = scopeFor(auth, "leads.read");
+      const full = await prisma.contact.findFirst({
+        where: auth.user.isGuest ? { id, ...where(auth, {}) } : { id },
         include: {
           owner: { select: { id: true, name: true } },
           company: { select: { id: true, name: true } },
           phones: { orderBy: [{ primary: "desc" }, { createdAt: "asc" }] },
           tags: { select: { tag: { select: { id: true, name: true } } } },
           leads: {
+            ...(auth.user.isGuest
+              ? { where: leadScope ? ownerWhere(auth, leadScope) : { id: { in: [] } } }
+              : {}),
             select: {
               id: true,
               stage: true,
@@ -179,6 +193,7 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
           },
         },
       });
+      if (!full) throw notFound("Contact");
       const phones = full.phones.map((p) => p.e164);
       const suppressed = phones.length
         ? (await prisma.suppression.count({ where: { e164: { in: phones } } })) > 0
@@ -201,7 +216,11 @@ export function createContactService(prisma: PrismaClient, consent: ConsentServi
         })),
         tags: full.tags.map((t) => t.tag),
         leads: full.leads,
-        consent: await consent.badges(prisma, id),
+        consent: await consent.badges(
+          prisma,
+          id,
+          auth.user.isGuest ? full.leads.map((lead) => lead.id) : undefined,
+        ),
         suppressed:
           suppressed ||
           (full.emailKey

@@ -69,7 +69,9 @@ function Section({
   return (
     <Card aria-labelledby={headingId} className={className}>
       <CardHeader>
-        <CardTitle id={headingId}>{title}</CardTitle>
+        <CardTitle id={headingId} tabIndex={-1}>
+          {title}
+        </CardTitle>
       </CardHeader>
       <CardBody>{children}</CardBody>
     </Card>
@@ -158,6 +160,7 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
     value !== (lead.valueEstimatePaise === null ? "" : String(lead.valueEstimatePaise / 100));
   const canWrite = me ? can(me.permissions, "leads.write") : false;
   const canAssign = me ? can(me.permissions, "leads.assign") : false;
+  const isGuest = me?.user.isGuest;
 
   async function save(body: Record<string, unknown>, message: string) {
     try {
@@ -201,7 +204,7 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="lead-line">Business line</Label>
-          {canWrite ? (
+          {canWrite && !isGuest ? (
             <Select value={lead.businessLine?.id ?? ""} onValueChange={onLine}>
               <SelectTrigger id="lead-line">
                 <SelectValue placeholder="Choose a line" />
@@ -388,6 +391,8 @@ function LeadFields({ lead }: { lead: LeadDetail }) {
 export function LeadDetailView() {
   const id = useSearchParams().get("id") ?? "";
   const lead = useLead(id);
+  const me = useMe().data;
+  const isGuest = me?.user.isGuest;
   const readable = lead.data?.lead.contactAccess.canRead ?? false;
   const contact = useContact(readable ? (lead.data?.lead.contact.id ?? "") : "");
 
@@ -420,7 +425,7 @@ export function LeadDetailView() {
     <>
       <Link
         href="/leads/"
-        className="mb-3 inline-flex items-center gap-1 text-13 text-text-muted hover:text-text"
+        className="mb-1 inline-flex min-h-11 w-fit items-center gap-1 text-sm font-medium text-primary hover:underline"
       >
         <ArrowLeft aria-hidden className="size-4" />
         Leads
@@ -430,17 +435,23 @@ export function LeadDetailView() {
         title={l.contact.name}
         description={
           <>
-            {sourceLabel(l.source)} · Created {formatDate(l.createdAt)}
+            <StageBadge stage={l.stage} /> {sourceLabel(l.source)} · Created{" "}
+            {formatDate(l.createdAt)}
             {l.contact.company ? ` · ${l.contact.company.name}` : ""}
           </>
         }
         actions={
-          <Button asChild variant="secondary">
-            <Link href={`/contacts/detail/?id=${l.contact.id}`}>Open contact</Link>
-          </Button>
+          !isGuest || readable ? (
+            <Button asChild variant="secondary">
+              <Link href={`/contacts/detail/?id=${l.contact.id}`}>Open contact</Link>
+            </Button>
+          ) : null
         }
       />
-      <nav aria-label="On this page" className="mb-5 flex flex-wrap gap-x-4 gap-y-1 text-13">
+      <nav
+        aria-label="On this page"
+        className="mb-4 flex flex-wrap gap-x-4 border-y border-border text-13"
+      >
         {[
           ["Call", "sec-call"],
           ["Contact and consent", "sec-contact"],
@@ -449,44 +460,59 @@ export function LeadDetailView() {
           ["Notes", "sec-notes"],
           ["Timeline", "sec-timeline"],
           ["Stage history", "sec-stage-history"],
-        ].map(([label, id]) => (
-          <a
-            key={id}
-            href={`#${id}`}
-            className="inline-flex min-h-8 items-center text-text-muted hover:text-text hover:underline"
-          >
-            {label}
-          </a>
-        ))}
+        ]
+          .filter(
+            ([, section]) =>
+              !isGuest || ["sec-contact", "sec-lead", "sec-tasks"].includes(section ?? ""),
+          )
+          .map(([label, id]) => (
+            <a
+              key={id}
+              href={`#${id}`}
+              className="inline-flex min-h-11 items-center font-medium text-primary hover:underline"
+            >
+              {label}
+            </a>
+          ))}
       </nav>
       {/* Below 1280 the two columns dissolve into one list, ordered by what an agent needs first:
           call, who they are and consent, the lead, tasks, then longer histories. The side column
           scrolls with the page; it is never an independently scrolling rail. */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:items-start">
         <div className="contents xl:flex xl:flex-col xl:gap-5">
-          <div className="order-1 empty:hidden xl:order-none">
-            <LiveCallPanel />
-          </div>
-          <Section title="Call" className="order-2 xl:order-none">
-            {readable ? <CallButton contactId={l.contact.id} leadId={l.id} /> : notMine}
-          </Section>
+          {!isGuest ? (
+            <>
+              <div className="order-1 empty:hidden xl:order-none">
+                <LiveCallPanel />
+              </div>
+              <Section title="Call" className="order-2 xl:order-none">
+                {readable ? <CallButton contactId={l.contact.id} leadId={l.id} /> : notMine}
+              </Section>
+            </>
+          ) : null}
           <Section title="Lead" className="order-4 xl:order-none">
             <LeadFields key={l.updatedAt} lead={l} />
           </Section>
           {l.message ? (
             <Section title="Their message" className="order-5 xl:order-none">
-              <p className="whitespace-pre-line text-sm text-text">{l.message}</p>
+              <p className="whitespace-pre-line break-words text-base leading-6 text-text">
+                {l.message}
+              </p>
             </Section>
           ) : null}
-          <Section title="Notes" className="order-7 xl:order-none">
-            {readable ? <NoteForm contactId={l.contact.id} leadId={l.id} /> : notMine}
-          </Section>
-          <Section title="AI calls" className="order-8 xl:order-none">
-            <LeadCalls leadId={l.id} />
-          </Section>
-          <Section title="Timeline" className="order-9 xl:order-none">
-            {readable ? <Timeline contactId={l.contact.id} /> : notMine}
-          </Section>
+          {!isGuest ? (
+            <>
+              <Section title="Notes" className="order-7 xl:order-none">
+                {readable ? <NoteForm contactId={l.contact.id} leadId={l.id} /> : notMine}
+              </Section>
+              <Section title="AI calls" className="order-8 xl:order-none">
+                <LeadCalls leadId={l.id} />
+              </Section>
+              <Section title="Timeline" className="order-9 xl:order-none">
+                {readable ? <Timeline contactId={l.contact.id} /> : notMine}
+              </Section>
+            </>
+          ) : null}
         </div>
         <div className="contents xl:flex xl:flex-col xl:gap-5">
           <Section title="Contact" className="order-3 xl:order-none">
@@ -547,30 +573,34 @@ export function LeadDetailView() {
             {readable ? (
               <div className="flex flex-col gap-4">
                 <ContactTasks contactId={l.contact.id} />
-                <TaskForm contactId={l.contact.id} leadId={l.id} />
+                {!isGuest || (me && can(me.permissions, "leads.write")) ? (
+                  <TaskForm contactId={l.contact.id} leadId={l.id} />
+                ) : null}
               </div>
             ) : (
               notMine
             )}
           </Section>
-          <Section title="Stage history" className="order-10 xl:order-none">
-            <ol className="flex flex-col gap-2">
-              {l.stageHistory
-                .slice()
-                .reverse()
-                .map((h) => (
-                  <li key={h.id} className="text-13">
-                    <span className="text-text">
-                      {h.fromStage ? `${stageLabel(h.fromStage)} → ` : ""}
-                      {stageLabel(h.toStage as LeadStage)}
-                    </span>
-                    <span className="block text-xs text-text-muted">
-                      {formatDateTime(h.createdAt)}
-                    </span>
-                  </li>
-                ))}
-            </ol>
-          </Section>
+          {!isGuest ? (
+            <Section title="Stage history" className="order-10 xl:order-none">
+              <ol className="flex flex-col gap-2">
+                {l.stageHistory
+                  .slice()
+                  .reverse()
+                  .map((h) => (
+                    <li key={h.id} className="text-13">
+                      <span className="text-text">
+                        {h.fromStage ? `${stageLabel(h.fromStage)} → ` : ""}
+                        {stageLabel(h.toStage as LeadStage)}
+                      </span>
+                      <span className="block text-xs text-text-muted">
+                        {formatDateTime(h.createdAt)}
+                      </span>
+                    </li>
+                  ))}
+              </ol>
+            </Section>
+          ) : null}
         </div>
       </div>
     </>

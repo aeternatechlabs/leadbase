@@ -66,7 +66,9 @@ export function LoginForm() {
         </>
       }
     >
-      <p className="text-sm text-text-muted">Use your Aeterna Tech Labs Microsoft 365 account.</p>
+      <p className="text-sm text-text-muted">
+        Use your company account or the Microsoft account you were invited with.
+      </p>
       {error ? <InlineAlert className="mt-4">{error}</InlineAlert> : null}
       <Button
         variant="secondary"

@@ -65,8 +65,14 @@ export function sourcingRoutes({
   // ---------- Business lines (§10) ----------
   r.get(
     "/business-lines",
-    handler(async (_req, res) => {
-      res.json({ lines: await s.sourcing.lines() });
+    handler(async (req, res) => {
+      const user = authOf(req).user;
+      const lines = await s.sourcing.lines();
+      res.json({
+        lines: user.isGuest
+          ? lines.filter((line) => user.businessLineIds?.includes(line.id))
+          : lines,
+      });
     }),
   );
   r.post(

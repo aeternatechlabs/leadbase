@@ -7,9 +7,10 @@ import { AppError } from "../../lib/errors.js";
 import type { EventHub } from "../../lib/events.js";
 import { handler } from "../../http/handler.js";
 import type { Services } from "../../services.js";
-import { assertInScope } from "../access/scope.js";
+import { assertInScope, contactOwnerWhere, scopeFor } from "../access/scope.js";
 import {
   createTaskSchema,
+  guestTaskWhere,
   istToday,
   noteSchema,
   taskBulkSchema,
@@ -518,6 +519,8 @@ export function crmRoutes({
     handler(async (req, res) => {
       const auth = authOf(req);
       const { onDuty } = z.object({ onDuty: z.boolean() }).parse(req.body);
+      if (auth.user.isGuest && !can(auth.permissions, "leads.write"))
+        throw new AppError("forbidden", "Only users who can work leads can go on duty.");
       await prisma.$transaction(async (tx) => {
         await tx.user.update({ where: { id: auth.user.id }, data: { onDuty } });
         await writeAudit(tx, {
@@ -534,11 +537,13 @@ export function crmRoutes({
   /** Colleagues for owner and assignee pickers: id, name and on-duty only. */
   r.get(
     "/directory/agents",
-    handler(async (_req, res) => {
+    handler(async (req, res) => {
+      const auth = authOf(req);
       const users = await prisma.user.findMany({
         where: {
           status: "active",
           isBreakGlass: false,
+          ...(auth.user.isGuest ? { teamId: auth.user.teamId ?? "" } : {}),
           roleRef: { permissions: { some: { permission: "leads.write" } } },
         },
         select: { id: true, name: true, onDuty: true },
@@ -615,7 +620,20 @@ export function crmRoutes({
   );
   r.get(
     "/tags",
-    handler(async (_req, res) => {
+    handler(async (req, res) => {
+      const auth = authOf(req);
+      if (auth.user.isGuest) {
+        const scope = scopeFor(auth, "contacts.read");
+        const tags = scope
+          ? await prisma.tag.findMany({
+              where: { contacts: { some: { contact: contactOwnerWhere(auth, scope) } } },
+              select: { id: true, name: true },
+              orderBy: { name: "asc" },
+            })
+          : [];
+        res.json({ tags });
+        return;
+      }
       res.json({ tags: await s.views.tags() });
     }),
   );
@@ -654,6 +672,9 @@ export function crmRoutes({
       const now = new Date();
       const canLeads = can(auth.permissions, "leads.read");
       const lines = await prisma.businessLine.findMany({
+        ...(auth.user.isGuest
+          ? { where: { active: true, id: { in: auth.user.businessLineIds ?? [] } } }
+          : {}),
         orderBy: { sortOrder: "asc" },
         select: { id: true, name: true, stages: true },
       });
@@ -674,6 +695,7 @@ export function crmRoutes({
           : { businessLineId: l.id, stage: { in: open } };
       });
       const todayWhere = {
+        ...(auth.user.isGuest ? { AND: [guestTaskWhere(auth)] } : {}),
         assigneeId: auth.user.id,
         status: "open" as const,
         dueAt: { gte: today, lt: tomorrow },
@@ -691,7 +713,7 @@ export function crmRoutes({
             take: 20,
           }),
           prisma.task.count({
-            where: { assigneeId: auth.user.id, status: "open", dueAt: { lt: now } },
+            where: { ...todayWhere, dueAt: { lt: now } },
           }),
           canLeads
             ? prisma.lead.groupBy({

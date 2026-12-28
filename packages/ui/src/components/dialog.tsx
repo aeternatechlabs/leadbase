@@ -21,14 +21,14 @@ export function DialogContent({
       <DialogPrimitive.Content
         data-slot="dialog-content"
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 flex max-h-[85vh] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto rounded-dialog border border-border bg-surface p-6 shadow-dialog data-[state=open]:animate-pop-in",
+          "fixed left-1/2 top-1/2 z-50 flex max-h-[min(90dvh,calc(100dvh-2rem))] w-[calc(100%-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 flex-col gap-4 overflow-y-auto overscroll-contain rounded-dialog border border-border bg-surface p-4 sm:p-6 shadow-dialog data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}
       >
         {children}
         <DialogPrimitive.Close
-          className="absolute right-4 top-4 rounded-md p-1 text-text-muted transition-colors hover:bg-subtle hover:text-text"
+          className="absolute right-1 top-1 flex size-11 items-center justify-center rounded-md sm:right-3 sm:top-3 sm:size-9 text-text-muted transition-colors hover:bg-subtle hover:text-text"
           aria-label="Close"
         >
           <X aria-hidden className="size-4" />
@@ -72,7 +72,7 @@ export function SheetContent({
       >
         {children}
         <DialogPrimitive.Close
-          className="absolute right-3 top-3 rounded-md p-1.5 text-text-muted transition-colors hover:bg-subtle hover:text-text"
+          className="absolute right-2 top-2 flex size-11 items-center justify-center rounded-md sm:size-9 text-text-muted transition-colors hover:bg-subtle hover:text-text"
           aria-label={closeLabel}
         >
           <X aria-hidden className="size-4" />
@@ -87,7 +87,7 @@ export function DialogHeader({ className, ...props }: ComponentProps<"div">) {
 }
 
 export function DialogFooter({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cn("flex justify-end gap-2 pt-2", className)} {...props} />;
+  return <div className={cn("flex flex-wrap justify-end gap-2 pt-2", className)} {...props} />;
 }
 
 export function DialogTitle({ className, ...props }: ComponentProps<typeof DialogPrimitive.Title>) {

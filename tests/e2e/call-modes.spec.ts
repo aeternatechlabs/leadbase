@@ -50,7 +50,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   await page.goto("/settings/users/");
   await page.getByRole("button", { name: "Invite colleague" }).click();
   const invite = page.getByRole("dialog", { name: "Invite a colleague" });
-  await invite.getByLabel("Office email").fill(email);
+  await invite.getByLabel("Work email").fill(email);
   await invite.getByLabel("Role").click();
   await page.getByRole("option", { name: "Lead gen agent" }).click();
   await invite.getByRole("button", { name: "Send invite" }).click();

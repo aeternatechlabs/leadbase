@@ -130,7 +130,7 @@ test.describe("keyboard", () => {
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Invite a colleague" });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel("Office email")).toBeFocused();
+    await expect(dialog.getByLabel("Work email")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(open).toBeFocused();

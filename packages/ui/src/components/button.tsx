@@ -21,7 +21,7 @@ export const buttonVariants = cva(
         // Buttons are 40 px high on desktop and at least 44 px on touch-sized workspaces.
         sm: "h-9 px-3 text-sm max-lg:min-h-11",
         md: "h-10 px-4 text-sm max-lg:min-h-11",
-        lg: "h-10 px-4 text-sm",
+        lg: "h-10 px-4 text-sm max-lg:min-h-11",
         icon: "size-10 max-lg:size-11",
       },
     },

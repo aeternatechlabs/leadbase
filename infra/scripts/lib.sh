@@ -23,6 +23,40 @@ psql_q() { # psql_q <database> <sql>
   docker exec -i leadbase-postgres psql -U leadbase -d "$1" -v ON_ERROR_STOP=1 -qtAc "$2"
 }
 
+# Images built before guest scoping can read existing sessions as ordinary employees.
+prepare_guest_rollback() {
+  local target=$1 guest_scope
+  guest_scope=$(docker image inspect -f '{{index .Config.Labels "com.aeternatechlabs.leadbase.entra-guest-scope"}}' "$target") || return 1
+  [[ $guest_scope == 1 ]] && return 0
+  # Quiesce writers before revoking access. The caller must keep the old image stopped on failure.
+  dc stop leadbase-api leadbase-worker </dev/null || return 1
+  psql_q leadbase "$(cat <<'SQL'
+DO $guest_rollback$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'entraGuestOid'
+  ) THEN
+    DELETE FROM public.session
+      WHERE "userId" IN (SELECT id FROM public.users WHERE "entraGuestOid" IS NOT NULL);
+    UPDATE public.users
+      SET status = 'deactivated', "deactivatedAt" = now(), "onDuty" = false, "updatedAt" = now()
+      WHERE "entraGuestOid" IS NOT NULL AND status = 'active';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'invites' AND column_name = 'entraGuestOid'
+  ) THEN
+    UPDATE public.invites SET "revokedAt" = now(), "updatedAt" = now()
+      WHERE "entraGuestOid" IS NOT NULL AND "acceptedAt" IS NULL AND "revokedAt" IS NULL;
+  END IF;
+END;
+$guest_rollback$;
+SQL
+)" || return 1
+  log "Guest access suspended before rollback to an image without guest controls"
+}
+
 # --- R2 (backups bucket, with its own token) ---------------------------------------------------
 _r2_auth() {
   printf 'user = "%s:%s"\n' "$(envget R2_BACKUPS_ACCESS_KEY_ID)" "$(envget R2_BACKUPS_SECRET_ACCESS_KEY)"

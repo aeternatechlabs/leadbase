@@ -17,7 +17,9 @@ assert.ok(
     ["127.0.0.1", "::1"].includes(target.h),
 );
 try {
-  await db.query("BEGIN; CREATE SCHEMA rehearsal; SET LOCAL search_path=rehearsal");
+  // The launcher drops this disposable database. Keep the schema selected across migrations
+  // that open and commit their own transactions.
+  await db.query("CREATE SCHEMA rehearsal; SET search_path TO rehearsal");
   const folder = new URL("../../packages/db/prisma/migrations/", import.meta.url);
   for (const name of readdirSync(folder)
     .filter((n) => /^\d/.test(n))
@@ -79,6 +81,5 @@ SELECT 'r'||i,'fixture','key'||i,'Synthetic '||i,'review',ARRAY['website'],now()
     unifiedTables.length,
   );
 } finally {
-  await db.query("ROLLBACK");
   await db.end();
 }

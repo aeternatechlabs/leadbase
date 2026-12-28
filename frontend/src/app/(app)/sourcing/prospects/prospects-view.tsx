@@ -204,6 +204,8 @@ function ProspectsMobileList({
                     {p.name}
                   </Link>
                   <StatusBadge p={p} />
+                  {p.outsideRule ? <Badge tone="neutral">Outside line rule</Badge> : null}
+                  {p.notTheirLine ? <Badge tone="warning">No longer your line</Badge> : null}
                   {p.workDay &&
                   p.workDay >
                     new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) ? (
@@ -213,13 +215,15 @@ function ProspectsMobileList({
                   ) : null}
                 </div>
                 <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
-                  <span className="font-mono text-text">{formatPhone(p.e164)}</span>
-                  {place ? <span>{place}</span> : null}
+                  {visible("phone") ? (
+                    <span className="font-mono text-text">{formatPhone(p.e164)}</span>
+                  ) : null}
+                  {visible("area") && place ? <span>{place}</span> : null}
                   <span>
-                    {p.owner?.name ?? "Pool"}
+                    {visible("owner") ? (p.owner?.name ?? "Pool") : null}
                     {p.nextStep ? (
                       <>
-                        {" · "}
+                        {visible("owner") ? " · " : null}
                         {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}:{" "}
                         {dueLabel(p.nextStep.dueAt).text}
                       </>
@@ -253,7 +257,28 @@ function ProspectsMobileList({
                     <dd className="text-text">{p.businessLine.name}</dd>
                   </>
                 ) : null}
-                {p.rating !== null ? (
+                {visible("category") && (p.category || p.industry) ? (
+                  <>
+                    <dt className="text-text-muted">Category</dt>
+                    <dd className="break-words">{p.category ?? p.industry}</dd>
+                  </>
+                ) : null}
+                {visible("website") && p.website ? (
+                  <>
+                    <dt className="text-text-muted">Website</dt>
+                    <dd className="break-all">
+                      <a
+                        className="text-primary underline"
+                        href={p.website}
+                        rel="noreferrer noopener"
+                        target="_blank"
+                      >
+                        {p.website}
+                      </a>
+                    </dd>
+                  </>
+                ) : null}
+                {visible("rating") && p.rating !== null ? (
                   <>
                     <dt className="text-text-muted">Rating</dt>
                     <dd className="text-text">
@@ -409,7 +434,9 @@ export function ProspectsView() {
     <>
       <PageHeader
         title="Prospects"
-        description="Sourced businesses ready for your team to call."
+        description={
+          prospects.data ? `${total} ${total === 1 ? "prospect" : "prospects"}` : undefined
+        }
         actions={
           <>
             {canWork ? (
@@ -497,7 +524,19 @@ export function ProspectsView() {
               onApply={url.replaceAll}
               builtIn={builtIn}
             />
-            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+            <ColumnPicker
+              columns={
+                wideList
+                  ? columns
+                  : columns.filter((c) =>
+                      ["phone", "area", "owner", "line", "rating", "category", "website"].includes(
+                        c.id,
+                      ),
+                    )
+              }
+              isVisible={cols.isVisible}
+              onToggle={cols.toggle}
+            />
           </>
         }
       />

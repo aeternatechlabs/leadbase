@@ -270,6 +270,7 @@ export function createUnifiedCampaigns(
       where: {
         status: "active",
         isBreakGlass: false,
+        entraGuestOid: null,
         roleRef: { name: { in: ["Lead gen agent", "Lead gen team lead"] } },
         businessLineIds: { has: plan.businessLineId },
         ...(plan.teamId ? { teamId: plan.teamId } : {}),

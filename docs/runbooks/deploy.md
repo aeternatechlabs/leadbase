@@ -34,6 +34,7 @@ On the server, the deploy step itself takes about 40 seconds (measured 1 Dec 202
 
 - CI must pass on the PR. If `main` moved after CI ran (another PR merged), click **Update branch** on the PR and wait for CI again, or the gate refuses the deploy.
 - **Migrations must be backward compatible with the previous release.** Rollback restores only the image, not the database. Add columns and tables freely; rename or drop in a later PR, after the code that stopped using them is live. If a migration cannot be undone safely, plan it as in [Rollback](rollback.md) ("Undoing a migration").
+- **Before the first Entra guest rollout**, install the updated server scripts so an older image cannot reuse guest sessions. Verify that the production app registration matches the API's Microsoft callback URL, that the configured app has Graph `User.Invite.All` application consent and delegated `User.Read`, and that Microsoft Graph mail is working. Run one authorized pilot invitation through the production email, Entra redemption, MFA under the tenant policy, and scoped Leadbase sign-in before sending the remaining invitations.
 
 ## Watching a deploy
 

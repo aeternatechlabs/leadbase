@@ -53,7 +53,7 @@ test("teams, employee profiles, targeting and change requests", async ({ page, b
   await page.goto("/settings/users/");
   await page.getByRole("button", { name: "Invite colleague" }).click();
   const invite = page.getByRole("dialog", { name: "Invite a colleague" });
-  await invite.getByLabel("Office email").fill(email);
+  await invite.getByLabel("Work email").fill(email);
   await invite.getByLabel("Role").click();
   await page.getByRole("option", { name: "Lead gen agent" }).click();
   await invite.getByLabel("Team (optional)").click();

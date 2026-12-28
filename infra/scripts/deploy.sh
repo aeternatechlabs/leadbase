@@ -78,6 +78,7 @@ wait_ready() {
 
 rollback() {
   log "FAILED: $1. Rolling back to $current"
+  prepare_guest_rollback "$current" || die "Guest rollback check failed. Do not start the previous image until the check succeeds."
   printf 'LEADBASE_IMAGE=%s\n' "$current" >"$STATE/release.env"
   dc up -d --no-deps leadbase-api leadbase-worker </dev/null
   if wait_ready; then

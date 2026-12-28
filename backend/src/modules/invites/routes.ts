@@ -2,7 +2,7 @@ import { Router, type CookieOptions, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
-import { requirePermission } from "../auth/middleware.js";
+import { assertFresh, requirePermission } from "../auth/middleware.js";
 import { acceptInviteSchema, createInviteSchema, inviteIdSchema } from "./schema.js";
 import type { InviteService } from "./service.js";
 
@@ -26,7 +26,7 @@ export function inviteRoutes({ service, requireAuth, inviteCookie }: Deps): Rout
       const { token } = acceptInviteSchema.parse(req.body);
       const invite = await service.check(token);
       res.cookie(inviteCookie.name, token, inviteCookie.options);
-      res.json(invite);
+      res.set("cache-control", "no-store").json(invite);
     }),
   );
 
@@ -44,6 +44,7 @@ export function inviteRoutes({ service, requireAuth, inviteCookie }: Deps): Rout
     handler(async (req, res) => {
       if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
       const input = createInviteSchema.parse(req.body);
+      if (input.external) assertFresh(req.auth);
       res.status(201).json({ invite: await service.create(input, req.auth, requestMeta(req)) });
     }),
   );

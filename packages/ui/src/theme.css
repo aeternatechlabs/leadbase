@@ -156,14 +156,10 @@
   }
 }
 
+/* Keep overlay content at full contrast while it moves. Only the backdrop fades. */
 @keyframes lb-pop-in {
   from {
-    opacity: 0;
-    transform: scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
+    scale: 0.98;
   }
 }
 
@@ -175,7 +171,6 @@
 
 @keyframes lb-pop-out {
   to {
-    opacity: 0;
     scale: 0.98;
   }
 }
@@ -289,6 +284,7 @@
     color: var(--lb-text);
     font-family: var(--font-sans);
     font-size: 100%;
+    scroll-padding-top: 5rem;
     font-optical-sizing: auto;
     /* Inter: open digits (cv11) and round quotes and commas (ss03) */
     font-feature-settings:
@@ -347,6 +343,11 @@
     outline: 2px solid var(--lb-primary);
     outline-offset: 2px;
   }
+  @media (forced-colors: active) {
+    :focus-visible {
+      outline: 2px solid Highlight !important;
+    }
+  }
   .tabular-nums,
   table {
     font-variant-numeric: tabular-nums;
@@ -355,6 +356,7 @@
     *,
     ::before,
     ::after {
+      animation-iteration-count: 1 !important;
       animation-duration: 0.01ms !important;
       transition-duration: 0.01ms !important;
     }

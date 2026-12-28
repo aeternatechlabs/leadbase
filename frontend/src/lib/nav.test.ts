@@ -151,7 +151,8 @@ describe("isActive", () => {
 describe("signInErrorMessage", () => {
   it("maps known refusal codes and falls back for unknown ones", () => {
     expect(signInErrorMessage("not_invited")).toContain("hasn't been invited");
-    expect(signInErrorMessage("domain_not_allowed")).toContain("@aeternatechlabs.com");
+    expect(signInErrorMessage("domain_not_allowed")).toContain("invited Microsoft guest account");
+    expect(signInErrorMessage("guest_access_unavailable")).toContain("administrator");
     expect(signInErrorMessage("something_new")).toBe("Sign-in didn't complete. Please try again.");
     expect(signInErrorMessage(null)).toBeNull();
   });

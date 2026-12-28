@@ -7,6 +7,7 @@ export const createInviteSchema = z.object({
     .transform((v) => v.trim().toLowerCase()),
   roleId: z.string().min(1, "Choose a role."),
   teamId: z.string().min(1).nullish(),
+  external: z.boolean().default(false),
   /** The business lines the person works once they accept (owner decision, 4 Dec 2026) */
   businessLineIds: z.array(z.string().min(1).max(64)).max(10).default([]),
 });

@@ -3,9 +3,9 @@ import type { ComponentProps } from "react";
 import { cn } from "../lib/cn";
 
 export const controlOutline =
-  "rounded-input border border-border-control bg-surface text-text shadow-xs transition-[background-color,border-color,box-shadow] duration-150 hover:border-text-muted focus-visible:border-primary focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-primary-soft";
+  "rounded-input border border-border-control bg-surface text-text shadow-xs transition-[background-color,border-color,box-shadow] duration-150 hover:border-text-muted focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 
-const control = `${controlOutline} h-10 min-w-0 w-full px-3 text-sm placeholder:text-text-subtle disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-70 aria-invalid:border-danger aria-invalid:focus-visible:ring-danger-border max-lg:min-h-11`;
+const control = `${controlOutline} h-10 min-w-0 w-full px-3 text-sm placeholder:text-text-subtle disabled:cursor-not-allowed disabled:bg-subtle disabled:opacity-70 aria-invalid:border-danger aria-invalid:focus-visible:ring-danger-border max-lg:min-h-11 max-sm:text-base`;
 
 export function Input({ className, ...props }: ComponentProps<"input">) {
   return <input data-slot="input" className={cn(control, className)} {...props} />;

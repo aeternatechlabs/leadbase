@@ -90,6 +90,20 @@ export function ProspectDetailView() {
     }
   }
 
+  if (!id) {
+    return (
+      <EmptyState
+        icon={Store}
+        title="No prospect selected"
+        description="Open a prospect from the list to see its details."
+        action={
+          <Button asChild variant="secondary">
+            <Link href="/sourcing/prospects/">View prospects</Link>
+          </Button>
+        }
+      />
+    );
+  }
   if (q.isPending) return <ListSkeleton label="Loading the prospect" rows={5} />;
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   const p = q.data.prospect;
