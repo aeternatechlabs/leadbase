@@ -189,7 +189,7 @@ export function WorkloadChart({ rows }: { rows: PerformanceRow[] }) {
   return (
     <section
       aria-labelledby="tp-workload-chart"
-      className="mb-6 rounded-card border border-border bg-surface p-5 shadow-xs"
+      className="mb-6 overflow-clip rounded-card border border-border bg-surface p-5 shadow-xs"
     >
       <h3 id="tp-workload-chart" className="text-[15px] font-semibold text-text">
         Pending workload by teammate
