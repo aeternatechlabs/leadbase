@@ -2,6 +2,7 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -16,6 +17,7 @@ export type ObjectStore = {
   get(key: string): Promise<Buffer>;
   remove(key: string): Promise<void>;
   exists(key: string): Promise<boolean>;
+  latest(prefix: string): Promise<{ key: string; size: number; modifiedAt: Date } | null>;
   /**
    * A presigned GET URL valid for `seconds` (recording playback, §20 Phase 5; notice clips for
    * Vobiz). Null for the in-memory store, which has no URLs; callers then stream through the API.
@@ -59,6 +61,18 @@ export function createR2Store(cfg: R2Config): ObjectStore {
         return false;
       }
     },
+    async latest(prefix) {
+      const response = await s3.send(
+        new ListObjectsV2Command({ Bucket: cfg.bucket, Prefix: prefix, MaxKeys: 1000 }),
+      );
+      const objects = (response.Contents ?? [])
+        .filter((object) => object.Key && object.LastModified)
+        .sort((a, b) => (b.LastModified?.getTime() ?? 0) - (a.LastModified?.getTime() ?? 0));
+      const latest = objects[0];
+      return latest?.Key && latest.LastModified
+        ? { key: latest.Key, size: latest.Size ?? 0, modifiedAt: latest.LastModified }
+        : null;
+    },
     presign(key, seconds, download) {
       return getSignedUrl(
         s3,
@@ -78,11 +92,13 @@ export function createMemoryStore(
   bucket = "memory",
 ): ObjectStore & { objects: Map<string, Buffer> } {
   const objects = new Map<string, Buffer>();
+  const modified = new Map<string, Date>();
   return {
     bucket,
     objects,
     put(key, body) {
       objects.set(key, body);
+      modified.set(key, new Date());
       return Promise.resolve();
     },
     get(key) {
@@ -91,10 +107,22 @@ export function createMemoryStore(
     },
     remove(key) {
       objects.delete(key);
+      modified.delete(key);
       return Promise.resolve();
     },
     exists(key) {
       return Promise.resolve(objects.has(key));
+    },
+    latest(prefix) {
+      const rows = [...objects.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({
+          key,
+          size: value.length,
+          modifiedAt: modified.get(key) ?? new Date(0),
+        }))
+        .sort((a, b) => b.modifiedAt.getTime() - a.modifiedAt.getTime());
+      return Promise.resolve(rows[0] ?? null);
     },
     presign() {
       return Promise.resolve(null);

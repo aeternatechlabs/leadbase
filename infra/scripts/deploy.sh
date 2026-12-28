@@ -78,6 +78,8 @@ wait_ready() {
 
 rollback() {
   log "FAILED: $1. Rolling back to $current"
+  prepare_guest_rollback "$current" || die "Guest rollback check failed. Do not start the previous image until the check succeeds."
+  prepare_outreach_rollback "$current" || die "Outreach rollback check failed. Keep the previous image stopped and follow the rollback runbook."
   printf 'LEADBASE_IMAGE=%s\n' "$current" >"$STATE/release.env"
   dc up -d --no-deps leadbase-api leadbase-worker </dev/null
   if wait_ready; then
@@ -89,6 +91,12 @@ rollback() {
 }
 
 # 3. Switch the release, migrate, seed, restart, check.
+current_outreach=$(outreach_image "$current") || die "could not inspect the live image"
+next_outreach=$(outreach_image "$image") || die "could not inspect the new image"
+if [[ $current_outreach != 1 && $next_outreach == 1 ]]; then
+  dc stop leadbase-api leadbase-worker </dev/null || rollback "could not stop the pre-Outreach release"
+  capture_legacy_sourcing || rollback "could not capture the pre-Outreach settings"
+fi
 printf 'LEADBASE_IMAGE=%s\n' "$current" >"$STATE/previous.env"
 printf 'LEADBASE_IMAGE=%s\n' "$image" >"$STATE/release.env"
 dc run --rm -T --no-deps -w /app/db leadbase-api prisma migrate deploy </dev/null || rollback "prisma migrate deploy"

@@ -36,6 +36,7 @@ import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import {
   ColumnPicker,
+  ListSortTrigger,
   ListToolbar,
   Pager,
   countSet,
@@ -110,7 +111,7 @@ function ContactsMobileList({
                   {c.existingClient ? <Badge tone="success">Client</Badge> : null}
                 </div>
                 <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
-                  {c.phone ? (
+                  {visible("phone") && c.phone ? (
                     <a
                       href={`tel:${c.phone}`}
                       className="w-fit font-mono text-text hover:text-primary hover:underline"
@@ -118,7 +119,7 @@ function ContactsMobileList({
                       {formatPhone(c.phone)}
                     </a>
                   ) : null}
-                  {c.email ? (
+                  {visible("email") && c.email ? (
                     <a
                       href={`mailto:${c.email}`}
                       className="w-fit break-all text-text hover:text-primary hover:underline"
@@ -126,7 +127,9 @@ function ContactsMobileList({
                       {c.email}
                     </a>
                   ) : null}
-                  <span>{c.owner?.name ?? "Unassigned"}</span>
+                  {visible("owner") ? (
+                    <span className="min-w-0 break-words">{c.owner?.name ?? "Unassigned"}</span>
+                  ) : null}
                 </p>
               </div>
             </div>
@@ -194,7 +197,7 @@ export function ContactsView() {
   const canExport = me ? can(me.permissions, "data.export") : false;
   const canBulk = me ? can(me.permissions, "contacts.write") : false;
   // Import creates leads with their contacts, so it needs the same permission as the Import page.
-  const canImport = me ? can(me.permissions, "leads.write") : false;
+  const canImport = me && !me.user.isGuest ? can(me.permissions, "leads.write") : false;
   const rows = contacts.data?.contacts ?? [];
   const wideList = useMediaQuery("(min-width: 640px)");
   const allIds = rows.map((c) => c.id);
@@ -221,7 +224,7 @@ export function ContactsView() {
     <>
       <PageHeader
         title="Contacts"
-        description="Everyone who has enquired, with their phones, consent and history."
+        description={contacts.data ? `${total} ${total === 1 ? "contact" : "contacts"}` : undefined}
         actions={
           canExport || canImport ? (
             <DropdownMenu>
@@ -271,7 +274,7 @@ export function ContactsView() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Name, phone, email…"
-                className="h-9 w-full pl-9 sm:w-56"
+                className="h-9 w-full pl-9 lg:max-w-sm"
               />
             </div>
           </form>
@@ -336,22 +339,22 @@ export function ContactsView() {
             </Button>
           ) : null
         }
+        sort={
+          <Select
+            value={url.get("sort") || "-createdAt"}
+            onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
+          >
+            <ListSortTrigger />
+            <SelectContent>
+              <SelectItem value="-createdAt">Newest first</SelectItem>
+              <SelectItem value="createdAt">Oldest first</SelectItem>
+              <SelectItem value="name">Name A–Z</SelectItem>
+              <SelectItem value="-name">Name Z–A</SelectItem>
+            </SelectContent>
+          </Select>
+        }
         end={
           <>
-            <Select
-              value={url.get("sort") || "-createdAt"}
-              onValueChange={(v) => url.set({ sort: v === "-createdAt" ? null : v })}
-            >
-              <SelectTrigger className="h-9 w-auto min-w-32 max-w-64" aria-label="Sort">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="-createdAt">Newest first</SelectItem>
-                <SelectItem value="createdAt">Oldest first</SelectItem>
-                <SelectItem value="name">Name A–Z</SelectItem>
-                <SelectItem value="-name">Name Z–A</SelectItem>
-              </SelectContent>
-            </Select>
             <SavedViews module="contacts" query={url.query} onApply={url.replaceAll} />
             <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
           </>

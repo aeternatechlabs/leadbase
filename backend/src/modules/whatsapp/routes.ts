@@ -123,6 +123,7 @@ export function whatsappRoutes({
         take: 100,
         include: {
           contact: { select: { id: true, name: true } },
+          prospect: { select: { id: true, name: true, status: true, ownerId: true } },
           assignee: { select: { id: true, name: true } },
           handoffs: {
             where: { status: { in: ["open", "accepted"] } },
@@ -140,7 +141,8 @@ export function whatsappRoutes({
       res.json({
         conversations: rows.map((c) => ({
           id: c.id,
-          e164: c.e164,
+          e164: c.e164.startsWith("bsuid:") ? null : c.e164,
+          prospect: c.prospect,
           status: c.status,
           language: c.language,
           contact: c.contact,
@@ -167,7 +169,7 @@ export function whatsappRoutes({
     handler(async (req, res) => {
       const auth = authOf(req);
       const c = await loadConversation(auth, id(req), "inbox.read");
-      const [messages, contact, handoff, badges, suppressed] = await Promise.all([
+      const [messages, contact, handoff, badges, suppressed, prospect] = await Promise.all([
         prisma.message.findMany({
           where: { conversationId: c.id },
           orderBy: { createdAt: "asc" },
@@ -216,7 +218,22 @@ export function whatsappRoutes({
           include: { assignee: { select: { id: true, name: true } } },
         }),
         s.consent.badges(prisma, c.contactId),
-        s.consent.isSuppressed(prisma, { e164: c.e164 }, "whatsapp"),
+        s.consent.isSuppressed(
+          prisma,
+          { e164: c.e164, whatsappUserId: c.whatsappUserId },
+          "whatsapp",
+        ),
+        c.prospectId
+          ? prisma.prospect.findUnique({
+              where: { id: c.prospectId },
+              select: {
+                id: true,
+                name: true,
+                status: true,
+                owner: { select: { id: true, name: true } },
+              },
+            })
+          : null,
       ]);
       const assignee = c.assigneeId
         ? await prisma.user.findUnique({
@@ -227,7 +244,7 @@ export function whatsappRoutes({
       res.json({
         conversation: {
           id: c.id,
-          e164: c.e164,
+          e164: c.e164.startsWith("bsuid:") ? null : c.e164,
           status: c.status,
           language: c.language,
           assignee,
@@ -237,6 +254,7 @@ export function whatsappRoutes({
         },
         messages,
         contact,
+        prospect,
         consent: badges,
         handoff,
       });
@@ -261,6 +279,24 @@ export function whatsappRoutes({
       const input = templateSendSchema.parse(req.body);
       res.status(201).json({
         message: await s.whatsapp.sendTemplate({ conversationId: c.id }, input, requestMeta(req)),
+      });
+    }),
+  );
+
+  r.post(
+    "/inbox/:id/promotional-consent",
+    handler(async (req, res) => {
+      const auth = authOf(req);
+      const conversation = await loadConversation(auth, id(req), "inbox.reply");
+      const { messageId } = z.object({ messageId: z.string().min(1).max(64) }).parse(req.body);
+      const message = await prisma.message.findUnique({
+        where: { id: messageId },
+        select: { conversationId: true },
+      });
+      if (!message || message.conversationId !== conversation.id)
+        throw new AppError("validation_failed", "Choose a message from this conversation.");
+      res.status(201).json({
+        consent: await s.consent.recordPromotionalWhatsapp(messageId, requestMeta(req)),
       });
     }),
   );
@@ -303,19 +339,6 @@ export function whatsappRoutes({
           throw notFound("Handoff");
         });
       res.json({ handoff: await s.handoffs.accept(h.id, auth.user.id, requestMeta(req)) });
-    }),
-  );
-
-  /** A template send to a contact with WhatsApp opt-in but no conversation yet (§3.3). */
-  r.post(
-    "/contacts/:id/whatsapp-template",
-    requireAuth,
-    requirePermission("inbox.reply"),
-    handler(async (req, res) => {
-      const input = templateSendSchema.parse(req.body);
-      res.status(201).json({
-        message: await s.whatsapp.sendTemplate({ contactId: id(req) }, input, requestMeta(req)),
-      });
     }),
   );
 
@@ -556,9 +579,39 @@ export function whatsappRoutes({
   );
 
   /** Settings → Integrations (§13): status and a live test. Secrets are never returned. */
-  r.get("/integrations", requirePermission("integrations.manage"), (_req, res) => {
-    res.json({ configured: s.integrations.configured });
-  });
+  r.get(
+    "/integrations",
+    requirePermission("integrations.manage"),
+    handler(async (_req, res) => {
+      const metaState = await prisma.integrationState.findUnique({ where: { provider: "meta" } });
+      res.json({ configured: s.integrations.configured, metaState });
+    }),
+  );
+  r.post(
+    "/integrations/meta/resume",
+    requirePermission("integrations.manage"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      const before = await prisma.integrationState.findUnique({ where: { provider: "meta" } });
+      const metaState = await prisma.$transaction(async (tx) => {
+        const updated = await tx.integrationState.upsert({
+          where: { provider: "meta" },
+          create: { provider: "meta", status: "unknown", automaticPaused: false },
+          update: { automaticPaused: false, pauseReason: null },
+        });
+        await writeAudit(tx, {
+          ...requestMeta(req),
+          action: "integrations.meta_resumed",
+          entity: "integration_state",
+          entityId: updated.id,
+          before,
+          after: { automaticPaused: false },
+        });
+        return updated;
+      });
+      res.json({ metaState });
+    }),
+  );
   r.post(
     "/integrations/:name/test",
     requirePermission("integrations.manage"),

@@ -107,6 +107,9 @@ export function createRecordingService(
     if (q.view === "failed_ai")
       and.push({ channel: "ai", status: { in: ["no_answer", "busy", "failed"] } });
     if (q.view === "over_5_min") and.push({ durationSec: { gt: 300 } });
+    // OUTREACH-BLUEPRINT §2.2: promotional calls made from ordinary numbers.
+    if (q.view === "promotional_ordinary")
+      and.push({ channel: "human", purpose: "promotional", numberSeries: "ordinary" });
     if (q.from) and.push({ createdAt: { gte: istStart(q.from) } });
     if (q.to) and.push({ createdAt: { lt: new Date(istStart(q.to).getTime() + DAY_MS) } });
     if (q.channel) and.push({ channel: q.channel });
@@ -291,12 +294,14 @@ export function createRecordingService(
           "Channel",
           "Direction",
           "Call type",
+          "Campaign",
           "Agent",
           "Contact",
           "Number",
           "Status",
           "Outcome",
           "Duration (s)",
+          "Cost (INR)",
           "Recorded",
           "Language",
         ],
@@ -305,12 +310,14 @@ export function createRecordingService(
           r.channel === "ai" ? "AI" : "Team",
           r.direction,
           r.callType ?? "",
+          r.campaign?.name ?? "",
           r.agent?.name ?? "",
           r.contact?.name ?? "",
           r.e164,
           r.status,
           r.outcome ?? "",
           String(r.durationSec ?? ""),
+          r.channel === "ai" ? (r.costMicroInr / 1_000_000).toFixed(2) : "",
           r.manual
             ? MANUAL_CALL_LABEL
             : r.recordings.some((s) => s.status === "stored")

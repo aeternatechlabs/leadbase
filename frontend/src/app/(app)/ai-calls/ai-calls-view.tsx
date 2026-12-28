@@ -176,7 +176,9 @@ function NewCampaign({ onPrepared }: { onPrepared: (c: CampaignDetail) => void }
 function CallListTable({ campaign }: { campaign: CampaignDetail }) {
   const wideList = useMediaQuery("(min-width: 640px)");
   const c = campaign;
-  const callsByMember = new Map(c.calls.map((call) => [call.memberId, call]));
+  const callsByMember = new Map<string, CampaignDetail["calls"][number]>();
+  for (const call of c.calls)
+    if (call.memberId && !callsByMember.has(call.memberId)) callsByMember.set(call.memberId, call);
   return (
     <TableCard title="Call list" description={c.name}>
       {wideList ? (
@@ -188,6 +190,7 @@ function CallListTable({ campaign }: { campaign: CampaignDetail }) {
               <TableHead>Name</TableHead>
               <TableHead>Number</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>Duration</TableHead>
               <TableHead>Result</TableHead>
             </TableRow>
           </TableHeader>
@@ -225,6 +228,9 @@ function CallListTable({ campaign }: { campaign: CampaignDetail }) {
                         {m.attempts} {m.attempts === 1 ? "attempt" : "attempts"}
                       </span>
                     ) : null}
+                  </TableCell>
+                  <TableCell className="tabular-nums">
+                    {call?.durationSec == null ? "?" : `${call.durationSec} s`}
                   </TableCell>
                   <TableCell className="min-w-64 max-w-md whitespace-normal text-13">
                     <MemberResult member={m} call={call} />
@@ -291,7 +297,10 @@ function MemberResult({
 }) {
   return (
     <>
-      {m.rejectionReason ? (
+      {m.warning ? <span className="block text-text-muted">{m.warning}</span> : null}
+      {m.providerRejection ? (
+        <span className="text-danger">{m.providerRejection}</span>
+      ) : m.rejectionReason ? (
         <span className="text-danger">{callRejectionLabels[m.rejectionReason]}</span>
       ) : call?.outcome ? (
         <>
@@ -303,7 +312,9 @@ function MemberResult({
           No answer. Next try {formatDateTime(m.nextAttemptAt)}
         </span>
       ) : m.outcome ? (
-        <span className="text-text-muted">{m.outcome.replace(/_/g, " ")}</span>
+        <span className="text-text-muted">
+          {m.outcome === "unreachable_ai" ? "Unreachable (AI)" : m.outcome.replace(/_/g, " ")}
+        </span>
       ) : (
         <span className="text-text-muted">—</span>
       )}
@@ -316,6 +327,7 @@ const campaignProgress = [
   { label: "Waiting for retry", statuses: ["retry_wait"], color: "var(--lb-chart-3)" },
   { label: "Queued or ready", statuses: ["queued", "accepted"], color: "var(--lb-chart-2)" },
   { label: "Failed", statuses: ["failed"], color: "var(--lb-danger)" },
+  { label: "Not dialled", statuses: ["not_dialled"], color: "var(--lb-chart-3)" },
   { label: "Rejected", statuses: ["rejected"], color: "var(--lb-border-control)" },
 ];
 
@@ -408,11 +420,7 @@ function CampaignView({ id }: { id: string }) {
       if (kind === "launch") await callApi.launch(c.id);
       else await callApi.cancel(c.id);
       await qc.invalidateQueries({ queryKey: ["ai-calls"] });
-      toast.success(
-        kind === "launch"
-          ? "Campaign launched. The first call rings in about 3 minutes."
-          : "Campaign cancelled",
-      );
+      toast.success(kind === "launch" ? "Campaign queued for launch." : "Campaign cancelled");
     } catch (err) {
       toastError(err);
       await qc.invalidateQueries({ queryKey: callKeys.campaign(c.id) });
@@ -436,7 +444,7 @@ function CampaignView({ id }: { id: string }) {
               Call {accepted} {accepted === 1 ? "number" : "numbers"}
             </Button>
           ) : null}
-          {c.status === "running" ? (
+          {["running", "failed", "launch_pending"].includes(c.status) ? (
             <Button variant="secondary" onClick={() => void act("cancel")} disabled={busy}>
               <XCircle aria-hidden />
               Cancel campaign
@@ -458,6 +466,37 @@ function CampaignView({ id }: { id: string }) {
       </p>
       {c.members.length > 0 && c.status !== "draft" ? (
         <CampaignProgress members={c.members} />
+      ) : null}
+      {c.summary.attempted ? (
+        <Card>
+          <CardHeader>
+            <CardTitle>Campaign summary</CardTitle>
+          </CardHeader>
+          <dl className="grid grid-cols-2 gap-3 px-5 pb-5 text-sm sm:grid-cols-4">
+            {Object.entries({
+              Rows: c.summary.rows,
+              Attempts: c.summary.attempted,
+              Connected: c.summary.connected,
+              "No answer": c.summary.noAnswer,
+              Busy: c.summary.busy,
+              Failed: c.summary.failed,
+              "Total minutes": c.summary.totalMinutes.toFixed(2),
+              "Average minutes": c.summary.averageMinutes.toFixed(2),
+              "Cost (INR)": c.summary.costInr.toFixed(2),
+              ...Object.fromEntries(
+                Object.entries(c.summary.outcomes).map(([key, count]) => [
+                  aiCallOutcomeLabels[key as keyof typeof aiCallOutcomeLabels] ?? key,
+                  count,
+                ]),
+              ),
+            }).map(([label, value]) => (
+              <div key={label}>
+                <dt className="text-text-muted">{label}</dt>
+                <dd className="font-medium tabular-nums">{value}</dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
       ) : null}
       <CallListTable campaign={c} />
     </section>

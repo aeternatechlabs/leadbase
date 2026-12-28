@@ -15,6 +15,7 @@ export type Me = {
     image: string | null;
     teamId: string | null;
     isBreakGlass: boolean;
+    isGuest?: boolean;
     onDuty: boolean;
     /** The business lines the person works; empty means the default line */
     businessLineIds?: string[];

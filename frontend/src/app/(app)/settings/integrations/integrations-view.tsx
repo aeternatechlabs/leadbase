@@ -1,7 +1,7 @@
 "use client";
 
-import { Badge, Button, SettingsCard, SettingsRow, cn } from "@leadbase/ui";
-import { useQuery } from "@tanstack/react-query";
+import { Badge, Button, SettingsCard, SettingsRow, cn, toast } from "@leadbase/ui";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   CircleCheck,
@@ -63,6 +63,7 @@ type Result = { ok: boolean; detail: string; ms: number };
 
 /** Settings → Integrations (§13): status and a live test. Keys live in the server env and are never shown. */
 export function IntegrationsView() {
+  const queryClient = useQueryClient();
   const { data, isPending, isError, error, refetch } = useQuery({
     queryKey: waKeys.integrations,
     queryFn: waApi.integrations,
@@ -75,6 +76,19 @@ export function IntegrationsView() {
     try {
       const r = await waApi.testIntegration(key);
       setResults((prev) => ({ ...prev, [key]: r }));
+    } catch (err) {
+      toastError(err);
+    } finally {
+      setRunning(null);
+    }
+  }
+
+  async function resumeMeta() {
+    setRunning("meta-resume");
+    try {
+      await waApi.resumeMeta();
+      await queryClient.invalidateQueries({ queryKey: waKeys.integrations });
+      toast.success("Automatic WhatsApp sends resumed");
     } catch (err) {
       toastError(err);
     } finally {
@@ -127,6 +141,18 @@ export function IntegrationsView() {
                   description={
                     <>
                       {p.what}
+                      {p.key === "meta" && data.metaState ? (
+                        <span className="mt-1 block text-13 text-text-muted">
+                          {data.metaState.status}
+                          {data.metaState.qualityRating
+                            ? ` · Quality ${data.metaState.qualityRating}`
+                            : ""}
+                          {data.metaState.messagingLimit
+                            ? ` · Limit ${data.metaState.messagingLimit}`
+                            : ""}
+                          {data.metaState.pauseReason ? ` · ${data.metaState.pauseReason}` : ""}
+                        </span>
+                      ) : null}
                       {r ? (
                         <span
                           role="status"
@@ -153,6 +179,19 @@ export function IntegrationsView() {
                         Not configured
                       </Badge>
                     )}
+                    {p.key === "meta" && data.metaState?.automaticPaused ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => void resumeMeta()}
+                        disabled={running !== null}
+                      >
+                        {running === "meta-resume" ? (
+                          <Loader2 aria-hidden className="animate-spin" />
+                        ) : null}
+                        Resume automatic sends
+                      </Button>
+                    ) : null}
                     <Button
                       size="sm"
                       variant="secondary"

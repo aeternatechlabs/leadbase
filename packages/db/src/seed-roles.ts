@@ -16,6 +16,11 @@ export async function seedBusinessLines(prisma: PrismaClient): Promise<void> {
     })),
     skipDuplicates: true,
   });
+  const lines = await prisma.businessLine.findMany({ select: { id: true } });
+  await prisma.salesRoutingRule.createMany({
+    data: lines.map((line) => ({ businessLineId: line.id, mode: "unassigned", userIds: [] })),
+    skipDuplicates: true,
+  });
 }
 
 /**

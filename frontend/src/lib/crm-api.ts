@@ -112,6 +112,13 @@ export type Task = {
   dueAt: string;
   status: "open" | "done";
   completedAt: string | null;
+  priority: "normal" | "high";
+  source: string | null;
+  sourceRef: string | null;
+  escalateAt: string | null;
+  escalationAlertedAt: string | null;
+  escalationHandledAt: string | null;
+  lead: { id: string } | null;
   contact: Ref | null;
   /** Phase 8A: a prospect's callback */
   prospect: Ref | null;
@@ -184,6 +191,8 @@ export type Compliance = {
   prospectCalls: boolean;
   /** Phase 8A.1: agents call prospects from their own phones (§3.1), admin only */
   manualProspectCalls: boolean;
+  /** OUTREACH-BLUEPRINT §2.2: promotional calls use the ordinary number until a 140 number is set, admin only */
+  ordinaryUntil140: boolean;
 };
 
 export type ImportResult = {
@@ -223,7 +232,11 @@ export type HomeSourcing = {
   workedToday: number;
 };
 
-export type ConsentSource = { channels: ConsentChannel[]; evidence: string };
+export type ConsentSource = {
+  channels: ConsentChannel[];
+  evidence: string;
+  purpose?: "enquiry" | "promotional";
+};
 
 export const crmKeys = {
   leads: (query: string) => ["leads", query] as const,

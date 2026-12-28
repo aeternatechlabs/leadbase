@@ -1,5 +1,5 @@
 "use client";
-import { Languages, PolicyEditor } from "../../sourcing/b2b";
+import { PolicyEditor } from "../../sourcing/b2b";
 import { advancedSourcingEnabled } from "@/lib/sourcing-mode";
 import Link from "next/link";
 
@@ -8,6 +8,9 @@ import {
   callModes,
   can,
   defaults,
+  languageLabels,
+  states,
+  type Language,
   teamCallBlockLabels,
   websiteRuleLabels,
   websiteRules,
@@ -82,7 +85,7 @@ type SettingsSection = "sources" | "agents" | "lines";
 
 const spendingKeys: NumKey[] = ["pricePer1000Usd", "filterPricePer1000Usd"];
 
-type TimeKey = "distributionTime" | "searchTime";
+type TimeKey = "planTime" | "topUpTime" | "distributionTime" | "middayTime";
 
 const numbers: {
   key: NumKey;
@@ -93,23 +96,33 @@ const numbers: {
   step?: string;
   min: number;
 }[] = [
-  // One number per person, split evenly across their lines (owner decision, 11 Dec 2026).
+  // The daily allowance and holding capacity are set on teams and employee profiles
+  // (OUTREACH-BLUEPRINT §3.2, §3.4).
   {
-    key: "dailyLimit",
-    label: "Agent daily limit",
-    hint: "New prospects only.",
+    key: "planningBufferPercent",
+    label: "Planning buffer (%)",
+    hint: "Added only to the shortage left after the pool dry run.",
     min: 0,
   },
-  { key: "teamLeadDailyLimit", label: "Team lead daily limit", min: 0 },
   {
-    key: "refillDays",
-    label: "Refill stock (days)",
-    hint: "Target unassigned stock.",
+    key: "maxParallelRuns",
+    label: "Parallel Apify runs",
     min: 1,
   },
   {
     key: "areaCooldownDays",
-    label: "Search area cooldown (days)",
+    label: "Search cell cooldown (days)",
+    min: 1,
+  },
+  {
+    key: "exhaustionPercent",
+    label: "Exhaustion threshold (%)",
+    hint: "A cell rests when its new unique-place share falls below this value.",
+    min: 1,
+  },
+  {
+    key: "exhaustionRestDays",
+    label: "Exhausted-cell rest (days)",
     min: 1,
   },
   // Ages count working days from Settings → Hours (owner decision, 11 Dec 2026).
@@ -145,12 +158,78 @@ const numbers: {
   { key: "monthlyBudgetUsd", label: "Monthly automation budget (USD)", step: "0.01", min: 0 },
 ];
 const times: { key: TimeKey; label: string }[] = [
-  { key: "distributionTime", label: "Distribution time (IST)" },
-  { key: "searchTime", label: "Refill time (IST)" },
+  { key: "planTime", label: "Plan time (IST)" },
+  { key: "topUpTime", label: "Morning top-up time (IST)" },
+  { key: "distributionTime", label: "Recycle and assign time (IST)" },
+  { key: "middayTime", label: "Midday top-up time (IST)" },
 ];
 
 /** Shown wherever Automatic is greyed out (§11.5 step 11). */
 const LOCKED = teamCallBlockLabels.automatic_unavailable;
+
+/** The languages the profile form suggests states for (OUTREACH-BLUEPRINT §3.4). */
+const mapLanguages: Language[] = ["kn", "te", "ta", "hi", "en"];
+
+/**
+ * Language suggestions (§3.4): picking a language on an employee's profile fills in these states
+ * as suggestions. Language is never a matching filter and never stored as a customer's language.
+ */
+function LanguageMap({
+  value,
+  onChange,
+}: {
+  value: Record<string, string[]>;
+  onChange: (next: Record<string, string[]>) => void;
+}) {
+  const stateEntries = Object.entries(states);
+  return (
+    <div className="grid gap-2 border-t border-border pt-4">
+      <p className="text-sm font-medium text-text">Language suggestions</p>
+      <p className="text-13 text-text-muted">
+        States suggested when a manager picks an employee&apos;s language. Never used for matching.
+      </p>
+      <div className="grid gap-1">
+        {mapLanguages.map((lang) => {
+          const picked = value[lang] ?? [];
+          return (
+            <details key={lang} className="rounded-input border border-border px-3 py-2">
+              <summary className="flex min-h-10 cursor-pointer items-center justify-between gap-3 text-sm">
+                <span className="font-medium text-text">{languageLabels[lang]}</span>
+                <span className="text-13 text-text-muted">
+                  {picked.length
+                    ? picked.map((c) => states[c as keyof typeof states] ?? c).join(", ")
+                    : "No suggestion"}
+                </span>
+              </summary>
+              <div
+                className="mt-2 flex flex-wrap gap-1.5"
+                role="group"
+                aria-label={`States suggested for ${languageLabels[lang]}`}
+              >
+                {stateEntries.map(([code, name]) => (
+                  <ChipToggle
+                    key={code}
+                    on={picked.includes(code)}
+                    onClick={() =>
+                      onChange({
+                        ...value,
+                        [lang]: picked.includes(code)
+                          ? picked.filter((x) => x !== code)
+                          : [...picked, code],
+                      })
+                    }
+                  >
+                    {name}
+                  </ChipToggle>
+                ))}
+              </div>
+            </details>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 function SettingsForm({
   initial,
@@ -171,28 +250,16 @@ function SettingsForm({
   const lines = useBusinessLines().data?.lines ?? [];
   const [s, setS] = useState(initial);
   const [saved, setSaved] = useState(initial);
-  const [caller, setCaller] = useState(initial.callerId140 ?? "");
-  const [plivoCaller, setPlivoCaller] = useState(initial.plivoCallerId140 ?? "");
   const [errors, setErrors] = useState<Record<string, string[] | undefined>>({});
   const [pending, setPending] = useState(false);
 
-  const dirty =
-    JSON.stringify({
-      ...s,
-      callerId140: caller.replace(/[\s()-]/g, "") || null,
-      plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
-    }) !== JSON.stringify(saved);
+  const dirty = JSON.stringify(s) !== JSON.stringify(saved);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setPending(true);
     try {
-      const digits = caller.replace(/[\s()-]/g, "");
-      const next = {
-        ...s,
-        callerId140: digits || null,
-        plivoCallerId140: plivoCaller.replace(/[\s()-]/g, "") || null,
-      };
+      const next = s;
       await sourcingApi.setSettings(next);
       setSaved(next);
       await qc.invalidateQueries({ queryKey: ["settings"] });
@@ -211,15 +278,16 @@ function SettingsForm({
                 "runCapUsd",
                 "monthlyBudgetUsd",
                 "defaultMaxPlaces",
-                "refillDays",
+                "planningBufferPercent",
+                "maxParallelRuns",
                 "areaCooldownDays",
+                "exhaustionPercent",
+                "exhaustionRestDays",
               ].includes(number.key)
               ? "sources"
               : "agents",
           );
-        else if (times.some((t) => t.key === field))
-          onSectionChange(field === "searchTime" ? "sources" : "agents");
-        else if (field === "callerId140" || field === "plivoCallerId140") onSectionChange("agents");
+        else if (times.some((t) => t.key === field)) onSectionChange("sources");
       }
       toastError(err);
     } finally {
@@ -304,32 +372,17 @@ function SettingsForm({
       {section === "agents" ? (
         <>
           <FieldsetCard title="Assignment & follow-up rules">
+            <p className="text-13 text-text-muted">
+              Daily allowance and holding capacity are set per team in Settings → Teams and per
+              employee in Lead sourcing → Employees.
+            </p>
             <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-              {numericFields(["dailyLimit", "teamLeadDailyLimit"])}
-              <Field
-                id="ss-holdingLimit"
-                label="Untouched queue limit"
-                hint="Blank means unlimited."
-                error={errors.holdingLimit?.[0]}
-              >
-                <Input
-                  id="ss-holdingLimit"
-                  type="number"
-                  min={0}
-                  max={10000}
-                  placeholder="No limit"
-                  value={s.holdingLimit ?? ""}
-                  onChange={(event) =>
-                    setS({
-                      ...s,
-                      holdingLimit: event.target.value === "" ? null : Number(event.target.value),
-                    })
-                  }
-                  className="w-full max-w-44"
-                />
-              </Field>
               {numericFields(["recycleDays", "unansweredBeforeClose"])}
             </div>
+            <LanguageMap
+              value={s.languageStates}
+              onChange={(languageStates) => setS({ ...s, languageStates })}
+            />
             <div className="grid items-start gap-4 border-t border-border pt-4 sm:grid-cols-2">
               {capabilities && canChangeAutomation ? (
                 <AssignmentAutomation c={capabilities} />
@@ -374,10 +427,7 @@ function SettingsForm({
             >
               Calling permissions
             </Link>
-            <details
-              className="border-t border-border pt-3"
-              open={errors.callerId140 || errors.plivoCallerId140 ? true : undefined}
-            >
+            <details className="border-t border-border pt-3">
               <summary className="cursor-pointer py-1 text-sm font-medium text-text">
                 Automatic calling setup
               </summary>
@@ -394,38 +444,13 @@ function SettingsForm({
                   onCheckedChange={(v) => setS({ ...s, manualFallback: v === true })}
                 />
               </label>
-              <div className="mt-4 grid gap-5 sm:grid-cols-2">
-                <Field
-                  id="ss-140"
-                  label="Vobiz 140-series"
-                  optional
-                  error={errors.callerId140?.[0]}
-                >
-                  <Input
-                    id="ss-140"
-                    type="tel"
-                    placeholder="+91140XXXXXXX"
-                    value={caller}
-                    onChange={(e) => setCaller(e.target.value)}
-                    className="w-full max-w-56"
-                  />
-                </Field>
-                <Field
-                  id="ss-plivo-140"
-                  label="Plivo 140-series"
-                  optional
-                  error={errors.plivoCallerId140?.[0]}
-                >
-                  <Input
-                    id="ss-plivo-140"
-                    type="tel"
-                    placeholder="+91140XXXXXXX"
-                    value={plivoCaller}
-                    onChange={(e) => setPlivoCaller(e.target.value)}
-                    className="w-full max-w-56"
-                  />
-                </Field>
-              </div>
+              <p className="mt-3 text-13 text-text-muted">
+                Calling numbers, including 140-series numbers, are set in{" "}
+                <Link href="/settings/calls/" className="font-medium text-primary hover:underline">
+                  Settings → Calls → Numbers
+                </Link>
+                .
+              </p>
             </details>
           </FieldsetCard>
         </>
@@ -437,33 +462,43 @@ function SettingsForm({
             <p className="text-13 text-text-muted">
               Each search shows its estimated charge before you start.
             </p>
-            {advancedSourcingEnabled ? (
-              <details
-                className="border-t border-border pt-3"
-                open={
-                  errors.refillDays ||
-                  errors.areaCooldownDays ||
-                  errors.searchTime ||
-                  errors.monthlyBudgetUsd ||
-                  errors.runCapUsd
-                    ? true
-                    : undefined
-                }
-              >
-                <summary className="cursor-pointer py-1 text-sm font-medium text-text">
-                  Automatic search & budget
-                </summary>
-                <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                  {numericFields([
-                    "monthlyBudgetUsd",
-                    "runCapUsd",
-                    "refillDays",
-                    "areaCooldownDays",
-                  ])}
-                  {timeField("searchTime")}
-                </div>
-              </details>
-            ) : null}
+            <details
+              className="border-t border-border pt-3"
+              open={
+                errors.planningBufferPercent ||
+                errors.maxParallelRuns ||
+                errors.areaCooldownDays ||
+                errors.exhaustionPercent ||
+                errors.exhaustionRestDays ||
+                errors.planTime ||
+                errors.topUpTime ||
+                errors.distributionTime ||
+                errors.middayTime ||
+                errors.monthlyBudgetUsd ||
+                errors.runCapUsd
+                  ? true
+                  : undefined
+              }
+            >
+              <summary className="cursor-pointer py-1 text-sm font-medium text-text">
+                Daily planner & budget
+              </summary>
+              <div className="mt-4 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {numericFields([
+                  "monthlyBudgetUsd",
+                  "runCapUsd",
+                  "planningBufferPercent",
+                  "maxParallelRuns",
+                  "areaCooldownDays",
+                  "exhaustionPercent",
+                  "exhaustionRestDays",
+                ])}
+                {timeField("planTime")}
+                {timeField("topUpTime")}
+                {timeField("distributionTime")}
+                {timeField("middayTime")}
+              </div>
+            </details>
             <details
               className="border-t border-border pt-3"
               open={errors.pricePer1000Usd || errors.filterPricePer1000Usd ? true : undefined}
@@ -485,8 +520,6 @@ function SettingsForm({
             disabled={pending}
             onClick={() => {
               setS(saved);
-              setCaller(saved.callerId140 ?? "");
-              setPlivoCaller(saved.plivoCallerId140 ?? "");
               setErrors({});
             }}
           >
@@ -502,19 +535,8 @@ function SettingsForm({
   );
 }
 
-function AgentRow({
-  a,
-  lines,
-  automaticCalling,
-}: {
-  a: SourcingAgent;
-  lines: BusinessLine[];
-  automaticCalling: boolean;
-}) {
+function AgentRow({ a, automaticCalling }: { a: SourcingAgent; automaticCalling: boolean }) {
   const qc = useQueryClient();
-  const [limit, setLimit] = useState(
-    a.dailyLimitOverride === null ? "" : String(a.dailyLimitOverride),
-  );
 
   async function update(body: Parameters<typeof sourcingApi.updateAgent>[1], msg: string) {
     try {
@@ -556,39 +578,9 @@ function AgentRow({
             <DialogTitle>{a.name}</DialogTitle>
             <p className="text-13 text-text-muted">Changes save as you edit.</p>
             <div className="space-y-4">
-              {advancedSourcingEnabled ? (
-                <Languages
-                  value={a.workingLanguages ?? []}
-                  on={(workingLanguages) =>
-                    void update({ workingLanguages }, "Working languages saved")
-                  }
-                />
-              ) : null}
-              <fieldset className="flex flex-wrap gap-2">
-                <legend className="mb-2 text-sm font-medium">Business lines</legend>
-                {lines.map((l) => {
-                  const on = a.effectiveLineIds.includes(l.id);
-                  return (
-                    <ChipToggle
-                      key={l.id}
-                      on={on}
-                      aria-label={`${l.name} for ${a.name}`}
-                      onClick={() =>
-                        void update(
-                          {
-                            businessLineIds: on
-                              ? a.effectiveLineIds.filter((x) => x !== l.id)
-                              : [...new Set([...a.effectiveLineIds, l.id])],
-                          },
-                          `${a.name}: lines saved`,
-                        )
-                      }
-                    >
-                      {l.name}
-                    </ChipToggle>
-                  );
-                })}
-              </fieldset>
+              <Button asChild variant="secondary" size="sm">
+                <Link href={`/sourcing/employees/?id=${a.id}`}>Edit sourcing profile</Link>
+              </Button>
               <label className="flex items-center gap-2 text-13">
                 <Switch
                   checked={a.onDuty}
@@ -599,38 +591,6 @@ function AgentRow({
                 />
                 On duty
               </label>
-              <label className="flex items-center gap-2 text-13">
-                <Switch
-                  checked={a.sourcingPaused}
-                  aria-label={`Pause sourcing for ${a.name}`}
-                  onCheckedChange={(v) =>
-                    void update(
-                      { sourcingPaused: v === true },
-                      v === true ? `${a.name}: paused` : `${a.name}: resumed`,
-                    )
-                  }
-                />
-                Pause sourcing
-              </label>
-              <div className="flex items-center gap-2">
-                <Label htmlFor={`ao-${a.id}`}>Daily limit override</Label>
-                <Input
-                  id={`ao-${a.id}`}
-                  type="number"
-                  min={0}
-                  max={10000}
-                  value={limit}
-                  placeholder={String(a.effectiveLimit)}
-                  onChange={(e) => setLimit(e.target.value)}
-                  onBlur={() =>
-                    void update(
-                      { dailyLimitOverride: limit === "" ? null : Number(limit) },
-                      `${a.name}: daily new-prospect allowance saved`,
-                    )
-                  }
-                  className="h-8 w-24"
-                />
-              </div>
               <Button
                 variant="secondary"
                 size="sm"
@@ -706,7 +666,6 @@ function AgentRow({
 
 function Agents({ automaticCalling }: { automaticCalling: boolean }) {
   const agents = useSourcingAgents();
-  const lines = useBusinessLines();
   return (
     <section aria-labelledby="agents-title" className="mt-6 max-w-4xl">
       <h2 id="agents-title" className="mb-1 text-base font-semibold text-text">
@@ -715,7 +674,7 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
       <p className="mb-3 text-13 text-text-muted">
         Manage business lines, availability and call mode.
       </p>
-      {agents.isPending || lines.isPending ? (
+      {agents.isPending ? (
         <ListSkeleton label="Loading agents" rows={3} />
       ) : agents.isError ? (
         <ListError error={agents.error} onRetry={() => void agents.refetch()} />
@@ -728,12 +687,7 @@ function Agents({ automaticCalling }: { automaticCalling: boolean }) {
       ) : (
         <ul className="divide-y divide-border rounded-card border border-border bg-surface shadow-xs">
           {agents.data.agents.map((a) => (
-            <AgentRow
-              key={a.id}
-              a={a}
-              lines={lines.data?.lines ?? []}
-              automaticCalling={automaticCalling}
-            />
+            <AgentRow key={a.id} a={a} automaticCalling={automaticCalling} />
           ))}
         </ul>
       )}
@@ -933,6 +887,186 @@ function LineEditor({ line, onDone }: { line: BusinessLine | null; onDone: () =>
   );
 }
 
+type IndustryDraft = { id: string; name: string; keywords: string; categories: string };
+
+const splitList = (text: string) => [
+  ...new Set(
+    text
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean),
+  ),
+];
+
+/**
+ * A line's catalogue (OUTREACH-BLUEPRINT §3.3): industries with search keywords and optional
+ * Google categories, and the products and services the line sells. Employee targeting picks from
+ * these industries.
+ */
+function CatalogueEditor({ line, onDone }: { line: BusinessLine; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [industries, setIndustries] = useState<IndustryDraft[]>(
+    line.industries.map((i) => ({
+      id: i.id,
+      name: i.name,
+      keywords: i.keywords.join(", "),
+      categories: i.categories.join(", "),
+    })),
+  );
+  const [products, setProducts] = useState(line.products.join("\n"));
+  const [error, setError] = useState<string>();
+  const [pending, setPending] = useState(false);
+  const prefix = `cat-${line.id}`;
+
+  function update(i: number, patch: Partial<IndustryDraft>) {
+    setIndustries(industries.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    const rows = industries.map((x) => ({
+      id: x.id,
+      name: x.name.trim(),
+      keywords: splitList(x.keywords),
+      categories: splitList(x.categories),
+    }));
+    const bad = rows.findIndex((x) => !x.name || !x.keywords.length);
+    if (bad >= 0) {
+      setError(`Industry ${String(bad + 1)} needs a name and at least one keyword.`);
+      return;
+    }
+    setPending(true);
+    try {
+      await sourcingApi.updateCatalogue({
+        id: line.id,
+        industries: rows,
+        products: [
+          ...new Set(
+            products
+              .split("\n")
+              .map((p) => p.trim())
+              .filter(Boolean),
+          ),
+        ],
+      });
+      await qc.invalidateQueries({ queryKey: ["business-lines"] });
+      toast.success(`${line.name} catalogue saved`);
+      onDone();
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? (Object.values(err.details ?? {})[0]?.[0] ?? err.message)
+          : "Could not save.",
+      );
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <form onSubmit={(e) => void save(e)} noValidate className="flex flex-col gap-4 px-4 py-3">
+      <div>
+        <p className="font-medium text-text">{line.name} catalogue</p>
+        <p className="text-13 text-text-muted">
+          Industries employees are targeted by. Keywords are what each search looks for.
+        </p>
+      </div>
+      {error ? <InlineAlert>{error}</InlineAlert> : null}
+      {industries.length ? (
+        <ol className="flex flex-col gap-3">
+          {industries.map((x, i) => (
+            <li
+              key={x.id}
+              className="grid gap-3 rounded-input border border-border p-3 sm:grid-cols-[1fr_1.4fr_1.4fr_auto] sm:items-end"
+            >
+              <Field id={`${prefix}-n-${x.id}`} label="Industry">
+                <Input
+                  id={`${prefix}-n-${x.id}`}
+                  value={x.name}
+                  onChange={(e) => update(i, { name: e.target.value })}
+                />
+              </Field>
+              <Field id={`${prefix}-k-${x.id}`} label="Search keywords" hint="Comma separated">
+                <Input
+                  id={`${prefix}-k-${x.id}`}
+                  value={x.keywords}
+                  onChange={(e) => update(i, { keywords: e.target.value })}
+                  aria-describedby={`${prefix}-k-${x.id}-hint`}
+                />
+              </Field>
+              <Field
+                id={`${prefix}-c-${x.id}`}
+                label="Google categories"
+                optional
+                hint="Comma separated"
+              >
+                <Input
+                  id={`${prefix}-c-${x.id}`}
+                  value={x.categories}
+                  onChange={(e) => update(i, { categories: e.target.value })}
+                  aria-describedby={`${prefix}-c-${x.id}-hint`}
+                />
+              </Field>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove industry ${x.name || String(i + 1)}`}
+                onClick={() => setIndustries(industries.filter((_, j) => j !== i))}
+                className="text-text-muted hover:bg-danger-tint hover:text-danger"
+              >
+                <Trash2 aria-hidden />
+              </Button>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-13 text-text-muted">
+          No industries yet. Employees in this line receive prospects from all industries.
+        </p>
+      )}
+      <div>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() =>
+            setIndustries([
+              ...industries,
+              {
+                id: `ind_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+                name: "",
+                keywords: "",
+                categories: "",
+              },
+            ])
+          }
+        >
+          <Plus aria-hidden />
+          Add industry
+        </Button>
+      </div>
+      <Field id={`${prefix}-products`} label="Products and services" hint="One per line.">
+        <textarea
+          id={`${prefix}-products`}
+          value={products}
+          onChange={(e) => setProducts(e.target.value)}
+          rows={4}
+          aria-describedby={`${prefix}-products-hint`}
+          className="w-full max-w-md rounded-input border border-border-control bg-surface px-3 py-2 text-sm text-text"
+        />
+      </Field>
+      <div className="flex gap-2">
+        <Button type="submit" size="sm" disabled={pending}>
+          {pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
+          Save catalogue
+        </Button>
+        <Button variant="ghost" size="sm" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 function Lines() {
   const lines = useBusinessLines();
   const [editing, setEditing] = useState<string | null>(null);
@@ -964,6 +1098,10 @@ function Lines() {
               <li key={l.id}>
                 <LineEditor line={l} onDone={() => setEditing(null)} />
               </li>
+            ) : editing === `catalogue:${l.id}` ? (
+              <li key={l.id}>
+                <CatalogueEditor line={l} onDone={() => setEditing(null)} />
+              </li>
             ) : (
               <li
                 key={l.id}
@@ -974,18 +1112,38 @@ function Lines() {
                   <span className="block break-words text-13 text-text-muted">
                     {l.stages.map((s) => s.label).join(" → ")}
                   </span>
-                  {l.websiteRule !== "any" ? (
-                    <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
-                  ) : null}
+                  <span className="flex flex-wrap gap-1.5">
+                    {l.websiteRule !== "any" ? (
+                      <Badge>{websiteRuleLabels[l.websiteRule]}</Badge>
+                    ) : null}
+                    <Badge>
+                      {l.industries.length} {l.industries.length === 1 ? "industry" : "industries"}
+                    </Badge>
+                    {l.products.length ? (
+                      <Badge>
+                        {l.products.length} {l.products.length === 1 ? "product" : "products"}
+                      </Badge>
+                    ) : null}
+                  </span>
                 </div>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="ml-auto"
-                  onClick={() => setEditing(l.id)}
-                >
-                  Edit
-                </Button>
+                <div className="ml-auto flex gap-1">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Edit ${l.name} catalogue`}
+                    onClick={() => setEditing(`catalogue:${l.id}`)}
+                  >
+                    Catalogue
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Edit ${l.name}`}
+                    onClick={() => setEditing(l.id)}
+                  >
+                    Edit
+                  </Button>
+                </div>
               </li>
             ),
           )}
@@ -1412,7 +1570,7 @@ function WorkClock() {
             </dd>
           </div>
           <div>
-            <dt className="text-13 text-text-muted">Calling hours (IST)</dt>
+            <dt className="text-13 text-text-muted">Configured prospect calling hours (IST)</dt>
             <dd className="mt-1 text-base font-semibold tabular-nums text-text">
               {callWindow && callWindow.days.length && callWindow.start < callWindow.end
                 ? callWindow.start + "–" + callWindow.end
@@ -1432,10 +1590,9 @@ function WorkClock() {
           </button>
         </p>
       ) : (
-        <div
-          className="mt-3 h-10 animate-pulse rounded-input bg-subtle"
-          aria-label="Loading work clock"
-        />
+        <div className="mt-3 h-10 animate-pulse rounded-input bg-subtle" role="status">
+          <span className="sr-only">Loading work clock</span>
+        </div>
       )}
     </section>
   );
@@ -1484,7 +1641,7 @@ export function SourcingSettingsView() {
               className={
                 section === key
                   ? "inline-flex min-h-11 items-center gap-2 border-b-2 border-primary px-3 text-sm font-semibold text-primary transition-colors"
-                  : "inline-flex min-h-11 items-center gap-2 rounded-t-input border-b-2 border-transparent px-3 text-sm font-medium text-text-muted transition-colors hover:bg-subtle hover:text-text"
+                  : "inline-flex min-h-11 items-center gap-2 border-b-2 border-transparent px-3 text-sm font-medium text-text-muted transition-colors hover:bg-subtle hover:text-text"
               }
             >
               <Icon aria-hidden strokeWidth={1.8} className="size-4 shrink-0" />

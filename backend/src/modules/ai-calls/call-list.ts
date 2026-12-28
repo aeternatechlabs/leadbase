@@ -1,4 +1,5 @@
 import { parse } from "csv-parse/sync";
+import { aiCallLanguages } from "@leadbase/shared";
 import { readSheet } from "read-excel-file/node";
 import { AppError } from "../../lib/errors.js";
 
@@ -15,14 +16,12 @@ const HEADERS = {
   language: ["language", "lang"],
 } as const;
 
-const LANGUAGE_NAMES: Record<string, string> = {
-  english: "en",
-  en: "en",
-  hindi: "hi",
-  hi: "hi",
-  kannada: "kn",
-  kn: "kn",
-};
+const LANGUAGE_NAMES = new Map(
+  Object.entries(aiCallLanguages).flatMap(([code, name]) => [
+    [code, code],
+    [name.toLowerCase(), code],
+  ]),
+);
 
 function column(headers: string[], key: keyof typeof HEADERS): number {
   const names: readonly string[] = HEADERS[key];
@@ -83,6 +82,10 @@ export async function readCallList(input: {
     row: i + 1,
     phone: cellText(r[phone]),
     name: name >= 0 ? cellText(r[name]) : "",
-    language: language >= 0 ? (LANGUAGE_NAMES[cellText(r[language]).toLowerCase()] ?? "") : "",
+    language:
+      language >= 0
+        ? (LANGUAGE_NAMES.get(cellText(r[language]).toLowerCase()) ??
+          cellText(r[language]).slice(0, 40))
+        : "",
   }));
 }

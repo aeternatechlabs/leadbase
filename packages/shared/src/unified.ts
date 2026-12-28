@@ -10,9 +10,6 @@ export const POLICY_VERSION = "unified-2026-12-20";
 /** India Standard Time is UTC+05:30 all year; no daylight saving. */
 export const IST_OFFSET_MINUTES = 330;
 
-/** Normal lead generation shift: 09:00 inclusive to 17:00 exclusive, IST. */
-export const WORK_SHIFT = { start: "09:00", end: "17:00" } as const;
-
 /** Minutes since IST midnight for a Date. */
 export function istMinutes(now: Date): number {
   const shifted = new Date(now.getTime() + IST_OFFSET_MINUTES * 60_000);
@@ -54,26 +51,6 @@ export function addDays(day: string, days: number): string {
     .slice(0, 10);
 }
 
-export type TimeWindow = { start: number; end: number };
-
-/**
- * Effective calling window = intersection of the staff shift, the workspace outbound window and
- * any stricter provider window. An empty intersection means no calling at all.
- */
-export function effectiveCallWindow(
-  outbound: { start: string; end: string },
-  provider?: { start: string; end: string } | null,
-  shift: { start: string; end: string } = WORK_SHIFT,
-): TimeWindow | null {
-  let start = Math.max(parseClock(shift.start), parseClock(outbound.start));
-  let end = Math.min(parseClock(shift.end), parseClock(outbound.end));
-  if (provider) {
-    start = Math.max(start, parseClock(provider.start));
-    end = Math.min(end, parseClock(provider.end));
-  }
-  return start < end ? { start, end } : null;
-}
-
 /** Working days for lead generation: workspace outbound days, minus holidays. */
 export function isWorkingDay(
   day: string,
@@ -83,34 +60,6 @@ export function isWorkingDay(
   if (holidays.includes(day)) return false;
   const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
   return outboundDays.includes(weekday);
-}
-
-/**
- * True when `now` is inside the normal work window: 09:00 inclusive to 17:00 exclusive IST on a
- * configured working day, respecting any stricter effective calling window.
- */
-export function isWithinWorkShift(
-  now: Date,
-  config: {
-    outboundDays: readonly number[];
-    outboundStart: string;
-    outboundEnd: string;
-    holidays?: readonly string[];
-    providerStart?: string;
-    providerEnd?: string;
-  },
-): boolean {
-  const day = istDate(now);
-  if (!isWorkingDay(day, config.outboundDays, config.holidays)) return false;
-  const win = effectiveCallWindow(
-    { start: config.outboundStart, end: config.outboundEnd },
-    config.providerStart && config.providerEnd
-      ? { start: config.providerStart, end: config.providerEnd }
-      : null,
-  );
-  if (!win) return false;
-  const minutes = istMinutes(now);
-  return minutes >= win.start && minutes < win.end;
 }
 
 /** Next working day at or after `day` (inclusive). */
@@ -254,22 +203,6 @@ export type LineAllocationResult = {
   /** Unmet target after today's due and fresh slots. */
   shortfall: number;
 };
-
-export function defaultLimit(
-  role: "agent" | "team_lead",
-  settings: { dailyLimit: number; teamLeadDailyLimit: number },
-) {
-  return role === "team_lead" ? settings.teamLeadDailyLimit : settings.dailyLimit;
-}
-
-/** Effective daily limit for one employee: personal override, else role default. */
-export function effectiveLimit(
-  user: { dailyLimitOverride: number | null },
-  role: "agent" | "team_lead",
-  settings: { dailyLimit: number; teamLeadDailyLimit: number },
-): number {
-  return user.dailyLimitOverride ?? defaultLimit(role, settings);
-}
 
 /**
  * Allocate one employee's total daily limit D across lines (never D per line).

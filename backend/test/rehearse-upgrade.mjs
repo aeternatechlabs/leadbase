@@ -1,6 +1,17 @@
 import pg from "pg";
 import { readFileSync, readdirSync } from "node:fs";
 import assert from "node:assert/strict";
+
+const ops = readFileSync(new URL("../../infra/scripts/lib.sh", import.meta.url), "utf8");
+function rehearsalSql(functionName) {
+  const body = ops.split(`${functionName}() {`)[1];
+  const sql = /<<'SQL'\r?\n([\s\S]*?)\r?\nSQL/.exec(body)?.[1];
+  assert.ok(sql, `Missing SQL in ${functionName}`);
+  return sql
+    .replaceAll("public.settings", "rehearsal.settings")
+    .replaceAll("'public'", "'rehearsal'");
+}
+
 const uri = new URL(process.env.DATABASE_URL_TEST);
 assert.ok(uri.hostname === "localhost" && /^\/lb_offline_\w+$/.test(uri.pathname));
 const db = new pg.Client({ connectionString: uri.href });
@@ -17,7 +28,9 @@ assert.ok(
     ["127.0.0.1", "::1"].includes(target.h),
 );
 try {
-  await db.query("BEGIN; CREATE SCHEMA rehearsal; SET LOCAL search_path=rehearsal");
+  // The launcher drops this disposable database. Keep the schema selected across migrations
+  // that open and commit their own transactions.
+  await db.query("CREATE SCHEMA rehearsal; SET search_path TO rehearsal");
   const folder = new URL("../../packages/db/prisma/migrations/", import.meta.url);
   for (const name of readdirSync(folder)
     .filter((n) => /^\d/.test(n))
@@ -34,6 +47,13 @@ try {
       await db.query(`INSERT INTO sourcing_company_results(id,"batchId","companyKey","displayName","matchState",reasons,"expiresAt","updatedAt")
 SELECT 'r'||i,'fixture','key'||i,'Synthetic '||i,'review',ARRAY['website'],now()+interval '1 day',now() FROM generate_series(1,7)i`);
     }
+    if (name.endsWith("_call_type_caller_series")) {
+      await db.query(`INSERT INTO call_types (id, name, "recordingRule", "updatedAt")
+        VALUES ('legacy_sales', 'Sales outreach', 'never', now());
+        INSERT INTO settings (id, key, value, "updatedAt") VALUES ('legacy_sourcing', 'sourcing',
+          '{"dailyLimit":32,"getMoreMax":8,"holdingLimit":65,"monthlyBudgetUsd":21}', now())`);
+      await db.query(rehearsalSql("capture_legacy_sourcing"));
+    }
     await db.query(readFileSync(new URL(name + "/migration.sql", folder), "utf8"));
   }
   assert.equal(
@@ -48,6 +68,30 @@ SELECT 'r'||i,'fixture','key'||i,'Synthetic '||i,'review',ARRAY['website'],now()
     { kind: "maps_v1" },
     { kind: "strict_v1" },
   ]);
+  assert.deepEqual(
+    (
+      await db.query(
+        `SELECT id, purpose, "recordingRule" FROM call_types WHERE name = 'Sales outreach'`,
+      )
+    ).rows,
+    [{ id: "legacy_sales", purpose: "promotional", recordingRule: "never" }],
+  );
+  const sourcing = async () =>
+    (await db.query("SELECT value FROM settings WHERE key = 'sourcing'")).rows[0].value;
+  assert.deepEqual(await sourcing(), { monthlyBudgetUsd: 21 });
+  await db.query(
+    "UPDATE settings SET value = value || '{\"planTime\":\"18:40\"}' WHERE key = 'sourcing'",
+  );
+  await db.query(rehearsalSql("capture_legacy_sourcing"));
+  await db.query(rehearsalSql("prepare_outreach_rollback"));
+  await db.query(rehearsalSql("prepare_outreach_rollback"));
+  assert.deepEqual(await sourcing(), {
+    dailyLimit: 32,
+    getMoreMax: 8,
+    holdingLimit: 65,
+    monthlyBudgetUsd: 21,
+    planTime: "18:40",
+  });
   assert.equal(
     (
       await db.query(
@@ -79,6 +123,5 @@ SELECT 'r'||i,'fixture','key'||i,'Synthetic '||i,'review',ARRAY['website'],now()
     unifiedTables.length,
   );
 } finally {
-  await db.query("ROLLBACK");
   await db.end();
 }

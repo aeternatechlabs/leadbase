@@ -31,6 +31,9 @@ describe("visibleNav", () => {
       "Tasks",
       "Find leads",
       "Prospects",
+      "Daily plan",
+      "Outreach report",
+      "Employees",
       "Team performance",
       "Dialer",
       "Call history",
@@ -48,9 +51,11 @@ describe("visibleNav", () => {
       "Teams",
       "Tags",
       "Business hours",
+      "Sales routing",
       "Calls and dialer",
       "AI settings",
       "Lead sourcing",
+      "Cold email",
       "Compliance",
       "Audit log",
       "Integrations",
@@ -67,6 +72,9 @@ describe("visibleNav", () => {
       "Tasks",
       "Find leads",
       "Prospects",
+      "Daily plan",
+      "Outreach report",
+      "Employees",
       "Team performance",
       "Dialer",
       "Call history",
@@ -75,8 +83,15 @@ describe("visibleNav", () => {
       "Templates",
       "Knowledge base",
     ]);
+    expect(labels(defaultRolePermissions.Manager, settingsSections)).toContain("Cold email");
     // Managers manage their agents in Settings → Lead sourcing.
     expect(settingsHome(defaultRolePermissions.Manager)).toBe("/settings/sourcing/");
+  });
+
+  it("shows the daily plan without the Outreach report for team-scoped sourcing managers", () => {
+    const team = labels({ ...defaultRolePermissions.Manager, "sourcing.manage": "team" });
+    expect(team).toContain("Daily plan");
+    expect(team).not.toContain("Outreach report");
   });
 
   it("hides empty sections and Settings from agents", () => {
@@ -136,7 +151,8 @@ describe("isActive", () => {
 describe("signInErrorMessage", () => {
   it("maps known refusal codes and falls back for unknown ones", () => {
     expect(signInErrorMessage("not_invited")).toContain("hasn't been invited");
-    expect(signInErrorMessage("domain_not_allowed")).toContain("@aeternatechlabs.com");
+    expect(signInErrorMessage("domain_not_allowed")).toContain("invited Microsoft guest account");
+    expect(signInErrorMessage("guest_access_unavailable")).toContain("administrator");
     expect(signInErrorMessage("something_new")).toBe("Sign-in didn't complete. Please try again.");
     expect(signInErrorMessage(null)).toBeNull();
   });

@@ -123,6 +123,35 @@ beforeEach(async () => {
 });
 
 describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
+  it("keeps same-line repeats together and uses the explicitly supplied line and its stage", async () => {
+    const otherLine = "bl_study_abroad";
+    const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: otherLine } });
+    const stages = line.stages as { key: string; label: string; kind: string }[];
+    await prisma.businessLine.update({
+      where: { id: otherLine },
+      data: { stages: [{ key: "intake", label: "Intake", kind: "open" }, ...stages] },
+    });
+    for (const businessLineId of [undefined, otherLine, otherLine]) {
+      expect((await sendForm(form({ businessLineId, reply: "email" }))).status).toBe(200);
+      await queue.drain();
+    }
+    expect(await prisma.contact.count()).toBe(1);
+    expect(await prisma.lead.count()).toBe(2);
+    const otherLead = await prisma.lead.findFirstOrThrow({ where: { businessLineId: otherLine } });
+    expect(otherLead).toMatchObject({ stage: "intake", ownerId: null });
+    expect(await prisma.task.count({ where: { leadId: otherLead.id, status: "open" } })).toBe(1);
+    expect(await prisma.note.count({ where: { leadId: otherLead.id } })).toBe(1);
+  });
+
+  it("allows a requested phone callback after an email-only unsubscribe", async () => {
+    await prisma.suppression.create({
+      data: { emailKey: "meera@example.com", channels: ["email"], reason: "Email unsubscribe" },
+    });
+    expect((await sendForm(form())).status).toBe(200);
+    await queue.drain();
+    expect(await prisma.task.findFirst()).toMatchObject({ title: "Call back", priority: "high" });
+  });
+
   it("rejects a wrong signature, a stale timestamp and a missing header, storing nothing", async () => {
     expect((await sendForm(form(), { secret: "wrong-secret-wrong-secret-wrong" })).status).toBe(
       401,
@@ -151,8 +180,12 @@ describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
   });
 
   it("creates the contact, lead and consents with evidence, and notifies the on-duty assignee", async () => {
-    const agent = await member(admin, "a.gent@aeternatechlabs.com", "Lead gen agent", {
+    const agent = await member(admin, "a.gent@aeternatechlabs.com", "Manager", {
       onDuty: true,
+    });
+    await prisma.salesRoutingRule.update({
+      where: { businessLineId: "bl_tech_services" },
+      data: { mode: "round_robin", userIds: [agent.id] },
     });
     const body = form();
     const res = await sendForm(body);
@@ -212,7 +245,14 @@ describe("website form webhook (MASTER-PLAN §4.3, §11.1)", () => {
     );
     await queue.drain();
     expect(await prisma.contact.count()).toBe(1);
-    expect(await prisma.lead.count()).toBe(2);
+    expect(await prisma.lead.count()).toBe(1);
+    const merged = await prisma.lead.findFirstOrThrow();
+    expect(merged.preferredChannel).toBe("email");
+    expect(
+      await prisma.note.count({
+        where: { leadId: merged.id, body: { startsWith: "Repeat enquiry" } },
+      }),
+    ).toBe(1);
     const wa = await prisma.consent.findFirstOrThrow({ where: { channel: "whatsapp" } });
     expect(wa.renewedAt?.toISOString()).toBe(later);
     expect(wa.expiresAt?.getTime()).toBe(new Date(later).getTime() + 7 * 86_400_000);

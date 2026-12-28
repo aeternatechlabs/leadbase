@@ -216,6 +216,17 @@ test.describe("phase 2 pages pass axe", () => {
     await page.goto("/settings/hours/");
     await expect(page.getByRole("group", { name: "Support hours days" })).toBeVisible();
     await expectAccessible(page);
+    await page.goto("/settings/sales-routing/");
+    await expect(page.getByRole("heading", { name: "Sales routing" })).toBeVisible();
+    await page
+      .getByRole("button", { name: /^Save / })
+      .first()
+      .click();
+    // Axe measures the rendered colour. Wait for the success toast to finish fading in.
+    await expect(
+      page.locator("[data-sonner-toast]").filter({ hasText: /routing saved/ }),
+    ).toHaveCSS("opacity", "1");
+    await expectAccessible(page);
     await page.goto("/settings/tags/");
     await expect(page.getByText("priority")).toBeVisible();
     await expectAccessible(page);

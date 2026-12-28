@@ -138,7 +138,51 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         },
       });
       const lineId = req.lineId ?? locked.businessLineId;
+      const routeConversations = async (toOwnerId: string | null, fromOwnerId: string | null) => {
+        const assigneeId =
+          toOwnerId ??
+          (
+            await tx.user.findFirst({
+              where: { status: "active", isBreakGlass: false, roleRef: { name: "Admin" } },
+              orderBy: { id: "asc" },
+              select: { id: true },
+            })
+          )?.id ??
+          null;
+        const conversations = await tx.conversation.findMany({
+          where: { prospectId: locked.id },
+          select: { id: true, contactId: true },
+        });
+        for (const conversation of conversations) {
+          await tx.conversation.update({
+            where: { id: conversation.id },
+            data: { status: "human", assigneeId },
+          });
+          if (toOwnerId)
+            await tx.contact.updateMany({
+              where: {
+                id: conversation.contactId,
+                OR: [{ ownerId: null }, ...(fromOwnerId ? [{ ownerId: fromOwnerId }] : [])],
+              },
+              data: { ownerId: toOwnerId },
+            });
+          if (assigneeId)
+            await tx.notification.create({
+              data: {
+                userId: assigneeId,
+                kind: "sourcing",
+                title: "Prospect conversation assigned",
+                link: `/sourcing/prospects/detail/?id=${locked.id}`,
+              },
+            });
+        }
+      };
       const transitionId = randomUUID();
+      if (req.toOwnerId && locked.operation !== "human")
+        throw new TransitionError(
+          "invalid_state",
+          "Only human-operation prospects can be assigned to employees.",
+        );
       // An attempt remains part of the prospect's history even after a line reset clears its
       // current outcome. Use recorded customer activity, including older records with incomplete
       // outcome metadata. A dial attempt that never reached the customer is not evidence of work.
@@ -147,6 +191,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         locked.status === "follow_up" ||
         locked.lastOutcome !== null ||
         locked.unansweredAttempts > 0 ||
+        locked.firstCallAt !== null ||
         (await tx.prospect.count({
           where: {
             id: locked.id,
@@ -367,6 +412,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             await workloadFor(tx, agent, await assignmentSettings(tx), day, istDate(occurredAt)),
           );
         }
+        await routeConversations(targetId, fromOwnerId);
         return finish({
           action: req.action,
           status: "changed",
@@ -464,6 +510,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             data: { state: "removed", removedReason: endReason },
           });
         }
+        await routeConversations(null, fromOwnerId);
         return finish({
           action: req.action,
           status: "changed",
@@ -541,9 +588,15 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           : locked.status;
       const ongoing =
         statusToAssign === "retry" || statusToAssign === "follow_up" || locked.tasks.length > 0;
+      // Leave, employee working days and inactive teams block every incoming assignment, including
+      // returned retries and follow-ups. Existing work already owned by the person returned above.
+      if (!capacity.available)
+        throw new TransitionError("capacity", "This person is unavailable for that work date.");
+      // New work also needs allowance and holding room. A slot already charged to this prospect
+      // that day is never charged twice.
       if (
         !ongoing &&
-        ((capacity.holdingLimit !== null && capacity.untouched >= capacity.holdingLimit) ||
+        (capacity.untouched >= capacity.holdingLimit ||
           (capacity.room === 0 && !capacity.used.has(locked.id)))
       )
         throw new TransitionError("capacity", "This person has no capacity for that work date.");
@@ -666,9 +719,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           0,
           Math.min(
             capacity.limit - capacity.used.size,
-            capacity.holdingLimit === null
-              ? capacity.limit
-              : capacity.holdingLimit - capacity.untouched - 1,
+            capacity.holdingLimit - capacity.untouched - 1,
           ),
         );
       }
@@ -684,6 +735,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         },
         update: { ...(!ongoing ? { kind } : {}), state: "planned", removedReason: null },
       });
+      await routeConversations(targetId, fromOwnerId);
       return finish({
         action: req.action,
         status: "changed",

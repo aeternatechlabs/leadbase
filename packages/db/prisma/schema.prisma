@@ -46,6 +46,8 @@ model User {
   mobileE164       String?
   /// The single local password + TOTP account for Microsoft outages (§8.1).
   isBreakGlass     Boolean         @default(false)
+  /// Object ID of the B2B guest in the Leadbase Entra tenant.
+  entraGuestOid    String?         @unique
   lastSignInAt     DateTime?
   deactivatedAt    DateTime?
   // Better Auth admin plugin
@@ -85,11 +87,22 @@ model User {
   businessLineIds    String[]   @default([])
   /// A manager paused sourcing for this person: they receive no prospects
   sourcingPaused     Boolean    @default(false)
-  /// Overrides the Lead sourcing daily limit for this agent; null uses the setting
+  /// The employee's daily allowance; null uses the team's (OUTREACH-BLUEPRINT §3.4)
   dailyLimitOverride Int?
+  /// Maximum untouched prospects held; null uses the team's
+  holdingCapacityOverride Int?
+  /// Shift and working days; null or empty uses the team's
+  shiftStart         String?
+  shiftEnd           String?
+  workingDays        Int[]      @default([])
+  /// IST days (YYYY-MM-DD) with no planning or assignment
+  leaveDays          String[]   @default([])
+  /// Ordered lines (priority) with share % and targeting: @leadbase/shared lineSharesSchema
+  lineShares         Json       @default("[]")
   /// Phase 8A.1: "manual" | "automatic" for prospect calls (§11.5 step 11); null uses the default
   callMode           String?
   prospects          Prospect[] @relation("ProspectOwner")
+  managedTeams       TeamManager[]
 
   @@index([roleId])
   @@index([teamId])
@@ -127,19 +140,45 @@ model RolePermission {
 }
 
 model Team {
-  id        String   @id @default(cuid())
-  name      String   @unique
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-  users     User[]
-  invites   Invite[]
+  id              String        @id @default(cuid())
+  name            String        @unique
+  /// An inactive team gets no new assignments; members keep what they hold (OUTREACH-BLUEPRINT §3.2)
+  active          Boolean       @default(true)
+  /// Shown only, never used for targeting
+  officeLocation  String?
+  /// Defaults for members without their own value (§3.2)
+  dailyAllowance  Int           @default(100)
+  holdingCapacity Int           @default(200)
+  shiftStart      String        @default("09:00")
+  shiftEnd        String        @default("17:00")
+  /// 0 = Sunday … 6 = Saturday
+  workingDays     Int[]         @default([1, 2, 3, 4, 5, 6])
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  users           User[]
+  invites         Invite[]
+  managers        TeamManager[]
 
   @@map("teams")
+}
+
+/// A team's managers (§3.2). The "team" scope covers a user's own team and the teams they manage.
+model TeamManager {
+  teamId    String
+  userId    String
+  createdAt DateTime @default(now())
+  team      Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([teamId, userId])
+  @@index([userId])
+  @@map("team_managers")
 }
 
 model Invite {
   id              String    @id @default(cuid())
   email           String
+  entraGuestOid   String?
   roleId          String
   teamId          String?
   /// SHA-256 of the token sent by email; the token itself is never stored.
@@ -157,6 +196,7 @@ model Invite {
   invitedBy       User      @relation("InvitedBy", fields: [invitedById], references: [id])
 
   @@index([email])
+  @@index([entraGuestOid])
   @@map("invites")
 }
 
@@ -261,6 +301,94 @@ model Setting {
   @@map("settings")
 }
 
+/// Persisted provider health and WhatsApp account state (OUTREACH-BLUEPRINT §7.2, §9.2).
+model IntegrationState {
+  id              String    @id @default(cuid())
+  provider        String    @unique
+  status          String    @default("unknown")
+  detail          String?
+  checkedAt       DateTime?
+  failedAt        DateTime?
+  alertedAt       DateTime?
+  qualityRating   String?
+  messagingLimit  String?
+  automaticPaused Boolean   @default(false)
+  pauseReason     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@map("integration_states")
+}
+
+model IntegrationIncident {
+  id               String    @id @default(cuid())
+  provider         String
+  subject          String
+  state            String
+  detail           String?
+  episodeKey       String?
+  incidentSequence Int       @default(0)
+  openedAt         DateTime?
+  recoveredAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@unique([provider, subject])
+  @@index([provider, recoveredAt])
+  @@map("integration_incidents")
+}
+
+model ScheduledJobRun {
+  id          String    @id @default(cuid())
+  slotKey     String    @unique
+  job         String
+  slot        String
+  status      String    @default("running")
+  attempts    Int       @default(1)
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([job, slot])
+  @@map("scheduled_job_runs")
+}
+
+model SystemMailDelivery {
+  id          String    @id @default(cuid())
+  key         String    @unique
+  kind        String
+  slot        String
+  recipient   String?
+  recipients  String[]  @default([])
+  subjectIds  String[]  @default([])
+  status      String    @default("pending")
+  attempts    Int       @default(0)
+  attemptedAt DateTime?
+  sentAt      DateTime?
+  error       String?
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([kind, slot, status])
+  @@map("system_mail_deliveries")
+}
+
+model SystemAlert {
+  id                    String    @id @default(cuid())
+  incidentKey           String    @unique
+  kind                  String
+  title                 String
+  detail                String?
+  inAppDeliveredAt      DateTime?
+  emailDeliveredAt      DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("system_alerts")
+}
+
 /// Raw inbound webhook payloads. A duplicate eventKey is ignored, so retries never repeat actions (§4.1).
 model WebhookEvent {
   id          String             @id @default(cuid())
@@ -268,13 +396,36 @@ model WebhookEvent {
   eventKey    String             @unique
   payload     Json
   status      WebhookEventStatus @default(received)
-  error       String?
-  processedAt DateTime?
-  createdAt   DateTime           @default(now())
-  updatedAt   DateTime           @updatedAt
+  error        String?
+  lastQueuedAt DateTime?
+  attempts     Int                @default(0)
+  processedAt  DateTime?
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  workItems    WebhookWorkItem[]
 
   @@index([provider, status])
   @@map("webhook_events")
+}
+
+model WebhookWorkItem {
+  id                  String       @id @default(cuid())
+  eventId             String
+  providerKey         String
+  kind                String
+  pendingAction       Json
+  state               String       @default("pending")
+  processingStartedAt DateTime?
+  attempts            Int          @default(0)
+  error               String?
+  terminalAt          DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  event               WebhookEvent @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@unique([eventId, providerKey])
+  @@index([state, processingStartedAt])
+  @@map("webhook_work_items")
 }
 
 /// Vobiz V3 signature nonces seen in the last 5 minutes (§4.3). A replayed nonce is refused.
@@ -292,6 +443,7 @@ model WebhookNonce {
 
 enum WebhookEventStatus {
   received
+  processing
   processed
   failed
 }
@@ -364,6 +516,8 @@ model Contact {
   doNotRecord         Boolean          @default(false)
   /// Existing relationship basis under TCCCPR §2(bb)(i). Set when a lead is Won (§10).
   existingClient      Boolean          @default(false)
+  /// Meta's business-scoped WhatsApp user id (OUTREACH-BLUEPRINT W1).
+  whatsappUserId      String?          @unique
   ownerId             String?
   /// A key from @leadbase/shared leadSources
   source              String
@@ -464,6 +618,7 @@ model Lead {
   campaignRows       CampaignMember[]
   calls              Call[]
   autoSends          WhatsappAutoSend[]
+  enquiryFlows       WhatsappEnquiryFlow[]
 
   businessLine BusinessLine? @relation(fields: [businessLineId], references: [id])
 
@@ -517,8 +672,15 @@ model Task {
   status        TaskStatus @default(open)
   completedAt   DateTime?
   /// When the "due in 15 minutes" notice was sent, so it is sent once (§14).
-  dueNotifiedAt DateTime?
-  contactId     String?
+  dueNotifiedAt       DateTime?
+  priority            String     @default("normal")
+  source              String?
+  sourceRef           String?
+  escalateAt          DateTime?
+  escalationAlertedAt DateTime?
+  escalationHandledAt DateTime?
+  reassignedAt        DateTime?
+  contactId           String?
   leadId        String?
   /// Phase 8A: a prospect's callback (§11.5)
   prospectId    String?
@@ -531,6 +693,8 @@ model Task {
   lead          Lead?      @relation(fields: [leadId], references: [id], onDelete: Cascade)
 
   @@index([assigneeId, status, dueAt])
+  @@index([status, source, priority, dueAt])
+  @@index([status, source, escalateAt])
   @@index([contactId])
   @@index([leadId])
   @@map("tasks")
@@ -595,9 +759,10 @@ model Consent {
 
 /// Suppressed numbers and addresses. Checked before any outbound message or call (§4.1).
 model Suppression {
-  id          String   @id @default(cuid())
-  e164        String?
-  emailKey    String?
+  id             String   @id @default(cuid())
+  e164           String?
+  emailKey       String?
+  whatsappUserId String?
   /// Channels from @leadbase/shared consentChannels; a contact-wide stop lists all of them.
   channels    String[]
   reason      String
@@ -607,8 +772,23 @@ model Suppression {
   updatedAt   DateTime @updatedAt
 
   @@index([e164])
+  @@index([whatsappUserId])
   @@index([emailKey])
   @@map("suppressions")
+}
+
+/// The last DND reconciliation for a number in one Sarvam workspace.
+model SarvamDndSync {
+  scope              String
+  e164               String
+  checkAfter         DateTime
+  releaseRequestedAt DateTime?
+  /// Set only after our own successful add. A matching provider entry alone does not confer ownership.
+  managedReason      String?
+
+  @@id([scope, e164])
+  @@index([scope, checkAfter])
+  @@map("sarvam_dnd_sync")
 }
 
 // ---------- Files ----------
@@ -639,8 +819,11 @@ model File {
 model Conversation {
   id              String             @id @default(cuid())
   contactId       String
-  /// The customer's WhatsApp number, E.164
+  /// The customer's WhatsApp number, E.164, or an internal bsuid:<id> address key.
   e164            String             @unique
+  whatsappUserId  String?            @unique
+  prospectId      String?
+  retryAfter      DateTime?
   /// The 24-hour customer service window (§3.3). Free-form sends are allowed only before this.
   windowExpiresAt DateTime?
   status          ConversationStatus @default(ai)
@@ -652,6 +835,7 @@ model Conversation {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   contact         Contact            @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  prospect        Prospect?          @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   assignee        User?              @relation("ConversationAssignee", fields: [assigneeId], references: [id])
   messages        Message[]
   handoffs        Handoff[]
@@ -660,6 +844,7 @@ model Conversation {
   @@index([status, lastMessageAt])
   @@index([assigneeId])
   @@index([contactId])
+  @@index([prospectId])
   @@map("conversations")
 }
 
@@ -685,16 +870,24 @@ model Message {
   /// "customer" | "ai" | "user" | "system"
   sentBy         String
   sentById       String?
-  templateName   String?
-  templateLang   String?
+  templateName      String?
+  templateLang      String?
+  prospectId        String?
+  budgetAmountMicro Int?
+  budgetHeldDay     String?
+  budgetHeldAt      DateTime?
+  budgetSettledAt   DateTime?
+  budgetReleasedAt  DateTime?
   error          String?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  prospect       Prospect?    @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   mediaFile      File?        @relation(fields: [mediaFileId], references: [id])
   sender         User?        @relation("MessageSender", fields: [sentById], references: [id])
 
   @@index([conversationId, createdAt])
+  @@index([prospectId])
   @@map("messages")
 }
 
@@ -729,6 +922,42 @@ model WhatsappAutoSend {
   @@map("whatsapp_auto_sends")
 }
 
+model WhatsappEnquiryFlow {
+  id        String                    @id @default(cuid())
+  sourceRef String                    @unique
+  leadId    String
+  contactId String
+  address   String
+  createdAt DateTime                  @default(now())
+  updatedAt DateTime                  @updatedAt
+  lead      Lead                      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  attempts  WhatsappEnquiryAttempt[]
+
+  @@index([leadId])
+  @@index([contactId])
+  @@map("whatsapp_enquiry_flows")
+}
+
+model WhatsappEnquiryAttempt {
+  id                String               @id @default(cuid())
+  flowId            String
+  kind              String
+  status            String               @default("pending")
+  reason            String?
+  messageId         String?
+  budgetAmountMicro Int?
+  retryAt           DateTime?
+  sentAt            DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  flow              WhatsappEnquiryFlow  @relation(fields: [flowId], references: [id], onDelete: Cascade)
+
+  @@unique([flowId, kind])
+  @@index([status, retryAt])
+  @@index([messageId])
+  @@map("whatsapp_enquiry_attempts")
+}
+
 /// Message templates (§3.3), one row per name and language.
 model Template {
   id             String    @id @default(cuid())
@@ -737,6 +966,8 @@ model Template {
   language       String
   /// UTILITY | MARKETING | AUTHENTICATION, as Meta returns it
   category       String
+  purpose        String    @default("service")
+  qualityScore   String?
   /// DRAFT (not submitted) | PENDING | APPROVED | REJECTED | PAUSED | DISABLED
   status         String    @default("DRAFT")
   body           String
@@ -841,6 +1072,28 @@ enum HandoffStatus {
 // ---------- AI calls (§11.3) ----------
 
 /// An AI call campaign run through Sarvam. `testOnly` campaigns dial only listed test numbers.
+model AiProgramme {
+  id               String       @id @default(cuid())
+  name             String
+  businessLineId   String
+  targets          Json         @default("[]")
+  industryIds      String[]     @default([])
+  website          String?
+  startingLanguage String       @default("en")
+  allowedLanguages String[]     @default(["en"])
+  appId            String?
+  appVersion       Int?
+  dailyNew         Int          @default(50)
+  active           Boolean      @default(false)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+  businessLine     BusinessLine @relation(fields: [businessLineId], references: [id])
+  campaigns        Campaign[]
+
+  @@index([active, businessLineId])
+  @@map("ai_programmes")
+}
+
 model Campaign {
   id                 String           @id @default(cuid())
   name               String
@@ -856,6 +1109,11 @@ model Campaign {
   settings           Json             @default("{}")
   error              String?
   createdById        String?
+  programmeId        String?
+  programmeDay       String?
+  purpose            String           @default("service")
+  callerId           String?
+  numberSeries       String?
   launchedAt         DateTime?
   /// Sarvam stops dialling at this time; the sweep then ends the campaign
   endsAt             DateTime?
@@ -863,11 +1121,13 @@ model Campaign {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
   createdBy          User?            @relation("CampaignCreatedBy", fields: [createdById], references: [id])
+  programme          AiProgramme?     @relation(fields: [programmeId], references: [id])
   callList           CallList?
   members            CampaignMember[]
   calls              Call[]
 
   @@index([status, createdAt])
+  @@unique([programmeId, programmeDay])
   @@map("campaigns")
 }
 
@@ -898,6 +1158,7 @@ model CampaignMember {
   rowNumber       Int
   contactId       String?
   leadId          String?
+  prospectId      String?
   /// The number as given, and normalised when valid
   rawPhone        String
   e164            String?
@@ -908,6 +1169,11 @@ model CampaignMember {
   status          String
   /// A key from @leadbase/shared callRejectionReasons
   rejectionReason String?
+  providerRejection String?
+  warning         String?
+  budgetHeldDay   String?
+  providerCohortId String?
+  cohortCheckedAt DateTime?
   attempts        Int       @default(0)
   lastAttemptAt   DateTime?
   /// When Leadbase may place the next attempt (24 hours after the last, §3.1)
@@ -918,11 +1184,14 @@ model CampaignMember {
   campaign        Campaign  @relation(fields: [campaignId], references: [id], onDelete: Cascade)
   contact         Contact?  @relation(fields: [contactId], references: [id], onDelete: SetNull)
   lead            Lead?     @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  prospect        Prospect? @relation(fields: [prospectId], references: [id], onDelete: SetNull)
   calls           Call[]
 
   @@index([campaignId, status])
   @@index([e164])
   @@index([status, nextAttemptAt])
+  @@index([prospectId, createdAt])
+  @@index([providerCohortId, cohortCheckedAt])
   @@map("campaign_members")
 }
 
@@ -933,6 +1202,8 @@ model CallType {
   name          String   @unique
   /// "inbound" for the inbound rule; null for the rest
   key           String?  @unique
+  /// "service" | "promotional" (OUTREACH-BLUEPRINT §2.2): service calls always use the ordinary number
+  purpose       String   @default("service")
   /// "always" | "never" | "agent"
   recordingRule String
   /// For "agent": whether recording starts on
@@ -962,6 +1233,8 @@ model Call {
   memberId          String?
   /// "ordinary" | "140" (Phase 5)
   numberSeries      String?
+  /// "service" | "promotional" (OUTREACH-BLUEPRINT §2.2); null for AI, manual and older calls
+  purpose           String?
   /// Provider owning this automatic human call; null for manual and AI calls.
   telephonyProvider String?
   /// Provider create-call request ID, distinct from the live call UUID.
@@ -1010,6 +1283,7 @@ model Call {
   /// Fetching the recording and transcript from Sarvam: "pending" | "done" | "failed"
   mediaStatus       String?
   mediaAttempts     Int             @default(0)
+  mediaNextAt       DateTime?
   /// Estimated provider cost in micro-INR, recorded in the budget ledger
   costMicroInr      Int             @default(0)
   /// Phase 8A: a call to an Apify prospect (§11.5), and the caller ID the customer saw
@@ -1042,6 +1316,8 @@ model Call {
   @@index([agentId, createdAt])
   @@index([prospectId])
   @@index([telephonyProvider, endedAt])
+  @@index([callerId, createdAt])
+  @@index([e164, createdAt])
   @@unique([telephonyProvider, providerRequestId])
   @@unique([telephonyProvider, providerAttemptId])
   @@map("calls")
@@ -1101,6 +1377,51 @@ model CallTranscript {
 
 // ---------- Lead sourcing (Phase 8A, §11.5) ----------
 
+model SalesRoutingRule {
+  id                 String       @id @default(cuid())
+  businessLineId     String       @unique
+  mode               String       @default("unassigned")
+  userIds            String[]     @default([])
+  firstResponseHours Int          @default(2)
+  lastAssigneeId     String?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+  businessLine       BusinessLine @relation(fields: [businessLineId], references: [id], onDelete: Cascade)
+
+  @@map("sales_routing_rules")
+}
+
+model SalesRoutingReceipt {
+  id             String       @id @default(cuid())
+  key            String       @unique
+  businessLineId String
+  result         Json
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+  businessLine   BusinessLine @relation(fields: [businessLineId], references: [id], onDelete: Cascade)
+
+  @@index([businessLineId])
+  @@map("sales_routing_receipts")
+}
+
+model IntakeIdentityConflict {
+  id             String    @id @default(cuid())
+  provider       String
+  sourceRef      String
+  emailContactId String
+  phoneContactId String
+  state          String    @default("open")
+  reviewTaskId   String?
+  notificationId String?
+  resolvedAt     DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([provider, sourceRef])
+  @@index([state, createdAt])
+  @@map("intake_identity_conflicts")
+}
+
 /// A business line with its own pipeline stages (§10). Admins manage them in Settings.
 model BusinessLine {
   id          String        @id @default(cuid())
@@ -1113,11 +1434,17 @@ model BusinessLine {
   lostReasons String[]      @default(["Not required", "Company too small", "Uses another product", "Price", "Other"])
   /// Which prospects are handed out automatically: "any" | "without" | "with" an own website (5 Dec 2026)
   websiteRule String        @default("any")
+  /// Catalogue (OUTREACH-BLUEPRINT §3.3): [{id, name, keywords[], categories[]}]
+  industries  Json          @default("[]")
+  products    String[]      @default([])
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
   leads       Lead[]
   searches    SavedSearch[]
-  prospects   Prospect[]
+  prospects       Prospect[]
+  salesRoutingRule SalesRoutingRule?
+  routingReceipts  SalesRoutingReceipt[]
+  aiProgrammes     AiProgramme[]
 
   @@map("business_lines")
 }
@@ -1130,6 +1457,8 @@ model SavedSearch {
   strictTeamId      String?
   paused            Boolean       @default(false)
   strict            Json?
+  /// Hidden transport search reused by the O3 daily planner for one search cell
+  plannerCellKey    String?       @unique
   id                String        @id @default(cuid())
   name              String
   businessLineId    String
@@ -1173,6 +1502,15 @@ model SavedSearch {
 
 /// One Apify actor run of a saved search, with its cost and import counts.
 model SourcingRun {
+  /// Outreach operation that bought this run's places: human | ai | email
+  operation       String              @default("human")
+  /// Daily-planner cell, when this is an automatic planner run
+  planCellId      String?
+  /// A failed planner run may be retried once at 07:00
+  retryOfId       String?
+  retryCount      Int                 @default(0)
+  /// Places skipped because another operation is already working the business
+  workedByAnotherOperation Int        @default(0)
   rejectionCounts Json @default("{}")
   selectedIds String[] @default([])
   datasetExpiresAt DateTime?
@@ -1241,14 +1579,112 @@ model SourcingRun {
   createdAt        DateTime           @default(now())
   updatedAt        DateTime           @updatedAt
   search           SavedSearch        @relation(fields: [searchId], references: [id], onDelete: Cascade)
+  planCell         SourcingPlanCell?  @relation(fields: [planCellId], references: [id], onDelete: SetNull)
   prospects        Prospect[]
   places           SourcingRunPlace[]
 
   @@index([segmentId, createdAt])
   @@index([batchId])
   @@index([searchId, createdAt])
+  @@index([planCellId, createdAt])
   @@index([status])
   @@map("sourcing_runs")
+}
+
+/// One human-sourcing plan for an IST working day (OUTREACH-BLUEPRINT §3.7).
+model SourcingDailyPlan {
+  id            String                  @id @default(cuid())
+  day           String
+  operation     String                  @default("human")
+  status        String                  @default("planning")
+  bufferPercent Int                     @default(15)
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  employees     SourcingPlanEmployee[]
+  cells         SourcingPlanCell[]
+
+  @@unique([day, operation])
+  @@index([day])
+  @@map("sourcing_daily_plans")
+}
+
+/// Frozen employee facts and dry-run result for one daily plan.
+model SourcingPlanEmployee {
+  id             String              @id @default(cuid())
+  planId         String
+  userId         String
+  teamId         String?
+  employeeName   String
+  teamName       String?
+  allowance      Int
+  carryover      Int                 @default(0)
+  preAssigned    Int                 @default(0)
+  filledFromPool Int                 @default(0)
+  bought         Int                 @default(0)
+  shortage       Int                 @default(0)
+  shortageReason String?
+  lineShortages  Json                @default("{}")
+  plannedShares  Json?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+  plan           SourcingDailyPlan   @relation(fields: [planId], references: [id], onDelete: Cascade)
+
+  @@unique([planId, userId])
+  @@index([teamId, planId])
+  @@map("sourcing_plan_employees")
+}
+
+/// One business line, catalogue industry and district bought by the planner.
+model SourcingPlanCell {
+  id             String            @id @default(cuid())
+  planId         String
+  cellKey        String
+  operation      String            @default("human")
+  businessLineId String
+  industryId     String
+  industryName   String
+  keywords       String[]          @default([])
+  stateCode      String
+  district       String
+  employeeIds    String[]          @default([])
+  employeeTargets Json                @default("{}")
+  targetPlaces   Int
+  requestedPlaces Int
+  status         String            @default("pending")
+  reason         String?
+  createdAt      DateTime          @default(now())
+  updatedAt      DateTime          @updatedAt
+  plan           SourcingDailyPlan @relation(fields: [planId], references: [id], onDelete: Cascade)
+  runs           SourcingRun[]
+
+  @@unique([planId, cellKey])
+  @@index([planId, status])
+  @@map("sourcing_plan_cells")
+}
+
+/// Search-cell yield, cooldown, exhaustion and learning history across daily plans.
+model SourcingCellHistory {
+  id             String    @id @default(cuid())
+  cellKey        String
+  operation      String    @default("human")
+  businessLineId String
+  industryId     String
+  stateCode      String
+  district       String
+  lastSearchedAt DateTime?
+  restUntil      DateTime?
+  placesFound    Int       @default(0)
+  uniquePlaces   Int       @default(0)
+  usablePlaces   Int       @default(0)
+  interested     Int       @default(0)
+  converted      Int       @default(0)
+  calls          Int       @default(0)
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([operation, cellKey])
+  @@index([operation, restUntil])
+  @@map("sourcing_cell_history")
 }
 
 /// Every place one run returned and what the import did with it (owner decision, 4 Dec 2026).
@@ -1277,6 +1713,10 @@ model SourcingRunPlace {
 
 /// A scraped place for human outreach (§3.2, §11.5). Never messaged or AI-called.
 model Prospect {
+  emailKey String?
+  coldSequence ColdSequence?
+  /// Outreach operation: human | ai | email. Existing prospects are human.
+  operation          String          @default("human")
   workDay String?
   stateCode String?
   businessCity String?
@@ -1314,6 +1754,10 @@ model Prospect {
   address            String?
   area               String?
   pincode            String?
+  /// From the pincode directory (OUTREACH-BLUEPRINT §3.4); null when unknown
+  district           String?
+  /// An industry id from the line's catalogue; null for prospects imported before it existed
+  industryId         String?
   rating             Float?
   reviewCount        Int?
   mapsUrl            String?
@@ -1351,15 +1795,21 @@ model Prospect {
   movements          ProspectMovement[]
   assignments        ProspectAssignment[]
   obligations        WorkObligation[]
+  conversations      Conversation[]
+  messages           Message[]
+  aiCampaignMembers  CampaignMember[]
 
   @@unique([businessLineId, placeId])
   @@index([strictTeamId, status, territoryId, expiresAt])
   @@index([placeId])
+  @@index([stateCode, district])
+  @@index([operation, status, businessLineId])
   @@index([status, businessLineId])
   @@index([ownerId, status])
   @@index([e164])
   @@index([domain])
   @@index([createdAt])
+  @@index([emailKey])
   @@map("prospects")
 }
 
@@ -1399,6 +1849,7 @@ model BudgetLedger {
   /// The IST calendar day, YYYY-MM-DD
   day        String
   amount     BigInt    @default(0)
+  heldAmount BigInt    @default(0)
   /// When the 80% and 100% alerts went out, so each is sent once a day
   alert80At  DateTime?
   alert100At DateTime?
@@ -1903,4 +2354,103 @@ model SourcingCampaignLease {
   @@index([planId, workingDate])
   @@index([state, expiresAt])
   @@map("sourcing_campaign_leases")
+}
+
+model ColdEmailSettings {
+ id String @id @default("email")
+ postalAddress String @default("")
+ startMinute Int @default(600)
+ endMinute Int @default(1080)
+ weekdays Int[] @default([1,2,3,4,5,6])
+ monthlyBudgetUsd Float @default(10)
+ namedAllowed Boolean @default(false)
+ @@map("cold_email_settings")
+}
+
+model ColdMailbox {
+ id String @id @default(cuid())
+ address String @unique
+ senderName String
+ smtpHost String
+ smtpPort Int
+ imapHost String
+ imapPort Int
+ passwordVariable String @default("COLD_EMAIL_PASSWORD_1")
+ dailyCap Int @default(30)
+ monthlyCostUsd Float @default(2.5)
+ startedAt DateTime @default(now())
+ pausedReason String?
+ nextSendAt DateTime?
+ uidValidity String?
+ lastUid Int @default(0)
+ sequences ColdSequence[]
+ messages ColdMessage[]
+ @@map("cold_mailboxes")
+}
+
+model ColdCampaign {
+ id String @id @default(cuid())
+ name String
+ businessLineId String
+ targets Json
+ industryIds String[]
+ dailyNew Int @default(10)
+ subject String
+ steps Json
+ status String @default("draft")
+ sequences ColdSequence[]
+ createdAt DateTime @default(now())
+ updatedAt DateTime @updatedAt
+ @@map("cold_campaigns")
+}
+
+model ColdSequence {
+ id String @id @default(cuid())
+ address String @unique
+ prospectId String @unique
+ prospect Prospect @relation(fields:[prospectId], references:[id])
+ campaignId String
+ campaign ColdCampaign @relation(fields:[campaignId], references:[id])
+ mailboxId String
+ mailbox ColdMailbox @relation(fields:[mailboxId], references:[id])
+ subject String
+ steps Json
+ nextStep Int @default(0)
+ dueAt DateTime
+ startedAt DateTime
+ status String @default("active")
+ messages ColdMessage[]
+ replies ColdReply[]
+ @@index([mailboxId,status,dueAt])
+ @@index([campaignId,startedAt])
+ @@map("cold_sequences")
+}
+
+model ColdMessage {
+ id String @id
+ sequenceId String
+ sequence ColdSequence @relation(fields:[sequenceId],references:[id])
+ mailboxId String
+ mailbox ColdMailbox @relation(fields:[mailboxId],references:[id])
+ step Int
+ status String
+ sentAt DateTime
+ bouncedAt DateTime?
+ @@unique([sequenceId,step])
+ @@index([mailboxId,sentAt])
+ @@map("cold_messages")
+}
+
+model ColdReply {
+ id String @id
+ sequenceId String
+ sequence ColdSequence @relation(fields:[sequenceId],references:[id])
+ text String
+ senderMatchesAddress Boolean @default(false)
+ receivedAt DateTime
+ assigneeId String
+ action String?
+ channels String[]
+ @@index([assigneeId,receivedAt])
+ @@map("cold_replies")
 }

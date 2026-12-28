@@ -14,6 +14,7 @@ import {
 
 const SECRET = "e2e-apify-webhook-secret-0123456789abcdef";
 const TECH = "bl_tech_services";
+const allDays = [0, 1, 2, 3, 4, 5, 6];
 
 async function csrf(page: Page) {
   const res = await page.request.get(`${API}/api/csrf`);
@@ -49,7 +50,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   await page.goto("/settings/users/");
   await page.getByRole("button", { name: "Invite colleague" }).click();
   const invite = page.getByRole("dialog", { name: "Invite a colleague" });
-  await invite.getByLabel("Office email").fill(email);
+  await invite.getByLabel("Work email").fill(email);
   await invite.getByLabel("Role").click();
   await page.getByRole("option", { name: "Lead gen agent" }).click();
   await invite.getByRole("button", { name: "Send invite" }).click();
@@ -73,14 +74,34 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   ).agents;
   const me = agents.find((a) => a.email === email);
   for (const a of agents) {
-    const res = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+    const duty = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
+      headers: h,
+      data: { onDuty: a.id === me?.id },
+    });
+    expect(duty.ok()).toBe(true);
+    const profile = await page.request.put(`${API}/api/sourcing/employees/${a.id}/profile`, {
       headers: h,
       data:
         a.id === me?.id
-          ? { businessLineIds: [TECH], onDuty: true, sourcingPaused: false }
-          : { sourcingPaused: true },
+          ? {
+              lineShares: [
+                {
+                  lineId: TECH,
+                  share: 100,
+                  states: [],
+                  industryIds: [],
+                  keywords: [],
+                  website: null,
+                },
+              ],
+              automatic: true,
+              workingDays: allDays,
+              shiftStart: "08:00",
+              shiftEnd: "22:00",
+            }
+          : { automatic: false },
     });
-    expect(res.ok()).toBe(true);
+    expect(profile.ok()).toBe(true);
   }
 
   // A run imports three places, and the agent receives the two with a phone.
@@ -129,8 +150,22 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     manualProspectCalls: false,
     testNumbers: [prospect.e164],
   });
+  const beforeHours = (await (await page.request.get(`${API}/api/settings/hours`)).json()).hours;
   // Leave the compliance settings as they were for the other specs, even if a step fails.
   try {
+    expect(
+      (
+        await page.request.put(`${API}/api/settings/hours`, {
+          headers: await csrf(page),
+          data: {
+            ...beforeHours,
+            outbound: { days: allDays, start: "08:30", end: "22:00" },
+            staffShift: { days: allDays, start: "08:00", end: "22:00" },
+            holidays: [],
+          },
+        })
+      ).ok(),
+    ).toBe(true);
     // 1. With Manual prospect calls off, the prospect cannot be called.
     await agent.goto(`/sourcing/prospects/detail/?id=${prospect.id}`);
     await expect(agent.getByRole("heading", { name: prospect.name, level: 1 })).toBeVisible();
@@ -165,7 +200,8 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await expectAccessible(agent);
     await form.getByRole("radio", { name: "Interested", exact: true }).check();
     await form.getByRole("radio", { name: "Call back", exact: true }).check();
-    await form.getByRole("button", { name: "Tomorrow" }).click();
+    await form.getByRole("button", { name: "Tomorrow 08:30", exact: true }).click();
+    await expect(form.getByLabel("Or pick a date and time")).toHaveValue(/T08:30$/);
     await form.getByLabel("Notes").fill("Owner wants a demo next week");
     // Let the primary-button colour transition settle before the contrast check.
     await agent.waitForTimeout(200);
@@ -188,6 +224,14 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await expectAccessible(agent);
   } finally {
     await phone.close();
+    expect(
+      (
+        await page.request.put(`${API}/api/settings/hours`, {
+          headers: await csrf(page),
+          data: beforeHours,
+        })
+      ).ok(),
+    ).toBe(true);
     await setCompliance(page, {
       manualProspectCalls: false,
       testNumbers: before.testNumbers,

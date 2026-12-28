@@ -24,7 +24,7 @@ Every merge to `main` deploys automatically, and nothing else does (MASTER-PLAN 
    - restart `leadbase-api` and `leadbase-worker`
    - wait for the healthcheck and `/ready`, and check the worker stays up
    - **on any failure, switch back to the previous image** and check `/ready` again
-4. **Deploy frontend (Cloudflare).** Build the static CRM with `NEXT_PUBLIC_API_URL=https://leadbase-api.aeternatechlabs.com`, then `wrangler deploy`.
+4. **Deploy frontend (Cloudflare).** For a combined release, wait for the backend job and its public readiness check. For a frontend-only release, the backend job is skipped. Build the static CRM with `NEXT_PUBLIC_API_URL=https://leadbase-api.aeternatechlabs.com`, then `wrangler deploy`.
 5. Both jobs check the live site. One deploy runs at a time (`concurrency: deploy-production`).
 6. **Failure email.** If any job fails, the server emails `ALERT_EMAILS` from `no-reply@` with a link to the run.
 
@@ -34,6 +34,8 @@ On the server, the deploy step itself takes about 40 seconds (measured 1 Dec 202
 
 - CI must pass on the PR. If `main` moved after CI ran (another PR merged), click **Update branch** on the PR and wait for CI again, or the gate refuses the deploy.
 - **Migrations must be backward compatible with the previous release.** Rollback restores only the image, not the database. Add columns and tables freely; rename or drop in a later PR, after the code that stopped using them is live. If a migration cannot be undone safely, plan it as in [Rollback](rollback.md) ("Undoing a migration").
+- **For the first O1–O6 rollout**, use the [Outreach release checklist](../OUTREACH-AUDIT.md#authorized-production-sequence). Install the candidate's ops scripts before merging. The first Outreach image stops the old API and worker after the backup, captures the legacy sourcing settings, and then migrates. Allow for this interruption in the release window.
+- **Before the first Entra guest rollout**, install the updated server scripts so an older image cannot reuse guest sessions. Verify that the production app registration matches the API's Microsoft callback URL, that the configured app has Graph `User.Invite.All` application consent and delegated `User.Read`, and that Microsoft Graph mail is working. Run one authorized pilot invitation through the production email, Entra redemption, MFA under the tenant policy, and scoped Leadbase sign-in before sending the remaining invitations.
 
 ## Watching a deploy
 
@@ -80,6 +82,6 @@ sudo docker compose -p leadbase -f /opt/leadbase/docker-compose.yml --env-file /
 
 - Run exactly one worker. Only it schedules jobs (website enquiries, AI replies, call results, recording downloads, the 02:30 IST recording retention). If it is down, work waits in the database and catches up when it starts.
 - `/api/events` is a long-lived SSE stream; Caddy has `flush_interval -1` and the API sends a ping every 25 seconds.
-- `/internal/*` is answered 404 by Caddy; n8n will reach it over the Docker network (Phase 7).
+- Caddy answers `/internal/*` with 404. The Leadbase worker runs the schedules through pg-boss. Outreach Blueprint §0 cancels n8n.
 - On a fresh database, run once after the first migration: `seed-admins` and `seed-whatsapp` ([Admin accounts](admin-accounts.md)). `prisma db seed` runs in every deploy.
 - Cloudflare's IP ranges are in two places: ufw (set by `bootstrap-server.sh` from cloudflare.com/ips) and the Caddyfile's `trusted_proxies`. If Cloudflare changes them, rerun the bootstrap script and update the Caddyfile.

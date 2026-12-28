@@ -23,6 +23,100 @@ psql_q() { # psql_q <database> <sql>
   docker exec -i leadbase-postgres psql -U leadbase -d "$1" -v ON_ERROR_STOP=1 -qtAc "$2"
 }
 
+# The previous release requires legacy keys that the Outreach migration removes.
+outreach_image() {
+  docker image inspect -f '{{index .Config.Labels "com.aeternatechlabs.leadbase.outreach-sourcing"}}' "$1"
+}
+
+capture_legacy_sourcing() {
+  psql_q leadbase "$(cat <<'SQL'
+INSERT INTO public.settings (id, key, value, "createdAt", "updatedAt")
+SELECT 'release_legacy_sourcing', 'release.outreach.legacy_sourcing',
+       jsonb_build_object('value', (SELECT value FROM public.settings WHERE key = 'sourcing')),
+       now(), now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'lineShares'
+)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now();
+SQL
+)"
+}
+
+prepare_outreach_rollback() {
+  local target=$1 outreach snapshot
+  outreach=$(outreach_image "$target") || return 1
+  [[ $outreach == 1 ]] && return 0
+  snapshot=$(psql_q leadbase "SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM public.settings WHERE key = 'release.outreach.legacy_sourcing') THEN 'present'
+    WHEN EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'calls' AND column_name = 'purpose') THEN 'missing'
+    ELSE 'unneeded' END") || return 1
+  [[ $snapshot == unneeded ]] && return 0
+  dc stop leadbase-api leadbase-worker </dev/null || return 1
+  [[ $snapshot == present ]] || return 1
+  psql_q leadbase "$(cat <<'SQL'
+DO $outreach_rollback$
+DECLARE legacy jsonb;
+        compatibility jsonb;
+BEGIN
+  SELECT value::jsonb -> 'value' INTO STRICT legacy
+  FROM public.settings WHERE key = 'release.outreach.legacy_sourcing';
+  IF legacy = 'null'::jsonb THEN
+    -- There was no saved row on the old release. Its required limits had these defaults.
+    legacy := '{"dailyLimit": 20, "getMoreMax": 20}'::jsonb;
+  ELSE
+    INSERT INTO public.settings (id, key, value, "createdAt", "updatedAt")
+    VALUES ('setting_sourcing_rollback', 'sourcing', legacy, now(), now())
+    ON CONFLICT (key) DO NOTHING;
+  END IF;
+  SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) INTO compatibility
+  FROM jsonb_each(legacy)
+  WHERE key IN ('dailyLimit', 'holdingLimit', 'teamLeadDailyLimit', 'getMoreMax',
+                'callerId140', 'plivoCallerId140');
+  UPDATE public.settings SET value = compatibility || value::jsonb, "updatedAt" = now()
+  WHERE key = 'sourcing';
+END;
+$outreach_rollback$;
+SQL
+)" || return 1
+  log "Legacy sourcing configuration restored before rollback"
+}
+
+# Images built before guest scoping can read existing sessions as ordinary employees.
+prepare_guest_rollback() {
+  local target=$1 guest_scope
+  guest_scope=$(docker image inspect -f '{{index .Config.Labels "com.aeternatechlabs.leadbase.entra-guest-scope"}}' "$target") || return 1
+  [[ $guest_scope == 1 ]] && return 0
+  # Quiesce writers before revoking access. The caller must keep the old image stopped on failure.
+  dc stop leadbase-api leadbase-worker </dev/null || return 1
+  psql_q leadbase "$(cat <<'SQL'
+DO $guest_rollback$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'entraGuestOid'
+  ) THEN
+    DELETE FROM public.session
+      WHERE "userId" IN (SELECT id FROM public.users WHERE "entraGuestOid" IS NOT NULL);
+    UPDATE public.users
+      SET status = 'deactivated', "deactivatedAt" = now(), "onDuty" = false, "updatedAt" = now()
+      WHERE "entraGuestOid" IS NOT NULL AND status = 'active';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'invites' AND column_name = 'entraGuestOid'
+  ) THEN
+    UPDATE public.invites SET "revokedAt" = now(), "updatedAt" = now()
+      WHERE "entraGuestOid" IS NOT NULL AND "acceptedAt" IS NULL AND "revokedAt" IS NULL;
+  END IF;
+END;
+$guest_rollback$;
+SQL
+)" || return 1
+  log "Guest access suspended before rollback to an image without guest controls"
+}
+
 # --- R2 (backups bucket, with its own token) ---------------------------------------------------
 _r2_auth() {
   printf 'user = "%s:%s"\n' "$(envget R2_BACKUPS_ACCESS_KEY_ID)" "$(envget R2_BACKUPS_SECRET_ACCESS_KEY)"

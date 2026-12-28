@@ -1,6 +1,7 @@
 "use client";
 
 import { Search } from "lucide-react";
+import { allowsCharacterShortcut, useCharacterShortcuts } from "@/lib/list-keys";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -12,14 +13,13 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
  */
 export function GlobalSearch() {
   const router = useRouter();
+  const shortcuts = useCharacterShortcuts();
   const input = useRef<HTMLInputElement>(null);
   const [value, setValue] = useState("");
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable=true]")) return;
+      if (e.key !== "/" || !allowsCharacterShortcut(e) || !input.current?.offsetWidth) return;
       e.preventDefault();
       input.current?.focus();
     }
@@ -39,15 +39,20 @@ export function GlobalSearch() {
       <Link
         href="/leads/"
         aria-label="Search leads and contacts"
-        className="flex size-9 shrink-0 items-center justify-center rounded-input text-text hover:bg-subtle sm:hidden"
+        className="flex size-11 shrink-0 items-center justify-center rounded-input text-text hover:bg-subtle sm:hidden"
       >
         <Search aria-hidden className="size-4" />
       </Link>
-      <form role="search" onSubmit={onSubmit} className="hidden w-full max-w-md sm:block">
+      <form
+        role="search"
+        aria-label="Lead directory"
+        onSubmit={onSubmit}
+        className="hidden w-full max-w-md sm:block"
+      >
         <label htmlFor="global-search" className="sr-only">
           Search leads and contacts
         </label>
-        <div className="flex h-9 items-center gap-2 rounded-input border border-border-control bg-surface px-3 focus-within:ring-2 focus-within:ring-primary">
+        <div className="flex h-9 max-lg:min-h-11 items-center gap-2 rounded-input border border-border-control bg-surface px-3 focus-within:ring-2 focus-within:ring-primary">
           <Search aria-hidden className="size-4 text-text-muted" />
           <input
             ref={input}
@@ -55,13 +60,15 @@ export function GlobalSearch() {
             type="search"
             value={value}
             onChange={(e) => setValue(e.target.value)}
-            placeholder="Search name, phone, email or company"
-            className="h-full w-full bg-transparent text-sm text-text placeholder:text-text-muted focus:outline-none"
+            placeholder="Search name, phone or email"
+            className="h-full min-w-0 w-full bg-transparent text-sm text-text placeholder:text-text-muted focus:outline-none"
             autoComplete="off"
           />
-          <kbd className="hidden rounded border border-border px-1.5 font-mono text-xs text-text-muted md:inline">
-            /
-          </kbd>
+          {shortcuts ? (
+            <kbd className="hidden rounded border border-border px-1.5 font-mono text-xs text-text-muted md:inline">
+              /
+            </kbd>
+          ) : null}
         </div>
       </form>
     </>

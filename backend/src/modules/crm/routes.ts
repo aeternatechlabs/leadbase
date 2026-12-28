@@ -7,9 +7,10 @@ import { AppError } from "../../lib/errors.js";
 import type { EventHub } from "../../lib/events.js";
 import { handler } from "../../http/handler.js";
 import type { Services } from "../../services.js";
-import { assertInScope } from "../access/scope.js";
+import { assertInScope, contactOwnerWhere, scopeFor } from "../access/scope.js";
 import {
   createTaskSchema,
+  guestTaskWhere,
   istToday,
   noteSchema,
   taskBulkSchema,
@@ -194,6 +195,7 @@ export function crmRoutes({
         await s.consent.record(tx, {
           contactId: contact.id,
           channels: input.channels,
+          purpose: input.purpose,
           at: new Date(),
           evidence: {
             source: "manual",
@@ -207,7 +209,7 @@ export function crmRoutes({
           action: "consent.recorded",
           entity: "contact",
           entityId: contact.id,
-          after: { channels: input.channels, evidence: input.evidence },
+          after: { channels: input.channels, purpose: input.purpose, evidence: input.evidence },
         });
       });
       res.status(201).json({ consent: await s.consent.badges(prisma, contact.id) });
@@ -449,17 +451,27 @@ export function crmRoutes({
     requireFreshSession,
     handler(async (req, res) => {
       const input = complianceSchema.parse(req.body);
-      // "Prospect calls" can be turned on only once the 140-series caller ID is set (§3.1).
-      const sourcing = await s.settings.sourcing();
+      // "Prospect calls" can be turned on when a 140 number is set, or when the ordinary number
+      // is allowed until one is ready (OUTREACH-BLUEPRINT §2.2).
+      const numbers = await s.settings.numbers();
       const provider = await s.dialer.selectedProvider();
-      const callerId140 = provider === "plivo" ? sourcing.plivoCallerId140 : sourcing.callerId140;
+      const number140 = provider === "plivo" ? numbers.plivo140 : numbers.vobiz140;
       const before = await s.settings.compliance();
-      if (input.prospectCalls && !before.prospectCalls && !callerId140)
+      if (input.prospectCalls && !before.prospectCalls && !number140 && !input.ordinaryUntil140)
         throw new AppError("validation_failed", "Some fields are invalid.", {
           prospectCalls: [
-            "Set the 140-series caller ID in Settings → Lead sourcing before turning on prospect calls.",
+            "Set a 140-series number in Settings → Calls → Numbers, or turn on “Use ordinary number until 140 is ready”, before turning on prospect calls.",
           ],
         });
+      // "Use ordinary number until 140 is ready" is admin only (§2.2).
+      if (
+        input.ordinaryUntil140 !== before.ordinaryUntil140 &&
+        authOf(req).user.roleName !== "Admin"
+      )
+        throw new AppError(
+          "forbidden",
+          "Only an admin can change “Use ordinary number until 140 is ready”.",
+        );
       // "Manual prospect calls" is admin only (§3.1); compliance.manage can be granted to edited
       // roles, so the role is checked too.
       if (
@@ -482,13 +494,22 @@ export function crmRoutes({
               "Management decision, 2 Dec 2026: lead generation calls prospects from their own phones",
           },
         });
+      if (input.ordinaryUntil140 !== before.ordinaryUntil140)
+        await writeAudit(prisma, {
+          ...requestMeta(req),
+          action: "compliance.ordinary_until_140",
+          entity: "setting",
+          entityId: "compliance",
+          before: { ordinaryUntil140: before.ordinaryUntil140 },
+          after: { ordinaryUntil140: input.ordinaryUntil140 },
+        });
       // Turning on "Prospect calls" or "Manual prospect calls" fills the pool at once, not at the
       // next 07:00 run (owner decision, 2 Dec 2026).
       if (
         (input.prospectCalls && !before.prospectCalls) ||
         (input.manualProspectCalls && !before.manualProspectCalls)
       )
-        await s.sourcing.refill().catch(() => undefined);
+        await s.sourcing.planHumanDay().catch(() => undefined);
       res.json({ compliance });
     }),
   );
@@ -498,6 +519,8 @@ export function crmRoutes({
     handler(async (req, res) => {
       const auth = authOf(req);
       const { onDuty } = z.object({ onDuty: z.boolean() }).parse(req.body);
+      if (auth.user.isGuest && !can(auth.permissions, "leads.write"))
+        throw new AppError("forbidden", "Only users who can work leads can go on duty.");
       await prisma.$transaction(async (tx) => {
         await tx.user.update({ where: { id: auth.user.id }, data: { onDuty } });
         await writeAudit(tx, {
@@ -514,11 +537,13 @@ export function crmRoutes({
   /** Colleagues for owner and assignee pickers: id, name and on-duty only. */
   r.get(
     "/directory/agents",
-    handler(async (_req, res) => {
+    handler(async (req, res) => {
+      const auth = authOf(req);
       const users = await prisma.user.findMany({
         where: {
           status: "active",
           isBreakGlass: false,
+          ...(auth.user.isGuest ? { teamId: auth.user.teamId ?? "" } : {}),
           roleRef: { permissions: { some: { permission: "leads.write" } } },
         },
         select: { id: true, name: true, onDuty: true },
@@ -595,7 +620,20 @@ export function crmRoutes({
   );
   r.get(
     "/tags",
-    handler(async (_req, res) => {
+    handler(async (req, res) => {
+      const auth = authOf(req);
+      if (auth.user.isGuest) {
+        const scope = scopeFor(auth, "contacts.read");
+        const tags = scope
+          ? await prisma.tag.findMany({
+              where: { contacts: { some: { contact: contactOwnerWhere(auth, scope) } } },
+              select: { id: true, name: true },
+              orderBy: { name: "asc" },
+            })
+          : [];
+        res.json({ tags });
+        return;
+      }
       res.json({ tags: await s.views.tags() });
     }),
   );
@@ -634,6 +672,9 @@ export function crmRoutes({
       const now = new Date();
       const canLeads = can(auth.permissions, "leads.read");
       const lines = await prisma.businessLine.findMany({
+        ...(auth.user.isGuest
+          ? { where: { active: true, id: { in: auth.user.businessLineIds ?? [] } } }
+          : {}),
         orderBy: { sortOrder: "asc" },
         select: { id: true, name: true, stages: true },
       });
@@ -654,6 +695,7 @@ export function crmRoutes({
           : { businessLineId: l.id, stage: { in: open } };
       });
       const todayWhere = {
+        ...(auth.user.isGuest ? { AND: [guestTaskWhere(auth)] } : {}),
         assigneeId: auth.user.id,
         status: "open" as const,
         dueAt: { gte: today, lt: tomorrow },
@@ -671,7 +713,7 @@ export function crmRoutes({
             take: 20,
           }),
           prisma.task.count({
-            where: { assigneeId: auth.user.id, status: "open", dueAt: { lt: now } },
+            where: { ...todayWhere, dueAt: { lt: now } },
           }),
           canLeads
             ? prisma.lead.groupBy({

@@ -42,6 +42,18 @@ async function userId(email: string) {
   return (await prisma.user.findUniqueOrThrow({ where: { email } })).id;
 }
 
+const team = (name: string) => ({
+  name,
+  active: true,
+  officeLocation: null,
+  managerIds: [],
+  dailyAllowance: 100,
+  holdingCapacity: 200,
+  shiftStart: "09:00",
+  shiftEnd: "17:00",
+  workingDays: [1, 2, 3, 4, 5, 6],
+});
+
 /** Invites someone with a role and signs them in. */
 async function member(admin: Agent, email: string, role: string) {
   const res = await post(admin, "/api/invites", { email, roleId: await roleId(role) });
@@ -224,11 +236,11 @@ describe("roles", () => {
 
 describe("teams", () => {
   it("creates, renames and deletes teams, with audit", async () => {
-    const created = await post(admin, "/api/teams", { name: "Sales" });
+    const created = await post(admin, "/api/teams", team("Sales"));
     expect(created.status).toBe(201);
     const id = created.body.team.id as string;
-    expect((await post(admin, "/api/teams", { name: "sales" })).status).toBe(400);
-    expect((await patch(admin, `/api/teams/${id}`, { name: "Inside sales" })).body.team.name).toBe(
+    expect((await post(admin, "/api/teams", team("sales"))).status).toBe(400);
+    expect((await patch(admin, `/api/teams/${id}`, team("Inside sales"))).body.team.name).toBe(
       "Inside sales",
     );
 
@@ -241,22 +253,22 @@ describe("teams", () => {
       (r) => r.action,
     );
     expect(actions).toEqual(
-      expect.arrayContaining(["team.created", "team.renamed", "team.deleted"]),
+      expect.arrayContaining(["team.created", "team.updated", "team.deleted"]),
     );
   });
 });
 
 describe("audit log", () => {
   it("is admin-only and pages newest first", async () => {
-    for (let i = 0; i < 3; i++) await post(admin, "/api/teams", { name: `Team ${i}` });
+    for (let i = 0; i < 3; i++) await post(admin, "/api/teams", team(`Team ${i}`));
     const first = await admin.get("/api/audit?limit=2");
     expect(first.status).toBe(200);
     expect(first.body.entries).toHaveLength(2);
     expect(first.body.entries[0].action).toBe("team.created");
-    expect(first.body.entries[0].after).toEqual({ name: "Team 2" });
+    expect(first.body.entries[0].after).toMatchObject({ name: "Team 2" });
     expect(first.body.entries[0].actor.email).toBe(ravi.email);
     const next = await admin.get(`/api/audit?limit=2&cursor=${first.body.nextCursor as string}`);
-    expect(next.body.entries[0].after).toEqual({ name: "Team 0" });
+    expect(next.body.entries[0].after).toMatchObject({ name: "Team 0" });
 
     const filtered = await admin.get("/api/audit?action=auth.");
     const entries = (filtered.body as { entries: { action: string }[] }).entries;

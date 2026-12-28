@@ -30,7 +30,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { toastError } from "@/lib/admin-api";
 import { useMe } from "@/lib/auth";
-import { callsApi, useCallCheck, useCallTypes, useCurrentCall } from "@/lib/calls-api";
+import {
+  callsApi,
+  useCallCheck,
+  useCallTypes,
+  useCurrentCall,
+  useRecordingSettings,
+} from "@/lib/calls-api";
 import { formatPhone } from "@/lib/format";
 import { OutcomeForm } from "./outcome-form";
 import { ReferButton } from "./refer-line";
@@ -73,6 +79,8 @@ const recordingText: Record<string, string> = {
   never: "Not recorded: this call type is never recorded",
   agent_on: "You decide: recording starts on",
   agent_off: "You decide: recording starts off",
+  call_on: "Recording selected for this call",
+  call_off: "Recording skipped for this call",
 };
 
 /**
@@ -92,23 +100,31 @@ export function CallButton({
 }) {
   const me = useMe().data;
   const allowed = me ? can(me.permissions, "dialer.use") : false;
-  const check = useCallCheck(allowed ? contactId : null);
   const types = useCallTypes();
-  const invalidate = useInvalidateCalls();
+  const outbound = types.data?.callTypes.filter((t) => t.key !== "inbound") ?? [];
   const [typeId, setTypeId] = useState("");
+  const chosen = typeId || outbound[0]?.id || "";
+  const check = useCallCheck(allowed ? contactId : null, chosen);
+  const recordingSettings = useRecordingSettings();
+  const invalidate = useInvalidateCalls();
+  const [recordingPreference, setRecordingPreference] = useState<"default" | "record" | "skip">(
+    "default",
+  );
   const [pending, setPending] = useState(false);
   if (!allowed) return null;
   // A lead converted from a prospect is called as a prospect call, in the agent's call mode
   // (§11.5 steps 6 and 11).
   if (check.data?.prospectId) return <ProspectCallButton prospectId={check.data.prospectId} />;
-  const outbound = types.data?.callTypes.filter((t) => t.key !== "inbound") ?? [];
-  const chosen = typeId || outbound[0]?.id || "";
   const block = check.data?.reason;
+  const recordingLocked = Boolean(
+    recordingSettings.data?.recording.recordAll || check.data?.doNotRecord,
+  );
 
   async function call() {
     setPending(true);
     try {
-      await callsApi.place({ contactId, leadId, callTypeId: chosen });
+      await callsApi.place({ contactId, leadId, callTypeId: chosen, recordingPreference });
+      setRecordingPreference("default");
       await invalidate();
       toast.success("Your phone is ringing. Answer it to call the customer.");
       onPlaced?.();
@@ -130,14 +146,35 @@ export function CallButton({
           <SelectContent>
             {outbound.map((t) => (
               <SelectItem key={t.id} value={t.id}>
-                {t.name}
+                {t.name} · {t.purpose === "promotional" ? "promotional" : "service"}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
+        <Select
+          value={recordingLocked ? "default" : recordingPreference}
+          onValueChange={(value) => setRecordingPreference(value as "default" | "record" | "skip")}
+          disabled={recordingLocked || recordingSettings.isPending || recordingSettings.isError}
+        >
+          <SelectTrigger className="h-9 w-48" aria-label="Recording for this call">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="default">
+              Recording:{" "}
+              {check.data?.doNotRecord
+                ? "off"
+                : recordingSettings.data?.recording.recordAll
+                  ? "all calls"
+                  : "call type"}
+            </SelectItem>
+            <SelectItem value="record">Record this call</SelectItem>
+            <SelectItem value="skip">Do not record</SelectItem>
+          </SelectContent>
+        </Select>
         <Button
           onClick={() => void call()}
-          disabled={pending || check.isPending || Boolean(block) || !chosen}
+          disabled={pending || !check.data || Boolean(block) || !chosen}
         >
           {pending ? <Loader2 aria-hidden className="animate-spin" /> : <Phone aria-hidden />}
           {label}
@@ -146,6 +183,12 @@ export function CallButton({
           <span className="font-mono text-13 text-text-muted">{formatPhone(check.data.e164)}</span>
         ) : null}
       </div>
+      {check.data?.callerId ? (
+        <p className="text-13 text-text-muted">
+          Caller ID · {check.data.series === "140" ? "140-series" : "ordinary"} ·{" "}
+          <span className="font-mono">{formatPhone(check.data.callerId)}</span>
+        </p>
+      ) : null}
       {block ? (
         <p
           role="status"
@@ -291,6 +334,8 @@ export function LiveCallPanel() {
           key={call.id}
           initialNotes={call.notes ?? ""}
           prospect={call.prospect ? { lostReasons: call.prospect.lostReasons } : undefined}
+          prospectCalling={call.prospectCall ?? Boolean(call.prospect)}
+          vobiz140={call.vobiz140}
           leadReasons={call.prospect ? undefined : call.lead?.lostReasons}
           onSave={async (body) => {
             await callsApi.setOutcome(call.id, body);

@@ -3,6 +3,7 @@ import { writeAudit, type AuditEntry } from "../../lib/audit.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import { liveCallOfWhere } from "../sourcing/in-call.js";
 import type { UpdateUserInput } from "./schema.js";
+import { validateGuestAccess } from "../access/guest.js";
 
 type Meta = Pick<AuditEntry, "actorId" | "ip" | "userAgent">;
 type Tx = Prisma.TransactionClient;
@@ -21,6 +22,8 @@ type UserRow = {
   onDuty: boolean;
   mobileE164: string | null;
   isBreakGlass: boolean;
+  entraGuestOid: string | null;
+  businessLineIds: string[];
   lastSignInAt: Date | null;
   deactivatedAt: Date | null;
   createdAt: Date;
@@ -38,6 +41,8 @@ function serialize(u: UserRow) {
     onDuty: u.onDuty,
     mobileE164: u.mobileE164,
     isBreakGlass: u.isBreakGlass,
+    isGuest: u.entraGuestOid !== null,
+    businessLineIds: u.businessLineIds,
     lastSignInAt: u.lastSignInAt,
     deactivatedAt: u.deactivatedAt,
     createdAt: u.createdAt,
@@ -99,11 +104,12 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
   async function assertTaker(tx: Tx, toId: string, fromId: string) {
     const to = await tx.user.findUnique({
       where: { id: toId },
-      select: { status: true, roleId: true },
+      select: { status: true, roleId: true, entraGuestOid: true },
     });
     if (
       !to ||
       toId === fromId ||
+      to.entraGuestOid !== null ||
       to.status !== "active" ||
       !(await roleWorksProspects(tx, to.roleId))
     )
@@ -131,6 +137,23 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
       return prisma.$transaction(async (tx) => {
         if (handOverTo) await assertTaker(tx, handOverTo, id);
         const before = await load(tx, id);
+        if (
+          before.entraGuestOid &&
+          (input.roleId !== undefined ||
+            input.teamId !== undefined ||
+            input.businessLineIds !== undefined)
+        ) {
+          await validateGuestAccess(tx, {
+            roleId: input.roleId ?? before.roleId,
+            teamId: input.teamId === undefined ? before.teamId : input.teamId,
+            businessLineIds: input.businessLineIds ?? before.businessLineIds,
+          });
+        } else if (!before.entraGuestOid && input.businessLineIds !== undefined) {
+          throw new AppError(
+            "validation_failed",
+            "Manage employee business lines from their sourcing profile.",
+          );
+        }
         if (input.roleId !== undefined && input.roleId !== before.roleId) {
           const role = await tx.role.findUnique({ where: { id: input.roleId } });
           if (!role)
@@ -150,6 +173,7 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
         }
         const after = await tx.user.update({ where: { id }, data: input, include });
         if (
+          !before.entraGuestOid &&
           input.roleId !== undefined &&
           input.roleId !== before.roleId &&
           !(await roleWorksProspects(tx, input.roleId))
@@ -188,7 +212,10 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
         // Someone on a live call is not deactivated mid-call (owner decision, 5 Dec 2026); an open
         // Manual attempt is cancelled the way "Didn't call" does it.
         const now = new Date();
-        if (await tx.call.findFirst({ where: liveCallOfWhere(id, now), select: { id: true } }))
+        if (
+          !before.entraGuestOid &&
+          (await tx.call.findFirst({ where: liveCallOfWhere(id, now), select: { id: true } }))
+        )
           throw new AppError("conflict", "Wait until their call ends.");
         await tx.call.deleteMany({
           where: { agentId: id, manual: true, status: "manual_pending", outcome: null },

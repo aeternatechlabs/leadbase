@@ -8,6 +8,7 @@ import { createActivityService } from "./modules/activity/service.js";
 import { createAiCallService } from "./modules/ai-calls/service.js";
 import { createBudgetService } from "./modules/budget/service.js";
 import { createCompanyService } from "./modules/companies/service.js";
+import { createColdEmailService } from "./modules/cold-email/service.js";
 import { createConsentService } from "./modules/consent/service.js";
 import { createContactService } from "./modules/contacts/service.js";
 import { createNoticeService } from "./modules/dialer/notice.js";
@@ -18,7 +19,9 @@ import { createImportService } from "./modules/import/service.js";
 import { createKnowledgeService } from "./modules/knowledge/service.js";
 import { createLeadService } from "./modules/leads/service.js";
 import { createNotificationService } from "./modules/notifications/service.js";
+import { createOperationsService } from "./modules/operations/service.js";
 import { createSettingsService } from "./modules/settings/service.js";
+import { createSalesRoutingService } from "./modules/sales-routing/service.js";
 import { createPerformanceService } from "./modules/sourcing/performance.js";
 import { createSourcingService } from "./modules/sourcing/service.js";
 import {
@@ -49,6 +52,7 @@ export type ServiceDeps = {
    * getter, because the queue is built after the services. Without it, such a job fails loudly.
    */
   queue?: () => JobQueue;
+  backupRequired?: boolean;
 };
 
 const noQueue = (): JobQueue => ({
@@ -97,6 +101,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
   const logger = deps.logger ?? createLogger("silent");
   const queue = deps.queue ?? noQueue;
   const settings = createSettingsService(prisma);
+  const salesRouting = createSalesRoutingService(prisma);
   const notifications = createNotificationService(prisma);
   const consent = createConsentService(prisma, settings);
   const contacts = createContactService(prisma, consent);
@@ -113,6 +118,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     budget,
     knowledge,
     handoffs,
+    notifications,
     logger,
     queue,
     meta: integrations.meta,
@@ -140,8 +146,94 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
         : Boolean(integrations.vobiz && vobizUrls(deps.webhookBaseUrl));
     },
   });
+  const templates = createTemplateService(prisma, { meta: integrations.meta });
+  const operations = createOperationsService(prisma, {
+    mailer: deps.mailer ?? noMail,
+    queue,
+    store: integrations.store,
+    backupStore: integrations.backupStore ?? null,
+    backupRequired: deps.backupRequired ?? false,
+    syncTemplates: async () => {
+      if (integrations.meta) await templates.sync();
+    },
+    budgetToday: () => budget.today(),
+    budgetCheck: async () => {
+      await budget.check();
+      for (const { day, level, label, provider } of await budget.alertedDaily()) {
+        await operations.alertAdmins(
+          `${provider}.budget.${day}.${level}`,
+          `${label} reached ${level}% of the daily budget`,
+          "Review daily provider usage in Settings.",
+          false,
+        );
+      }
+      const human = await sourcing.checkBudgetAlerts();
+      const email = await sourcing.emailBudget();
+      const ai = await sourcing.aiBudget();
+      for (const [operation, label, entry, level] of [
+        ["human", "Human", human, human.level],
+        [
+          "email",
+          "Cold email",
+          email,
+          email.usedUsd >= email.limitUsd ? 100 : email.usedUsd >= 0.8 * email.limitUsd ? 80 : 0,
+        ],
+        [
+          "ai",
+          "AI",
+          ai,
+          ai.usedUsd >= ai.limitUsd ? 100 : ai.usedUsd >= 0.8 * ai.limitUsd ? 80 : 0,
+        ],
+      ] as const) {
+        const { usedUsd, limitUsd, month } = entry;
+        if (level && (usedUsd || limitUsd))
+          await operations.alertAdmins(
+            operation + ".budget." + month + "." + String(level),
+            label + " sourcing reached " + String(level) + "%",
+            "Apify sourcing spend and reservations total $" +
+              usedUsd.toFixed(2) +
+              " against $" +
+              limitUsd.toFixed(2) +
+              ".",
+            operation !== "human",
+          );
+      }
+    },
+    healthChecks: [
+      {
+        provider: "meta",
+        configured: integrations.configured.meta,
+        check: () =>
+          integrations.meta?.health() ?? Promise.reject(new Error("Meta is not configured")),
+      },
+      {
+        provider: "sarvam",
+        configured: integrations.configured.sarvam,
+        check: () =>
+          integrations.sarvam?.health() ?? Promise.reject(new Error("Sarvam is not configured")),
+      },
+      {
+        provider: "apify",
+        configured: Boolean(integrations.configured.apify),
+        check: () =>
+          integrations.apify?.me() ?? Promise.reject(new Error("Apify is not configured")),
+      },
+    ],
+  });
   return {
     integrations,
+    get queue() {
+      return queue();
+    },
+    coldEmail: createColdEmailService(prisma, {
+      salesRouting,
+      settings,
+      consent,
+      notifications,
+      sourcing,
+      operations,
+    }),
+    operations,
     notice,
     sourcing,
     unified: createUnifiedService(prisma, { settings }),
@@ -169,26 +261,36 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     }),
     recordings: createRecordingService(prisma, { settings, store: integrations.store, logger }),
     settings,
+    salesRouting,
     notifications,
     consent,
     contacts,
     companies: createCompanyService(prisma, contacts),
     leads: createLeadService(prisma, { consent, notifications }),
-    activity: createActivityService(prisma, notifications),
+    activity: createActivityService(prisma, notifications, salesRouting),
     views: createViewService(prisma),
     imports: createImportService(prisma, consent),
-    processWebsiteForm: createWebsiteFormProcessor(prisma, { consent, notifications, queue }),
+    processWebsiteForm: createWebsiteFormProcessor(prisma, {
+      consent,
+      notifications,
+      queue,
+      salesRouting,
+      settings,
+    }),
     budget,
     knowledge,
     handoffs,
     whatsapp,
-    templates: createTemplateService(prisma, { meta: integrations.meta }),
+    templates,
     aiCalls: createAiCallService(prisma, {
       settings,
       consent,
       budget,
       notifications,
+      salesRouting,
+      sourcing,
       sarvam: integrations.sarvam,
+      sarvamDnd: integrations.sarvamDnd,
       store: integrations.store,
       logger,
     }),
@@ -211,7 +313,12 @@ export function jobHandlers(s: Services): JobHandlers {
       await s.aiCalls.processEvent(data);
     },
     [jobNames.aiCallSweep]: async () => {
+      await s.aiCalls.sweepEvents();
+      await s.aiCalls.sweepDnd();
+      await s.aiCalls.sweepCohorts();
       await s.aiCalls.sweepRetries();
+      await s.aiCalls.prepareProgrammes();
+      await s.aiCalls.sweepLaunches();
       if (!s.integrations.sarvam) return;
       for (const c of await s.aiCalls.pendingMedia()) await s.aiCalls.fetchMedia(c.id);
     },
@@ -221,16 +328,50 @@ export function jobHandlers(s: Services): JobHandlers {
     },
     [jobNames.recordingRetention]: async () => {
       await s.recordings.applyRetention();
+      const recording = await s.settings.recording();
+      await s.operations.retainWhatsappMedia(new Date(), recording.retentionDays);
+      await s.operations.overdueDigest();
     },
     [jobNames.apifyWebhook]: (data) => s.sourcing.processWebhook(data),
+    [jobNames.coldSend]: async () => {
+      await s.coldEmail.send();
+    },
+    [jobNames.coldRead]: async () => {
+      await s.coldEmail.read();
+    },
     [jobNames.sourcingTick]: async () => {
       await s.sourcing.tick();
       await s.sourcing.settleCharges();
       await s.sourcing.backfillPhoneTypes();
+      await s.sourcing.backfillDistricts();
       await s.dialer.expireManualAttempts();
     },
     [jobNames.whatsappFirstReply]: ({ leadId }) => s.whatsapp.sendFirstReply(leadId),
     [jobNames.whatsappFollowUp]: ({ leadId }) => s.whatsapp.sendFollowUp(leadId),
     [jobNames.whatsappAutoFailed]: ({ leadId, kind }) => s.whatsapp.markAutoFailed(leadId, kind),
+    [jobNames.whatsappFlowFirstReply]: ({ flowId, attemptId }) =>
+      s.whatsapp.sendFlowFirstReply(flowId, attemptId),
+    [jobNames.whatsappFlowFollowUp]: ({ flowId, attemptId }) =>
+      s.whatsapp.sendFlowFollowUp(flowId, attemptId),
+    [jobNames.whatsappFlowFailed]: ({ flowId, attemptId }) =>
+      s.whatsapp.markFlowFailed(flowId, attemptId),
+    [jobNames.dailySummary]: async () => {
+      await s.operations.dailySummary();
+    },
+    [jobNames.webhookRedrive]: async () => {
+      await s.operations.redrive();
+    },
+    [jobNames.integrationsHealth]: async () => {
+      await s.operations.health();
+    },
+    [jobNames.budgetsCheck]: async () => {
+      await s.operations.budgets();
+    },
+    [jobNames.templatesSync]: async () => {
+      await s.operations.templates();
+    },
+    [jobNames.backupsVerify]: async () => {
+      await s.operations.backups();
+    },
   };
 }

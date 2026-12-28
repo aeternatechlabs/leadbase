@@ -94,9 +94,9 @@ function SummaryBand({ items, wide }: { items: Metric[]; wide?: boolean }) {
             <Link
               key={item.label}
               href={item.href}
-              className="group flex flex-col items-start justify-between gap-3 bg-surface p-4 transition-colors hover:bg-subtle sm:p-5"
+              className="group flex min-w-0 flex-col items-start justify-between gap-2 bg-surface p-3 transition-colors hover:bg-subtle focus-visible:-outline-offset-2 sm:gap-3 sm:p-5"
             >
-              <span className="flex items-center gap-2.5 text-sm font-medium text-text-muted">
+              <span className="flex min-w-0 items-center gap-2 break-words text-sm font-medium text-text-muted">
                 <item.icon
                   aria-hidden
                   className={cn(
@@ -368,7 +368,6 @@ function Dashboard({ me }: { me: Me }) {
           </div>
         ) : null}
         <div className="grid min-w-0 gap-6">
-          {supervises ? <TeamTrend team={me.permissions["sourcing.manage"] === "team"} /> : null}
           <Card aria-labelledby="today-title">
             <CardHeader className="justify-between border-b border-border">
               <div className="min-w-0">
@@ -382,11 +381,12 @@ function Dashboard({ me }: { me: Me }) {
                 href="/tasks/"
                 className="whitespace-nowrap text-13 font-medium text-primary hover:underline"
               >
-                View all
+                View all<span className="sr-only"> tasks</span>
               </Link>
             </CardHeader>
             <TaskList home={h} />
           </Card>
+          {supervises ? <TeamTrend team={me.permissions["sourcing.manage"] === "team"} /> : null}
         </div>
       </div>
     </div>

@@ -51,6 +51,7 @@ import {
   type NavItem,
 } from "@/lib/nav";
 import { BrandLockup, BrandMark } from "./brand";
+import { setCharacterShortcuts, useCharacterShortcuts } from "@/lib/list-keys";
 import { GlobalSearch } from "./global-search";
 import { NotificationsMenu } from "./notifications-menu";
 
@@ -176,7 +177,13 @@ function Sidebar({
   }, [pathname, collapsed]);
   // Groups the user folded away. Kept for this visit only; the default is everything open.
   const [closed, setClosed] = useState<Record<string, boolean>>({});
-  const sections = visibleNav(me.permissions);
+  const sections = visibleNav(me.permissions).flatMap((section) => {
+    if (!me.user.isGuest) return [section];
+    const items = section.items.filter((item) =>
+      ["/home/", "/leads/", "/contacts/", "/tasks/"].includes(item.href),
+    );
+    return items.length ? [{ ...section, items }] : [];
+  });
 
   return (
     <nav aria-label="Main" className="flex h-full min-h-0 flex-col bg-surface">
@@ -338,7 +345,7 @@ function NewMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button size="sm" className="px-2.5 sm:px-3">
+        <Button size="sm" className="min-w-11 px-2.5 sm:px-3">
           <Plus aria-hidden />
           {/* The visible word is the name; phones show only the icon but still announce "New". */}
           <span className="sr-only sm:not-sr-only">New</span>
@@ -365,6 +372,7 @@ function NewMenu() {
 /** Account and workspace access from the same location at every width. */
 function AccountMenu({ me, children }: { me: Me; children: ReactNode }) {
   const signOut = useSignOut();
+  const shortcuts = useCharacterShortcuts();
   const duty = useDuty(me);
   const settingsHref = settingsHome(me.permissions);
   const pathname = usePathname();
@@ -388,6 +396,13 @@ function AccountMenu({ me, children }: { me: Me; children: ReactNode }) {
             On duty
           </DropdownMenuCheckboxItem>
         ) : null}
+        <DropdownMenuCheckboxItem
+          checked={shortcuts}
+          onCheckedChange={setCharacterShortcuts}
+          className="max-lg:min-h-11"
+        >
+          Single-key shortcuts
+        </DropdownMenuCheckboxItem>
         {settingsHref ? (
           <DropdownMenuItem asChild className="max-sm:min-h-11">
             <Link href={settingsHref} aria-current={isSettingsPath(pathname) ? "page" : undefined}>
@@ -434,12 +449,12 @@ function TopBar({ me, onMenu }: { me: Me; onMenu: () => void }) {
       >
         <Menu aria-hidden />
       </Button>
-      <GlobalSearch />
+      {me.user.isGuest ? null : <GlobalSearch />}
       <div className="ml-auto flex shrink-0 items-center gap-1.5 sm:gap-2">
         <span aria-hidden className="mx-1 hidden h-5 w-px bg-border sm:block" />
         {takesLeads(me) ? <DutySwitch me={me} /> : null}
-        {can(me.permissions, "leads.write") ? <NewMenu /> : null}
-        <NotificationsMenu />
+        {!me.user.isGuest && can(me.permissions, "leads.write") ? <NewMenu /> : null}
+        {me.user.isGuest ? null : <NotificationsMenu />}
         <UserMenu me={me} />
       </div>
     </header>
@@ -536,7 +551,10 @@ function SettingsNav({ me }: { me: Me }) {
 
 function ShellSkeleton() {
   return (
-    <div className="flex flex-1" aria-busy="true" aria-label="Loading Leadbase">
+    <div className="flex flex-1">
+      <span role="status" className="sr-only">
+        Loading Leadbase
+      </span>
       <div className="hidden w-[264px] border-r border-border bg-surface p-4 lg:block">
         <Skeleton className="h-8 w-32" />
         <div className="mt-8 space-y-2">
@@ -571,7 +589,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { collapsed: wideCollapsed, setCollapsed: setWideCollapsed } = useWideCollapsed();
   const rail = layout === "medium" || wideCollapsed;
   // One SSE stream per signed-in tab; it refreshes notifications, leads and tasks (§14).
-  useLiveUpdates(!!me.data);
+  useLiveUpdates(!!me.data && !me.data.user.isGuest);
 
   useEffect(() => {
     if (me.isSuccess && !me.data) router.replace("/login/");
@@ -649,10 +667,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         <TopBar me={me.data} onMenu={openMenu} />
         <main
           id="main"
+          tabIndex={-1}
           className={cn(
             "flex min-w-0 flex-1 flex-col",
             // Inset: 16 below 768, 24 at 768–1279, 32 from 1280. The inbox has its own panes.
-            !isActive(pathname, "/inbox/") && "px-4 py-6 md:px-6 xl:px-8 xl:py-7",
+            !isActive(pathname, "/inbox/") && "px-4 py-4 md:px-6 md:py-5 xl:px-8 xl:py-6",
           )}
         >
           {isActive(pathname, "/inbox/") ? (
@@ -685,19 +704,23 @@ export function PageHeader({
   leading?: ReactNode;
 }) {
   return (
-    <div className="mb-6 flex flex-wrap items-start justify-between gap-x-5 gap-y-4 sm:mb-7">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 md:mb-5">
       <div className="flex min-w-0 shrink items-center gap-3">
         {leading}
         <div className="min-w-0">
-          <h1 className="break-words text-2xl font-semibold leading-8 tracking-tight text-text sm:text-[30px] sm:leading-10">
+          <h1 className="break-words text-2xl font-semibold leading-8 tracking-tight text-text sm:text-3xl sm:leading-9">
             {title}
           </h1>
           {description ? (
-            <p className="mt-1.5 max-w-3xl text-sm leading-6 text-text-muted">{description}</p>
+            <p className="mt-1 max-w-3xl break-words text-sm leading-5 text-text-muted">
+              {description}
+            </p>
           ) : null}
         </div>
       </div>
-      {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      {actions ? (
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">{actions}</div>
+      ) : null}
     </div>
   );
 }

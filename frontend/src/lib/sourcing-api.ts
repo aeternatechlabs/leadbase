@@ -8,8 +8,11 @@ import type {
   CompanySearchCounts,
   CompanySearchDraft,
   CompanySearchPreview,
+  Industry,
+  LineShare,
   LineStage,
   MoveSkipReason,
+  ProfileInput,
   RunPlaceDecision,
   TeamCallBlock,
   TeamCallOutcome,
@@ -31,6 +34,9 @@ export type BusinessLine = {
   lostReasons: string[];
   /** Which prospects are handed out automatically (owner decision, 5 Dec 2026) */
   websiteRule: WebsiteRule;
+  /** The line's catalogue (OUTREACH-BLUEPRINT §3.3) */
+  industries: Industry[];
+  products: string[];
 };
 
 export type Run = {
@@ -215,6 +221,9 @@ export type ProspectRow = {
   id: string;
   name: string;
   category: string | null;
+  industry?: string | null;
+  suitabilityTags?: string[];
+  operation?: "human" | "ai" | "email";
   e164: string | null;
   website: string | null;
   address: string | null;
@@ -324,12 +333,12 @@ export type CallOutcomeBody = {
 };
 
 export type SourcingSettings = {
-  dailyLimit: number;
-  getMoreMax: number;
   recycleDays: number;
   unansweredBeforeClose: number;
-  holdingLimit?: number | null;
   distributionTime: string;
+  planTime: string;
+  topUpTime: string;
+  middayTime: string;
   searchTime: string;
   attentionTime: string;
   attentionAgeDays: number;
@@ -338,16 +347,39 @@ export type SourcingSettings = {
   filterPricePer1000Usd: number;
   runCapUsd: number;
   monthlyBudgetUsd: number;
-  callerId140: string | null;
-  plivoCallerId140: string | null;
   companySizeEnrichment: boolean;
   defaultLineId: string;
-  teamLeadDailyLimit: number;
+  /** Suggested states per language for the profile form (OUTREACH-BLUEPRINT §3.4) */
+  languageStates: Record<string, string[]>;
   refillDays: number;
   areaCooldownDays: number;
+  planningBufferPercent: number;
+  maxParallelRuns: number;
+  exhaustionPercent: number;
+  exhaustionRestDays: number;
   /** Phase 8A.1 call modes (§11.5 step 11) */
   defaultCallMode: CallMode;
   manualFallback: boolean;
+};
+
+/** An employee's profile in effect (OUTREACH-BLUEPRINT §3.4). */
+export type EffectiveProfile = {
+  allowance: number;
+  holding: number;
+  shiftStart: string;
+  shiftEnd: string;
+  workingDays: number[];
+  leaveDays: string[];
+  teamActive: boolean;
+  automatic: boolean;
+  shares: LineShare[];
+};
+
+/** The employee's own view on their Prospects page, read-only. */
+export type MyProfile = Omit<EffectiveProfile, "shares"> & {
+  team: Ref | null;
+  languages: string[];
+  shares: (LineShare & { lineName: string; industries: string[]; websiteRule: string })[];
 };
 
 export type SourcingAgent = {
@@ -361,10 +393,28 @@ export type SourcingAgent = {
   sourcingPaused: boolean;
   dailyLimitOverride: number | null;
   role: string;
-  team: Ref | null;
+  /** The team and the defaults its members start with (OUTREACH-BLUEPRINT §3.2) */
+  team:
+    | (Ref & {
+        active: boolean;
+        dailyAllowance: number;
+        holdingCapacity: number;
+        shiftStart: string;
+        shiftEnd: string;
+        workingDays: number[];
+      })
+    | null;
+  /** Saved profile values; null or empty uses the team's (OUTREACH-BLUEPRINT §3.4) */
+  holdingCapacityOverride: number | null;
+  shiftStart: string | null;
+  shiftEnd: string | null;
+  workingDays: number[];
+  leaveDays: string[];
   /** The lines distribution uses: their own, or the default line */
   effectiveLineIds: string[];
   effectiveLimit: number;
+  /** The values in effect after team defaults */
+  profile: EffectiveProfile;
   /** Untouched prospects held now */
   untouched: number;
   /** The agent's own call mode; null uses the default */
@@ -427,9 +477,12 @@ export type Performance = {
 };
 
 export type ProspectCheck = {
+  doNotRecord: boolean;
   block: TeamCallBlock | null;
   reason: string | null;
   e164: string | null;
+  callerId: string | null;
+  series: "ordinary" | "140";
   mode: CallMode;
   automaticAvailable: boolean;
   /** Manual for this call (own mode or the fallback), with its block; null when not open */
@@ -509,10 +562,12 @@ export const sourcingKeys = {
   check: (id: string) => ["sourcing", "check", id] as const,
   settings: ["settings", "sourcing"] as const,
   agents: ["sourcing", "agents"] as const,
+  myProfile: ["sourcing", "my-profile"] as const,
   performance: (q: string) => ["team-performance", q] as const,
   queue: ["dialer", "prospect-queue"] as const,
   attempt: ["sourcing", "manual-attempt"] as const,
   run: (id: string) => ["sourcing", "run", id] as const,
+  dailyPlan: (day?: string) => ["sourcing", "daily-plan", day ?? "latest"] as const,
 };
 
 /** One run row in Campaign History. Cost is null when no reliable charge is stored. */
@@ -564,12 +619,76 @@ export type HistoryPage = {
   runs: HistoryRun[];
 };
 
+export type DailyPlanRun = {
+  id: string;
+  status: string;
+  retryable: boolean;
+  spendUsd: number | null;
+  heldUsd: number;
+  placesFound: number;
+  created: number;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+};
+
+export type DailyPlanResponse = {
+  day: string | null;
+  status: string;
+  bufferPercent: number;
+  teams: {
+    id: string | null;
+    name: string;
+    employees: {
+      id: string;
+      name: string;
+      allowance: number;
+      carryover: number;
+      preAssigned: number;
+      filledFromPool: number;
+      bought: number;
+      short: number;
+      shortageReason: string | null;
+    }[];
+  }[];
+  cells: {
+    id: string;
+    lineId: string;
+    industry: string;
+    district: string;
+    stateCode: string;
+    keywords: string[];
+    targetPlaces: number;
+    requestedPlaces: number;
+    status: string;
+    reason: string | null;
+    learningFlag: boolean;
+    runs: DailyPlanRun[];
+  }[];
+  budget: { usedUsd: number; heldUsd: number; limitUsd: number };
+};
+
 /** One page of campaign runs the caller may manage. Filters go to the server before paging. */
 export const useRunHistory = (q: string, enabled = true) =>
   useQuery({
     queryKey: ["sourcing", "history", q] as const,
     enabled,
     queryFn: () => api<HistoryPage>(withQuery("/api/sourcing/runs", q)),
+  });
+
+export const useDailyPlan = (day?: string) =>
+  useQuery({
+    queryKey: sourcingKeys.dailyPlan(day),
+    queryFn: () =>
+      api<DailyPlanResponse>(
+        withQuery("/api/sourcing/daily-plan", day ? `day=${encodeURIComponent(day)}` : ""),
+      ),
+    refetchInterval: (query) =>
+      query.state.data?.cells.some((cell) =>
+        ["pending", "starting", "running"].includes(cell.status),
+      )
+        ? 10_000
+        : false,
   });
 
 export const useBusinessLines = () =>
@@ -634,6 +753,7 @@ export const useProspectCheck = (id: string | null) =>
     queryKey: sourcingKeys.check(id ?? ""),
     queryFn: () => api<ProspectCheck>(`/api/sourcing/prospects/${id ?? ""}/call-check`),
     enabled: Boolean(id),
+    refetchInterval: 30_000,
     retry: (failureCount, error) => {
       if (error instanceof ApiError && error.status > 0 && error.status < 500) return false;
       return failureCount < 1;
@@ -696,6 +816,14 @@ export const useSourcingSettings = () =>
         automaticCalling: boolean;
         capabilities?: SourcingCapabilities;
       }>("/api/settings/sourcing"),
+  });
+
+/** The employee's own targeting, read-only on their Prospects page (OUTREACH-BLUEPRINT §3.4). */
+export const useMyProfile = (enabled = true) =>
+  useQuery({
+    queryKey: sourcingKeys.myProfile,
+    queryFn: () => api<{ profile: MyProfile }>("/api/sourcing/my-profile"),
+    enabled,
   });
 
 export const useSourcingAgents = (enabled = true) =>
@@ -1065,32 +1193,9 @@ export function useAssignmentCapacity(ownerId: string | undefined, workDay: stri
   });
 }
 
-export type ProspectUploadInput = {
-  fileName: string;
-  content: string;
-  businessLineId: string;
-  teamId?: string;
-  assignment: "pool" | "round_robin" | "single";
-  agentId?: string;
-  workDay?: string;
-  requestKey?: string;
-};
-
-export type ProspectUploadResult = {
-  total: number;
-  phoneColumns: string[];
-  invalid: number;
-  duplicates: number;
-  suppressed: number;
-  added: number;
-  assigned: number;
-  unassigned: number;
-  workDay: string | null;
-};
-
 export const sourcingApi = {
-  uploadProspects: (body: ProspectUploadInput) =>
-    api<ProspectUploadResult>("/api/sourcing/prospects/upload", { method: "POST", body }),
+  retryPlanRun: (id: string) =>
+    api<DailyPlanRun>(`/api/sourcing/daily-plan/runs/${id}/retry`, { method: "POST" }),
   createSearch: (body: SearchInput) =>
     api<{ search: SavedSearch }>("/api/sourcing/searches", { method: "POST", body }),
   updateSearch: (id: string, body: SearchInput) =>
@@ -1161,24 +1266,31 @@ export const sourcingApi = {
       method: "POST",
       body: { userId },
     }),
-  call: (id: string, callTypeId: string) =>
-    api(`/api/sourcing/prospects/${id}/call`, { method: "POST", body: { callTypeId } }),
+  call: (
+    id: string,
+    callTypeId: string,
+    recordingPreference: "default" | "record" | "skip" = "default",
+  ) =>
+    api(`/api/sourcing/prospects/${id}/call`, {
+      method: "POST",
+      body: { callTypeId, recordingPreference },
+    }),
   setSettings: (body: SourcingSettings) =>
     api<{ sourcing: SourcingSettings }>("/api/settings/sourcing", { method: "PUT", body }),
-  updateAgent: (
-    id: string,
-    body: Partial<
-      Pick<
-        SourcingAgent,
-        | "workingLanguages"
-        | "businessLineIds"
-        | "onDuty"
-        | "sourcingPaused"
-        | "dailyLimitOverride"
-        | "callMode"
-      >
-    >,
-  ) => api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
+  updateAgent: (id: string, body: Partial<Pick<SourcingAgent, "onDuty" | "callMode">>) =>
+    api(`/api/sourcing/agents/${id}`, { method: "PATCH", body }),
+  updateProfile: ({ id, ...body }: ProfileInput & { id: string }) =>
+    api<{ profile: EffectiveProfile }>(`/api/sourcing/employees/${id}/profile`, {
+      method: "PUT",
+      body,
+    }),
+  requestChange: (message: string) =>
+    api<{ requested: number }>("/api/sourcing/my-profile/change-request", {
+      method: "POST",
+      body: { message },
+    }),
+  updateCatalogue: ({ id, ...body }: { id: string; industries: Industry[]; products: string[] }) =>
+    api<{ line: BusinessLine }>(`/api/business-lines/${id}/catalogue`, { method: "PUT", body }),
   createLine: (body: LineBody) =>
     api<{ line: BusinessLine }>("/api/business-lines", { method: "POST", body }),
   updateLine: (id: string, body: LineBody) =>

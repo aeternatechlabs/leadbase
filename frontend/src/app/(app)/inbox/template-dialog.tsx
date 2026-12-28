@@ -92,7 +92,7 @@ function TemplateForm({ conversationId, contactName, language, templates, onDone
           <SelectContent>
             {templates.map((t) => (
               <SelectItem key={t.id} value={t.id}>
-                {t.name} · {languageLabels[t.language as Language] ?? t.language}
+                {t.name} · {languageLabels[t.language as Language] ?? t.language} · {t.purpose}
               </SelectItem>
             ))}
           </SelectContent>

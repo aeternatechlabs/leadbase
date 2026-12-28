@@ -48,4 +48,16 @@ export const knowledgeStatuses = ["draft", "approved", "live", "retired"] as con
 export type KnowledgeStatus = (typeof knowledgeStatuses)[number];
 
 /** Default opt-out keywords (§11.2), editable in Settings. Matched case-insensitively on the whole message. */
-export const defaultOptOutKeywords = ["STOP", "UNSUBSCRIBE", "बंद करो", "रोको", "ನಿಲ್ಲಿಸಿ"];
+export const defaultOptOutKeywords = [
+  "STOP",
+  "UNSUBSCRIBE",
+  "बंद करो",
+  "रोको",
+  "ನಿಲ್ಲಿಸಿ",
+  "நிறுத்து",
+  "ఆపు",
+];
+
+export const templatePurposes = ["enquiry", "service", "promotional"] as const;
+export type TemplatePurpose = (typeof templatePurposes)[number];
+export const templatePurposeSchema = z.enum(templatePurposes);

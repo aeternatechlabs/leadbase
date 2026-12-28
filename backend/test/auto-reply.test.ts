@@ -37,6 +37,8 @@ const APP_SECRET = "test-meta-app-secret-0123456789";
 const env = testEnv({
   META_APP_SECRET: APP_SECRET,
   META_VERIFY_TOKEN: "test-meta-verify-token-0123456789abcdef",
+  META_PHONE_NUMBER_ID: "1",
+  META_WABA_ID: "2",
 });
 const prisma = testPrisma();
 const mailer = memoryMailer();
@@ -79,7 +81,8 @@ const fakeMeta: MetaClient = {
   downloadMedia: () => Promise.resolve({ bytes: Buffer.from(""), mime: "image/jpeg" }),
   createTemplate: () => Promise.resolve({ id: "tpl-1", status: "PENDING", category: "UTILITY" }),
   listTemplates: () => Promise.resolve([]),
-  health: () => Promise.resolve({ phone: "+1 555", name: "Test" }),
+  health: () =>
+    Promise.resolve({ phone: "+1 555", name: "Test", qualityRating: null, messagingLimit: null }),
 };
 
 let aiCalls = 0;
@@ -191,12 +194,13 @@ function inbound(text: string): MetaWebhook {
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "waba",
+        id: "2",
         changes: [
           {
             field: "messages",
             value: {
               messaging_product: "whatsapp",
+              metadata: { phone_number_id: "1", display_phone_number: "15551694573" },
               contacts: [{ wa_id: WA_FROM, profile: { name: "Priya" } }],
               messages: [
                 {
@@ -220,11 +224,12 @@ function failedStatus(waMessageId: string, code: number): MetaWebhook {
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "waba",
+        id: "2",
         changes: [
           {
             field: "messages",
             value: {
+              metadata: { phone_number_id: "1", display_phone_number: "15551694573" },
               statuses: [
                 {
                   id: waMessageId,
@@ -258,6 +263,10 @@ const outbound = () =>
 async function ageFirstReply(ms: number) {
   const at = new Date(Date.now() - ms);
   await prisma.whatsappAutoSend.updateMany({
+    where: { kind: "first_reply" },
+    data: { sentAt: at },
+  });
+  await prisma.whatsappEnquiryAttempt.updateMany({
     where: { kind: "first_reply" },
     data: { sentAt: at },
   });
@@ -310,7 +319,7 @@ describe("automatic first reply (§11.1 step 6)", () => {
     // The follow-up waits 24 hours after the first reply.
     expect(queue.scheduled).toHaveLength(1);
     const job = queue.scheduled[0];
-    expect(job?.name).toBe(jobNames.whatsappFollowUp);
+    expect(job?.name).toBe(jobNames.whatsappFlowFollowUp);
     expect(job?.opts.startAfter?.getTime()).toBe(
       (msg?.createdAt.getTime() ?? 0) + FOLLOW_UP_DELAY_MS,
     );
@@ -390,24 +399,29 @@ describe("automatic first reply (§11.1 step 6)", () => {
     expect(queue.scheduled).toHaveLength(1);
   });
 
-  it("recovers an accepted first reply when budget accounting failed, without double sending or charging", async () => {
-    const record = vi
-      .spyOn(services.budget, "record")
-      .mockRejectedValueOnce(new Error("budget ledger unavailable"));
+  it("holds accepted cost and books it only after delivery without double sending", async () => {
     await submit(form());
-    record.mockRestore();
 
     expect(sent).toHaveLength(1);
     const row = await prisma.whatsappAutoSend.findFirstOrThrow();
-    expect(row).toMatchObject({ status: "pending", budgetRecordedAt: null });
+    expect(row.status).toBe("sent");
+    const message = await prisma.message.findFirstOrThrow({ where: { direction: "out" } });
+    let ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
+    expect(Number(ledger.amount)).toBe(0);
+    expect(Number(ledger.heldAmount)).toBe(115_000);
 
-    await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
+    await services.whatsapp.applyStatus({
+      id: message.waMessageId!,
+      status: "delivered",
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      recipient_id: WA_FROM,
+    });
     await handlers[jobNames.whatsappFirstReply]({ leadId: row.leadId, kind: "first_reply" });
 
     expect(sent).toHaveLength(1);
-    expect(await prisma.whatsappAutoSend.findFirstOrThrow()).toMatchObject({ status: "sent" });
-    const ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
+    ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
     expect(Number(ledger.amount)).toBe(115_000);
+    expect(Number(ledger.heldAmount)).toBe(0);
   });
 
   it("does not resend when Meta accepts the first reply but its response is lost", async () => {
@@ -457,22 +471,18 @@ describe("automatic first reply (§11.1 step 6)", () => {
     expect(queue.scheduled).toHaveLength(0);
   });
 
-  it("recovers budget accounting from the dead-letter job after Meta accepted the reply", async () => {
-    const record = vi
-      .spyOn(services.budget, "record")
-      .mockRejectedValueOnce(new Error("budget ledger unavailable"));
+  it("keeps an accepted message cost held until a delivery status arrives", async () => {
     await submit(form());
-    record.mockRestore();
 
     const row = await prisma.whatsappAutoSend.findFirstOrThrow();
-    await handlers[jobNames.whatsappAutoFailed]({ leadId: row.leadId, kind: "first_reply" });
     await handlers[jobNames.whatsappAutoFailed]({ leadId: row.leadId, kind: "first_reply" });
 
     expect(sent).toHaveLength(1);
     expect(await tasks()).toHaveLength(0);
     expect(await prisma.whatsappAutoSend.findFirstOrThrow()).toMatchObject({ status: "sent" });
     const ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
-    expect(Number(ledger.amount)).toBe(115_000);
+    expect(Number(ledger.amount)).toBe(0);
+    expect(Number(ledger.heldAmount)).toBe(115_000);
   });
 
   it("gives the owner one task when every retry failed", async () => {
@@ -486,6 +496,57 @@ describe("automatic first reply (§11.1 step 6)", () => {
     expect(t[0]).toMatchObject({ leadId: id, assigneeId: adminId, status: "open" });
     expect(t[0]?.title).toMatch(/failed after every retry/);
     expect(sent).toHaveLength(0);
+  });
+  it("reconciles a pre-O4 legacy send before a source-flow retry", async () => {
+    await submit(form());
+    const legacy = await prisma.whatsappAutoSend.findFirstOrThrow({
+      where: { kind: "first_reply" },
+    });
+    const attempt = await prisma.whatsappEnquiryAttempt.findFirstOrThrow({
+      where: { kind: "first_reply" },
+      include: { flow: true },
+    });
+    await prisma.whatsappEnquiryAttempt.update({
+      where: { id: attempt.id },
+      data: { status: "pending", sentAt: null, messageId: null },
+    });
+    await handlers[jobNames.whatsappFlowFirstReply]({
+      flowId: attempt.flowId,
+      attemptId: attempt.id,
+      kind: "first_reply",
+    });
+    expect(sent).toHaveLength(1);
+    expect(
+      await prisma.whatsappEnquiryAttempt.findUniqueOrThrow({ where: { id: attempt.id } }),
+    ).toMatchObject({
+      status: "sent",
+      messageId: legacy.messageId,
+    });
+  });
+
+  it("dual-writes an old queue payload so a rolled-back worker cannot resend", async () => {
+    await submit(form());
+    const legacy = await prisma.whatsappAutoSend.findFirstOrThrow({
+      where: { kind: "first_reply" },
+    });
+    const attempt = await prisma.whatsappEnquiryAttempt.findFirstOrThrow({
+      where: { kind: "first_reply" },
+    });
+    await prisma.whatsappAutoSend.update({
+      where: { id: legacy.id },
+      data: { status: "pending", sentAt: null },
+    });
+    await prisma.whatsappEnquiryAttempt.update({
+      where: { id: attempt.id },
+      data: { status: "pending", sentAt: null },
+    });
+    await handlers[jobNames.whatsappFirstReply]({ leadId: legacy.leadId, kind: "first_reply" });
+    expect(sent).toHaveLength(1);
+    expect(
+      await prisma.whatsappEnquiryAttempt.findUniqueOrThrow({ where: { id: attempt.id } }),
+    ).toMatchObject({
+      status: "sent",
+    });
   });
 });
 
@@ -580,7 +641,7 @@ describe("blocked first reply (§11.1 steps 6, 10)", () => {
 
 describe("the one follow-up 24 hours later (§11.1 step 6)", () => {
   async function runFollowUp() {
-    await queue.runScheduled(jobNames.whatsappFollowUp);
+    await queue.runScheduled(jobNames.whatsappFlowFollowUp);
   }
 
   it("does not resend an unconfirmed follow-up even from dead-letter recovery", async () => {
@@ -653,29 +714,30 @@ describe("the one follow-up 24 hours later (§11.1 step 6)", () => {
     expect((await prisma.conversation.findFirstOrThrow()).status).toBe("ai");
   });
 
-  it("recovers an accepted follow-up when budget accounting failed, without double sending or charging", async () => {
+  it("holds follow-up cost and books it after delivery without double sending", async () => {
     await submit(form());
-    const { id } = await lead();
     await ageFirstReply(FOLLOW_UP_DELAY_MS);
-    const record = vi
-      .spyOn(services.budget, "record")
-      .mockRejectedValueOnce(new Error("budget ledger unavailable"));
-    await expect(runFollowUp()).rejects.toThrow("budget ledger unavailable");
-    record.mockRestore();
+    await runFollowUp();
 
     expect(sent).toHaveLength(2);
     const row = await prisma.whatsappAutoSend.findFirstOrThrow({ where: { kind: "follow_up" } });
-    expect(row).toMatchObject({ status: "pending", budgetRecordedAt: null });
+    expect(row.status).toBe("sent");
+    const message = await prisma.message.findFirstOrThrow({
+      where: { templateName: "enquiry_follow_up" },
+    });
+    let ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
+    expect(Number(ledger.amount)).toBe(0);
+    expect(Number(ledger.heldAmount)).toBe(230_000);
 
-    await handlers[jobNames.whatsappFollowUp]({ leadId: id, kind: "follow_up" });
-    await handlers[jobNames.whatsappFollowUp]({ leadId: id, kind: "follow_up" });
-
-    expect(sent).toHaveLength(2);
-    expect(
-      await prisma.whatsappAutoSend.findFirstOrThrow({ where: { kind: "follow_up" } }),
-    ).toMatchObject({ status: "sent" });
-    const ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
-    expect(Number(ledger.amount)).toBe(230_000);
+    await services.whatsapp.applyStatus({
+      id: message.waMessageId!,
+      status: "delivered",
+      timestamp: String(Math.floor(Date.now() / 1000)),
+      recipient_id: WA_FROM,
+    });
+    ledger = await prisma.budgetLedger.findFirstOrThrow({ where: { provider: "meta" } });
+    expect(Number(ledger.amount)).toBe(115_000);
+    expect(Number(ledger.heldAmount)).toBe(115_000);
   });
 
   it("is not sent once the customer has replied", async () => {
@@ -776,7 +838,7 @@ describe("Meta error 131026 (§11.1 step 9)", () => {
 
     await ageFirstReply(FOLLOW_UP_DELAY_MS);
     sent.length = 0;
-    await queue.runScheduled(jobNames.whatsappFollowUp);
+    await queue.runScheduled(jobNames.whatsappFlowFollowUp);
     expect(sent).toHaveLength(0);
   });
 

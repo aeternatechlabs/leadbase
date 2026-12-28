@@ -38,6 +38,8 @@ const env = testEnv({
   MAIL_OUTBOX_DIR: outbox,
   META_APP_SECRET: E2E_META_APP_SECRET,
   META_VERIFY_TOKEN: "e2e-meta-verify-token-0123456789abcdef",
+  META_PHONE_NUMBER_ID: "1",
+  META_WABA_ID: "2",
   // Test-only Sarvam hook token and signing secret, used by tests/e2e/ai-calls.spec.ts.
   SARVAM_WEBHOOK_TOKEN: "e2e-sarvam-webhook-token-0123456789abcdef",
   SARVAM_WEBHOOK_SECRET: "whsec_e2e_sarvam_signing_secret_0123",
@@ -82,12 +84,17 @@ await prisma.setting.upsert({
   update: {},
 });
 
+await prisma.team.create({ data: { name: "Partner CRM team" } });
 await seedDefaultTags(prisma);
 await seedCallTypes(prisma);
 // One scraped prospect, as Phase 8's Apify import will create them, so the dialer spec can show
 // that a cold lead is blocked with its reason (§3.1). No API creates Apify contacts before Phase 8.
 const owner = await prisma.user.findUniqueOrThrow({
   where: { email: "ravi.m@aeternatechlabs.com" },
+});
+await prisma.salesRoutingRule.update({
+  where: { businessLineId: "bl_tech_services" },
+  data: { mode: "round_robin", userIds: [owner.id] },
 });
 await prisma.contact.create({
   data: {
@@ -114,11 +121,18 @@ const services = createServices(prisma, {
 const queue = createInlineQueue(() => jobHandlers(services), logger);
 const events = createEventHub(env.DATABASE_URL, logger);
 
-await startMockIdp({ port: 4456, clientId: env.MS_CLIENT_ID, tenantId: env.MS_TENANT_ID });
+const idp = await startMockIdp({
+  port: 4456,
+  clientId: env.MS_CLIENT_ID,
+  tenantId: env.MS_TENANT_ID,
+});
 const app = createApp({
   env,
   prisma,
   logger,
+  guestDirectory: {
+    invite: (email, returnUrl) => Promise.resolve(idp.provisionGuest(email, returnUrl)),
+  },
   mailer: createOutboxMailer(outbox, env.MAIL_SENDER),
   queue,
   services,

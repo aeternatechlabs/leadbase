@@ -11,7 +11,8 @@ export type InboxFilter = "open" | "handoff" | "mine" | "ai" | "human" | "closed
 
 export type ConversationRow = {
   id: string;
-  e164: string;
+  e164: string | null;
+  prospect: { id: string; name: string; status: string; ownerId: string | null } | null;
   status: ConversationStatus;
   language: string;
   contact: Ref;
@@ -41,7 +42,7 @@ export type Message = {
 export type ConversationDetail = {
   conversation: {
     id: string;
-    e164: string;
+    e164: string | null;
     status: ConversationStatus;
     language: string;
     assignee: Ref | null;
@@ -66,6 +67,7 @@ export type ConversationDetail = {
       createdAt: string;
     }[];
   };
+  prospect: { id: string; name: string; status: string; owner: Ref | null } | null;
   consent: Record<ConsentChannel, ConsentStatus>;
   handoff: {
     id: string;
@@ -81,6 +83,8 @@ export type Template = {
   name: string;
   language: string;
   category: string;
+  purpose: "enquiry" | "service" | "promotional";
+  qualityScore: string | null;
   status: string;
   body: string;
   footer: string | null;
@@ -205,13 +209,18 @@ export const waApi = {
       method: "POST",
       body: { templateId, params },
     }),
+  recordPromotionalConsent: (id: string, messageId: string) =>
+    api(`/api/inbox/${id}/promotional-consent`, { method: "POST", body: { messageId } }),
   setStatus: (id: string, status: ConversationStatus) =>
     api(`/api/inbox/${id}/status`, { method: "POST", body: { status } }),
   assign: (id: string, assigneeId: string | null) =>
     api(`/api/inbox/${id}/assign`, { method: "POST", body: { assigneeId } }),
   acceptHandoff: (id: string) => api(`/api/inbox/handoffs/${id}/accept`, { method: "POST" }),
   createTemplate: (
-    t: Omit<Template, "id" | "status" | "rejectedReason" | "submittedAt" | "syncedAt">,
+    t: Omit<
+      Template,
+      "id" | "status" | "qualityScore" | "rejectedReason" | "submittedAt" | "syncedAt"
+    >,
   ) => api<{ template: Template }>("/api/templates", { method: "POST", body: t }),
   submitTemplate: (id: string) =>
     api<{ template: Template }>(`/api/templates/${id}/submit`, { method: "POST" }),
@@ -244,7 +253,17 @@ export const waApi = {
         vobiz: boolean;
         plivo?: boolean;
       };
+      metaState: {
+        status: string;
+        detail: string | null;
+        qualityRating: string | null;
+        messagingLimit: string | null;
+        checkedAt: string | null;
+        automaticPaused: boolean;
+        pauseReason: string | null;
+      } | null;
     }>("/api/integrations"),
+  resumeMeta: () => api("/api/integrations/meta/resume", { method: "POST" }),
   testIntegration: (name: "meta" | "gemini" | "sarvam" | "r2" | "vobiz" | "plivo") =>
     api<{ ok: boolean; detail: string; ms: number }>(`/api/integrations/${name}/test`, {
       method: "POST",

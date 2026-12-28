@@ -270,10 +270,13 @@ export function DialerView() {
         <LiveCallPanel />
         {wrapLeft > 0 && !current.data?.call ? (
           <p role="status" className="flex items-center gap-3 text-sm text-text-muted">
-            Wrap-up: the next lead in {String(wrapLeft)} s.
+            <span>
+              Wrap-up<span aria-hidden>: the next lead in {String(wrapLeft)} s.</span>
+              <span className="sr-only">. The next lead will open automatically.</span>
+            </span>
             <button
               type="button"
-              className="text-13 text-primary hover:underline"
+              className="min-h-11 shrink-0 px-2 text-sm font-medium text-primary underline underline-offset-4"
               onClick={() => setWrapLeft(0)}
             >
               Skip wrap-up

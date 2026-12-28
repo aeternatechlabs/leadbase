@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { templateLanguageSchema } from "@leadbase/shared";
+import { templateLanguageSchema, templatePurposeSchema } from "@leadbase/shared";
 import { z } from "zod";
 import type { MetaClient } from "../../integrations/meta.js";
 import { writeAudit, type AuditMeta } from "../../lib/audit.js";
@@ -22,6 +22,7 @@ export const templateInputSchema = z.object({
     .regex(/^[a-z0-9_]{1,512}$/, "Use lowercase letters, numbers and underscores."),
   language: templateLanguageSchema,
   category: z.enum(["UTILITY", "MARKETING"]),
+  purpose: templatePurposeSchema,
   body: z.string().trim().min(1).max(1024),
   footer: z.string().trim().max(60).nullable().optional(),
   variables: z.array(variableSchema).max(10),
@@ -87,6 +88,7 @@ export function createTemplateService(prisma: PrismaClient, deps: { meta: MetaCl
             body: input.body,
             footer: input.footer ?? null,
             category: input.category,
+            purpose: input.purpose,
             variables,
             status: "DRAFT",
             rejectedReason: null,

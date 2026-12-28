@@ -10,6 +10,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogTrigger,
   Field,
   Input,
   Label,
@@ -23,7 +24,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, Loader2, Plus } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ConsentSourceFields } from "@/components/crm";
 import { InlineAlert } from "@/components/inline-alert";
 import { toastError } from "@/lib/admin-api";
@@ -38,7 +39,7 @@ const replyLabels: Record<ReplyChoice, string> = {
   email: "Email",
 };
 
-type Errors = Partial<Record<"name" | "phone" | "email" | "evidence" | "form", string>>;
+type Errors = Partial<Record<"name" | "phone" | "email" | "evidence" | "line" | "form", string>>;
 
 /** Manual entry (MASTER-PLAN §10). The person entering must give the consent source. */
 export function NewLeadDialog() {
@@ -64,11 +65,21 @@ export function NewLeadDialog() {
   }, [params, router]);
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Errors>({});
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    if (!open || !Object.keys(errors).length) return;
+    const target =
+      form.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+      form.current?.querySelector<HTMLElement>("[data-form-error]");
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "center" });
+  }, [errors, open]);
+
   const [picked, setPicked] = useState<string[]>([]);
   const [reply, setReply] = useState<string>("none");
   const [owner, setOwner] = useState<string>("auto");
   // Website, WhatsApp and manual enquiries default to Tech Labs services (owner decision, 2 Dec 2026).
-  const [lineId, setLineId] = useState<string>("bl_tech_services");
+  const [lineId, setLineId] = useState<string>("");
   const lines = useBusinessLines().data?.lines ?? [];
   const [consent, setConsent] = useState<ConsentSource>({ channels: [], evidence: "" });
   const canAssign = me ? can(me.permissions, "leads.assign") : false;
@@ -78,6 +89,7 @@ export function NewLeadDialog() {
     setPicked([]);
     setReply("none");
     setOwner("auto");
+    setLineId("");
     setConsent({ channels: [], evidence: "" });
   }
 
@@ -88,6 +100,7 @@ export function NewLeadDialog() {
     const phone = String(data.get("phone") ?? "").trim();
     const email = String(data.get("email") ?? "").trim();
     const next: Errors = {};
+    if (me?.user.isGuest && !lineId) next.line = "Choose a business line.";
     if (!name) next.name = "Enter a name.";
     if (!phone && !email) next.phone = "Enter a phone number or an email address.";
     if (consent.evidence.trim().length < 10)
@@ -102,7 +115,7 @@ export function NewLeadDialog() {
         email: email || null,
         companyName: String(data.get("company") ?? "").trim() || null,
         serviceInterest: picked,
-        businessLineId: lineId,
+        businessLineId: lineId || (me?.user.isGuest ? undefined : "bl_tech_services"),
         preferredChannel: reply === "none" ? null : (reply as ReplyChoice),
         ownerId: owner === "auto" ? undefined : owner === "none" ? null : owner,
         message: String(data.get("message") ?? "").trim() || null,
@@ -142,10 +155,12 @@ export function NewLeadDialog() {
         if (!v) reset();
       }}
     >
-      <Button onClick={() => setOpen(true)}>
-        <Plus aria-hidden />
-        New lead
-      </Button>
+      <DialogTrigger asChild>
+        <Button className="max-sm:px-3">
+          <Plus aria-hidden />
+          New lead
+        </Button>
+      </DialogTrigger>
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle>New lead</DialogTitle>
@@ -153,8 +168,17 @@ export function NewLeadDialog() {
             If the phone number or email is already in Leadbase, the lead is added to that contact.
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={(e) => void onSubmit(e)} noValidate className="flex flex-col gap-4">
-          {errors.form ? <InlineAlert>{errors.form}</InlineAlert> : null}
+        <form
+          ref={form}
+          onSubmit={(e) => void onSubmit(e)}
+          noValidate
+          className="flex flex-col gap-4"
+        >
+          {errors.form ? (
+            <div data-form-error tabIndex={-1}>
+              <InlineAlert>{errors.form}</InlineAlert>
+            </div>
+          ) : null}
           <Field id="lead-name" label="Name" error={errors.name}>
             <Input
               id="lead-name"
@@ -256,10 +280,17 @@ export function NewLeadDialog() {
               </div>
             ) : null}
           </div>
-          <Field id="lead-line" label="Business line">
-            <Select value={lineId} onValueChange={setLineId}>
-              <SelectTrigger id="lead-line">
-                <SelectValue />
+          <Field id="lead-line" label="Business line" error={errors.line}>
+            <Select
+              value={lineId || (me?.user.isGuest ? "" : "bl_tech_services")}
+              onValueChange={setLineId}
+            >
+              <SelectTrigger
+                id="lead-line"
+                aria-invalid={errors.line ? true : undefined}
+                aria-describedby={errors.line ? "lead-line-error" : undefined}
+              >
+                <SelectValue placeholder="Choose a business line" />
               </SelectTrigger>
               <SelectContent>
                 {lines.map((l) => (
@@ -286,7 +317,13 @@ export function NewLeadDialog() {
             error={errors.evidence}
           />
           <DialogFooter>
-            <Button variant="secondary" onClick={() => setOpen(false)}>
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setOpen(false);
+                reset();
+              }}
+            >
               Cancel
             </Button>
             <Button type="submit" disabled={pending}>

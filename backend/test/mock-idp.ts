@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 
@@ -7,12 +7,19 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
  * Implements the authorize, token and JWKS endpoints that Better Auth calls for the
  * authorization-code flow. Production refuses any MS_AUTHORITY other than Microsoft's.
  */
-export type MockIdentity = { email: string; name: string; tid: string; oid?: string };
+export type MockIdentity = {
+  email: string;
+  name: string;
+  tid: string;
+  oid?: string;
+  userType?: "Member" | "Guest";
+};
 
 export type MockIdp = {
   url: string;
   /** Identity returned for the next authorize request, skipping the form. */
   queue(identity: MockIdentity): void;
+  provisionGuest(email: string, returnUrl: string): { objectId: string; redemptionUrl: string };
   close(): Promise<void>;
 };
 
@@ -57,6 +64,12 @@ export async function startMockIdp({
   const jwk = { ...(await exportJWK(publicKey)), kid: "mock-key", alg: "RS256", use: "sig" };
   const queued: MockIdentity[] = [];
   const codes = new Map<string, MockIdentity>();
+  const guests = new Map<string, string>();
+  const graphUsers = new Map<
+    string,
+    { id: string; userType: "Member" | "Guest"; mail: string; userPrincipalName: string }
+  >();
+  const redemptions = new Map<string, string>();
 
   function issueCode(redirect: URL, identity: MockIdentity, res: ServerResponse) {
     const code = randomBytes(16).toString("hex");
@@ -72,6 +85,18 @@ export async function startMockIdp({
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? "/", base);
+    if (url.pathname === "/redeem" && req.method === "GET") {
+      const returnUrl = redemptions.get(url.searchParams.get("id") ?? "");
+      if (returnUrl) {
+        res.writeHead(302, { location: returnUrl }).end();
+        return;
+      }
+    }
+    if (url.pathname === "/graph/v1.0/me" && req.method === "GET") {
+      const user = graphUsers.get((req.headers.authorization ?? "").replace(/^Bearer /, ""));
+      json(res, user ? 200 : 401, user ?? {});
+      return;
+    }
     const action = url.pathname.split("/").filter(Boolean).slice(1).join("/"); // drop the tenant segment
 
     if (action === "oauth2/v2.0/authorize" && req.method === "GET") {
@@ -116,7 +141,8 @@ export async function startMockIdp({
         return;
       }
       codes.delete(code);
-      const oid = identity.oid ?? `oid-${identity.email}`;
+      const oid =
+        identity.oid ?? guests.get(identity.email.toLowerCase()) ?? `oid-${identity.email}`;
       const idToken = await new SignJWT({
         tid: identity.tid,
         oid,
@@ -131,9 +157,17 @@ export async function startMockIdp({
         .setIssuedAt()
         .setExpirationTime("1h")
         .sign(privateKey);
+      const accessToken = randomBytes(16).toString("hex");
+      graphUsers.set(accessToken, {
+        id: oid,
+        userType:
+          identity.userType ?? (guests.has(identity.email.toLowerCase()) ? "Guest" : "Member"),
+        mail: identity.email,
+        userPrincipalName: identity.email,
+      });
       json(res, 200, {
         token_type: "Bearer",
-        access_token: randomBytes(16).toString("hex"),
+        access_token: accessToken,
         id_token: idToken,
         expires_in: 3600,
         scope: "openid profile email User.Read",
@@ -147,10 +181,24 @@ export async function startMockIdp({
   const server: Server = createServer((req, res) => {
     handle(req, res).catch(() => res.writeHead(500).end());
   });
-  await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
 
   return {
     url: base,
+    provisionGuest(email, returnUrl) {
+      const key = email.toLowerCase();
+      const objectId = guests.get(key) ?? randomUUID();
+      const redemptionId = randomUUID();
+      guests.set(key, objectId);
+      redemptions.set(redemptionId, returnUrl);
+      return { objectId, redemptionUrl: `${base}/redeem?id=${redemptionId}` };
+    },
     queue: (identity) => queued.push(identity),
     close: () =>
       new Promise<void>((resolve) => {

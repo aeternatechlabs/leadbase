@@ -1,4 +1,10 @@
-import { callModeSchema, leadStageSchema } from "@leadbase/shared";
+import {
+  callModeSchema,
+  defaultOptOutKeywords,
+  defaultLanguageStates,
+  languageStatesSchema,
+  leadStageSchema,
+} from "@leadbase/shared";
 import { z } from "zod";
 
 const time = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use 24-hour time, for example 09:30.");
@@ -54,8 +60,42 @@ export const complianceSchema = z.object({
    * §3.1). Admin only, off by default; settings saved before 8A.1 read it as off.
    */
   manualProspectCalls: z.boolean().default(false),
+  /**
+   * OUTREACH-BLUEPRINT §2.2: promotional calls use the ordinary number while no 140-series number
+   * is set. Admin only, off by default, every change audited.
+   */
+  ordinaryUntil140: z.boolean().default(false),
 });
 export type ComplianceSettings = z.infer<typeof complianceSchema>;
+
+const number140 = z
+  .string()
+  .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
+  .nullable()
+  .default(null);
+const promotionalCap = z.number().int().min(0).max(2000);
+
+/** Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1): 140 numbers and promotional caps. */
+export const numbersSchema = z.object({
+  vobiz140: number140,
+  plivo140: number140,
+  /** A Sarvam 140 number comes through a Plivo or SIP connection; used by AI calls (O6). */
+  sarvam140: number140,
+  sarvam140ConnectionId: z.string().trim().min(1).max(100).nullable().default(null),
+  /** Promotional calls per ordinary number per IST day (§2.3). */
+  caps: z
+    .object({ vobiz: promotionalCap, plivo: promotionalCap, sarvam: promotionalCap })
+    .default({ vobiz: 200, plivo: 200, sarvam: 200 }),
+});
+export type NumbersSettings = z.infer<typeof numbersSchema>;
+
+export const defaultNumbers: NumbersSettings = {
+  vobiz140: null,
+  plivo140: null,
+  sarvam140: null,
+  sarvam140ConnectionId: null,
+  caps: { vobiz: 200, plivo: 200, sarvam: 200 },
+};
 
 export const defaultCompliance: ComplianceSettings = {
   enquiryDays: 7,
@@ -66,17 +106,22 @@ export const defaultCompliance: ComplianceSettings = {
   testNumbers: [],
   prospectCalls: false,
   manualProspectCalls: false,
+  ordinaryUntil140: false,
 };
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */
 export const sourcingSchema = z.object({
-  dailyLimit: z.number().int().min(0).max(10000),
-  holdingLimit: z.number().int().min(0).max(10000).nullable().optional(),
-  getMoreMax: z.number().int().min(0).max(500),
+  // The daily allowance and holding capacity live on teams and employee profiles
+  // (OUTREACH-BLUEPRINT §3.2, §3.4); the team-lead limit became each team lead's own allowance.
   recycleDays: z.number().int().min(1).max(90),
   unansweredBeforeClose: z.number().int().min(1).max(20),
   distributionTime: time,
-  searchTime: time,
+  /** Daily planner times in IST (OUTREACH-BLUEPRINT §3.7). */
+  planTime: time.default("18:30"),
+  topUpTime: time.default("07:00"),
+  middayTime: time.default("12:30"),
+  /** Kept while older saved settings are parsed; the O3 planner uses topUpTime. */
+  searchTime: time.default("07:00"),
   attentionTime: time,
   attentionAgeDays: z.number().int().min(1).max(60),
   defaultMaxPlaces: z.number().int().min(1).max(1000),
@@ -87,27 +132,21 @@ export const sourcingSchema = z.object({
   /** maxTotalChargeUsd on every run. Apify refuses caps under $0.50 for this actor. */
   runCapUsd: z.number().min(0.5).max(100),
   monthlyBudgetUsd: z.number().min(0).max(10_000),
-  /** The 140-series caller ID for prospect calls (§3.1); null until one exists */
-  callerId140: z
-    .string()
-    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
-    .nullable(),
-  plivoCallerId140: z
-    .string()
-    .regex(/^\+91140\d{7}$/, "A 140-series number starts with +91140 and has 7 more digits.")
-    .nullable()
-    .default(null),
   /** Off and hidden until the Phase 9 lawyer review; enrichment input stays 0 while off */
   companySizeEnrichment: z.boolean(),
   // Refill and team settings (owner decision, 2 Dec 2026). Defaults keep earlier saves valid.
   /** The line new agents get, and new searches start on */
   defaultLineId: z.string().min(1).max(64).default("bl_study_abroad"),
-  /** Daily limit for a Lead gen team lead, who also coaches */
-  teamLeadDailyLimit: z.number().int().min(0).max(10000).default(10),
+  /** Suggested states per language for the profile form (§3.4); never a matching filter */
+  languageStates: languageStatesSchema.default(defaultLanguageStates),
   /** Automatic refill keeps this many days of supply in each line's pool */
   refillDays: z.number().int().min(1).max(14).default(2),
   /** An area is searched again only after this many days */
   areaCooldownDays: z.number().int().min(1).max(365).default(90),
+  planningBufferPercent: z.number().int().min(0).max(50).default(15),
+  maxParallelRuns: z.number().int().min(1).max(10).default(3),
+  exhaustionPercent: z.number().int().min(1).max(100).default(20),
+  exhaustionRestDays: z.number().int().min(1).max(365).default(180),
   // Call modes, Phase 8A.1 (owner decision, 2 Dec 2026, §11.5 step 11).
   /** The mode of agents with no mode of their own */
   defaultCallMode: callModeSchema.default("manual"),
@@ -117,12 +156,12 @@ export const sourcingSchema = z.object({
 export type SourcingSettings = z.infer<typeof sourcingSchema>;
 
 export const defaultSourcing: SourcingSettings = {
-  dailyLimit: 20,
-  holdingLimit: null,
-  getMoreMax: 20,
   recycleDays: 7,
   unansweredBeforeClose: 3,
-  distributionTime: "09:30",
+  distributionTime: "09:00",
+  planTime: "18:30",
+  topUpTime: "07:00",
+  middayTime: "12:30",
   searchTime: "07:00",
   attentionTime: "14:00",
   attentionAgeDays: 3,
@@ -130,14 +169,16 @@ export const defaultSourcing: SourcingSettings = {
   pricePer1000Usd: 4,
   filterPricePer1000Usd: 1,
   runCapUsd: 1,
-  monthlyBudgetUsd: 5,
-  callerId140: null,
-  plivoCallerId140: null,
+  monthlyBudgetUsd: 150,
   companySizeEnrichment: false,
   defaultLineId: "bl_study_abroad",
-  teamLeadDailyLimit: 10,
+  languageStates: defaultLanguageStates,
   refillDays: 2,
   areaCooldownDays: 90,
+  planningBufferPercent: 15,
+  maxParallelRuns: 3,
+  exhaustionPercent: 20,
+  exhaustionRestDays: 180,
   defaultCallMode: "manual",
   manualFallback: true,
 };
@@ -179,7 +220,7 @@ export const whatsappSchema = z.object({
 export type WhatsappSettings = z.infer<typeof whatsappSchema>;
 
 export const defaultWhatsapp: WhatsappSettings = {
-  optOutKeywords: ["STOP", "UNSUBSCRIBE", "बंद करो", "रोको", "ನಿಲ್ಲಿಸಿ"],
+  optOutKeywords: [...defaultOptOutKeywords],
   optOutConfirmation:
     "You won't get any more messages or calls from Aeterna Tech Labs. If you change your mind, email info@aeternatechlabs.com.",
   outOfHoursReply:
@@ -192,14 +233,14 @@ export const budgetsSchema = z.object({
   geminiUsdPerDay: z.number().min(0).max(1000),
   metaInrPerDay: z.number().min(0).max(100_000),
   /** Added in Phase 4; settings saved before then get the default. */
-  sarvamInrPerDay: z.number().min(0).max(100_000).default(500),
+  sarvamInrPerDay: z.number().min(0).max(100_000).default(1500),
 });
 export type BudgetSettings = z.infer<typeof budgetsSchema>;
 
 export const defaultBudgets: BudgetSettings = {
   geminiUsdPerDay: 1,
   metaInrPerDay: 100,
-  sarvamInrPerDay: 500,
+  sarvamInrPerDay: 1500,
 };
 
 /** AI call settings (MASTER-PLAN §3.1, §11.3, §13). */
@@ -211,10 +252,10 @@ export const aiCallsSchema = z.object({
     .string()
     .regex(/^\+[1-9]\d{7,14}$/)
     .nullable(),
-  /** No more than 2 attempts per number per campaign (§3.1). */
-  maxAttempts: z.number().int().min(1).max(2),
-  /** At least 24 hours between attempts (§3.1). */
-  hoursBetweenAttempts: z.number().int().min(24).max(168),
+  maxAttempts: z.number().int().min(1).max(3),
+  hoursBetweenAttempts: z.number().int().min(4).max(72),
+  callingWindow: window.nullable().default(null),
+  monthlyBudgetUsd: z.number().nonnegative().default(20),
   /**
    * Retention moved to the recording settings in Phase 5, one value for AI and team calls (§13).
    * Kept optional so settings saved in Phase 4 still parse.
@@ -228,6 +269,8 @@ export const defaultAiCalls: AiCallSettings = {
   transferNumber: null,
   maxAttempts: 2,
   hoursBetweenAttempts: 24,
+  callingWindow: null,
+  monthlyBudgetUsd: 20,
 };
 
 /** Call recording (MASTER-PLAN §3.4, §11.4, §13). Call types and their rules are a table. */
@@ -275,6 +318,8 @@ export const dialerSchema = z.object({
   maxAttempts: z.number().int().min(1).max(2),
   /** At least 24 hours between unanswered attempts (§3.1). */
   hoursBetweenAttempts: z.number().int().min(24).max(168),
+  /** Total unanswered calls on a website phone enquiry before one email follow-up task. */
+  emailFollowUpAfterUnanswered: z.number().int().min(1).max(10).default(2),
   /** Seconds an agent gets after each call before the queue offers the next lead. */
   wrapUpSeconds: z.number().int().min(0).max(600),
   /** How inbound calls ring the on-duty agents (§11.4 step 8). */
@@ -287,6 +332,7 @@ export type DialerSettings = z.infer<typeof dialerSchema>;
 export const defaultDialer: DialerSettings = {
   maxAttempts: 2,
   hoursBetweenAttempts: 24,
+  emailFollowUpAfterUnanswered: 2,
   wrapUpSeconds: 30,
   inboundRing: "simultaneous",
   ringSeconds: 30,
@@ -302,4 +348,5 @@ export const settingKeys = {
   recording: "recording",
   dialer: "dialer",
   sourcing: "sourcing",
+  numbers: "numbers",
 } as const;

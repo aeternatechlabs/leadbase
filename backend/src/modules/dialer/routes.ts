@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { recordingRuleSchema } from "@leadbase/shared";
+import { callPurposes, recordingRuleSchema } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
@@ -9,7 +9,7 @@ import type { Services } from "../../services.js";
 import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
 import { callQuerySchema } from "../recordings/service.js";
-import { dialerSchema, recordingSchema } from "../settings/schema.js";
+import { dialerSchema, numbersSchema, recordingSchema } from "../settings/schema.js";
 import { callOutcomeSchema } from "../sourcing/outcomes.js";
 import { idParamSchema } from "../users/schema.js";
 
@@ -22,6 +22,7 @@ const cuid = z.string().min(1).max(64);
 
 const callTypeSchema = z.object({
   name: z.string().trim().min(1, "Name the call type.").max(60),
+  purpose: z.enum(callPurposes).default("service"),
   recordingRule: recordingRuleSchema,
   defaultOn: z.boolean().default(false),
 });
@@ -77,7 +78,9 @@ export function dialerRoutes({
     "/dialer/check",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      const q = z.object({ contactId: cuid, phoneId: cuid.optional() }).parse(req.query);
+      const q = z
+        .object({ contactId: cuid, phoneId: cuid.optional(), callTypeId: cuid.optional() })
+        .parse(req.query);
       res.json(await s.dialer.check(authOf(req), q));
     }),
   );
@@ -98,6 +101,7 @@ export function dialerRoutes({
           phoneId: cuid.optional(),
           leadId: cuid.optional(),
           callTypeId: cuid,
+          recordingPreference: z.enum(["default", "record", "skip"]).default("default"),
         })
         .parse(req.body);
       res.status(201).json({ call: await s.dialer.place(authOf(req), input, requestMeta(req)) });
@@ -281,6 +285,7 @@ export function dialerRoutes({
         entityId: row.id,
         before: {
           name: before.name,
+          purpose: before.purpose,
           recordingRule: before.recordingRule,
           defaultOn: before.defaultOn,
         },
@@ -333,12 +338,55 @@ export function dialerRoutes({
       res.json({ recording, clips });
     }),
   );
+  /** Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1): ordinary numbers read-only from env. */
+  r.get(
+    "/settings/numbers",
+    requirePermission("integrations.manage"),
+    handler(async (_req, res) => {
+      const dialer = await s.settings.dialer();
+      res.json({
+        numbers: await s.settings.numbers(),
+        ordinary: {
+          vobiz: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
+          plivo: dialer.plivoCallerId ?? s.integrations.plivo?.callerId ?? null,
+          sarvam: s.integrations.sarvam?.agentNumber ?? null,
+          sarvamConnectionId: s.integrations.sarvam?.connectionId ?? null,
+        },
+      });
+    }),
+  );
+  r.put(
+    "/settings/numbers",
+    requirePermission("integrations.manage"),
+    requireFreshSession,
+    handler(async (req, res) => {
+      const input = numbersSchema.parse(req.body);
+      const before = await s.settings.numbers();
+      // A new 140 number must be on the provider's account, as the Vobiz check does today.
+      if (input.vobiz140 && input.vobiz140 !== before.vobiz140)
+        await s.dialer.assertOwns140(input.vobiz140, "vobiz");
+      if (input.plivo140 && input.plivo140 !== before.plivo140)
+        await s.dialer.assertOwns140(input.plivo140, "plivo");
+      if (Boolean(input.sarvam140) !== Boolean(input.sarvam140ConnectionId))
+        throw new AppError("validation_failed", "Some fields are invalid.", {
+          sarvam140ConnectionId: ["Enter both the Sarvam 140 number and its connection ID."],
+        });
+      const numbers = await s.settings.setNumbers(input, requestMeta(req));
+      // Without a 140 number or the ordinary-number switch, prospect calls cannot run (§2.2).
+      const compliance = await s.settings.compliance();
+      const provider = await s.dialer.selectedProvider();
+      const number140 = provider === "plivo" ? numbers.plivo140 : numbers.vobiz140;
+      if (compliance.prospectCalls && !number140 && !compliance.ordinaryUntil140)
+        await s.settings.setCompliance({ ...compliance, prospectCalls: false }, requestMeta(req));
+      res.json({ numbers });
+    }),
+  );
   r.get(
     "/settings/dialer",
     requirePermission("integrations.manage"),
     handler(async (_req, res) => {
       const dialer = await s.settings.dialer();
-      const sourcing = await s.settings.sourcing();
+      const numbers = await s.settings.numbers();
       const provider = dialer.provider ?? s.integrations.humanCallProvider ?? "vobiz";
       const effectivePlivoMode = dialer.plivoMode ?? s.integrations.plivoMode ?? "test";
       const plivoCallerId = s.integrations.plivo?.callerId ?? null;
@@ -358,14 +406,14 @@ export function dialerRoutes({
         },
         vobiz: s.dialer.providerReady("vobiz"),
         callerId: dialer.vobizCallerId ?? s.integrations.vobiz?.callerId ?? null,
-        has140: Boolean(sourcing.callerId140),
+        has140: Boolean(numbers.vobiz140),
         provider,
         inboundConfigured: provider === "plivo" ? Boolean(plivoBinding) : false,
         plivo: {
           configured: s.integrations.configured.plivo ?? false,
           mode: effectivePlivoMode,
           callerId: dialer.plivoCallerId ?? s.integrations.plivo?.callerId ?? null,
-          has140: Boolean(sourcing.plivoCallerId140),
+          has140: Boolean(numbers.plivo140),
           missingKeys: s.integrations.plivoMissingKeys ?? [],
           automaticCallingReady: s.dialer.providerReady("plivo"),
         },
@@ -380,25 +428,57 @@ export function dialerRoutes({
       const input = dialerSchema.parse(req.body);
       const currentProvider = await s.dialer.selectedProvider();
       const provider = input.provider ?? currentProvider;
-      if (input.vobizCallerId)
-        await s.dialer.assertOwnsNumber(input.vobizCallerId, "vobiz", "vobizCallerId");
-      if (input.plivoCallerId)
-        await s.dialer.assertOwnsNumber(input.plivoCallerId, "plivo", "plivoCallerId");
       const current = await s.settings.dialer();
+      const next = {
+        ...current,
+        ...input,
+        provider,
+        // Older clients did not send the new field. Preserve an administrator's saved value.
+        emailFollowUpAfterUnanswered: Object.hasOwn(
+          req.body as object,
+          "emailFollowUpAfterUnanswered",
+        )
+          ? input.emailFollowUpAfterUnanswered
+          : current.emailFollowUpAfterUnanswered,
+      };
+      const vobizDefault = s.integrations.vobiz?.callerId ?? null;
+      const plivoDefault = s.integrations.plivo?.callerId ?? null;
+      const plivoModeDefault = s.integrations.plivoMode ?? "test";
+      // GET includes effective server defaults. Saving another field must not treat them as
+      // newly selected numbers or require the provider's number-ownership endpoint.
+      const changedVobiz =
+        (next.vobizCallerId ?? vobizDefault) !== (current.vobizCallerId ?? vobizDefault);
+      const changedPlivo =
+        (next.plivoCallerId ?? plivoDefault) !== (current.plivoCallerId ?? plivoDefault);
+      const changedProvider = provider !== currentProvider;
+      const changedMode =
+        (next.plivoMode ?? plivoModeDefault) !== (current.plivoMode ?? plivoModeDefault);
+      if (changedVobiz && input.vobizCallerId)
+        await s.dialer.assertOwnsNumber(input.vobizCallerId, "vobiz", "vobizCallerId");
+      if (changedPlivo && input.plivoCallerId)
+        await s.dialer.assertOwnsNumber(input.plivoCallerId, "plivo", "plivoCallerId");
       const chosenCallerId =
         provider === "plivo"
-          ? (input.plivoCallerId ?? current.plivoCallerId ?? s.integrations.plivo?.callerId)
-          : (input.vobizCallerId ?? current.vobizCallerId ?? s.integrations.vobiz?.callerId);
-      if (!s.dialer.providerReady(provider) || !chosenCallerId)
+          ? (next.plivoCallerId ?? plivoDefault)
+          : (next.vobizCallerId ?? vobizDefault);
+      if (
+        (changedProvider || changedMode || (provider === "vobiz" ? changedVobiz : changedPlivo)) &&
+        (!s.dialer.providerReady(provider) || !chosenCallerId)
+      )
         throw new AppError(
           "service_unavailable",
           `${provider === "plivo" ? "Plivo" : "Vobiz"} is missing its caller ID, credentials, or webhook URL.`,
         );
       if (
-        provider !== currentProvider ||
-        (provider === "plivo" && input.plivoCallerId) ||
-        (provider === "vobiz" && input.vobizCallerId)
+        changedProvider ||
+        (provider === "plivo" && changedPlivo && input.plivoCallerId) ||
+        (provider === "vobiz" && changedVobiz && input.vobizCallerId)
       ) {
+        if (!chosenCallerId)
+          throw new AppError(
+            "service_unavailable",
+            "The selected provider is missing its caller ID.",
+          );
         await s.dialer.assertOwnsNumber(
           chosenCallerId,
           provider,
@@ -406,7 +486,7 @@ export function dialerRoutes({
         );
       }
       res.json({
-        dialer: await s.settings.setDialer({ ...input, provider }, requestMeta(req)),
+        dialer: await s.settings.setDialer(next, requestMeta(req)),
       });
     }),
   );

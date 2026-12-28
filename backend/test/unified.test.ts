@@ -86,7 +86,10 @@ let teamId: string;
 
 beforeEach(async () => {
   await resetDatabase();
-  const team = await prisma.team.create({ data: { name: "Team Alpha" } });
+  // Synthetic distribution runs every day, including Sunday.
+  const team = await prisma.team.create({
+    data: { name: "Team Alpha", workingDays: [0, 1, 2, 3, 4, 5, 6] },
+  });
   teamId = team.id;
 });
 
@@ -786,7 +789,7 @@ describe("T09 work clock", () => {
         { actorId: agent.id },
         closed,
       ),
-    ).rejects.toThrow(/Outside staff shift/);
+    ).rejects.toThrow(/Outside your shift/);
     await expect(
       services.sourcing.changeLine(
         authFor(admin, "Admin") as never,
@@ -801,14 +804,11 @@ describe("T09 work clock", () => {
   it("reserves future work and keeps today's allowance available", async () => {
     const admin = await makeUser("Admin planning", "Admin", teamId);
     const agent = await makeUser("Agent planning", "Lead gen agent", teamId);
-    await services.settings.setSourcing(
-      {
-        ...(await services.settings.sourcing()),
-        dailyLimit: 1,
-        holdingLimit: 2,
-      },
-      { actorId: admin.id },
-    );
+    // The allowance and holding capacity live on the employee's profile (OUTREACH-BLUEPRINT §3.4).
+    await prisma.user.update({
+      where: { id: agent.id },
+      data: { dailyLimitOverride: 1, holdingCapacityOverride: 2 },
+    });
     const [first, second] = await Promise.all([
       makeProspect({ e164: "+919800011111" }),
       makeProspect({ e164: "+919800011112" }),

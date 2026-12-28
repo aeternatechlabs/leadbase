@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
+import { AppError } from "../../lib/errors.js";
 import type { NotificationService } from "../notifications/service.js";
 import type { SettingsService } from "../settings/service.js";
 import { budgetState, istDay } from "../whatsapp/rules.js";
@@ -61,6 +62,41 @@ export function createBudgetService(
   }
 
   return {
+    async holdSarvam(tx: Prisma.TransactionClient, memberId: string, now: Date) {
+      const day = istDay(now);
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"budget:sarvam:" + day}))`;
+      const ledger = await tx.budgetLedger.upsert({
+        where: { provider_day: { provider: "sarvam", day } },
+        create: { provider: "sarvam", day },
+        update: {},
+      });
+      const cap = await capMicro(tx, "sarvam");
+      if (Number(ledger.amount + ledger.heldAmount) + SARVAM_MAX_CALL_MICRO_INR > cap) return false;
+      const claimed = await tx.campaignMember.updateMany({
+        where: { id: memberId, budgetHeldDay: null, status: { in: ["accepted", "retry_wait"] } },
+        data: { budgetHeldDay: day, status: "queued" },
+      });
+      if (!claimed.count) return false;
+      await tx.budgetLedger.update({
+        where: { id: ledger.id },
+        data: { heldAmount: { increment: BigInt(SARVAM_MAX_CALL_MICRO_INR) } },
+      });
+      return true;
+    },
+
+    async releaseSarvam(tx: Prisma.TransactionClient, memberId: string, day: string | null) {
+      if (!day) return;
+      const released = await tx.campaignMember.updateMany({
+        where: { id: memberId, budgetHeldDay: day },
+        data: { budgetHeldDay: null },
+      });
+      if (released.count)
+        await tx.budgetLedger.update({
+          where: { provider_day: { provider: "sarvam", day } },
+          data: { heldAmount: { decrement: BigInt(SARVAM_MAX_CALL_MICRO_INR) } },
+        });
+    },
+
     /** True while automated use of the provider is allowed today. */
     async canSpend(provider: BudgetProvider, now = new Date(), db: Db = prisma) {
       const [spent, cap] = await Promise.all([
@@ -68,6 +104,91 @@ export function createBudgetService(
         capMicro(db, provider),
       ]);
       return budgetState(spent, cap) !== "exhausted";
+    },
+
+    async holdMeta(messageId: string, amountMicro: number, automatic: boolean, now = new Date()) {
+      if (amountMicro <= 0) return;
+      const day = istDay(now);
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"budget:meta:" + day}))`;
+        const ledger = await tx.budgetLedger.upsert({
+          where: { provider_day: { provider: "meta", day } },
+          create: { provider: "meta", day },
+          update: {},
+        });
+        const cap = await capMicro(tx, "meta");
+        if (automatic && Number(ledger.amount + ledger.heldAmount) + amountMicro > cap)
+          throw new AppError("service_unavailable", "The WhatsApp daily budget is used up.");
+        const claimed = await tx.message.updateMany({
+          where: {
+            id: messageId,
+            budgetHeldAt: null,
+            budgetSettledAt: null,
+            budgetReleasedAt: null,
+          },
+          data: { budgetAmountMicro: amountMicro, budgetHeldDay: day, budgetHeldAt: now },
+        });
+        if (claimed.count)
+          await tx.budgetLedger.update({
+            where: { id: ledger.id },
+            data: { heldAmount: { increment: BigInt(amountMicro) } },
+          });
+      });
+    },
+
+    async releaseMeta(messageId: string, now = new Date()) {
+      await prisma.$transaction(async (tx) => {
+        const message = await tx.message.findUnique({ where: { id: messageId } });
+        if (
+          !message?.budgetHeldAt ||
+          !message.budgetHeldDay ||
+          !message.budgetAmountMicro ||
+          message.budgetReleasedAt ||
+          message.budgetSettledAt
+        )
+          return;
+        const claimed = await tx.message.updateMany({
+          where: { id: messageId, budgetReleasedAt: null, budgetSettledAt: null },
+          data: { budgetReleasedAt: now },
+        });
+        if (claimed.count)
+          await tx.budgetLedger.update({
+            where: { provider_day: { provider: "meta", day: message.budgetHeldDay } },
+            data: { heldAmount: { decrement: BigInt(message.budgetAmountMicro) } },
+          });
+      });
+    },
+
+    async settleMeta(messageId: string, deliveredAt = new Date()) {
+      await prisma.$transaction(async (tx) => {
+        const message = await tx.message.findUnique({ where: { id: messageId } });
+        if (
+          !message?.budgetHeldAt ||
+          !message.budgetHeldDay ||
+          !message.budgetAmountMicro ||
+          message.budgetSettledAt ||
+          message.budgetReleasedAt
+        )
+          return;
+        const claimed = await tx.message.updateMany({
+          where: { id: messageId, budgetSettledAt: null, budgetReleasedAt: null },
+          data: { budgetSettledAt: deliveredAt },
+        });
+        if (!claimed.count) return;
+        await tx.budgetLedger.update({
+          where: { provider_day: { provider: "meta", day: message.budgetHeldDay } },
+          data: { heldAmount: { decrement: BigInt(message.budgetAmountMicro) } },
+        });
+        await tx.budgetLedger.upsert({
+          where: { provider_day: { provider: "meta", day: istDay(deliveredAt) } },
+          create: {
+            provider: "meta",
+            day: istDay(deliveredAt),
+            amount: BigInt(message.budgetAmountMicro),
+          },
+          update: { amount: { increment: BigInt(message.budgetAmountMicro) } },
+        });
+      });
     },
 
     /** Adds spend and sends the 80% and 100% alerts, each once per day. */
@@ -107,6 +228,64 @@ export function createBudgetService(
             link,
           );
       }
+    },
+
+    async check(now = new Date()) {
+      const alerts: { provider: BudgetProvider; level: 80 | 100; title: string }[] = [];
+      for (const provider of providers.map((item) => item.id)) {
+        const day = istDay(now);
+        const row = await prisma.budgetLedger.upsert({
+          where: { provider_day: { provider, day } },
+          create: { provider, day },
+          update: {},
+        });
+        const cap = await capMicro(prisma, provider);
+        const state = budgetState(Number(row.amount + row.heldAmount), cap);
+        const { label, link } = info(provider);
+        const level = state === "exhausted" ? 100 : state === "warn" ? 80 : null;
+        if (!level) continue;
+        const claimed = await prisma.budgetLedger.updateMany({
+          where: {
+            id: row.id,
+            ...(level === 100 ? { alert100At: null } : { alert80At: null }),
+          },
+          data: level === 100 ? { alert100At: now } : { alert80At: now },
+        });
+        if (!claimed.count) continue;
+        const title =
+          level === 100 ? `${label}: daily budget used up` : `${label}: 80% of today's budget used`;
+        await alertAdmins(
+          prisma,
+          title,
+          level === 100
+            ? "Automated use has stopped for today. People can still act by hand."
+            : "Check usage in Settings.",
+          link,
+        );
+        alerts.push({ provider, level, title });
+      }
+      return alerts;
+    },
+
+    async alertedDaily(now = new Date()) {
+      const day = istDay(now);
+      const rows = await prisma.budgetLedger.findMany({
+        where: { day, provider: { in: providers.map((item) => item.id) } },
+      });
+      return rows.flatMap((row) =>
+        [row.alert80At ? 80 : null, row.alert100At ? 100 : null].flatMap((level) =>
+          level === null
+            ? []
+            : [
+                {
+                  day,
+                  level,
+                  provider: row.provider,
+                  label: info(row.provider as BudgetProvider).label,
+                },
+              ],
+        ),
+      );
     },
 
     /** Today's spend and cap per provider, in whole currency units, for the settings screen. */

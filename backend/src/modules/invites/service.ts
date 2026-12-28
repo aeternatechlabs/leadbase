@@ -8,6 +8,8 @@ import { renderEmail, type Mailer } from "../../lib/mailer.js";
 import type { AuthContext } from "../auth/types.js";
 import { INVITE_TTL_MS, isAllowedEmail } from "../auth/policy.js";
 import type { CreateInviteInput } from "./schema.js";
+import type { GuestDirectory } from "./entra.js";
+import { validateGuestAccess } from "../access/guest.js";
 
 type Meta = Pick<AuditEntry, "actorId" | "ip" | "userAgent">;
 
@@ -19,6 +21,7 @@ type InviteRow = {
   roleId: string;
   teamId: string | null;
   businessLineIds: string[];
+  entraGuestOid: string | null;
   expiresAt: Date;
   acceptedAt: Date | null;
   revokedAt: Date | null;
@@ -44,6 +47,7 @@ function serialize(invite: InviteRow) {
     role: invite.role,
     teamId: invite.teamId,
     businessLineIds: invite.businessLineIds,
+    external: invite.entraGuestOid !== null,
     invitedBy: invite.invitedBy,
     status: inviteStatus(invite),
     expiresAt: invite.expiresAt,
@@ -62,11 +66,11 @@ export function createInviteService(deps: {
   prisma: PrismaClient;
   mailer: Mailer;
   logger: Logger;
+  guestDirectory: GuestDirectory;
 }) {
-  const { env, prisma, mailer, logger } = deps;
+  const { env, prisma, mailer, logger, guestDirectory } = deps;
 
-  function inviteEmail(to: string, inviter: string, roleName: string, token: string) {
-    const url = `${env.APP_URL}/invite/?token=${encodeURIComponent(token)}`;
+  function inviteEmail(to: string, inviter: string, roleName: string, url: string) {
     return {
       to: [to],
       subject: `${inviter} invited you to Leadbase`,
@@ -94,7 +98,7 @@ export function createInviteService(deps: {
 
     async create(input: CreateInviteInput, actor: AuthContext, meta: Meta) {
       const email = input.email;
-      if (!isAllowedEmail(email, env.ALLOWED_EMAIL_DOMAIN)) {
+      if (!input.external && !isAllowedEmail(email, env.ALLOWED_EMAIL_DOMAIN)) {
         throw new AppError("validation_failed", "Some fields are invalid.", {
           email: [`Only @${env.ALLOWED_EMAIL_DOMAIN} addresses can be invited.`],
         });
@@ -110,6 +114,13 @@ export function createInviteService(deps: {
         });
       }
       const lineIds = [...new Set(input.businessLineIds)];
+      if (input.external) {
+        await validateGuestAccess(prisma, {
+          roleId: role.id,
+          teamId: input.teamId ?? null,
+          businessLineIds: lineIds,
+        });
+      }
       if (
         lineIds.length &&
         (await prisma.businessLine.count({ where: { id: { in: lineIds } } })) !== lineIds.length
@@ -128,7 +139,39 @@ export function createInviteService(deps: {
       }
 
       const token = randomToken(32);
+      const returnUrl = `${env.APP_URL}/invite/?token=${encodeURIComponent(token)}`;
+      let guest: Awaited<ReturnType<GuestDirectory["invite"]>> | undefined;
+      if (input.external) {
+        try {
+          guest = await guestDirectory.invite(email, returnUrl);
+        } catch {
+          logger.error("Microsoft guest invitation failed");
+          throw new AppError(
+            "service_unavailable",
+            "Microsoft could not prepare the guest invitation. Try again or ask your Entra administrator.",
+          );
+        }
+      }
       const invite = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"invite:" + email}))`;
+        if (await tx.user.findUnique({ where: { email } }))
+          throw new AppError("conflict", "This person already has a Leadbase account.");
+        if (guest) {
+          const linked = await tx.user.findFirst({
+            where: {
+              OR: [
+                { entraGuestOid: guest.objectId },
+                { accounts: { some: { providerId: "microsoft", accountId: guest.objectId } } },
+              ],
+            },
+            select: { id: true },
+          });
+          if (linked)
+            throw new AppError(
+              "conflict",
+              "This Microsoft identity already has a Leadbase account.",
+            );
+        }
         // A new invite replaces any earlier pending invite for the same email.
         await tx.invite.updateMany({
           where: { email, acceptedAt: null, revokedAt: null },
@@ -137,6 +180,7 @@ export function createInviteService(deps: {
         const created = await tx.invite.create({
           data: {
             email,
+            entraGuestOid: guest?.objectId,
             roleId: role.id,
             teamId: input.teamId ?? null,
             businessLineIds: lineIds,
@@ -151,16 +195,27 @@ export function createInviteService(deps: {
           action: "invite.created",
           entity: "invite",
           entityId: created.id,
-          after: { email, role: role.name, teamId: created.teamId, businessLineIds: lineIds },
+          after: {
+            email,
+            role: role.name,
+            teamId: created.teamId,
+            businessLineIds: lineIds,
+            external: input.external,
+          },
         });
         return created;
       });
 
       try {
-        await mailer.send(inviteEmail(email, actor.user.name, role.name, token));
+        await mailer.send(
+          inviteEmail(email, actor.user.name, role.name, guest?.redemptionUrl ?? returnUrl),
+        );
       } catch (err) {
         logger.error({ err, inviteId: invite.id }, "invite email failed");
-        await prisma.invite.update({ where: { id: invite.id }, data: { revokedAt: new Date() } });
+        await prisma.invite.updateMany({
+          where: { id: invite.id, acceptedAt: null },
+          data: { revokedAt: new Date() },
+        });
         throw new AppError(
           "service_unavailable",
           "The invite could not be emailed. Try again in a few minutes.",
@@ -174,11 +229,11 @@ export function createInviteService(deps: {
       if (!invite) throw notFound("Invite");
       if (inviteStatus(invite) !== "pending")
         throw new AppError("conflict", "Only pending invites can be revoked.");
-      const updated = await prisma.invite.update({
-        where: { id },
+      const updated = await prisma.invite.updateMany({
+        where: { id, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } },
         data: { revokedAt: new Date() },
-        include,
       });
+      if (!updated.count) throw new AppError("conflict", "Only pending invites can be revoked.");
       await writeAudit(prisma, {
         ...meta,
         action: "invite.revoked",
@@ -187,7 +242,7 @@ export function createInviteService(deps: {
         before: { status: "pending" },
         after: { status: "revoked", email: invite.email },
       });
-      return serialize(updated);
+      return serialize(await prisma.invite.findUniqueOrThrow({ where: { id }, include }));
     },
 
     /** Checks an invite token from the email link. The token itself is only ever compared as a hash. */

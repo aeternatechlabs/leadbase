@@ -15,6 +15,7 @@ export function meRoutes(requireAuth: RequestHandler): Router {
         image: auth.user.image,
         teamId: auth.user.teamId,
         isBreakGlass: auth.user.isBreakGlass,
+        isGuest: auth.user.isGuest ?? false,
         onDuty: auth.user.onDuty,
         businessLineIds: auth.user.businessLineIds ?? [],
         role: { id: auth.user.roleId, name: auth.user.roleName },

@@ -98,6 +98,32 @@ async function setUp(page: Page, tester: string) {
   expect(res.ok()).toBe(true);
 }
 
+test("an administrator can configure the website enquiry email follow-up threshold", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  const { dialer } = await (await page.request.get(`${API}/api/settings/dialer`)).json();
+  try {
+    await page.goto("/settings/calls/");
+    const threshold = page.getByLabel("Email follow-up after unanswered calls");
+    await expect(threshold).toHaveValue(String(dialer.emailFollowUpAfterUnanswered));
+    await threshold.fill("3");
+    await page.getByRole("button", { name: "Save dialer settings" }).click();
+    await expect(page.getByText("Dialer settings saved")).toBeVisible();
+    const updated = await (await page.request.get(`${API}/api/settings/dialer`)).json();
+    expect(updated.dialer.emailFollowUpAfterUnanswered).toBe(3);
+  } finally {
+    expect(
+      (
+        await page.request.put(`${API}/api/settings/dialer`, {
+          headers: await csrf(page),
+          data: dialer,
+        })
+      ).ok(),
+    ).toBe(true);
+  }
+});
+
 test("click-to-call rings the agent, records, needs an outcome, and the playback is audited; a cold lead is blocked", async ({
   page,
 }) => {
@@ -193,6 +219,17 @@ test("click-to-call rings the agent, records, needs an outcome, and the playback
   await expect(page.getByRole("heading", { name: "Calls and dialer", level: 1 })).toBeVisible();
   await expect(page.getByLabel("Notice (Kannada)")).toHaveValue(/ರೆಕಾರ್ಡ್/);
   await expect(page.getByLabel("Keep recordings (days)")).toHaveValue("90");
+  // Numbers (OUTREACH-BLUEPRINT §2.1): one row per provider, 140 number and promotional cap.
+  await expect(page.getByRole("table", { name: "Calling numbers by provider" })).toBeVisible();
+  await expect(page.getByLabel("Vobiz promotional calls a day")).toHaveValue("200");
+  await expectAccessible(page);
+
+  // Compliance: the admin-only "Use ordinary number until 140 is ready" switch, off by default.
+  await page.goto("/settings/compliance/");
+  await expect(page.getByRole("heading", { name: "Compliance", level: 1 })).toBeVisible();
+  await expect(
+    page.getByRole("switch", { name: "Use ordinary number until 140 is ready" }),
+  ).not.toBeChecked();
   await expectAccessible(page);
 });
 

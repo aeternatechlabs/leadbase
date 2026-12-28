@@ -56,9 +56,22 @@ export type ContactQuery = z.infer<typeof contactQuerySchema>;
 
 export const mergeSchema = z.object({ duplicateId: z.string().min(1).max(64) });
 
-export const recordConsentSchema = consentSourceSchema.extend({
-  channels: z.array(consentChannelSchema).min(1, "Choose at least one channel.").max(4),
-});
+export const recordConsentSchema = consentSourceSchema
+  .extend({
+    channels: z.array(consentChannelSchema).min(1, "Choose at least one channel.").max(4),
+    purpose: z.enum(["enquiry", "promotional"]).default("enquiry"),
+  })
+  .superRefine((input, ctx) => {
+    if (
+      input.purpose === "promotional" &&
+      (input.channels.length !== 1 || input.channels[0] !== "call")
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["channels"],
+        message: "Promotional consent must be for phone calls only.",
+      });
+  });
 
 export const stopSchema = z.object({
   reason: z.string().trim().min(3, "Say why, for example: asked on the phone.").max(200),

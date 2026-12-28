@@ -67,7 +67,7 @@ Offline, `pnpm test` and `pnpm test:e2e` use a fake Sarvam client and never plac
 
 ## Team dialer with Vobiz (Phase 5)
 
-1. Keys are in `backend/.env`: `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_CALLER_ID` (the ordinary DID, `+918064264631`), `WEBHOOK_BASE_URL=https://dev-api.aeternatechlabs.com` and `SARVAM_TTS_API_KEY` (a Model API key from indus.sarvam.ai, not the Voice Agents key). `VOBIZ_CALLER_ID_140` stays empty until a 140-series number exists.
+1. Keys are in `backend/.env`: `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_CALLER_ID` (the ordinary DID, `+918064264631`), `WEBHOOK_BASE_URL=https://dev-api.aeternatechlabs.com` and `SARVAM_TTS_API_KEY` (a Model API key from indus.sarvam.ai, not the Voice Agents key). 140-series numbers are entered in Settings → Calls → Numbers.
 2. The auth token also signs every Vobiz callback. Leadbase checks `X-Vobiz-Signature` (V1, over the parameters) and `X-Vobiz-Signature-V3` with its nonce, over `WEBHOOK_BASE_URL` plus the path, and refuses a nonce seen in the last 5 minutes.
 3. Run the API, the **worker** and the tunnel. The worker processes hangup and recording callbacks, downloads each recording to R2 (then deletes Vobiz's copy) and runs recording retention nightly at 02:30 IST.
 4. Settings → Calls and dialer: set each agent's mobile, the call types and their recording rules, Record all calls, the notice in EN/HI/KN and retention. Saving the notice builds the three audio clips with Sarvam text-to-speech and stores them in R2. If a clip can't be built, the call uses Vobiz's own voice (Kannada falls back to English), so a recorded call always plays a notice.

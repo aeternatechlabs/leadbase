@@ -10,10 +10,9 @@ export type Mailer = { send(message: MailMessage): Promise<void> };
 const GRAPH = "https://graph.microsoft.com/v1.0";
 
 /**
- * Sends through Microsoft Graph sendMail as MAIL_SENDER, using client credentials.
- * Exchange RBAC for Applications scopes the app to that one mailbox (MASTER-PLAN §2).
+ * Makes Microsoft Graph requests using application credentials.
  */
-export function createGraphMailer(env: Env): Mailer {
+export function createGraphClient(env: Env) {
   let cached: { token: string; expiresAt: number } | null = null;
 
   async function getToken(): Promise<string> {
@@ -22,6 +21,8 @@ export function createGraphMailer(env: Env): Mailer {
       `https://login.microsoftonline.com/${env.MS_TENANT_ID}/oauth2/v2.0/token`,
       {
         method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
         headers: { "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({
           client_id: env.MS_CLIENT_ID,
@@ -33,26 +34,35 @@ export function createGraphMailer(env: Env): Mailer {
     );
     if (!res.ok) throw new Error(`Microsoft token request failed with status ${res.status}`);
     const body = (await res.json()) as { access_token: string; expires_in: number };
+    if (!body.access_token) throw new Error("Microsoft token response did not contain a token");
     cached = { token: body.access_token, expiresAt: Date.now() + body.expires_in * 1000 };
     return cached.token;
   }
 
+  return async (path: string, data: unknown) =>
+    fetch(`${GRAPH}${path}`, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      headers: {
+        authorization: `Bearer ${await getToken()}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(data),
+    });
+}
+
+export function createGraphMailer(env: Env): Mailer {
+  const post = createGraphClient(env);
   return {
     async send(message) {
-      const res = await fetch(`${GRAPH}/users/${encodeURIComponent(env.MAIL_SENDER)}/sendMail`, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${await getToken()}`,
-          "content-type": "application/json",
+      const res = await post(`/users/${encodeURIComponent(env.MAIL_SENDER)}/sendMail`, {
+        message: {
+          subject: message.subject,
+          body: { contentType: "HTML", content: message.html },
+          toRecipients: message.to.map((address) => ({ emailAddress: { address } })),
         },
-        body: JSON.stringify({
-          message: {
-            subject: message.subject,
-            body: { contentType: "HTML", content: message.html },
-            toRecipients: message.to.map((address) => ({ emailAddress: { address } })),
-          },
-          saveToSentItems: false,
-        }),
+        saveToSentItems: false,
       });
       if (res.status !== 202) throw new Error(`Graph sendMail failed with status ${res.status}`);
     },

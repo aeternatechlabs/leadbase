@@ -1,8 +1,15 @@
-import { can } from "@leadbase/shared";
+import {
+  can,
+  catalogueInputSchema,
+  changeRequestSchema,
+  profileInputSchema,
+} from "@leadbase/shared";
+import { z } from "zod";
 import { Router, type Request, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
 import { AppError } from "../../lib/errors.js";
 import { handler } from "../../http/handler.js";
+import { scopeTeamIds } from "../access/scope.js";
 import type { Services } from "../../services.js";
 import { requireFreshSession, requirePermission } from "../auth/middleware.js";
 import type { AuthContext } from "../auth/types.js";
@@ -58,8 +65,14 @@ export function sourcingRoutes({
   // ---------- Business lines (§10) ----------
   r.get(
     "/business-lines",
-    handler(async (_req, res) => {
-      res.json({ lines: await s.sourcing.lines() });
+    handler(async (req, res) => {
+      const user = authOf(req).user;
+      const lines = await s.sourcing.lines();
+      res.json({
+        lines: user.isGuest
+          ? lines.filter((line) => user.businessLineIds?.includes(line.id))
+          : lines,
+      });
     }),
   );
   r.post(
@@ -106,21 +119,11 @@ export function sourcingRoutes({
       // Company-size enrichment is an admin switch, off until the Phase 9 lawyer review.
       if (input.companySizeEnrichment && authOf(req).user.roleName !== "Admin")
         throw new AppError("forbidden", "Only an admin can turn on company-size enrichment.");
-      const previous = await s.settings.sourcing();
-      if (input.callerId140 && input.callerId140 !== previous.callerId140)
-        await s.dialer.assertOwns140(input.callerId140, "vobiz");
-      if (input.plivoCallerId140 && input.plivoCallerId140 !== previous.plivoCallerId140)
-        await s.dialer.assertOwns140(input.plivoCallerId140, "plivo");
       if (!(await s.sourcing.lines()).some((l) => l.id === input.defaultLineId))
         throw new AppError("validation_failed", "Some fields are invalid.", {
           defaultLineId: ["Business line not found."],
         });
-      const before = await s.settings.compliance();
-      const sourcing = await s.settings.setSourcing(input, requestMeta(req));
-      // Removing the 140 number turns prospect calls off: they cannot run without it (§3.1).
-      if (!input.callerId140 && !input.plivoCallerId140 && before.prospectCalls)
-        await s.settings.setCompliance({ ...before, prospectCalls: false }, requestMeta(req));
-      res.json({ sourcing });
+      res.json({ sourcing: await s.settings.setSourcing(input, requestMeta(req)) });
     }),
   );
   r.get(
@@ -142,6 +145,67 @@ export function sourcingRoutes({
         requestMeta(req),
       );
       res.json({ ok: true });
+    }),
+  );
+
+  // ---------- Employee profiles and catalogues (OUTREACH-BLUEPRINT §3.3, §3.4) ----------
+  r.put(
+    "/sourcing/employees/:id/profile",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      res.json({
+        profile: await s.sourcing.updateProfile(
+          authOf(req),
+          id(req),
+          profileInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+  r.get(
+    "/sourcing/my-profile",
+    handler(async (req, res) => {
+      res.json({ profile: await s.sourcing.myProfile(authOf(req)) });
+    }),
+  );
+  r.post(
+    "/sourcing/my-profile/change-request",
+    handler(async (req, res) => {
+      const { message } = changeRequestSchema.parse(req.body);
+      res.status(201).json(await s.sourcing.requestChange(authOf(req), message, requestMeta(req)));
+    }),
+  );
+  r.put(
+    "/business-lines/:id/catalogue",
+    requirePermission("sourcing.settings"),
+    handler(async (req, res) => {
+      res.json({
+        line: await s.sourcing.updateCatalogue(
+          id(req),
+          catalogueInputSchema.parse(req.body),
+          requestMeta(req),
+        ),
+      });
+    }),
+  );
+
+  // ---------- Daily plan (OUTREACH-BLUEPRINT §9.3) ----------
+  r.get(
+    "/sourcing/daily-plan",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      const day = z.object({ day: z.iso.date().optional() }).parse(req.query).day;
+      res.json(await s.sourcing.dailyPlan(authOf(req), day));
+    }),
+  );
+  r.post(
+    "/sourcing/daily-plan/runs/:id/retry",
+    requirePermission("sourcing.manage"),
+    handler(async (req, res) => {
+      res
+        .status(201)
+        .json(await s.sourcing.retryPlanRun(id(req), authOf(req).user.id, new Date(), authOf(req)));
     }),
   );
 
@@ -314,13 +378,6 @@ export function sourcingRoutes({
     handler(async (req, res) => {
       await s.sourcing.recordReview(authOf(req), id(req), req.body, requestMeta(req));
       res.json({ ok: true });
-    }),
-  );
-  r.post(
-    "/sourcing/prospects/upload",
-    manage,
-    handler(async (req, res) => {
-      res.json(await s.sourcing.uploadProspects(authOf(req), req.body, requestMeta(req)));
     }),
   );
   r.post(
@@ -604,14 +661,17 @@ export function sourcingRoutes({
       // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
       const auth = authOf(_req);
       const teamScoped = auth.permissions["sourcing.manage"] === "team";
-      if (teamScoped && !auth.user.teamId)
-        throw new AppError("forbidden", "Join a team before distributing its prospects.");
-      res.json(
-        await s.sourcing.distribute(new Date(), {
-          force: true,
-          ...(teamScoped && auth.user.teamId ? { teamId: auth.user.teamId } : {}),
-        }),
-      );
+      const teams = teamScoped ? scopeTeamIds(auth) : [];
+      if (teamScoped && !teams.length)
+        throw new AppError("forbidden", "Join or manage a team before distributing prospects.");
+      if (!teamScoped) {
+        res.json(await s.sourcing.distribute(new Date(), { force: true }));
+        return;
+      }
+      let assigned = 0;
+      for (const teamId of teams)
+        assigned += (await s.sourcing.distribute(new Date(), { force: true, teamId })).assigned;
+      res.json({ assigned });
     }),
   );
   r.get(
@@ -672,15 +732,21 @@ export function sourcingRoutes({
     "/sourcing/prospects/:id/call",
     requirePermission("dialer.use"),
     handler(async (req, res) => {
-      const { callTypeId } = (req.body ?? {}) as { callTypeId?: unknown };
+      const { callTypeId, recordingPreference = "default" } = (req.body ?? {}) as {
+        callTypeId?: unknown;
+        recordingPreference?: unknown;
+      };
       if (typeof callTypeId !== "string" || !callTypeId)
         throw new AppError("validation_failed", "Some fields are invalid.", {
           callTypeId: ["Choose a call type."],
         });
+      const input = z
+        .object({ recordingPreference: z.enum(["default", "record", "skip"]) })
+        .parse({ recordingPreference });
       res.status(201).json({
         call: await s.dialer.placeProspect(
           authOf(req),
-          { prospectId: id(req), callTypeId },
+          { prospectId: id(req), callTypeId, ...input },
           requestMeta(req),
         ),
       });

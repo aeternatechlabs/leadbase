@@ -8,6 +8,8 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { FreshSessionFields, FreshSessionNotice } from "@/components/fresh-session";
 import { InlineAlert } from "@/components/inline-alert";
+import { WeekdayPicker } from "@/components/weekday-picker";
+import { AiProgrammes } from "./ai-programmes";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { toastError } from "@/lib/admin-api";
 import { callApi, useAiCallSettings, type AiCallSettings } from "@/lib/ai-calls-api";
@@ -317,7 +319,7 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
           </Field>
           <Field
             id="b-sarvam"
-            label="Sarvam AI calls (₹ per day)"
+            label="Daily AI budget (₹)"
             hint={`Today: ₹${today.sarvam.spent.toFixed(2)} (${pct("sarvam")}%)`}
           >
             <Input
@@ -325,6 +327,7 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
               type="number"
               step={50}
               min={0}
+              max={50_000}
               value={b.sarvamInrPerDay}
               onChange={(e) => setB({ ...b, sarvamInrPerDay: Number(e.target.value) })}
               className="w-32"
@@ -344,7 +347,13 @@ function BudgetForm({ initial, today }: { initial: BudgetSettings; today: Budget
 }
 
 /** AI calls (§11.3, §13): whether recordings are stored, the transfer number and attempts. Retention is in Calls and dialer. */
-function AiCallsForm({ initial }: { initial: AiCallSettings }) {
+function AiCallsForm({
+  initial,
+  outbound,
+}: {
+  initial: AiCallSettings;
+  outbound: NonNullable<AiCallSettings["callingWindow"]>;
+}) {
   const [s, setS] = useState(initial);
   const [transfer, setTransfer] = useState(initial.transferNumber ?? "");
   const save = useSave();
@@ -379,7 +388,7 @@ function AiCallsForm({ initial }: { initial: AiCallSettings }) {
         <div className="flex flex-wrap gap-4">
           <Field
             id="calls-transfer"
-            label="Transfer number"
+            label="Transfer during support hours (set in the Sarvam agent)"
             hint='Who takes "speak to a person" in support hours. Empty turns transfers off.'
           >
             <Input
@@ -393,11 +402,88 @@ function AiCallsForm({ initial }: { initial: AiCallSettings }) {
             />
           </Field>
         </div>
-        <p className="text-13 text-text-muted">
-          Each number gets at most {s.maxAttempts} attempts per campaign, at least{" "}
-          {s.hoursBetweenAttempts} hours apart (TRAI rule). Real customers are called only in the
-          outbound hours; listed test numbers at any time.
-        </p>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field id="ai-attempts" label="Maximum attempts per number">
+            <Input
+              id="ai-attempts"
+              type="number"
+              min={1}
+              max={3}
+              value={s.maxAttempts}
+              onChange={(e) => setS({ ...s, maxAttempts: Number(e.target.value) })}
+            />
+          </Field>
+          <Field id="ai-gap" label="Hours between attempts">
+            <Input
+              id="ai-gap"
+              type="number"
+              min={4}
+              max={72}
+              value={s.hoursBetweenAttempts}
+              onChange={(e) => setS({ ...s, hoursBetweenAttempts: Number(e.target.value) })}
+            />
+          </Field>
+          <Field id="ai-apify-budget" label="Monthly sourcing budget (USD)">
+            <Input
+              id="ai-apify-budget"
+              type="number"
+              min={0}
+              step="0.01"
+              value={s.monthlyBudgetUsd}
+              onChange={(e) => setS({ ...s, monthlyBudgetUsd: Number(e.target.value) })}
+            />
+          </Field>
+        </div>
+        <label className="flex items-center gap-3 text-sm">
+          <Switch
+            checked={Boolean(s.callingWindow)}
+            onCheckedChange={(custom) => setS({ ...s, callingWindow: custom ? outbound : null })}
+          />
+          Set a narrower calling window
+        </label>
+        {s.callingWindow ? (
+          <div className="grid gap-3">
+            <WeekdayPicker
+              label="AI calling days"
+              value={s.callingWindow.days}
+              onChange={(days) =>
+                setS({ ...s, callingWindow: { ...(s.callingWindow ?? outbound), days } })
+              }
+            />
+            <div className="grid grid-cols-2 gap-3">
+              <Field id="calls-start" label="Start time (IST)">
+                <Input
+                  id="calls-start"
+                  type="time"
+                  min={outbound.start}
+                  max={outbound.end}
+                  value={s.callingWindow.start}
+                  onChange={(e) =>
+                    setS({
+                      ...s,
+                      callingWindow: { ...(s.callingWindow ?? outbound), start: e.target.value },
+                    })
+                  }
+                />
+              </Field>
+              <Field id="calls-end" label="End time (IST)">
+                <Input
+                  id="calls-end"
+                  type="time"
+                  min={outbound.start}
+                  max={outbound.end}
+                  value={s.callingWindow.end}
+                  onChange={(e) =>
+                    setS({
+                      ...s,
+                      callingWindow: { ...(s.callingWindow ?? outbound), end: e.target.value },
+                    })
+                  }
+                />
+              </Field>
+            </div>
+          </div>
+        ) : null}
         <div className="flex items-center justify-end border-t border-border pt-4">
           <Button type="submit" disabled={save.pending}>
             {save.pending ? <Loader2 aria-hidden className="animate-spin" /> : null}
@@ -414,7 +500,11 @@ export function AiSettingsView() {
   const wa = useQuery({ queryKey: waKeys.whatsapp, queryFn: waApi.getWhatsapp });
   const budgets = useQuery({ queryKey: waKeys.budgets, queryFn: waApi.getBudgets });
   const calls = useAiCallSettings();
-  const failed = [ai, wa, budgets, calls].find((q) => q.isError);
+  const programmes = useQuery({
+    queryKey: ["settings", "ai-calls", "programmes"],
+    queryFn: callApi.programmes,
+  });
+  const failed = [ai, wa, budgets, calls, programmes].find((q) => q.isError);
   return (
     <>
       <PageHeader
@@ -425,10 +515,16 @@ export function AiSettingsView() {
         <ListError
           error={failed.error}
           onRetry={() =>
-            void Promise.all([ai.refetch(), wa.refetch(), budgets.refetch(), calls.refetch()])
+            void Promise.all([
+              ai.refetch(),
+              wa.refetch(),
+              budgets.refetch(),
+              calls.refetch(),
+              programmes.refetch(),
+            ])
           }
         />
-      ) : !ai.data || !wa.data || !budgets.data || !calls.data ? (
+      ) : !ai.data || !wa.data || !budgets.data || !calls.data || !programmes.data ? (
         <ListSkeleton label="Loading settings" rows={6} />
       ) : (
         <div className="flex max-w-3xl flex-col gap-6">
@@ -438,7 +534,8 @@ export function AiSettingsView() {
           </FreshSessionFields>
           <WhatsappForm initial={wa.data.whatsapp} />
           <FreshSessionFields>
-            <AiCallsForm initial={calls.data.aiCalls} />
+            <AiCallsForm initial={calls.data.aiCalls} outbound={programmes.data.outbound} />
+            <AiProgrammes />
             <BudgetForm initial={budgets.data.budgets} today={budgets.data.today} />
           </FreshSessionFields>
         </div>

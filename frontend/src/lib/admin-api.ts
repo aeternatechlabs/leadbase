@@ -15,7 +15,21 @@ export type Role = {
   userCount: number;
   permissions: PermissionMap;
 };
-export type Team = { id: string; name: string; memberCount: number };
+/** A team with its managers and member defaults (OUTREACH-BLUEPRINT §3.2). */
+export type Team = {
+  id: string;
+  name: string;
+  memberCount: number;
+  active: boolean;
+  officeLocation: string | null;
+  managers: { id: string; name: string }[];
+  dailyAllowance: number;
+  holdingCapacity: number;
+  shiftStart: string;
+  shiftEnd: string;
+  workingDays: number[];
+};
+export type TeamFields = Omit<Team, "id" | "memberCount" | "managers"> & { managerIds: string[] };
 export type User = {
   id: string;
   name: string;
@@ -24,6 +38,8 @@ export type User = {
   onDuty: boolean;
   mobileE164: string | null;
   isBreakGlass: boolean;
+  isGuest: boolean;
+  businessLineIds: string[];
   lastSignInAt: string | null;
   role: { id: string; name: string };
   team: { id: string; name: string } | null;
@@ -109,6 +125,7 @@ export const adminApi = {
     roleId: string;
     teamId?: string | null;
     businessLineIds?: string[];
+    external?: boolean;
   }) => api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
   revokeInvite: (id: string) => api(`/api/invites/${id}/revoke`, { method: "POST" }),
   updateUser: ({
@@ -119,6 +136,7 @@ export const adminApi = {
     roleId?: string;
     teamId?: string | null;
     onDuty?: boolean;
+    businessLineIds?: string[];
     /** Who takes the follow-ups when the new role does not work prospects */
     handOverTo?: string | null;
   }) => api<{ user: User }>(`/api/users/${id}`, { method: "PATCH", body }),
@@ -138,10 +156,10 @@ export const adminApi = {
         ),
       },
     }),
-  createTeam: (name: string) =>
-    api<{ team: Team }>("/api/teams", { method: "POST", body: { name } }),
-  renameTeam: ({ id, name }: { id: string; name: string }) =>
-    api<{ team: Team }>(`/api/teams/${id}`, { method: "PATCH", body: { name } }),
+  createTeam: (team: TeamFields) =>
+    api<{ team: Team }>("/api/teams", { method: "POST", body: team }),
+  updateTeam: ({ id, ...team }: TeamFields & { id: string }) =>
+    api<{ team: Team }>(`/api/teams/${id}`, { method: "PATCH", body: team }),
   deleteTeam: (id: string) => api(`/api/teams/${id}`, { method: "DELETE" }),
 };
 

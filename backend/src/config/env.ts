@@ -61,6 +61,9 @@ export const envSchema = z
     R2_ACCESS_KEY_ID: optional(z.string().min(1)),
     R2_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     R2_BUCKET_FILES: z.string().min(1).default("leadbase-files"),
+    R2_BUCKET_BACKUPS: optional(z.string().min(1)),
+    R2_BACKUPS_ACCESS_KEY_ID: optional(z.string().min(1)),
+    R2_BACKUPS_SECRET_ACCESS_KEY: optional(z.string().min(1)),
     // Phase 4: Sarvam Voice Agents (§11.3). Optional like Phase 3's keys.
     SARVAM_API_KEY: optional(z.string().min(20)),
     SARVAM_ORG_ID: optional(z.string().min(1)),
@@ -81,13 +84,10 @@ export const envSchema = z
     VOBIZ_AUTH_TOKEN: optional(z.string().min(16)),
     /** The ordinary DID: caller ID for enquiry follow-ups and existing clients (§3.1). */
     VOBIZ_CALLER_ID: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
-    /** Empty until a 140-series number exists; cold leads stay blocked without it (§3.1). */
-    VOBIZ_CALLER_ID_140: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
     TEAM_CALL_PROVIDER: z.enum(["vobiz", "plivo"]).default("vobiz"),
     PLIVO_AUTH_ID: optional(z.string().min(4)),
     PLIVO_AUTH_TOKEN: optional(z.string().min(16)),
     PLIVO_CALLER_ID: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
-    PLIVO_CALLER_ID_140: optional(z.string().regex(/^\+[1-9]\d{7,14}$/)),
     PLIVO_LIVE_MODE: z.enum(["test", "service"]).default("test"),
     PLIVO_LOCAL_MAX_LEGS: z.coerce.number().int().min(2).default(2),
     PLIVO_OUTBOUND_CPS: z.coerce.number().int().positive().default(1),

@@ -39,6 +39,12 @@ test.describe("signed-in pages pass axe", () => {
     await expectAccessible(page);
   });
 
+  test("Settings - Cold email", async ({ page }) => {
+    await page.goto("/settings/cold-email/");
+    await expect(page.getByRole("heading", { name: "Cold email", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save draft" })).toBeVisible();
+    await expectAccessible(page);
+  });
   test("users and the invite dialog", async ({ page }) => {
     await page.goto("/settings/users/");
     await expect(page.getByRole("table")).toBeVisible();
@@ -60,18 +66,24 @@ test.describe("signed-in pages pass axe", () => {
     await expectAccessible(page);
   });
 
-  test("teams", async ({ page }) => {
+  test("teams and the team dialog", async ({ page }) => {
     await page.goto("/settings/teams/");
-    await expect(page.getByLabel("New team")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Add team" })).toBeVisible();
+    await expectAccessible(page);
+    await page.getByRole("button", { name: "Add team" }).click();
+    await expect(page.getByRole("dialog", { name: "Add a team" })).toBeVisible();
     await expectAccessible(page);
   });
 
   test("a user's team can be changed and removed, and the empty team deleted", async ({ page }) => {
     const name = `Blr ${Date.now().toString(36)}`;
     await page.goto("/settings/teams/");
-    await page.getByLabel("New team").fill(name);
     await page.getByRole("button", { name: "Add team" }).click();
-    await expect(page.getByText(name)).toBeVisible();
+    const dialog = page.getByRole("dialog", { name: "Add a team" });
+    await dialog.getByLabel("Name").fill(name);
+    await dialog.getByRole("button", { name: "Add team" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("cell", { name, exact: true })).toBeVisible();
 
     await page.goto("/settings/users/");
     const team = page.getByRole("combobox", { name: "Team for Ravi M" });
@@ -118,7 +130,7 @@ test.describe("keyboard", () => {
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("dialog", { name: "Invite a colleague" });
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByLabel("Office email")).toBeFocused();
+    await expect(dialog.getByLabel("Work email")).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
     await expect(open).toBeFocused();

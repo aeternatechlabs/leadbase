@@ -33,7 +33,7 @@ test("select and menu filters share the same default border", async ({ page }) =
   await page.goto("/sourcing/prospects/");
 
   const filters = [
-    page.getByRole("combobox", { name: "Source", exact: true }),
+    page.getByRole("combobox", { name: "Own website", exact: true }),
     page.getByRole("button", { name: "Category", exact: true }),
     page.getByRole("button", { name: "Filters", exact: true }),
   ];
@@ -49,23 +49,25 @@ test("select and menu filters share the same default border", async ({ page }) =
   expect(borders[0]).toMatch(/^1px solid /);
 });
 
-test("campaigns opens on plans and run history keeps its own filter state", async ({ page }) => {
+test("Find leads links to run history and run filters can be cleared", async ({ page }) => {
   await signInAsAdmin(page);
-  await page.goto("/sourcing/campaigns/");
-
-  await expect(page.getByRole("tab", { name: "Campaign plans" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await expect(page.getByRole("button", { name: "New campaign plan" })).toBeVisible();
-  await page.goto("/sourcing/campaigns/?search=layout-check");
+  await page.goto("/sourcing/searches/");
+  await page.getByRole("link", { name: "View run history" }).click();
   await expect(page.getByRole("tab", { name: "Run history" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
-  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  const search = page.getByRole("searchbox", { name: "Search by name" });
+  await search.fill("layout-check");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/search=layout-check/);
+  await page
+    .getByRole("tabpanel", { name: "Run history" })
+    .getByRole("search")
+    .getByRole("button", { name: "Clear filters" })
+    .click();
   await expect(page).toHaveURL(/tab=runs$/);
-  await expect(page.getByLabel("Search by name")).toBeEmpty();
+  await expect(search).toBeEmpty();
 });
 
 test("mobile lead filters stay available while their controls are collapsed", async ({ page }) => {
@@ -113,32 +115,30 @@ test("prospect controls fit narrow screens and the last filter stays reachable",
   ).resolves.toBe(true);
 });
 
-test("company search choices stay separate, keyboard operable and readable", async ({ page }) => {
+test("company search advanced filters stay keyboard operable and readable", async ({ page }) => {
   await signInAsAdmin(page);
   await page.goto("/sourcing/searches/");
   await page.getByRole("button", { name: /More filters/ }).click();
-  const options = page.getByRole("group", { name: "Employee count" }).getByRole("checkbox");
-  await expect(options).toHaveCount(7);
+  const categories = page.getByRole("textbox", { name: "Google Maps categories" });
+  const exclusions = page.getByRole("textbox", { name: "Exclude keywords" });
   for (const width of [320, 390, 768, 1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 800 });
-    const dimensions = await options.evaluateAll((boxes) =>
-      boxes.map((box) => {
-        const row = box.closest("label")!;
-        const rect = row.getBoundingClientRect();
-        return {
-          height: rect.height,
-          fits: rect.left >= 0 && rect.right <= innerWidth && row.scrollWidth <= row.clientWidth,
-        };
-      }),
-    );
-    expect(dimensions.every((d) => d.height >= 44 && d.fits)).toBe(true);
+    for (const control of [categories, exclusions])
+      expect(
+        await control.evaluate((el) => {
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+        }),
+      ).toBe(true);
     expect(await page.locator("html").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
       true,
     );
   }
-  await options.first().press("Space");
-  await expect(options.first()).toBeChecked();
-  await expect(options.nth(1)).not.toBeChecked();
+  await categories.pressSequentially("Clinic");
+  await categories.press("Tab");
+  await expect(exclusions).toBeFocused();
+  await expect(categories).toHaveValue("Clinic");
+  await expect(exclusions).toBeEmpty();
   await expectAccessible(page);
 });
 
@@ -155,22 +155,23 @@ test("Settings navigation scrolls independently and the Work clock matches the c
   const clock = page.getByRole("region", { name: "Work clock" });
   await expect(clock).toContainText(`${data.shift.start}–${data.shift.end}`);
   await expect(clock).toContainText(
-    data.effectiveStartMinutes < data.effectiveEndMinutes
-      ? `${data.effectiveStart}–${data.effectiveEnd}`
+    data.prospectWindow.days.length && data.prospectWindow.start < data.prospectWindow.end
+      ? `${data.prospectWindow.start}–${data.prospectWindow.end}`
       : "None scheduled",
   );
   await expect(clock).toContainText(
     data.open
-      ? "Open now"
+      ? "Get more open"
       : data.holiday
         ? "Holiday"
         : !data.workingDay
-          ? "Non-working day"
-          : data.effectiveStartMinutes < data.effectiveEndMinutes
-            ? "Closed now"
-            : "No calling window",
+          ? "Day off"
+          : "Get more closed",
   );
-  await expect(clock.getByRole("link", { name: "Business hours" })).toBeVisible();
+  await expect(clock.getByRole("link", { name: "Edit hours" })).toHaveAttribute(
+    "href",
+    "/settings/hours/",
+  );
 
   const nav = page.getByRole("navigation", { name: "Settings", exact: true });
   const before = await nav.evaluate((el) => ({ top: el.scrollTop, page: window.scrollY }));

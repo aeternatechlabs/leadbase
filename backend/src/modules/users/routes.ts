@@ -32,7 +32,7 @@ export function userRoutes({
       const { id } = idParamSchema.parse(req.params);
       const input = updateUserSchema.parse(req.body);
       // Changing roles needs a recent sign-in (MASTER-PLAN §8.1).
-      if (input.roleId !== undefined) assertFresh(req.auth);
+      if (input.roleId !== undefined || input.businessLineIds !== undefined) assertFresh(req.auth);
       res.json({ user: await service.update(id, input, requestMeta(req)) });
     }),
   );

@@ -4,7 +4,12 @@ import { createApifyClient, type ApifyClient } from "./apify.js";
 import { createGeminiModel, type AiModel } from "./gemini.js";
 import { createMetaClient, type MetaClient } from "./meta.js";
 import { createMemoryStore, createR2Store, type ObjectStore } from "./r2.js";
-import { createSarvamClient, type SarvamClient } from "./sarvam.js";
+import {
+  createSarvamClient,
+  createSarvamDndClient,
+  type SarvamClient,
+  type SarvamDndClient,
+} from "./sarvam.js";
 import { createSarvamTts, type SpeechModel } from "./sarvam-tts.js";
 import { createVobizClient, type VobizClient } from "./vobiz.js";
 import { createPlivoClient, type PlivoClient } from "./plivo.js";
@@ -14,6 +19,7 @@ export type Integrations = {
   meta: MetaClient | null;
   ai: AiModel | null;
   sarvam: SarvamClient | null;
+  sarvamDnd?: SarvamDndClient;
   vobiz: VobizClient | null;
   plivo?: PlivoClient | null;
   humanCallProvider?: "vobiz" | "plivo";
@@ -24,6 +30,7 @@ export type Integrations = {
   /** Sarvam text-to-speech for the recording notice clips (§3.4); null falls back to Vobiz voices. */
   tts: SpeechModel | null;
   store: ObjectStore;
+  backupStore?: ObjectStore | null;
   /** Apify for lead sourcing (§11.5); null until APIFY_TOKEN is set. */
   network?: NetworkAdapter;
   apify: ApifyClient | null;
@@ -36,6 +43,7 @@ export type Integrations = {
     vobiz: boolean;
     plivo?: boolean;
     apify?: boolean;
+    backups?: boolean;
   };
 };
 
@@ -73,7 +81,6 @@ export function integrationsFromEnv(env: Env): Integrations {
           authId: env.VOBIZ_AUTH_ID,
           authToken: env.VOBIZ_AUTH_TOKEN,
           callerId: env.VOBIZ_CALLER_ID,
-          callerId140: env.VOBIZ_CALLER_ID_140 ?? null,
         })
       : null;
   const plivo =
@@ -82,7 +89,6 @@ export function integrationsFromEnv(env: Env): Integrations {
           authId: env.PLIVO_AUTH_ID,
           authToken: env.PLIVO_AUTH_TOKEN,
           callerId: env.PLIVO_CALLER_ID,
-          callerId140: env.PLIVO_CALLER_ID_140 ?? null,
         })
       : null;
   return {
@@ -97,6 +103,14 @@ export function integrationsFromEnv(env: Env): Integrations {
         : null,
     ai: env.GEMINI_API_KEY ? createGeminiModel(env.GEMINI_API_KEY, env.GEMINI_MODEL) : null,
     sarvam,
+    sarvamDnd:
+      env.SARVAM_API_KEY && env.SARVAM_ORG_ID && env.SARVAM_WORKSPACE_ID
+        ? createSarvamDndClient({
+            apiKey: env.SARVAM_API_KEY,
+            orgId: env.SARVAM_ORG_ID,
+            workspaceId: env.SARVAM_WORKSPACE_ID,
+          })
+        : undefined,
     vobiz,
     plivo,
     humanCallProvider: env.TEAM_CALL_PROVIDER,
@@ -127,6 +141,18 @@ export function integrationsFromEnv(env: Env): Integrations {
             bucket: env.R2_BUCKET_FILES,
           })
         : createMemoryStore(),
+    backupStore:
+      env.R2_ACCOUNT_ID &&
+      env.R2_BUCKET_BACKUPS &&
+      env.R2_BACKUPS_ACCESS_KEY_ID &&
+      env.R2_BACKUPS_SECRET_ACCESS_KEY
+        ? createR2Store({
+            accountId: env.R2_ACCOUNT_ID,
+            accessKeyId: env.R2_BACKUPS_ACCESS_KEY_ID,
+            secretAccessKey: env.R2_BACKUPS_SECRET_ACCESS_KEY,
+            bucket: env.R2_BUCKET_BACKUPS,
+          })
+        : null,
     configured: {
       meta: metaReady,
       gemini: Boolean(env.GEMINI_API_KEY),
@@ -135,6 +161,12 @@ export function integrationsFromEnv(env: Env): Integrations {
       vobiz: vobiz !== null,
       plivo: plivo !== null,
       apify: Boolean(env.APIFY_TOKEN),
+      backups: Boolean(
+        env.R2_ACCOUNT_ID &&
+        env.R2_BUCKET_BACKUPS &&
+        env.R2_BACKUPS_ACCESS_KEY_ID &&
+        env.R2_BACKUPS_SECRET_ACCESS_KEY,
+      ),
     },
   };
 }
@@ -154,6 +186,7 @@ export const noIntegrations = (): Integrations => ({
   tts: null,
   apify: null,
   store: createMemoryStore(),
+  backupStore: null,
   configured: { meta: false, gemini: false, sarvam: false, r2: false, vobiz: false, plivo: false },
 });
 

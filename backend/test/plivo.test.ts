@@ -34,7 +34,6 @@ describe("Plivo telephony adapter", () => {
     authId: "MA00000000000000000000000000000000",
     authToken: "synthetic-plivo-token-0123456789",
     callerId: "+911234567890",
-    callerId140: null,
   };
 
   it("returns the create request ID separately and makes one documented call request", async () => {

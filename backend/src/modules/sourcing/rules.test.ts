@@ -10,7 +10,6 @@ import {
   effectiveCapMicroUsd,
   estimateMicroUsd,
   fitPlacesPerTerm,
-  getMoreAllowance,
   maxPlacesForCap,
   runCostMicroUsd,
   isStale,
@@ -22,7 +21,6 @@ import {
   manualCallBlock,
   manualCallStatus,
   matchesWebsiteRule,
-  pickAcrossLines,
   placePhone,
   planDistribution,
   planSplit,
@@ -388,20 +386,6 @@ describe("distribution (§11.5 step 5)", () => {
     // One line has only 2: its unused room goes to the other line.
     const short = planDistribution(two, [...pool.slice(0, 10), p("s0", "study"), p("s1", "study")]);
     expect([lineOf(short, "s"), lineOf(short, "t")]).toEqual([2, 8]);
-    // Get more splits the same way.
-    const t = Array.from({ length: 10 }, (_, i) => `t${String(i)}`);
-    expect(pickAcrossLines([t, ["s0", "s1"]], 10)).toHaveLength(10);
-    expect(pickAcrossLines([t, ["s0", "s1"]], 10).filter((x) => x.startsWith("t"))).toHaveLength(8);
-    expect(
-      pickAcrossLines([t, t.map((x) => `s${x}`)], 10).filter((x) => x.startsWith("t")),
-    ).toHaveLength(5);
-    expect(pickAcrossLines([t], 3)).toEqual(["t0", "t1", "t2"]);
-  });
-
-  it("allows Get more only with no untouched prospects, up to the daily maximum", () => {
-    expect(getMoreAllowance({ untouched: 1, pulledToday: 0, getMoreMax: 20 })).toBe(0);
-    expect(getMoreAllowance({ untouched: 0, pulledToday: 5, getMoreMax: 20 })).toBe(15);
-    expect(getMoreAllowance({ untouched: 0, pulledToday: 20, getMoreMax: 20 })).toBe(0);
   });
 });
 
@@ -440,7 +424,7 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
     suppressed: false,
     isTestNumber: false,
     prospectCallsOn: true,
-    callerId140: "+911401234567",
+    numberBlock: null,
     withinHours: true,
     attemptAllowed: true,
     agentHasMobile: true,
@@ -453,7 +437,7 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
 
   it("blocks while the switch is off, without the 140 caller ID, or outside hours", () => {
     expect(prospectCallBlock({ ...ok, prospectCallsOn: false })).toBe("prospect_calls_off");
-    expect(prospectCallBlock({ ...ok, callerId140: null })).toBe("no_140_caller_id");
+    expect(prospectCallBlock({ ...ok, numberBlock: "no_140_caller_id" })).toBe("no_140_caller_id");
     expect(prospectCallBlock({ ...ok, withinHours: false })).toBe("outside_prospect_hours");
   });
 
@@ -468,22 +452,25 @@ describe("prospect call checks (§3.1 'Prospect calls')", () => {
         ...ok,
         isTestNumber: true,
         prospectCallsOn: false,
-        callerId140: null,
+        numberBlock: "no_140_caller_id",
         withinHours: false,
       }),
     ).toBeNull();
   });
 
-  it("keeps prospect calls inside 09:00–21:00 IST even when the outbound hours are wider", () => {
+  it("allows prospect calls throughout the configured outbound hours and staff shift", () => {
     const wide = {
       ...defaultHours,
       outbound: { days: [0, 1, 2, 3, 4, 5, 6], start: "07:00", end: "23:00" },
+      staffShift: { days: [0, 1, 2, 3, 4, 5, 6], start: "08:30", end: "22:00" },
     };
     // Tuesday 1 Dec 2026. 08:30 IST = 03:00 UTC; 11:30 IST = 06:00 UTC.
-    expect(isWithinProspectHours(wide, new Date("2026-12-01T03:00:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T02:59:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T03:00:00Z"))).toBe(true);
     expect(isWithinProspectHours(wide, new Date("2026-12-01T06:00:00Z"))).toBe(true);
     // 21:30 IST = 16:00 UTC
-    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(false);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:00:00Z"))).toBe(true);
+    expect(isWithinProspectHours(wide, new Date("2026-12-01T16:30:00Z"))).toBe(false);
     // The narrower outbound hours still apply: 19:30 IST is outside the default 10:00–19:00.
     expect(isWithinProspectHours(defaultHours, new Date("2026-12-01T14:00:00Z"))).toBe(false);
   });

@@ -483,9 +483,9 @@ export function ProspectFilterBar({
     : personalTabs;
 
   return (
-    <div className="@container mb-5 flex flex-col gap-4 rounded-card border border-border bg-surface p-4">
+    <div className="@container mb-3 flex flex-col gap-2 sm:mb-4 sm:gap-3 sm:rounded-card sm:border sm:border-border sm:bg-surface sm:p-3">
       {/* Use one work selector whenever the full tab row would compete with the line picker. */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-3 @min-[880px]:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:border-b sm:border-border sm:pb-3 @min-[880px]:pb-0">
         {playerCoach ? (
           <div
             className="flex rounded-input border border-border p-1"

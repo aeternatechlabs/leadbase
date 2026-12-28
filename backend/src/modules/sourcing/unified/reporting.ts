@@ -20,9 +20,11 @@ import {
 } from "@leadbase/shared";
 import { z } from "zod";
 import { AppError } from "../../../lib/errors.js";
+import { scopeTeamIds } from "../../access/scope.js";
 import type { AuthContext } from "../../auth/types.js";
 import type { SettingsService } from "../../settings/service.js";
 import { createUnifiedTransitions } from "./transitions.js";
+import { outreachReport, type outreachRangeSchema } from "./outreach.js";
 
 // Unified reporting service (docs/LEADBASE-UNIFIED-WORKFLOW.md §7, §8, §9 phases 4 and 7).
 // Every figure is computed from one canonical predicate for totals, lists and exports.
@@ -55,10 +57,20 @@ const recognitionSettingSchema = z.object({
 export function reportingScope(auth: AuthContext): Scope {
   if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
   const manage = auth.permissions["sourcing.manage"];
-  if (manage === "all") return auth.user.teamId ? "team" : "all";
-  if (manage) return auth.user.teamId ? "team" : "own";
+  if (manage === "all") return "all";
+  if (manage) return scopeTeamIds(auth).length ? "team" : "own";
   if (can(auth.permissions, "sourcing.work") || can(auth.permissions, "reports.read")) return "own";
   throw new AppError("forbidden", "You do not have permission to do this.");
+}
+
+/** Team IDs the caller may report on; an explicit team is checked before it is used. */
+function reportingTeams(auth: AuthContext, scope: Scope, requested?: string) {
+  if (scope === "all") return requested ? [requested] : null;
+  if (scope !== "team") return null;
+  const allowed = scopeTeamIds(auth);
+  if (requested && !allowed.includes(requested))
+    throw new AppError("forbidden", "You can only see your own and managed teams.");
+  return requested ? [requested] : allowed;
 }
 
 /** Authorized member ids for the requested scope. Throws on a cross-team request. */
@@ -80,25 +92,17 @@ async function scopedMembers(
   }[];
 }> {
   const scope = reportingScope(auth);
-  let teamId: string | null = null;
-  if (scope === "own") {
-    if (q.member && q.member !== auth.user.id) {
-      throw new AppError("forbidden", "You can only see your own figures.");
-    }
-    teamId = auth.user.teamId;
-  } else if (scope === "team") {
-    teamId = auth.user.teamId;
-    if (!teamId) throw new AppError("forbidden", "You are not in a team.");
-    if (q.team && q.team !== teamId)
-      throw new AppError("forbidden", "You can only see your own team.");
-  } else {
-    teamId = q.team ?? null;
-  }
+  if (scope === "own" && q.member && q.member !== auth.user.id)
+    throw new AppError("forbidden", "You can only see your own figures.");
+  const teamIds = reportingTeams(auth, scope, q.team);
+  const teamId =
+    q.team ??
+    (scope === "own" ? auth.user.teamId : teamIds?.length === 1 ? (teamIds[0] ?? null) : null);
   const users = await prisma.user.findMany({
     where: {
       isBreakGlass: false,
       ...(scope === "own" ? { id: auth.user.id } : {}),
-      ...(teamId ? { teamId } : {}),
+      ...(teamIds ? { teamId: { in: teamIds } } : {}),
       ...(q.member ? { id: q.member } : {}),
       roleRef: { name: { in: ["Lead gen agent", "Lead gen team lead"] } },
     },
@@ -137,6 +141,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
   }
 
   return {
+    outreach: (auth: AuthContext, query: z.infer<typeof outreachRangeSchema>) =>
+      outreachReport(prisma, auth, query),
     transitions,
 
     /** Canonical six-bucket inventory (§4.1). All = sum of the six buckets exactly once. */
@@ -148,8 +154,9 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
       } else if (q.member) {
         ownerFilter.ownerId = q.member;
       }
-      const teamFilter = scope === "team" ? (auth.user.teamId ?? "__none__") : (q.team ?? null);
-      if (teamFilter) ownerFilter.owner = { teamId: teamFilter };
+      const teamIds = reportingTeams(auth, scope, q.team);
+      const teamFilter = q.team ?? (teamIds?.length === 1 ? teamIds[0] : null);
+      if (teamIds) ownerFilter.owner = { teamId: { in: teamIds } };
       const line = q.line ? { businessLineId: q.line } : {};
       const now = new Date();
       const asOf = now.toISOString();
@@ -233,7 +240,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
       if (scope === "own") {
         throw new AppError("forbidden", "Overview is for managers and administrators.");
       }
-      const teamFilter = scope === "team" ? auth.user.teamId : (q.team ?? null);
+      const teamIds = reportingTeams(auth, scope, q.team);
+      const teamFilter = q.team ?? (teamIds?.length === 1 ? teamIds[0] : null);
       const now = new Date();
       const today = istDayString(now);
       const toDay = q.to ?? today;
@@ -248,8 +256,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
         select: { id: true, name: true },
       });
-      const teamWhere: Prisma.ProspectWhereInput = teamFilter
-        ? { OR: [{ ownerId: null }, { owner: { teamId: teamFilter } }] }
+      const teamWhere: Prisma.ProspectWhereInput = teamIds
+        ? { OR: [{ ownerId: null }, { owner: { teamId: { in: teamIds } } }] }
         : {};
       const all = await prisma.prospect.findMany({
         where: { ...teamWhere, ...(q.line ? { businessLineId: q.line } : {}) },

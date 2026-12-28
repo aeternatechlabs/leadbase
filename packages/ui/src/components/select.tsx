@@ -44,7 +44,7 @@ export function SelectContent({
         position={position}
         sideOffset={4}
         className={cn(
-          "z-50 max-h-72 min-w-(--radix-select-trigger-width) overflow-hidden rounded-card border border-border bg-surface shadow-popover data-[state=open]:animate-pop-in",
+          "z-50 max-h-[min(18rem,var(--radix-select-content-available-height))] max-w-[calc(100vw-1rem)] min-w-(--radix-select-trigger-width) overflow-hidden rounded-card border border-border bg-surface shadow-popover data-[state=open]:animate-pop-in",
           className,
         )}
         {...props}
@@ -64,7 +64,7 @@ export function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "relative flex min-h-8 cursor-default select-none items-center rounded-md py-1.5 pl-8 pr-2 text-sm outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-subtle",
+        "relative flex min-h-8 max-lg:min-h-11 cursor-default select-none items-center rounded-md py-1.5 pl-8 pr-2 text-sm outline-none data-[disabled]:opacity-50 data-[highlighted]:bg-primary-tint data-[highlighted]:text-primary-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
         className,
       )}
       {...props}

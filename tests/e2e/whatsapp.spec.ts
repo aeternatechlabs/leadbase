@@ -14,7 +14,7 @@ async function whatsapp(page: Page, from: string, text: string, name = "Priya Sh
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "waba",
+        id: "2",
         changes: [
           {
             field: "messages",

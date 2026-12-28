@@ -169,6 +169,17 @@ export function serviceValue(slugs: readonly string[]): string {
   return serviceName(only);
 }
 
+export type ProviderErrorAction =
+  "retry_24h" | "withdraw_promotional" | "pause_automatic" | "retry_backoff" | "fail";
+
+export function providerErrorAction(code: number): ProviderErrorAction {
+  if (code === 131049) return "retry_24h";
+  if (code === 131050) return "withdraw_promotional";
+  if (code === 131048 || code === 131064) return "pause_automatic";
+  if (code === 131056 || code === 130429) return "retry_backoff";
+  return "fail";
+}
+
 export type AutoBlockReason =
   "suppressed" | "no_consent" | "template_not_approved" | "budget" | "recent_auto_reply";
 

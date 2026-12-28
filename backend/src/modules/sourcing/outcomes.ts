@@ -88,7 +88,7 @@ export function followUpTask(
 const keepsTask = (o: TeamCallOutcome) => isUnansweredOutcome(o);
 
 /** Statuses of a prospect still being worked or waiting to be. */
-const OPEN_STATUSES = ["pool", "assigned", "retry", "follow_up"];
+const OPEN_STATUSES = ["review", "pool", "assigned", "retry", "follow_up"];
 
 /**
  * Wrong number and DND blocked are facts about the phone, not the line (owner decision, 5 Dec
@@ -99,24 +99,25 @@ export async function closeSamePhone(
   tx: Tx,
   input: {
     e164: string | null;
-    exceptId: string;
-    reason: "wrong_number" | "dnd_blocked";
+    exceptId: string | null;
+    reason: "wrong_number" | "dnd_blocked" | "do_not_contact";
     actorId: string | null;
     now?: Date;
   },
 ): Promise<number> {
   if (!input.e164) return 0;
   const now = input.now ?? new Date();
-  const others = await tx.prospect.findMany({
-    where: { e164: input.e164, id: { not: input.exceptId }, status: { in: OPEN_STATUSES } },
+  const others = await tx.prospect.updateManyAndReturn({
+    where: {
+      e164: input.e164,
+      ...(input.exceptId ? { id: { not: input.exceptId } } : {}),
+      status: { in: OPEN_STATUSES },
+    },
+    data: { status: "closed", closedReason: input.reason, lastActivityAt: now },
     select: { id: true, ownerId: true },
   });
   if (!others.length) return 0;
   const ids = others.map((o) => o.id);
-  await tx.prospect.updateMany({
-    where: { id: { in: ids } },
-    data: { status: "closed", closedReason: input.reason, lastActivityAt: now },
-  });
   await tx.prospectEvent.createMany({
     data: others.map((o) => ({
       prospectId: o.id,
@@ -229,6 +230,22 @@ export async function applyProspectOutcome(
       data: { nextStep, channel: input.channel ?? null, workDay: istDate(input.calledAt ?? now) },
     },
   });
+  if (p.runId) {
+    const source = await tx.sourcingRun.findUnique({
+      where: { id: p.runId },
+      select: { operation: true, planCell: { select: { cellKey: true } } },
+    });
+    if (source?.planCell)
+      await tx.sourcingCellHistory.updateMany({
+        where: { operation: source.operation, cellKey: source.planCell.cellKey },
+        data: {
+          calls: { increment: 1 },
+          ...(["interested", "booked"].includes(input.outcome)
+            ? { interested: { increment: 1 } }
+            : {}),
+        },
+      });
+  }
   // Closing the current commitment through this outcome resolves the existing obligation.
   if (!keepsTask(input.outcome) || r.status === "closed") {
     const openTasks = await tx.task.findMany({

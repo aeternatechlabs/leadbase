@@ -5,7 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedAdmins, setupBreakGlass } from "../src/modules/users/bootstrap.js";
-import { APP, post, signInWithMicrosoft } from "./auth-flow.js";
+import { APP, patch, post, signInWithMicrosoft } from "./auth-flow.js";
 import {
   memoryMailer,
   nullQueue,
@@ -16,11 +16,15 @@ import {
 } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
-const env = testEnv();
+const AUTH_IDP_PORT = 4467;
+const env = testEnv({ MS_AUTHORITY: `http://127.0.0.1:${AUTH_IDP_PORT}` });
 const prisma = testPrisma();
 const mailer = memoryMailer();
 const auth = createAuth({ env, prisma, logger: silentLogger, mailer });
 const rateLimits = { authPerMinute: 10_000, apiPerMinute: 10_000 };
+const guestOid = "33333333-3333-4333-8333-333333333333";
+const redemptionUrl = "https://login.microsoftonline.com/redeem-test";
+let guestReturnUrl = "";
 const app = createApp({
   env,
   prisma,
@@ -29,6 +33,12 @@ const app = createApp({
   auth,
   rateLimits,
   queue: nullQueue,
+  guestDirectory: {
+    invite(_email, returnUrl) {
+      guestReturnUrl = returnUrl;
+      return Promise.resolve({ objectId: guestOid, redemptionUrl });
+    },
+  },
 });
 const TENANT = env.MS_TENANT_ID;
 let idp: MockIdp;
@@ -53,7 +63,7 @@ async function inviteAs(adminAgent: Parameters<typeof post>[0], email: string, r
 }
 
 beforeAll(async () => {
-  idp = await startMockIdp({ port: 4455, clientId: env.MS_CLIENT_ID, tenantId: TENANT });
+  idp = await startMockIdp({ port: AUTH_IDP_PORT, clientId: env.MS_CLIENT_ID, tenantId: TENANT });
 });
 afterAll(async () => {
   await idp.close();
@@ -62,7 +72,276 @@ afterAll(async () => {
 beforeEach(async () => {
   await resetDatabase(prisma);
   mailer.sent.length = 0;
+  guestReturnUrl = "";
   await seedAdmins(prisma, [ravi.email], env.ALLOWED_EMAIL_DOMAIN);
+});
+
+describe("Entra B2B guest onboarding", () => {
+  const email = "agent@partner.example";
+  const identity = {
+    email: "partner_agent#EXT#@resources.onmicrosoft.com",
+    name: "Partner Agent",
+    tid: TENANT,
+    oid: guestOid,
+  };
+  const overseas = "bl_study_abroad";
+  const tech = "bl_tech_services";
+
+  async function sendInvite() {
+    const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
+    const team = await prisma.team.create({ data: { name: "Test Partner" } });
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Manager" } });
+    const response = await post(admin, "/api/invites", {
+      email,
+      external: true,
+      roleId: role.id,
+      teamId: team.id,
+      businessLineIds: [overseas],
+    });
+    expect(response.status).toBe(201);
+    expect(mailer.sent).toHaveLength(1);
+    expect(mailer.sent[0]).toMatchObject({ to: [email] });
+    expect(mailer.sent[0]?.text).toContain(redemptionUrl);
+    const token = new URL(guestReturnUrl).searchParams.get("token");
+    if (!token) throw new Error("Missing invitation token");
+    return { admin, team, role, token, id: response.body.invite.id as string };
+  }
+
+  it("provisions once, applies role and team plus explicit business lines, and terminates sessions", async () => {
+    const { admin, team, role, token } = await sendInvite();
+    const { agent, redirect } = await signInWithMicrosoft(app, idp, identity, {
+      inviteToken: token,
+    });
+    expect(redirect.pathname).toBe("/home/");
+    const me = await agent.get("/api/me");
+    expect(me.body.user).toMatchObject({ email, isGuest: true, role: { name: "Manager" } });
+    expect(me.body.permissions["leads.read"]).toBe("team");
+    expect(me.body.permissions["data.export"]).toBeUndefined();
+    expect((await post(agent, "/api/invites/accept", { token })).status).toBe(404);
+    const guestId = me.body.user.id as string;
+    const colleague = await prisma.user.create({
+      data: { email: "peer@example.test", name: "Peer", roleId: role.id, teamId: team.id },
+    });
+    const other = await prisma.user.create({
+      data: { email: "other@example.test", name: "Other", roleId: role.id },
+    });
+    const contact = await prisma.contact.create({
+      data: { name: "Shared customer", source: "manual", ownerId: colleague.id },
+    });
+    const add = (ownerId: string, businessLineId: string) =>
+      prisma.lead.create({
+        data: {
+          contactId: contact.id,
+          ownerId,
+          businessLineId,
+          source: "manual",
+          serviceInterest: [],
+        },
+      });
+    const visible = await add(colleague.id, overseas);
+    const hiddenLine = await add(guestId, tech);
+    const hiddenTeam = await add(other.id, overseas);
+    const consentData = {
+      contactId: contact.id,
+      purpose: "enquiry",
+      basis: "enquiry",
+      source: "manual",
+      wordingVersion: "test",
+      wordingText: "Synthetic consent",
+      grantedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    const unrelatedConsent = await prisma.consent.create({
+      data: { ...consentData, leadId: hiddenLine.id, channel: "email" },
+    });
+    const visibleConsent = await prisma.consent.create({
+      data: { ...consentData, leadId: visible.id, channel: "call" },
+    });
+    expect((await agent.get(`/api/contacts/${contact.id}`)).body.contact.consent).toMatchObject({
+      email: "none",
+      call: "active",
+    });
+    expect(
+      ((await agent.get("/api/leads")).body as { leads: { id: string }[] }).leads.map(
+        (lead) => lead.id,
+      ),
+    ).toEqual([visible.id]);
+    expect((await agent.get(`/api/leads/${hiddenLine.id}`)).status).toBe(404);
+    expect((await agent.get(`/api/leads/${hiddenTeam.id}`)).status).toBe(404);
+    expect((await patch(agent, `/api/leads/${hiddenLine.id}`, { stage: "contacted" })).status).toBe(
+      404,
+    );
+    expect((await patch(agent, `/api/leads/${visible.id}`, { stage: "contacted" })).status).toBe(
+      200,
+    );
+    expect(
+      (
+        (await agent.get(`/api/contacts/${contact.id}`)).body as {
+          contact: { leads: { id: string }[] };
+        }
+      ).contact.leads.map((lead) => lead.id),
+    ).toEqual([visible.id]);
+    expect((await patch(agent, `/api/leads/${visible.id}`, { stage: "enrolled" })).status).toBe(
+      200,
+    );
+    expect(await prisma.contact.findUnique({ where: { id: contact.id } })).toMatchObject({
+      existingClient: false,
+    });
+    expect(await prisma.consent.findUnique({ where: { id: unrelatedConsent.id } })).toMatchObject({
+      basis: "enquiry",
+    });
+    expect(await prisma.consent.findUnique({ where: { id: visibleConsent.id } })).toMatchObject({
+      basis: "relationship",
+    });
+    const task = await post(agent, "/api/tasks", {
+      contactId: contact.id,
+      leadId: visible.id,
+      title: "Follow up",
+      type: "follow_up",
+      dueAt: new Date().toISOString(),
+    });
+    expect(task.status).toBe(201);
+    expect(
+      (
+        await post(agent, "/api/tasks", {
+          contactId: contact.id,
+          leadId: hiddenLine.id,
+          title: "Outside line",
+          type: "follow_up",
+          dueAt: new Date().toISOString(),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      ((await agent.get("/api/tasks")).body as { tasks: { id: string }[] }).tasks.map(
+        (row) => row.id,
+      ),
+    ).toEqual([task.body.task.id]);
+    expect((await patch(agent, `/api/tasks/${task.body.task.id}`, { status: "done" })).status).toBe(
+      200,
+    );
+    expect(
+      ((await agent.get("/api/home")).body as { pipelines: { lineId: string }[] }).pipelines.map(
+        (pipe) => pipe.lineId,
+      ),
+    ).toEqual([overseas]);
+    for (const path of [
+      "/api/leads/export",
+      "/api/contacts/export",
+      "/api/calls",
+      "/api/sourcing/prospects",
+      "/api/users",
+    ])
+      expect((await agent.get(path)).status, path).toBe(403);
+    const ownedContact = await prisma.contact.create({
+      data: {
+        name: "Existing customer",
+        email: "existing@example.test",
+        emailKey: "existing@example.test",
+        source: "manual",
+        ownerId: guestId,
+      },
+    });
+    await prisma.lead.create({
+      data: {
+        contactId: ownedContact.id,
+        ownerId: guestId,
+        businessLineId: overseas,
+        source: "manual",
+        serviceInterest: [],
+      },
+    });
+    const reused = await post(agent, "/api/leads", {
+      name: "Existing customer",
+      email: "existing@example.test",
+      phone: "+919800000064",
+      businessLineId: overseas,
+      consent: { channels: ["email"], evidence: "Customer requested an email about this lead." },
+    });
+    expect(reused.status).toBe(201);
+    expect(reused.body).toMatchObject({ matchedExisting: true, contactId: ownedContact.id });
+    expect(await prisma.contactPhone.count({ where: { contactId: ownedContact.id } })).toBe(0);
+    const newScope = await patch(admin, `/api/users/${guestId}`, {
+      businessLineIds: [tech, overseas],
+    });
+    expect(newScope.status).toBe(200);
+    expect((await agent.get(`/api/leads/${hiddenLine.id}`)).status).toBe(200);
+    await prisma.businessLine.update({ where: { id: tech }, data: { active: false } });
+    expect((await agent.get(`/api/leads/${hiddenLine.id}`)).status).toBe(404);
+    const returning = await signInWithMicrosoft(app, idp, {
+      ...identity,
+      email: "updated@partner.example",
+    });
+    expect(returning.redirect.pathname).toBe("/home/");
+    expect((await returning.agent.get("/api/me")).body.user).toMatchObject({
+      id: guestId,
+      businessLineIds: [overseas],
+    });
+    expect((await post(admin, `/api/users/${guestId}/deactivate`)).status).toBe(200);
+    expect((await agent.get("/api/me")).status).toBe(401);
+    expect((await returning.agent.get("/api/me")).status).toBe(401);
+    expect((await signInWithMicrosoft(app, idp, identity)).redirect.searchParams.get("error")).toBe(
+      "account_deactivated",
+    );
+  });
+
+  it("does not link an uninvited Microsoft guest to an employee by email", async () => {
+    const impostor = await signInWithMicrosoft(app, idp, {
+      ...ravi,
+      oid: guestOid,
+      userType: "Guest",
+    });
+    expect(impostor.redirect.searchParams.get("error")).toBe("not_invited");
+    expect((await impostor.agent.get("/api/me")).status).toBe(401);
+    expect(
+      await prisma.account.count({ where: { providerId: "microsoft", accountId: guestOid } }),
+    ).toBe(0);
+  });
+
+  it("rejects an invitation whose Graph identity is linked under another email", async () => {
+    const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
+    const owner = await prisma.user.findUniqueOrThrow({ where: { email: ravi.email } });
+    await prisma.account.updateMany({
+      where: { userId: owner.id, providerId: "microsoft" },
+      data: { accountId: guestOid },
+    });
+    const team = await prisma.team.create({ data: { name: "Partner access" } });
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Viewer" } });
+    const response = await post(admin, "/api/invites", {
+      email,
+      external: true,
+      roleId: role.id,
+      teamId: team.id,
+      businessLineIds: [overseas],
+    });
+    expect(response.status).toBe(409);
+    expect(mailer.sent).toHaveLength(0);
+    expect(await prisma.invite.count({ where: { email } })).toBe(0);
+  });
+
+  it("rejects another object with the same email, the home tenant endpoint, and a revoked invitation", async () => {
+    const { admin, token, id } = await sendInvite();
+    const wrong = await signInWithMicrosoft(
+      app,
+      idp,
+      { ...identity, email, oid: "44444444-4444-4444-8444-444444444444" },
+      { inviteToken: token },
+    );
+    expect(wrong.redirect.searchParams.get("error")).toBe("invite_email_mismatch");
+    const homeTenant = await signInWithMicrosoft(
+      app,
+      idp,
+      { ...identity, tid: "55555555-5555-4555-8555-555555555555" },
+      { inviteToken: token },
+    );
+    expect(homeTenant.redirect.pathname).toBe("/login/");
+    expect((await post(admin, `/api/invites/${id}/revoke`)).status).toBe(200);
+    expect((await post(wrong.agent, "/api/invites/accept", { token })).status).toBe(404);
+    expect(
+      (await signInWithMicrosoft(app, idp, identity, { agent: wrong.agent })).redirect.pathname,
+    ).toBe("/login/");
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+  });
 });
 
 describe("Microsoft sign-in", () => {

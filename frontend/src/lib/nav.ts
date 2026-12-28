@@ -1,9 +1,11 @@
-import { can, type PermissionKey, type PermissionMap } from "@leadbase/shared";
+import { can, type PermissionKey, type PermissionMap, type Scope } from "@leadbase/shared";
 import {
+  Mail,
   BookOpenText,
   BrainCircuit,
   Building2,
   CalendarCheck,
+  CalendarDays,
   ChartColumn,
   Target,
   ScanSearch,
@@ -25,6 +27,8 @@ import {
   Tag,
   ContactRound,
   Network,
+  Route,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 
@@ -33,6 +37,7 @@ export type NavItem = {
   label: string;
   icon: LucideIcon;
   permission?: PermissionKey;
+  scope?: Scope;
   /** Shown when the user holds any of these (used instead of `permission`). */
   anyPermission?: PermissionKey[];
 };
@@ -69,6 +74,26 @@ export const navSections: NavSection[] = [
         icon: ScanSearch,
         // Agents work their own prospects; managers see and assign everyone's.
         anyPermission: ["sourcing.work", "sourcing.manage"],
+      },
+      {
+        href: "/sourcing/daily-plan/",
+        label: "Daily plan",
+        icon: CalendarDays,
+        permission: "sourcing.manage",
+      },
+      {
+        href: "/sourcing/outreach/",
+        label: "Outreach report",
+        icon: ChartColumn,
+        permission: "sourcing.manage",
+        scope: "all",
+      },
+      {
+        // Employee profiles (OUTREACH-BLUEPRINT §3.4): lines, shares, targeting and capacity.
+        href: "/sourcing/employees/",
+        label: "Employees",
+        icon: UsersRound,
+        permission: "sourcing.manage",
       },
       {
         href: "/team-performance/",
@@ -127,6 +152,12 @@ export const settingsSections: NavSection[] = [
         permission: "users.manage",
       },
       {
+        href: "/settings/sales-routing/",
+        label: "Sales routing",
+        icon: Route,
+        permission: "users.manage",
+      },
+      {
         href: "/settings/calls/",
         label: "Calls and dialer",
         icon: PhoneForwarded,
@@ -144,6 +175,12 @@ export const settingsSections: NavSection[] = [
         icon: Target,
         // Admins edit the settings; managers and team leads manage their agents here.
         anyPermission: ["sourcing.settings", "sourcing.manage"],
+      },
+      {
+        href: "/settings/cold-email/",
+        label: "Cold email",
+        icon: Mail,
+        permission: "campaigns.manage",
       },
     ],
   },
@@ -183,7 +220,7 @@ export function visibleNav(
       items: s.items.filter((i) =>
         i.anyPermission
           ? i.anyPermission.some((p) => can(perms, p))
-          : !i.permission || can(perms, i.permission),
+          : !i.permission || can(perms, i.permission, i.scope),
       ),
     }))
     .filter((s) => s.items.length > 0);

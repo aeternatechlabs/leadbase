@@ -54,8 +54,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { PageHeader } from "@/components/app-shell";
 import { ChangeLineDialog } from "@/components/change-line";
+import { MyTargeting } from "@/components/my-targeting";
 import { WorkDateField } from "@/components/work-date-field";
-import { ProspectUpload } from "@/components/prospect-upload";
 import { SavedViews, downloadFromApi } from "@/components/crm";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { ColumnPicker, Pager, useHiddenColumns, useSelection } from "@/components/list-tools";
@@ -204,6 +204,8 @@ function ProspectsMobileList({
                     {p.name}
                   </Link>
                   <StatusBadge p={p} />
+                  {p.outsideRule ? <Badge tone="neutral">Outside line rule</Badge> : null}
+                  {p.notTheirLine ? <Badge tone="warning">No longer your line</Badge> : null}
                   {p.workDay &&
                   p.workDay >
                     new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) ? (
@@ -213,13 +215,15 @@ function ProspectsMobileList({
                   ) : null}
                 </div>
                 <p className="mt-1 flex flex-col gap-0.5 text-13 text-text-muted">
-                  <span className="font-mono text-text">{formatPhone(p.e164)}</span>
-                  {place ? <span>{place}</span> : null}
+                  {visible("phone") ? (
+                    <span className="font-mono text-text">{formatPhone(p.e164)}</span>
+                  ) : null}
+                  {visible("area") && place ? <span>{place}</span> : null}
                   <span>
-                    {p.owner?.name ?? "Pool"}
+                    {visible("owner") ? (p.owner?.name ?? "Pool") : null}
                     {p.nextStep ? (
                       <>
-                        {" · "}
+                        {visible("owner") ? " · " : null}
                         {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}:{" "}
                         {dueLabel(p.nextStep.dueAt).text}
                       </>
@@ -253,7 +257,28 @@ function ProspectsMobileList({
                     <dd className="text-text">{p.businessLine.name}</dd>
                   </>
                 ) : null}
-                {p.rating !== null ? (
+                {visible("category") && (p.category || p.industry) ? (
+                  <>
+                    <dt className="text-text-muted">Category</dt>
+                    <dd className="break-words">{p.category ?? p.industry}</dd>
+                  </>
+                ) : null}
+                {visible("website") && p.website ? (
+                  <>
+                    <dt className="text-text-muted">Website</dt>
+                    <dd className="break-all">
+                      <a
+                        className="text-primary underline"
+                        href={p.website}
+                        rel="noreferrer noopener"
+                        target="_blank"
+                      >
+                        {p.website}
+                      </a>
+                    </dd>
+                  </>
+                ) : null}
+                {visible("rating") && p.rating !== null ? (
                   <>
                     <dt className="text-text-muted">Rating</dt>
                     <dd className="text-text">
@@ -409,10 +434,11 @@ export function ProspectsView() {
     <>
       <PageHeader
         title="Prospects"
-        description="Leads from searches and uploads, ready for your team to call."
+        description={
+          prospects.data ? `${total} ${total === 1 ? "prospect" : "prospects"}` : undefined
+        }
         actions={
           <>
-            {canManage ? <ProspectUpload /> : null}
             {canWork ? (
               // The calling queue: due callbacks first, then untouched, retries and follow-ups.
               <Button asChild>
@@ -455,6 +481,7 @@ export function ProspectsView() {
           </>
         }
       />
+      {canWork ? <MyTargeting /> : null}
       {/* One table for every line (owner decision, 4 Dec 2026); the line control filters by
           line only (11 Dec 2026). */}
       <ProspectFilterBar
@@ -497,7 +524,19 @@ export function ProspectsView() {
               onApply={url.replaceAll}
               builtIn={builtIn}
             />
-            <ColumnPicker columns={columns} isVisible={cols.isVisible} onToggle={cols.toggle} />
+            <ColumnPicker
+              columns={
+                wideList
+                  ? columns
+                  : columns.filter((c) =>
+                      ["phone", "area", "owner", "line", "rating", "category", "website"].includes(
+                        c.id,
+                      ),
+                    )
+              }
+              isVisible={cols.isVisible}
+              onToggle={cols.toggle}
+            />
           </>
         }
       />
@@ -662,7 +701,18 @@ export function ProspectsView() {
                         </TableCell>
                       ) : null}
                       {cols.isVisible("category") ? (
-                        <TableCell>{p.category ?? "—"}</TableCell>
+                        <TableCell className="max-w-64 whitespace-normal">
+                          <span>{p.category ?? p.industry ?? "—"}</span>
+                          {p.suitabilityTags?.length ? (
+                            <span className="mt-1 flex flex-wrap gap-1">
+                              {p.suitabilityTags.map((tag) => (
+                                <Badge key={tag} tone="neutral">
+                                  {tag}
+                                </Badge>
+                              ))}
+                            </span>
+                          ) : null}
+                        </TableCell>
                       ) : null}
                       {cols.isVisible("area") ? (
                         <TableCell className="max-w-56 whitespace-normal">

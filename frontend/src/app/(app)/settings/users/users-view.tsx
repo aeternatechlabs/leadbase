@@ -5,6 +5,8 @@ import {
   Avatar,
   Badge,
   Button,
+  ChipToggle,
+  Collapse,
   Dialog,
   DialogContent,
   DialogDescription,
@@ -46,6 +48,7 @@ import {
   MailX,
   MoreHorizontal,
   ShieldAlert,
+  SlidersHorizontal,
   UserPlus,
 } from "lucide-react";
 import { useState } from "react";
@@ -68,7 +71,7 @@ import {
 import { FreshSessionNotice } from "@/components/fresh-session";
 import { useFreshSession, useMe } from "@/lib/auth";
 import { useMediaQuery } from "@/lib/use-media";
-import { useHandOverPreview } from "@/lib/sourcing-api";
+import { useBusinessLines, useHandOverPreview } from "@/lib/sourcing-api";
 import { InviteDialog } from "./invite-dialog";
 
 function StatusBadge({ user }: { user: User }) {
@@ -91,7 +94,10 @@ const roleWorks = (r: Role | undefined) => (r ? worksProspects(r.permissions, r.
 const takersFor = (user: User, users: User[], roles: Role[]) =>
   users.filter(
     (u) =>
-      u.status === "active" && u.id !== user.id && roleWorks(roles.find((r) => r.id === u.role.id)),
+      u.status === "active" &&
+      !u.isGuest &&
+      u.id !== user.id &&
+      roleWorks(roles.find((r) => r.id === u.role.id)),
   );
 
 function RoleCell({
@@ -132,7 +138,7 @@ function RoleCell({
         disabled={!fresh || update.isPending || user.status !== "active"}
         onValueChange={(roleId) => {
           const next = roles.find((r) => r.id === roleId);
-          if (roleWorks(current) && !roleWorks(next)) {
+          if (!user.isGuest && roleWorks(current) && !roleWorks(next)) {
             setTo(TEAM_LEAD_DEFAULT);
             setPendingRole(roleId);
           } else update.mutate({ id: user.id, roleId });
@@ -145,11 +151,13 @@ function RoleCell({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          {roles.map((r) => (
-            <SelectItem key={r.id} value={r.id}>
-              {r.name}
-            </SelectItem>
-          ))}
+          {roles
+            .filter((r) => !user.isGuest || r.name !== "Admin")
+            .map((r) => (
+              <SelectItem key={r.id} value={r.id}>
+                {r.name}
+              </SelectItem>
+            ))}
         </SelectContent>
       </Select>
       {pendingRole ? (
@@ -232,12 +240,14 @@ function TeamCell({ user, teams }: { user: User; teams: Team[] }) {
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value={NO_TEAM}>No team</SelectItem>
-        {teams.map((t) => (
-          <SelectItem key={t.id} value={t.id}>
-            {t.name}
-          </SelectItem>
-        ))}
+        {!user.isGuest ? <SelectItem value={NO_TEAM}>No team</SelectItem> : null}
+        {teams
+          .filter((t) => !user.isGuest || t.active)
+          .map((t) => (
+            <SelectItem key={t.id} value={t.id}>
+              {t.name}
+            </SelectItem>
+          ))}
       </SelectContent>
     </Select>
   );
@@ -349,6 +359,66 @@ function DeactivateDialog({
   );
 }
 
+function GuestBusinessLinesDialog({ user, onClose }: { user: User; onClose: () => void }) {
+  const [ids, setIds] = useState(user.businessLineIds);
+  const lines = useBusinessLines();
+  const update = useApiMutation(adminApi.updateUser, {
+    invalidate: [keys.users],
+    success: "Business lines updated",
+  });
+  const fresh = useFreshSession();
+  const active = lines.data?.lines.filter((line) => line.active) ?? [];
+  const selected = ids.filter((id) => active.some((line) => line.id === id));
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Business lines for {user.name}</DialogTitle>
+          <DialogDescription>Choose the business lines this guest can work in.</DialogDescription>
+        </DialogHeader>
+        {fresh ? null : <FreshSessionNotice />}
+        {lines.isError ? <p role="alert">Business lines could not be loaded.</p> : null}
+        {lines.isPending ? <p role="status">Loading business lines?</p> : null}
+        <div className="flex flex-wrap gap-2">
+          {active.map((line) => (
+            <ChipToggle
+              key={line.id}
+              on={ids.includes(line.id)}
+              onClick={() =>
+                setIds((current) =>
+                  current.includes(line.id)
+                    ? current.filter((id) => id !== line.id)
+                    : [...current, line.id],
+                )
+              }
+            >
+              {line.name}
+            </ChipToggle>
+          ))}
+        </div>
+        <DialogFooter>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            disabled={!fresh || !selected.length || update.isPending}
+            onClick={() =>
+              update.mutate({ id: user.id, businessLineIds: selected }, { onSuccess: onClose })
+            }
+          >
+            Save business lines
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function UserActions({
   user,
   users,
@@ -361,6 +431,7 @@ function UserActions({
   isSelf: boolean;
 }) {
   const [confirm, setConfirm] = useState(false);
+  const [linesOpen, setLinesOpen] = useState(false);
   const reactivate = useApiMutation(adminApi.reactivate, {
     invalidate: [keys.users],
     success: `${user.name} reactivated`,
@@ -375,6 +446,11 @@ function UserActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {user.isGuest ? (
+            <DropdownMenuItem onSelect={() => setLinesOpen(true)}>
+              Edit business lines
+            </DropdownMenuItem>
+          ) : null}
           {user.status === "active" ? (
             <DropdownMenuItem
               onSelect={() => setConfirm(true)}
@@ -391,6 +467,9 @@ function UserActions({
           )}
         </DropdownMenuContent>
       </DropdownMenu>
+      {linesOpen ? (
+        <GuestBusinessLinesDialog user={user} onClose={() => setLinesOpen(false)} />
+      ) : null}
       {confirm ? (
         <DeactivateDialog
           user={user}
@@ -421,16 +500,18 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
     if (status !== "all" && u.status !== status) return false;
     return true;
   });
-  const isFiltered = term !== "" || roleId !== "all" || teamId !== "all" || status !== "all";
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const activeFilters = [roleId, teamId, status].filter((v) => v !== "all").length;
+  const isFiltered = term !== "" || activeFilters > 0;
   return (
     <>
       <div
         role="search"
         aria-label="Filter people"
-        className="mb-4 grid grid-cols-1 gap-3 rounded-card border border-border bg-surface p-4 shadow-xs sm:grid-cols-2 xl:grid-cols-4"
+        className="mb-3 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:mb-4 sm:grid-cols-2 sm:gap-3 sm:rounded-card sm:border sm:border-border sm:bg-surface sm:p-4 xl:grid-cols-4"
       >
         <div className="flex min-w-0 flex-col gap-1.5">
-          <label htmlFor="usr-q" className="text-13 font-medium text-text">
+          <label htmlFor="usr-q" className="text-13 font-medium text-text max-sm:sr-only">
             Search
           </label>
           <Input
@@ -441,59 +522,79 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
             onChange={(e) => setQ(e.target.value)}
           />
         </div>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <label htmlFor="usr-role" className="text-13 font-medium text-text">
-            Role
-          </label>
-          <select
-            id="usr-role"
-            value={roleId}
-            onChange={(e) => setRoleId(e.target.value)}
-            className={controlClass}
+        {!wideList ? (
+          <Button
+            variant="filter"
+            size="sm"
+            aria-expanded={filtersOpen}
+            aria-controls="user-filters"
+            onClick={() => setFiltersOpen(!filtersOpen)}
+            data-active={activeFilters > 0}
           >
-            <option value="all">All roles</option>
-            {roles.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <label htmlFor="usr-team" className="text-13 font-medium text-text">
-            Team
-          </label>
-          <select
-            id="usr-team"
-            value={teamId}
-            onChange={(e) => setTeamId(e.target.value)}
-            className={controlClass}
-          >
-            <option value="all">All teams</option>
-            {teams.map((t) => (
-              <option key={t.id} value={t.id}>
-                {t.name}
-              </option>
-            ))}
-            <option value="none">No team</option>
-          </select>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1.5">
-          <label htmlFor="usr-status" className="text-13 font-medium text-text">
-            Status
-          </label>
-          <select
-            id="usr-status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-            className={controlClass}
-          >
-            <option value="all">All statuses</option>
-            <option value="active">Active</option>
-            <option value="deactivated">Deactivated</option>
-          </select>
-        </div>
-        <div className="flex items-center justify-between gap-3 sm:col-span-2 xl:col-span-4">
+            <SlidersHorizontal aria-hidden /> Filters{activeFilters ? ` (${activeFilters})` : ""}
+          </Button>
+        ) : null}
+        <Collapse
+          id="user-filters"
+          className="col-span-2 sm:contents sm:[&>div]:contents"
+          open={wideList || filtersOpen}
+        >
+          <div className="space-y-2 px-1 py-1 sm:contents">
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor="usr-role" className="text-13 font-medium text-text">
+                Role
+              </label>
+              <select
+                id="usr-role"
+                value={roleId}
+                onChange={(e) => setRoleId(e.target.value)}
+                className={controlClass}
+              >
+                <option value="all">All roles</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor="usr-team" className="text-13 font-medium text-text">
+                Team
+              </label>
+              <select
+                id="usr-team"
+                value={teamId}
+                onChange={(e) => setTeamId(e.target.value)}
+                className={controlClass}
+              >
+                <option value="all">All teams</option>
+                {teams.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+                <option value="none">No team</option>
+              </select>
+            </div>
+            <div className="flex min-w-0 flex-col gap-1.5">
+              <label htmlFor="usr-status" className="text-13 font-medium text-text">
+                Status
+              </label>
+              <select
+                id="usr-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value)}
+                className={controlClass}
+              >
+                <option value="all">All statuses</option>
+                <option value="active">Active</option>
+                <option value="deactivated">Deactivated</option>
+              </select>
+            </div>
+          </div>
+        </Collapse>
+        <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 xl:col-span-4">
           <p role="status" className="text-13 text-text-muted">
             Showing {filtered.length} of {users.length} {users.length === 1 ? "person" : "people"}
           </p>
@@ -520,10 +621,7 @@ function UsersTable({ users, roles, teams }: { users: User[]; roles: Role[]; tea
           description="Try another search or clear the filters."
         />
       ) : (
-        <TableCard
-          title="People"
-          description={`Showing ${String(filtered.length)} of ${String(users.length)} ${users.length === 1 ? "person" : "people"} in Leadbase`}
-        >
+        <TableCard title="People">
           {wideList ? (
             <Table framed={false}>
               <TableCaption>Leadbase users</TableCaption>
@@ -701,7 +799,11 @@ export function UsersView() {
     <>
       <PageHeader
         title="Users"
-        description="Invite colleagues, set their role and team, and remove access."
+        description={
+          <span className="max-sm:sr-only">
+            Invite colleagues, set their role and team, and remove access.
+          </span>
+        }
         actions={
           roles.data && teams.data ? (
             <InviteDialog roles={roles.data.roles} teams={teams.data.teams} />

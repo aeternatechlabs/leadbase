@@ -60,7 +60,12 @@ export type MetaClient = {
   }): Promise<{ id: string; status: string; category: string }>;
   listTemplates(): Promise<MetaTemplate[]>;
   /** Cheap authenticated read, for Settings → Integrations "Test". */
-  health(): Promise<{ phone: string; name: string }>;
+  health(): Promise<{
+    phone: string;
+    name: string;
+    qualityRating: string | null;
+    messagingLimit: string | null;
+  }>;
 };
 
 export type MetaConfig = {
@@ -168,10 +173,20 @@ export function createMetaClient(cfg: MetaConfig, fetchImpl: typeof fetch = fetc
       return out;
     },
     async health() {
-      const p = await call<{ display_phone_number: string; verified_name: string }>(
-        `${cfg.phoneNumberId}?fields=display_phone_number,verified_name`,
+      const p = await call<{
+        display_phone_number: string;
+        verified_name: string;
+        quality_rating?: string;
+        messaging_limit_tier?: string;
+      }>(
+        `${cfg.phoneNumberId}?fields=display_phone_number,verified_name,quality_rating,messaging_limit_tier`,
       );
-      return { phone: p.display_phone_number, name: p.verified_name };
+      return {
+        phone: p.display_phone_number,
+        name: p.verified_name,
+        qualityRating: p.quality_rating ?? null,
+        messagingLimit: p.messaging_limit_tier ?? null,
+      };
     },
   };
 }
@@ -179,7 +194,9 @@ export function createMetaClient(cfg: MetaConfig, fetchImpl: typeof fetch = fetc
 // ---------- Webhook payloads ----------
 
 export type MetaInboundMessage = {
-  from: string;
+  from?: string;
+  user_id?: string;
+  from_user_id?: string;
   id: string;
   timestamp: string;
   type: string;
@@ -217,6 +234,11 @@ export type MetaWebhookChange = {
     reason?: string | null;
     // template_category_update
     new_category?: string;
+    quality_score?: { score?: string } | string;
+    quality_rating?: string;
+    messaging_limit_tier?: string;
+    status?: string;
+    restriction_info?: Record<string, string | number | boolean | null>;
   };
 };
 

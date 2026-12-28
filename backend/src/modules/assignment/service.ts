@@ -23,6 +23,7 @@ export async function pickAssignee(
       status: "active",
       onDuty: true,
       isBreakGlass: false,
+      entraGuestOid: null,
       roleRef: { permissions: { some: { permission } } },
     },
     select: { id: true },

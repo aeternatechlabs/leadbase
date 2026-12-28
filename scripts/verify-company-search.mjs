@@ -13,6 +13,8 @@ const browser = "pnpm exec playwright test tests/e2e/company-search.spec.ts --wo
 const commands = new Map([
   ["backend", "node backend/test/rehearse-upgrade.mjs && pnpm --filter @leadbase/backend test"],
   ["all", "pnpm exec playwright test"],
+  ["reflow", "pnpm exec playwright test reflow.spec.ts"],
+  ["ui", "pnpm exec playwright test workspace.spec.ts layout.spec.ts a11y.spec.ts"],
   ["focus", browser],
   ["check", browser + " --list"],
   ["watch", browser + " --headed --trace on"],

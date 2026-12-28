@@ -4,6 +4,8 @@ import {
   estimateMicroUsd,
   filterCount,
   fitPlacesPerTerm,
+  isWithinCallingWindow,
+  prospectCallingWindow,
   maxPlacesForCap,
   runCostMicroUsd,
   websiteDomain,
@@ -17,7 +19,6 @@ import type { Prisma } from "@leadbase/db";
 import type { ApifyPlace } from "../../integrations/apify.js";
 import { toE164 } from "../../lib/phone.js";
 import type { HoursSettings, SourcingSettings } from "../settings/schema.js";
-import { isWithinHours } from "../whatsapp/rules.js";
 
 // Lead sourcing rules (MASTER-PLAN §3.1, §11.5; owner decision 1 Dec 2026). Pure functions,
 // unit-tested without a database; the sourcing service gathers the facts and applies them.
@@ -85,6 +86,10 @@ export type KnownKeys = {
   prospectPlaceIds: Set<string>;
   prospectPhones: Set<string>;
   prospectDomains: Set<string>;
+  /** Open prospects owned by another outreach operation, across every business line (§6.2). */
+  otherOperationPlaceIds?: Set<string>;
+  otherOperationPhones?: Set<string>;
+  otherOperationDomains?: Set<string>;
   contactPhones: Set<string>;
   contactDomains: Set<string>;
 };
@@ -96,6 +101,7 @@ export type ImportDecision =
   | { action: "no_phone" }
   | { action: "website_filter" }
   | { action: "existing_contact"; matchedOn: MatchedOn }
+  | { action: "worked_by_another_operation"; matchedOn: MatchedOn }
   | { action: "duplicate"; matchedOn: MatchedOn }
   | { action: "create"; suppressed: boolean };
 
@@ -117,11 +123,12 @@ export function decidePlace(
   searchWebsite: string = "all",
   /** The line's rule decides when it isn't "any"; only then does the search's option count (D2) */
   lineRule: WebsiteRule = "any",
+  email?: string | null,
 ): ImportDecision {
   const websiteFilter = lineRule === "any" ? searchWebsite : lineRule;
   if (isClosedPlace(place)) return { action: "drop_closed" };
   // A place with no phone can never be called, so it is not stored (owner decision, 11 Dec 2026).
-  if (!keys.e164) return { action: "no_phone" };
+  if (!keys.e164 && !email) return { action: "no_phone" };
   // Its own website is a domain: a social page or listing is no website (5 Dec 2026).
   if (websiteFilter === "without" && keys.domain) return { action: "website_filter" };
   if (websiteFilter === "with" && !keys.domain) return { action: "website_filter" };
@@ -129,6 +136,12 @@ export function decidePlace(
     return { action: "existing_contact", matchedOn: "phone" };
   if (keys.domain && known.contactDomains.has(keys.domain))
     return { action: "existing_contact", matchedOn: "website" };
+  if (keys.placeId && known.otherOperationPlaceIds?.has(keys.placeId))
+    return { action: "worked_by_another_operation", matchedOn: "place" };
+  if (keys.e164 && known.otherOperationPhones?.has(keys.e164))
+    return { action: "worked_by_another_operation", matchedOn: "phone" };
+  if (keys.domain && known.otherOperationDomains?.has(keys.domain))
+    return { action: "worked_by_another_operation", matchedOn: "website" };
   if (keys.placeId && known.prospectPlaceIds.has(keys.placeId))
     return { action: "duplicate", matchedOn: "place" };
   if (keys.e164 && known.prospectPhones.has(keys.e164))
@@ -274,10 +287,15 @@ export function applyOutcome(
 export type Agent = {
   id: string;
   teamId?: string | null;
+  /** The agent's lines in priority order */
   lines: string[];
   /** Untouched prospects the agent holds now (assigned, no outcome) */
   untouched: number;
   limit: number;
+  /** Each line's quota from the share split (OUTREACH-BLUEPRINT §3.5); absent splits evenly */
+  quotas?: Map<string, number>;
+  /** The agent's targeting for the prospect's line (§3.4); absent matches everything */
+  matches?: (p: PoolProspect) => boolean;
 };
 
 export type PoolProspect = {
@@ -286,15 +304,17 @@ export type PoolProspect = {
   businessLineId: string;
   recycled: boolean;
   previousOwnerIds: string[];
+  stateCode?: string | null;
+  district?: string | null;
+  industryId?: string | null;
+  domain?: string | null;
 };
 
 /**
- * Tops every agent up to their daily limit with prospects from their lines (§11.5 step 5).
- * Recycled prospects go out first, never to a previous owner; new prospects then go round-robin,
- * one at a time starting after `lastAgentId`. The limit is one number per person, split evenly
- * across their lines (owner decision, 11 Dec 2026): the first pass gives each line at most
- * ceil(room ÷ lines); a second pass moves room a line could not use to the agent's other lines.
- * Pure: returns prospect id → agent id.
+ * Fair-round assignment (OUTREACH-BLUEPRINT §3.8). In every round each employee with room takes
+ * at most one prospect, and the employee with the fewest matching prospects picks first. Line
+ * quotas are honoured while matching stock exists; unused quota then moves to the employee's
+ * other lines in priority order. Dry runs and real distribution both call this function.
  */
 export function planDistribution(
   agents: Agent[],
@@ -302,79 +322,69 @@ export function planDistribution(
   lastAgentId: string | null = null,
 ): Map<string, string> {
   const out = new Map<string, string>();
-  if (!agents.length) return out;
-  const sorted = [...agents].sort((a, b) => (a.id < b.id ? -1 : 1));
-  const start = lastAgentId ? sorted.findIndex((a) => a.id > lastAgentId) : 0;
-  const ring = [...sorted.slice(Math.max(start, 0)), ...sorted.slice(0, Math.max(start, 0))];
+  if (!agents.length || !pool.length) return out;
+  const byId = [...agents].sort((a, b) => a.id.localeCompare(b.id));
+  const start = lastAgentId ? byId.findIndex((a) => a.id > lastAgentId) : 0;
+  const ring = [...byId.slice(Math.max(0, start)), ...byId.slice(0, Math.max(0, start))];
+  const tie = new Map(ring.map((agent, index) => [agent.id, index]));
   const room = new Map(ring.map((a) => [a.id, Math.max(0, a.limit - a.untouched)]));
-  // Per agent and line: how many more this line may take in the first pass.
-  const share = new Map<string, number>();
-  const key = (agentId: string, lineId: string) => `${agentId} ${lineId}`;
-  for (const a of ring) {
-    const each = Math.ceil((room.get(a.id) ?? 0) / Math.max(1, a.lines.length));
-    for (const l of a.lines) share.set(key(a.id, l), each);
+  const key = (agentId: string, lineId: string) => `${agentId}:${lineId}`;
+  const taken = new Map<string, number>();
+  const quotas = new Map<string, number>();
+  for (const agent of ring) {
+    const each = Math.ceil((room.get(agent.id) ?? 0) / Math.max(1, agent.lines.length));
+    for (const lineId of agent.lines)
+      quotas.set(key(agent.id, lineId), agent.quotas?.get(lineId) ?? each);
   }
-  const ordered = [...pool.filter((p) => p.recycled), ...pool.filter((p) => !p.recycled)];
-  let turn = 0;
-  const pass = (capByLine: boolean, list: PoolProspect[]) => {
-    const left: PoolProspect[] = [];
-    for (const p of list) {
-      let placed = false;
-      for (let i = 0; i < ring.length; i++) {
-        const agent = ring[(turn + i) % ring.length];
-        if (!agent) continue;
-        const r = room.get(agent.id) ?? 0;
-        if (r <= 0 || !agent.lines.includes(p.businessLineId)) continue;
-        if (p.strictTeamId && p.strictTeamId !== agent.teamId) continue;
-        if (p.previousOwnerIds.includes(agent.id)) continue;
-        const k = key(agent.id, p.businessLineId);
-        if (capByLine && (share.get(k) ?? 0) <= 0) continue;
-        out.set(p.id, agent.id);
-        room.set(agent.id, r - 1);
-        share.set(k, (share.get(k) ?? 0) - 1);
-        turn = (turn + i + 1) % ring.length;
-        placed = true;
-        break;
-      }
-      if (!placed) left.push(p);
-    }
-    return left;
+  const remaining = [...pool].sort((a, b) => Number(b.recycled) - Number(a.recycled));
+  const baseMatch = (agent: Agent, prospect: PoolProspect) =>
+    agent.lines.includes(prospect.businessLineId) &&
+    (!prospect.strictTeamId || prospect.strictTeamId === agent.teamId) &&
+    !prospect.previousOwnerIds.includes(agent.id) &&
+    (!agent.matches || agent.matches(prospect));
+  const candidates = (agent: Agent) => {
+    const all = remaining.filter((prospect) => baseMatch(agent, prospect));
+    const underQuota = all.filter(
+      (prospect) =>
+        (taken.get(key(agent.id, prospect.businessLineId)) ?? 0) <
+        (quotas.get(key(agent.id, prospect.businessLineId)) ?? 0),
+    );
+    return underQuota.length ? underQuota : all;
   };
-  // Second pass: what a line's share left unused goes to the agent's other lines.
-  pass(false, pass(true, ordered));
-  return out;
-}
 
-/**
- * Picks up to `take` ids from each line's candidates (best first), split evenly across the lines
- * (owner decision, 11 Dec 2026): each line gives at most ceil(take ÷ lines) first, then what a
- * short line left unused comes from the other lines. Used by "Get more".
- */
-export function pickAcrossLines(lists: string[][], take: number): string[] {
-  if (take <= 0 || !lists.length) return [];
-  const share = Math.ceil(take / lists.length);
-  const out: string[] = [];
-  const used = lists.map(() => 0);
-  lists.forEach((list, i) => {
-    const n = Math.min(share, list.length, take - out.length);
-    out.push(...list.slice(0, n));
-    used[i] = n;
-  });
-  lists.forEach((list, i) => {
-    const n = Math.min(list.length - (used[i] ?? 0), take - out.length);
-    if (n > 0) out.push(...list.slice(used[i], (used[i] ?? 0) + n));
-  });
+  while ([...room.values()].some((value) => value > 0) && remaining.length) {
+    const round = ring
+      .filter((agent) => (room.get(agent.id) ?? 0) > 0)
+      .map((agent) => ({ agent, count: candidates(agent).length }))
+      .filter(({ count }) => count > 0)
+      .sort((a, b) => a.count - b.count || (tie.get(a.agent.id) ?? 0) - (tie.get(b.agent.id) ?? 0));
+    if (!round.length) break;
+    let assignedThisRound = 0;
+    for (const { agent } of round) {
+      if (!(room.get(agent.id) ?? 0)) continue;
+      const options = candidates(agent);
+      if (!options.length) continue;
+      // Leave scarce prospects for narrowly-targeted colleagues when this employee has a choice.
+      const prospect = options
+        .map((item) => ({
+          item,
+          flexibility: ring.filter(
+            (other) => (room.get(other.id) ?? 0) > 0 && baseMatch(other, item),
+          ).length,
+          index: remaining.indexOf(item),
+        }))
+        .sort((a, b) => a.flexibility - b.flexibility || a.index - b.index)[0]?.item;
+      if (!prospect) continue;
+      out.set(prospect.id, agent.id);
+      room.set(agent.id, (room.get(agent.id) ?? 0) - 1);
+      const lineKey = key(agent.id, prospect.businessLineId);
+      taken.set(lineKey, (taken.get(lineKey) ?? 0) + 1);
+      remaining.splice(remaining.indexOf(prospect), 1);
+      assignedThisRound++;
+    }
+    if (!assignedThisRound) break;
+  }
   return out;
-}
-
-/** How many more an agent may pull with "Get more" now (§11.5 step 5). */
-export function getMoreAllowance(input: {
-  untouched: number;
-  pulledToday: number;
-  getMoreMax: number;
-}): number {
-  if (input.untouched > 0) return 0;
-  return Math.max(0, input.getMoreMax - input.pulledToday);
 }
 
 /** The IST calendar day, YYYY-MM-DD. */
@@ -420,20 +430,10 @@ export function isStale(
 
 // ---------- Prospect calls (§3.1) ----------
 
-/** The overlap of configured staff and outbound hours, within 09:00-21:00 IST. */
-export function prospectCallingWindow(hours: HoursSettings) {
-  const { staffShift, outbound } = hours;
-  return {
-    days: outbound.days.filter((day) => staffShift.days.includes(day)),
-    start: [staffShift.start, outbound.start, "09:00"].reduce((a, b) => (a > b ? a : b)),
-    end: [staffShift.end, outbound.end, "21:00"].reduce((a, b) => (a < b ? a : b)),
-  };
-}
+export { prospectCallingWindow };
 
 export function isWithinProspectHours(hours: HoursSettings, now: Date): boolean {
-  return (
-    !hours.holidays.includes(istDayOf(now)) && isWithinHours(prospectCallingWindow(hours), now)
-  );
+  return isWithinCallingWindow(prospectCallingWindow(hours), hours.holidays, now);
 }
 
 export type ProspectCallFacts = {
@@ -441,7 +441,8 @@ export type ProspectCallFacts = {
   suppressed: boolean;
   isTestNumber: boolean;
   prospectCallsOn: boolean;
-  callerId140: string | null;
+  /** Why no number can make this promotional call (OUTREACH-BLUEPRINT §2.2, §2.3), or null. */
+  numberBlock: "no_140_caller_id" | "promotional_cap_reached" | "promotional_paused" | null;
   withinHours: boolean;
   attemptAllowed: boolean;
   agentHasMobile: boolean;
@@ -453,6 +454,8 @@ export type ProspectCallBlockReason =
   | "suppressed"
   | "prospect_calls_off"
   | "no_140_caller_id"
+  | "promotional_cap_reached"
+  | "promotional_paused"
   | "outside_prospect_hours"
   | "attempt_limit"
   | "no_agent_mobile"
@@ -470,7 +473,7 @@ export function prospectCallBlock(f: ProspectCallFacts): ProspectCallBlockReason
   if (f.suppressed) return "suppressed";
   if (!f.isTestNumber) {
     if (!f.prospectCallsOn) return "prospect_calls_off";
-    if (!f.callerId140) return "no_140_caller_id";
+    if (f.numberBlock) return f.numberBlock;
     if (!f.withinHours) return "outside_prospect_hours";
   }
   if (!f.attemptAllowed) return "attempt_limit";
@@ -535,12 +538,19 @@ export function manualCallBlock(f: ManualCallFacts): ProspectCallBlockReason | n
  * their own team; nobody changes their own.
  */
 export function canSetCallMode(
-  actor: { id: string; teamId: string | null; scope: "all" | "team" | null },
+  actor: {
+    id: string;
+    teamId: string | null;
+    /** The actor's own team and the teams they manage (OUTREACH-BLUEPRINT §3.2) */
+    teamIds?: string[];
+    scope: "all" | "team" | null;
+  },
   target: { id: string; teamId: string | null },
 ): boolean {
   if (actor.id === target.id || !actor.scope) return false;
   if (actor.scope === "all") return true;
-  return Boolean(actor.teamId && actor.teamId === target.teamId);
+  const teams = actor.teamIds ?? (actor.teamId ? [actor.teamId] : []);
+  return Boolean(target.teamId && teams.includes(target.teamId));
 }
 
 /**

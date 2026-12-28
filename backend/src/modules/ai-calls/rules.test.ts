@@ -57,6 +57,37 @@ describe("call-list validation (§11.3 step 2)", () => {
     expect(rejectionReason(facts({ duplicate: true }), monday11, rules)).toBe("duplicate");
   });
 
+  it("uses the first failed check in blueprint order", () => {
+    const blocked = facts({
+      e164: "+12025550123",
+      duplicate: true,
+      suppressed: true,
+      prospect: true,
+      consents: [],
+      withinOutboundHours: false,
+      attempts: 2,
+      realCustomersEnabled: false,
+    });
+    expect(rejectionReason(blocked, monday11, rules)).toBe("invalid_number");
+    blocked.e164 = facts().e164;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("duplicate");
+    blocked.duplicate = false;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("suppressed");
+    blocked.suppressed = false;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("prospect");
+    blocked.prospect = false;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("no_consent");
+    blocked.consents = [consent({ channel: "call", basis: "relationship", expiresAt: null })];
+    expect(rejectionReason(blocked, monday11, rules)).toBe("outside_hours");
+    blocked.withinOutboundHours = true;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("attempt_limit");
+    blocked.attempts = 0;
+    expect(rejectionReason(blocked, monday11, rules)).toBe("real_customers_disabled");
+    expect(rejectionReason(facts({ activeInAnotherCampaign: true }), monday11, rules)).toBe(
+      "duplicate",
+    );
+  });
+
   it("rejects a suppressed number, even a listed test number", () => {
     expect(rejectionReason(facts({ suppressed: true }), monday11, rules)).toBe("suppressed");
     expect(rejectionReason(facts({ suppressed: true, isTestNumber: true }), monday11, rules)).toBe(
@@ -169,6 +200,19 @@ describe("calling hours (§2)", () => {
     expect(campaignSchedule(true, defaultHours).allowed_days).toHaveLength(7);
   });
 
+  it("moves retries across Sundays and holidays, keeping an allowed Saturday slot", () => {
+    const friday = new Date("2026-12-04T05:30:00Z");
+    const saturday = new Date("2026-12-05T05:30:00Z");
+    const monday = new Date("2026-12-07T04:30:00Z");
+    const expires = new Date("2026-12-09T05:30:00Z");
+    expect(nextAttemptAt(1, friday, expires, rules, defaultHours)).toEqual(saturday);
+    expect(nextAttemptAt(1, saturday, expires, rules, defaultHours)).toEqual(monday);
+    expect(
+      nextAttemptAt(1, saturday, expires, rules, { ...defaultHours, holidays: ["2026-12-07"] }),
+    ).toEqual(new Date("2026-12-08T04:30:00Z"));
+    expect(nextAttemptAt(1, saturday, monday, rules, defaultHours)).toBeNull();
+  });
+
   it("offers a transfer only in support hours with a number set", () => {
     expect(transferAllowed(defaultHours, { transferNumber: "+919676223939" }, monday11)).toBe(true);
     expect(transferAllowed(defaultHours, { transferNumber: null }, monday11)).toBe(false);
@@ -199,6 +243,11 @@ describe("outcome mapping (§11.3 steps 6–7)", () => {
     });
     expect(mapAttempt(connected("Not Interested")).outcome).toBe("not_interested");
     expect(mapAttempt(connected("something else")).outcome).toBeNull();
+    expect(mapAttempt(connected("voicemail"))).toEqual({
+      status: "voicemail",
+      outcome: "voicemail",
+      retryable: true,
+    });
   });
 
   it("treats 'stop calling' in the transcript as opted out, whatever the agent said", () => {

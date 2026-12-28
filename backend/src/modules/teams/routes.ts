@@ -1,8 +1,8 @@
+import { teamInputSchema } from "@leadbase/shared";
 import { Router, type RequestHandler } from "express";
 import { requestMeta } from "../../lib/audit.js";
 import { handler } from "../../http/handler.js";
 import { requirePermission } from "../auth/middleware.js";
-import { teamSchema } from "../roles/schema.js";
 import { idParamSchema } from "../users/schema.js";
 import type { TeamService } from "./service.js";
 
@@ -28,8 +28,8 @@ export function teamRoutes({
     "/teams",
     ...guard,
     handler(async (req, res) => {
-      const { name } = teamSchema.parse(req.body);
-      res.status(201).json({ team: await service.create(name, requestMeta(req)) });
+      const input = teamInputSchema.parse(req.body);
+      res.status(201).json({ team: await service.create(input, requestMeta(req)) });
     }),
   );
 
@@ -38,8 +38,8 @@ export function teamRoutes({
     ...guard,
     handler(async (req, res) => {
       const { id } = idParamSchema.parse(req.params);
-      const { name } = teamSchema.parse(req.body);
-      res.json({ team: await service.rename(id, name, requestMeta(req)) });
+      const input = teamInputSchema.parse(req.body);
+      res.json({ team: await service.update(id, input, requestMeta(req)) });
     }),
   );
 

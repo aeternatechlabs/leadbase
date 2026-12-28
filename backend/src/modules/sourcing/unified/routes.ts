@@ -9,6 +9,7 @@ import type { AuthContext } from "../../auth/types.js";
 import { TransitionError } from "./transitions.js";
 import { campaignInputSchema } from "./campaigns.js";
 import { dailyQuerySchema, unifiedRangeSchema } from "./reporting.js";
+import { outreachRangeSchema } from "./outreach.js";
 
 function authOf(req: Request): AuthContext {
   if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
@@ -64,6 +65,12 @@ export function unifiedRoutes({
 }): Router {
   const r = Router();
   r.use("/unified", requireAuth);
+  r.get(
+    "/unified/outreach",
+    handler(async (req, res) => {
+      res.json(await s.unified.outreach(authOf(req), outreachRangeSchema.parse(req.query)));
+    }),
+  );
 
   r.get(
     "/unified/clock",

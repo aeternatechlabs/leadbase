@@ -27,7 +27,13 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
     createTemplate: () =>
       Promise.resolve({ id: `tpl-${++n}`, status: "PENDING", category: "UTILITY" }),
     listTemplates: () => Promise.resolve([]),
-    health: () => Promise.resolve({ phone: "+1 555-000-0000", name: "Test Number" }),
+    health: () =>
+      Promise.resolve({
+        phone: "+1 555-000-0000",
+        name: "Test Number",
+        qualityRating: null,
+        messagingLimit: null,
+      }),
   };
   const ai: AiModel = {
     model: "gemini-e2e",
@@ -73,7 +79,6 @@ export function fakeIntegrations(): Integrations & { sent: { to: string; body: s
   // Vobiz accepts every call and never rings a phone; the specs post its signed callbacks.
   const vobiz: VobizClient = {
     callerId: "+918064264631",
-    callerId140: null,
     makeCall: () => Promise.resolve({ callUuid: `vobiz-e2e-${String(++n)}` }),
     ownsNumber: (e164) => Promise.resolve(e164.startsWith("+91140")),
     hangup: () => Promise.resolve(),

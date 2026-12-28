@@ -1,10 +1,7 @@
 import type { Prisma } from "@leadbase/db";
-import { MANUAL_SAVE_WINDOW_MS, liveTeamCallStatuses } from "@leadbase/shared";
+import { MANUAL_SAVE_WINDOW_MS, STALE_CALL_MS, liveTeamCallStatuses } from "@leadbase/shared";
 
 type Db = Prisma.TransactionClient;
-
-/** A call that never reported its hangup counts as over after this (the dialer's sweep closes it). */
-export const STALE_CALL_MS = 2 * 60 * 60 * 1000;
 
 /**
  * A prospect's call that is going on now (owner decision, 5 Dec 2026): an open Manual attempt

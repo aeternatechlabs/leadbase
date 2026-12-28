@@ -18,6 +18,7 @@ export type CallType = {
   id: string;
   name: string;
   key: string | null;
+  purpose: "service" | "promotional";
   recordingRule: RecordingRule;
   defaultOn: boolean;
   sortOrder: number;
@@ -47,6 +48,8 @@ export type LiveCall = {
   failureReason: string | null;
   segments: { id: string; segmentNo: number; status: string; durationSec: number | null }[];
   needsOutcome: boolean;
+  prospectCall?: boolean;
+  vobiz140?: boolean;
   /** An open prospect: its outcome form has next steps and reasons (4 Dec 2026) */
   prospect?: {
     id: string;
@@ -79,6 +82,7 @@ export type CallCheck = {
   block: TeamCallBlock | null;
   reason: string | null;
   series: "ordinary" | "140";
+  callerId: string | null;
   e164: string | null;
   doNotRecord: boolean;
   /** Set when the lead was converted from a prospect: it is called as a prospect call */
@@ -131,6 +135,7 @@ export type DialerSettings = {
   plivoMode?: "test" | "service";
   maxAttempts: number;
   hoursBetweenAttempts: number;
+  emailFollowUpAfterUnanswered: number;
   wrapUpSeconds: number;
   inboundRing: "simultaneous" | "in_order";
   ringSeconds: number;
@@ -140,11 +145,13 @@ export const callsKeys = {
   queue: ["dialer", "queue"] as const,
   current: ["dialer", "current"] as const,
   call: (id: string) => ["dialer", "call", id] as const,
-  check: (contactId: string) => ["dialer", "check", contactId] as const,
+  check: (contactId: string, callTypeId = "") =>
+    ["dialer", "check", contactId, callTypeId] as const,
   log: (query: string) => ["call-log", query] as const,
   types: ["call-types"] as const,
   recording: ["settings", "recording"] as const,
   dialer: ["settings", "dialer"] as const,
+  numbers: ["settings", "numbers"] as const,
 };
 
 export const useCallTypes = () =>
@@ -161,12 +168,15 @@ export const useQueue = (enabled = true) =>
     enabled,
   });
 
-export const useCallCheck = (contactId: string | null) =>
+export const useCallCheck = (contactId: string | null, callTypeId = "") =>
   useQuery({
-    queryKey: callsKeys.check(contactId ?? ""),
+    queryKey: callsKeys.check(contactId ?? "", callTypeId),
     queryFn: () =>
-      api<CallCheck>(`/api/dialer/check?contactId=${encodeURIComponent(contactId ?? "")}`),
+      api<CallCheck>(
+        `/api/dialer/check?contactId=${encodeURIComponent(contactId ?? "")}${callTypeId ? `&callTypeId=${encodeURIComponent(callTypeId)}` : ""}`,
+      ),
     enabled: Boolean(contactId),
+    refetchInterval: 30_000,
   });
 
 /** The agent's live call. Polls every 2 s while it rings or is connected. */
@@ -218,9 +228,39 @@ export const useDialerSettings = () =>
       }>("/api/settings/dialer"),
   });
 
+/** Settings → Calls → Numbers (OUTREACH-BLUEPRINT §2.1). */
+export type NumbersSettings = {
+  vobiz140: string | null;
+  plivo140: string | null;
+  sarvam140: string | null;
+  sarvam140ConnectionId: string | null;
+  caps: { vobiz: number; plivo: number; sarvam: number };
+};
+
+export const useNumbersSettings = () =>
+  useQuery({
+    queryKey: callsKeys.numbers,
+    queryFn: () =>
+      api<{
+        numbers: NumbersSettings;
+        ordinary: {
+          vobiz: string | null;
+          plivo: string | null;
+          sarvam: string | null;
+          sarvamConnectionId: string | null;
+        };
+      }>("/api/settings/numbers"),
+  });
+
 export const callsApi = {
-  place: (body: { contactId: string; leadId?: string; callTypeId: string }) =>
-    api<{ call: LiveCall }>("/api/dialer/calls", { method: "POST", body }),
+  setNumbers: (body: NumbersSettings) =>
+    api<{ numbers: NumbersSettings }>("/api/settings/numbers", { method: "PUT", body }),
+  place: (body: {
+    contactId: string;
+    leadId?: string;
+    callTypeId: string;
+    recordingPreference?: "default" | "record" | "skip";
+  }) => api<{ call: LiveCall }>("/api/dialer/calls", { method: "POST", body }),
   setRecording: (id: string, on: boolean) =>
     api<{ call: LiveCall }>(`/api/dialer/calls/${id}/recording`, { method: "POST", body: { on } }),
   hangup: (id: string) =>
@@ -238,11 +278,20 @@ export const callsApi = {
     api(`/api/recordings/${segmentId}/keep`, { method: "POST", body: { keep } }),
   deleteRecording: (segmentId: string) => api(`/api/recordings/${segmentId}`, { method: "DELETE" }),
   markReviewed: (callId: string) => api(`/api/call-log/${callId}/review`, { method: "POST" }),
-  createType: (body: { name: string; recordingRule: RecordingRule; defaultOn: boolean }) =>
-    api<{ callType: CallType }>("/api/call-types", { method: "POST", body }),
+  createType: (body: {
+    name: string;
+    purpose: "service" | "promotional";
+    recordingRule: RecordingRule;
+    defaultOn: boolean;
+  }) => api<{ callType: CallType }>("/api/call-types", { method: "POST", body }),
   updateType: (
     id: string,
-    body: { name: string; recordingRule: RecordingRule; defaultOn: boolean },
+    body: {
+      name: string;
+      purpose: "service" | "promotional";
+      recordingRule: RecordingRule;
+      defaultOn: boolean;
+    },
   ) => api<{ callType: CallType }>(`/api/call-types/${id}`, { method: "PATCH", body }),
   deleteType: (id: string) => api(`/api/call-types/${id}`, { method: "DELETE" }),
   setRecordingSettings: (body: RecordingSettings) =>

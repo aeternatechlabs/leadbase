@@ -1,8 +1,10 @@
 import { workloadFor } from "./unified/workload.js";
+import { isUntouched } from "./definitions.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { can } from "@leadbase/shared";
 import { z } from "zod";
 import { AppError } from "../../lib/errors.js";
+import { scopeTeamIds } from "../access/scope.js";
 import type { AuthContext } from "../auth/types.js";
 import type { SettingsService } from "../settings/service.js";
 import { istDay } from "../whatsapp/rules.js";
@@ -28,11 +30,11 @@ export type Scope = "own" | "team" | "all";
 /** Who this user may see on the dashboard. */
 export function dashboardScope(auth: AuthContext): Scope {
   if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
-  // Managers see their team (everyone when they have none); a team lead with no team sees
-  // only their own row (owner decision, 2 Dec 2026).
+  // Admins and Managers hold all scope and see everyone. Team-scoped leads see their own team and
+  // the teams they manage (OUTREACH-BLUEPRINT §3.2, §3.4).
   const manage = auth.permissions["sourcing.manage"];
-  if (manage === "all") return auth.user.teamId ? "team" : "all";
-  if (manage) return auth.user.teamId ? "team" : "own";
+  if (manage === "all") return "all";
+  if (manage) return scopeTeamIds(auth).length ? "team" : "own";
   if (can(auth.permissions, "sourcing.work")) return "own";
   throw new AppError("forbidden", "You do not have permission to do this.");
 }
@@ -66,11 +68,14 @@ export function createPerformanceService(
       const to = istDayEnd(toDay);
       const s = await deps.settings.sourcing();
       const range = { gte: from, lte: to };
+      const teamIds = scopeTeamIds(auth);
+      if (scope === "team" && q.team && !teamIds.includes(q.team))
+        throw new AppError("forbidden", "You can only see your own and managed teams.");
       const scopeWhere: Prisma.UserWhereInput =
         scope === "own"
           ? { id: auth.user.id }
           : scope === "team"
-            ? { teamId: auth.user.teamId }
+            ? { teamId: { in: q.team ? [q.team] : teamIds } }
             : q.team
               ? { teamId: q.team }
               : {};
@@ -317,6 +322,9 @@ export function createPerformanceService(
         select: {
           ownerId: true,
           status: true,
+          lastOutcome: true,
+          unansweredAttempts: true,
+          firstCallAt: true,
           tasks: {
             where: { status: "open" },
             orderBy: { dueAt: "asc" },
@@ -332,8 +340,9 @@ export function createPerformanceService(
           const next = x.tasks[0]?.dueAt;
           if (next && next.getTime() <= endOfToday.getTime()) p.due++;
           else if (next) p.later++;
-          else if (x.status === "assigned") p.untouched++;
-          else if (x.status === "retry") p.retry++;
+          // One set of definitions (OUTREACH-BLUEPRINT §9.4): untouched means no attempt ever.
+          else if (isUntouched({ ...x, openTasks: 0 })) p.untouched++;
+          else if (x.status === "assigned" || x.status === "retry") p.retry++;
           else continue;
           p.total++;
         }

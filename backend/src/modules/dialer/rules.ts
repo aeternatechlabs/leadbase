@@ -1,4 +1,4 @@
-import type { RecordingRule, TeamCallBlock } from "@leadbase/shared";
+import type { CallPurpose, RecordingRule, TeamCallBlock } from "@leadbase/shared";
 import { isActive, type ConsentState } from "../consent/rules.js";
 import type { DialerSettings } from "../settings/schema.js";
 
@@ -14,7 +14,15 @@ export type RecordingPlan = {
   /** Whether the agent may Record/Stop during the call */
   control: boolean;
   /** Why, for the live panel and the audit row */
-  reason: "do_not_record" | "record_all" | "always" | "never" | "agent_on" | "agent_off";
+  reason:
+    | "do_not_record"
+    | "record_all"
+    | "always"
+    | "never"
+    | "agent_on"
+    | "agent_off"
+    | "call_on"
+    | "call_off";
 };
 
 /**
@@ -28,9 +36,12 @@ export function recordingPlan(input: {
   recordAll: boolean;
   rule: RecordingRule;
   defaultOn: boolean;
+  preference?: "default" | "record" | "skip";
 }): RecordingPlan {
   if (input.doNotRecord) return { startOn: false, control: false, reason: "do_not_record" };
   if (input.recordAll) return { startOn: true, control: false, reason: "record_all" };
+  if (input.preference === "record") return { startOn: true, control: true, reason: "call_on" };
+  if (input.preference === "skip") return { startOn: false, control: false, reason: "call_off" };
   if (input.rule === "always") return { startOn: true, control: false, reason: "always" };
   if (input.rule === "never") return { startOn: false, control: false, reason: "never" };
   return input.defaultOn
@@ -90,12 +101,70 @@ export function teamAttemptAllowed(
   return unansweredAt.filter((d) => d.getTime() > since).length < rules.maxAttempts;
 }
 
+export type CallerChoice =
+  | { callerId: string; series: "ordinary" | "140"; block: null }
+  | {
+      callerId: null;
+      series: "ordinary" | "140";
+      block:
+        | "no_140_caller_id"
+        | "vobiz_not_configured"
+        | "promotional_cap_reached"
+        | "promotional_paused";
+    };
+
+/**
+ * The number a call uses (OUTREACH-BLUEPRINT §2.2). Service calls always use the ordinary number.
+ * Promotional calls use the 140 number when one is set, otherwise the ordinary number when it is
+ * allowed ("Use ordinary number until 140 is ready", or a listed test number), otherwise none.
+ */
+export function chooseCallerNumber(input: {
+  purpose: CallPurpose;
+  ordinary: string | null;
+  number140: string | null;
+  ordinaryAllowed: boolean;
+}): CallerChoice {
+  const ordinary = (): CallerChoice =>
+    input.ordinary
+      ? { callerId: input.ordinary, series: "ordinary", block: null }
+      : { callerId: null, series: "ordinary", block: "vobiz_not_configured" };
+  if (input.purpose === "service") return ordinary();
+  if (input.number140) return { callerId: input.number140, series: "140", block: null };
+  if (input.ordinaryAllowed) return ordinary();
+  return { callerId: null, series: "140", block: "no_140_caller_id" };
+}
+
+/** Auto-pause (§2.3): at least this many promotional attempts today... */
+export const AUTO_PAUSE_MIN_ATTEMPTS = 30;
+/** ...and fewer than this share connected. */
+export const AUTO_PAUSE_MIN_CONNECTED = 0.05;
+
+/**
+ * Whether an ordinary number may make another promotional call today (§2.3): it stops at its
+ * daily cap, and pauses until the next day after 30 attempts with fewer than 5% connected.
+ */
+export function promotionalNumberBlock(today: {
+  attempts: number;
+  connected: number;
+  cap: number;
+}): "promotional_cap_reached" | "promotional_paused" | null {
+  if (
+    today.attempts >= AUTO_PAUSE_MIN_ATTEMPTS &&
+    today.connected < today.attempts * AUTO_PAUSE_MIN_CONNECTED
+  )
+    return "promotional_paused";
+  if (today.attempts >= today.cap) return "promotional_cap_reached";
+  return null;
+}
+
 /** Everything a team call is checked against before Vobiz dials (§11.4 step 2). */
 export type CallFacts = {
   e164: string | null;
   suppressed: boolean;
   coldLead: boolean;
   hasBasis: boolean;
+  promotionalCall?: boolean;
+  promotionalConsent?: boolean;
   isTestNumber: boolean;
   /** "Team calls to real customers" (§3.1) */
   realCustomersEnabled: boolean;
@@ -115,6 +184,7 @@ export function callBlock(f: CallFacts): TeamCallBlock | null {
   if (f.suppressed) return "suppressed";
   const series = numberSeries({ coldLead: f.coldLead });
   if (series.block) return series.block;
+  if (f.promotionalCall && !f.promotionalConsent) return "no_promotional_consent";
   if (!f.hasBasis) return "no_basis";
   if (!f.realCustomersEnabled && !f.isTestNumber) return "real_customers_disabled";
   if (!f.isTestNumber && !f.withinOutboundHours) return "outside_hours";

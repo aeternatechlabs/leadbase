@@ -1,6 +1,6 @@
 "use client";
 
-import { can, type PermissionKey } from "@leadbase/shared";
+import { can, type PermissionKey, type Scope } from "@leadbase/shared";
 import { Button, EmptyState } from "@leadbase/ui";
 import { Lock } from "lucide-react";
 import Link from "next/link";
@@ -11,9 +11,11 @@ import { useMe } from "@/lib/auth";
 export function RequirePermission({
   permission,
   anyOf,
+  scope,
   children,
 }: {
   permission?: PermissionKey;
+  scope?: Scope;
   /** Allowed with any one of these, instead of `permission`. */
   anyOf?: PermissionKey[];
   children: ReactNode;
@@ -24,7 +26,7 @@ export function RequirePermission({
   const allowed = anyOf
     ? anyOf.some((p) => can(perms, p))
     : permission
-      ? can(perms, permission)
+      ? can(perms, permission, scope)
       : true;
   if (!allowed) {
     return (

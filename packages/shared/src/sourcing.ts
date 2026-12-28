@@ -131,6 +131,7 @@ export const runPlaceDecisions = [
   "created",
   "duplicate",
   "existing_contact",
+  "worked_by_another_operation",
   "closed",
   "website_filter",
   "no_phone",
@@ -140,6 +141,7 @@ export const runPlaceDecisionLabels: Record<RunPlaceDecision, string> = {
   created: "New",
   duplicate: "Duplicate",
   existing_contact: "Existing contact",
+  worked_by_another_operation: "Worked by another operation",
   closed: "Closed place",
   website_filter: "Failed the website filter",
   no_phone: "Skipped: no phone",
@@ -251,6 +253,7 @@ export const moveSkipReasons = [
   "in_call",
   "duplicate",
   "not_their_line",
+  "previous_owner",
   "no_phone",
   "capacity",
 ] as const;
@@ -265,6 +268,7 @@ export const moveSkipReasonLabels: Record<MoveSkipReason, string> = {
   in_call: "In a call now",
   duplicate: "Already a prospect in that line",
   not_their_line: "Not their business line",
+  previous_owner: "Previously owned by this person",
   no_phone: "No phone",
   capacity: "No available capacity",
 };

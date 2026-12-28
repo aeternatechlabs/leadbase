@@ -33,7 +33,7 @@ export function FieldsetCard({
 export function CardHeader({ className, ...props }: ComponentProps<"div">) {
   return (
     <div
-      className={cn("flex min-h-14 flex-wrap items-center gap-4 px-5 py-4", className)}
+      className={cn("flex min-h-14 flex-wrap items-center gap-3 px-4 py-4 sm:px-5", className)}
       {...props}
     />
   );
@@ -44,7 +44,7 @@ export function CardTitle({ className, ...props }: ComponentProps<"h2">) {
 }
 
 export function CardBody({ className, ...props }: ComponentProps<"div">) {
-  return <div className={cn("p-5", className)} {...props} />;
+  return <div className={cn("p-4 sm:p-5", className)} {...props} />;
 }
 
 /** A quiet row at the foot of a card, under a hairline. */
@@ -99,7 +99,7 @@ export function StatCard({
                 <Icon className="size-[18px]" />
               </span>
             ) : null}
-            <span className="min-w-0 truncate text-13 font-medium text-text-muted">{label}</span>
+            <span className="min-w-0 break-words text-13 font-medium text-text-muted">{label}</span>
           </div>
           {trend ? (
             <span className="shrink-0 rounded-full bg-success-tint px-2 py-0.5 text-xs font-medium text-success ring-1 ring-inset ring-success-border">

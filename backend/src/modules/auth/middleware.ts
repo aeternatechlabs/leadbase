@@ -13,6 +13,7 @@ import { handler } from "../../http/handler.js";
 import type { Auth } from "./auth.js";
 import { isFresh, isSessionPastMaxAge } from "./policy.js";
 import type { AuthContext } from "./types.js";
+import { activeGuestLines, guestPermissions, guestRouteAllowed } from "../access/guest.js";
 
 export function toPermissionMap(rows: { permission: string; scope: Scope }[]): PermissionMap {
   const map: PermissionMap = {};
@@ -53,13 +54,32 @@ export function createRequireAuth({
 
     const user = await prisma.user.findUnique({
       where: { id: data.user.id },
-      include: { roleRef: { include: { permissions: true } } },
+      include: {
+        roleRef: { include: { permissions: true } },
+        team: { select: { active: true } },
+        managedTeams: { select: { teamId: true } },
+      },
     });
     if (!user || user.status !== "active") {
       await prisma.session.deleteMany({ where: { userId: data.user.id } });
       throw new AppError("unauthenticated", "This account has been deactivated.");
     }
 
+    const isGuest = user.entraGuestOid !== null;
+    let businessLineIds = user.businessLineIds;
+    if (isGuest) {
+      businessLineIds = await activeGuestLines(prisma, businessLineIds);
+      if (user.roleRef.name === "Admin" || !user.team?.active || !businessLineIds.length) {
+        await prisma.session.deleteMany({ where: { userId: user.id } });
+        throw new AppError(
+          "unauthenticated",
+          "Guest access is unavailable. Ask your administrator.",
+        );
+      }
+      if (!guestRouteAllowed(req.method, req.originalUrl))
+        throw new AppError("forbidden", "This feature is unavailable for guest accounts.");
+    }
+    const permissions = toPermissionMap(user.roleRef.permissions);
     req.auth = {
       user: {
         id: user.id,
@@ -69,9 +89,11 @@ export function createRequireAuth({
         roleId: user.roleId,
         roleName: user.roleRef.name,
         teamId: user.teamId,
+        managedTeamIds: user.managedTeams.map((m) => m.teamId),
         isBreakGlass: user.isBreakGlass,
+        isGuest,
         onDuty: user.onDuty,
-        businessLineIds: user.businessLineIds,
+        businessLineIds,
       },
       session: {
         id: data.session.id,
@@ -79,7 +101,7 @@ export function createRequireAuth({
         updatedAt: data.session.updatedAt,
         expiresAt: data.session.expiresAt,
       },
-      permissions: toPermissionMap(user.roleRef.permissions),
+      permissions: isGuest ? guestPermissions(permissions) : permissions,
     };
     next();
   });

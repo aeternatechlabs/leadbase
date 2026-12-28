@@ -23,7 +23,12 @@ import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
 const APP_SECRET = "test-meta-app-secret-0123456789";
 const VERIFY_TOKEN = "test-meta-verify-token-0123456789abcdef";
-const env = testEnv({ META_APP_SECRET: APP_SECRET, META_VERIFY_TOKEN: VERIFY_TOKEN });
+const env = testEnv({
+  META_APP_SECRET: APP_SECRET,
+  META_VERIFY_TOKEN: VERIFY_TOKEN,
+  META_PHONE_NUMBER_ID: "1",
+  META_WABA_ID: "2",
+});
 const prisma = testPrisma();
 const mailer = memoryMailer();
 const auth = createAuth({ env, prisma, logger: silentLogger, mailer });
@@ -44,7 +49,8 @@ const fakeMeta: MetaClient = {
   downloadMedia: () => Promise.resolve({ bytes: Buffer.from("jpeg-bytes"), mime: "image/jpeg" }),
   createTemplate: () => Promise.resolve({ id: "tpl-1", status: "PENDING", category: "UTILITY" }),
   listTemplates: () => Promise.resolve([]),
-  health: () => Promise.resolve({ phone: "+1 555", name: "Test" }),
+  health: () =>
+    Promise.resolve({ phone: "+1 555", name: "Test", qualityRating: null, messagingLimit: null }),
 };
 
 /** The next reply the fake model gives. */
@@ -131,7 +137,7 @@ function inbound(
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "waba",
+        id: "2",
         changes: [
           {
             field: "messages",
@@ -153,11 +159,12 @@ function statusUpdate(id: string, status: "delivered" | "read" | "failed"): Meta
     object: "whatsapp_business_account",
     entry: [
       {
-        id: "waba",
+        id: "2",
         changes: [
           {
             field: "messages",
             value: {
+              metadata: { phone_number_id: "1", display_phone_number: "15551694573" },
               statuses: [
                 {
                   id,
@@ -218,6 +225,20 @@ beforeEach(async () => {
   await prisma.user.updateMany({ data: { onDuty: true } });
 });
 
+describe("W7: the contact template route is removed (OUTREACH-BLUEPRINT O1)", () => {
+  it("returns 404 and sends nothing", async () => {
+    const contact = await prisma.contact.create({
+      data: { name: "Opted in", source: "manual", phones: { create: { e164: "+919845012345" } } },
+    });
+    const res = await post(admin, `/api/contacts/${contact.id}/whatsapp-template`, {
+      templateName: "enquiry_follow_up",
+      language: "en",
+    });
+    expect(res.status).toBe(404);
+    expect(sent).toHaveLength(0);
+  });
+});
+
 describe("Meta webhook security (Â§4.3)", () => {
   it("answers Meta's verification only with the right token", async () => {
     const ok = await request(app).get("/webhooks/meta").query({
@@ -252,10 +273,40 @@ describe("Meta webhook security (Â§4.3)", () => {
     expect(await prisma.message.count({ where: { direction: "in" } })).toBe(1);
     expect(aiCalls).toBe(1);
     expect(sent).toHaveLength(1);
+    expect(await prisma.webhookWorkItem.count({ where: { state: "terminal" } })).toBe(1);
+  });
+  it("terminalizes message and status siblings independently", async () => {
+    const body = inbound("Sibling work", { id: "wamid.in.sibling" });
+    const value = body.entry?.[0]?.changes?.[0]?.value;
+    if (value)
+      value.statuses = [
+        {
+          id: "wamid.unknown.status",
+          status: "delivered",
+          timestamp: String(Math.floor(Date.now() / 1000)),
+          recipient_id: CUSTOMER,
+        },
+      ];
+    await deliver(body);
+    expect(await prisma.webhookWorkItem.count()).toBe(2);
+    expect(await prisma.webhookWorkItem.count({ where: { state: "terminal" } })).toBe(2);
   });
 });
 
 describe("inbound message (Â§11.2)", () => {
+  it("records promotional consent only from persisted written inbound evidence", async () => {
+    await deliver(inbound("Yes, send me product updates"));
+    const message = await prisma.message.findFirstOrThrow({ where: { direction: "in" } });
+    const consent = await services.consent.recordPromotionalWhatsapp(message.id, { actorId: null });
+    expect(consent).toMatchObject({
+      channel: "whatsapp",
+      purpose: "promotional",
+      source: "whatsapp",
+      sourceRef: message.id,
+      wordingText: "Yes, send me product updates",
+    });
+  });
+
   it("creates the contact, lead and conversation, opens the window and sends the AI reply", async () => {
     await deliver(inbound("Hi, do you build CRMs?"));
     const c = await conversation();

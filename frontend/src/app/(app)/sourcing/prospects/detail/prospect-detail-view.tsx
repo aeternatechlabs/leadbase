@@ -12,6 +12,7 @@ import {
   type TeamCallStatus,
 } from "@leadbase/shared";
 import {
+  Badge,
   Button,
   Card,
   CardBody,
@@ -89,6 +90,20 @@ export function ProspectDetailView() {
     }
   }
 
+  if (!id) {
+    return (
+      <EmptyState
+        icon={Store}
+        title="No prospect selected"
+        description="Open a prospect from the list to see its details."
+        action={
+          <Button asChild variant="secondary">
+            <Link href="/sourcing/prospects/">View prospects</Link>
+          </Button>
+        }
+      />
+    );
+  }
   if (q.isPending) return <ListSkeleton label="Loading the prospect" rows={5} />;
   if (q.isError) return <ListError error={q.error} onRetry={() => void q.refetch()} />;
   const p = q.data.prospect;
@@ -160,8 +175,15 @@ export function ProspectDetailView() {
           )}
           <Card aria-label="Details">
             <CardHeader>
-              <StatusBadge p={p} />
-              {/* The badge already shows the status; this line only adds the owner. */}
+              <div className="flex flex-wrap items-center gap-2">
+                <StatusBadge p={p} />
+                {p.suitabilityTags?.map((tag) => (
+                  <Badge key={tag} tone="neutral">
+                    {tag}
+                  </Badge>
+                ))}
+              </div>
+              {/* The badges already show status and suitability; this line only adds the owner. */}
               {p.owner ? (
                 <span className="text-13 text-text-muted">Owner: {p.owner.name}</span>
               ) : null}

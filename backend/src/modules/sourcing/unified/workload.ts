@@ -4,7 +4,10 @@ import {
   istDate,
   istDayStart,
   istNextDayStart,
+  lineSharesSchema,
   nextWorkingDay,
+  teamDefaults,
+  type LineShare,
 } from "@leadbase/shared";
 import {
   defaultSourcing,
@@ -12,8 +15,82 @@ import {
   type HoursSettings,
   type SourcingSettings,
 } from "../../settings/schema.js";
+import { equalShares, roomFor } from "../allocation.js";
+import { isUntouched } from "../definitions.js";
 
-type Agent = { id: string; dailyLimitOverride: number | null; roleRef: { name: string } };
+type Agent = { id: string };
+
+/** The fields an employee's profile is read from (OUTREACH-BLUEPRINT §3.4). */
+export const profileSelect = {
+  businessLineIds: true,
+  lineShares: true,
+  sourcingPaused: true,
+  dailyLimitOverride: true,
+  holdingCapacityOverride: true,
+  shiftStart: true,
+  shiftEnd: true,
+  workingDays: true,
+  leaveDays: true,
+  team: {
+    select: {
+      id: true,
+      active: true,
+      dailyAllowance: true,
+      holdingCapacity: true,
+      shiftStart: true,
+      shiftEnd: true,
+      workingDays: true,
+    },
+  },
+} satisfies Prisma.UserSelect;
+export type ProfileRow = Prisma.UserGetPayload<{ select: typeof profileSelect }>;
+
+const noTargeting = { states: [], industryIds: [], keywords: [], website: null };
+
+/**
+ * An employee's effective values: their own, else their team's, else the defaults in §3.2. The
+ * lines come from `businessLineIds` (the default line until a manager sets some); saved shares
+ * and targeting are used when they cover exactly those lines, otherwise the shares are equal and
+ * the targeting of each kept line is kept.
+ */
+export function effectiveProfile(u: ProfileRow, defaultLineId: string) {
+  const t = u.team;
+  const lines = u.businessLineIds.length ? u.businessLineIds : [defaultLineId];
+  const saved = lineSharesSchema.safeParse(u.lineShares).data ?? [];
+  const byLine = new Map(saved.map((s) => [s.lineId, s]));
+  const same = saved.length === lines.length && lines.every((l) => byLine.has(l));
+  const shares: LineShare[] = same
+    ? saved
+    : equalShares(lines).map((s) => ({ ...(byLine.get(s.lineId) ?? noTargeting), ...s }));
+  return {
+    allowance: u.dailyLimitOverride ?? t?.dailyAllowance ?? teamDefaults.dailyAllowance,
+    holding: u.holdingCapacityOverride ?? t?.holdingCapacity ?? teamDefaults.holdingCapacity,
+    shiftStart: u.shiftStart ?? t?.shiftStart ?? teamDefaults.shiftStart,
+    shiftEnd: u.shiftEnd ?? t?.shiftEnd ?? teamDefaults.shiftEnd,
+    workingDays: u.workingDays.length
+      ? u.workingDays
+      : (t?.workingDays ?? [...teamDefaults.workingDays]),
+    leaveDays: u.leaveDays,
+    teamActive: t?.active ?? true,
+    automatic: !u.sourcingPaused,
+    shares,
+  };
+}
+export type EffectiveProfile = ReturnType<typeof effectiveProfile>;
+
+/** 0 = Sunday … 6 = Saturday for an IST calendar day. */
+export function weekdayOf(day: string) {
+  return new Date(`${day}T00:00:00Z`).getUTCDay();
+}
+
+/** Whether the employee may receive prospects on this day: team active, working, not on leave. */
+export function availableOn(profile: EffectiveProfile, day: string) {
+  return (
+    profile.teamActive &&
+    profile.workingDays.includes(weekdayOf(day)) &&
+    !profile.leaveDays.includes(day)
+  );
+}
 
 export async function assignmentSettings(tx: Prisma.TransactionClient) {
   const row = await tx.setting.findUnique({ where: { key: "sourcing" } });
@@ -31,6 +108,10 @@ export function assignmentDay(now: Date, hours: HoursSettings, requested?: strin
   return day;
 }
 
+/**
+ * The single capacity calculation (§3.1). Room = min(allowance − slots used that day, holding
+ * capacity − untouched held), never below 0, and 0 on a day the employee is not available.
+ */
 export async function workloadFor(
   tx: Prisma.TransactionClient,
   agent: Agent,
@@ -38,18 +119,14 @@ export async function workloadFor(
   day: string,
   today = istDate(new Date()),
 ) {
-  const limit =
-    agent.dailyLimitOverride ??
-    (agent.roleRef.name === "Lead gen team lead"
-      ? settings.teamLeadDailyLimit
-      : settings.dailyLimit);
-  const holdingLimit = settings.holdingLimit ?? null;
   const start = istDayStart(day);
   const end = istNextDayStart(day);
   const activeStatuses = ["assigned", "retry", "follow_up"];
-  const [records, items, outcomes] = await Promise.all([
+  const [row, records, items, outcomes, planned] = await Promise.all([
+    tx.user.findUnique({ where: { id: agent.id }, select: profileSelect }),
     tx.prospect.findMany({
       where: {
+        operation: "human",
         ownerId: agent.id,
         OR: [
           { status: { in: activeStatuses } },
@@ -66,6 +143,9 @@ export async function workloadFor(
         status: true,
         workDay: true,
         assignedAt: true,
+        lastOutcome: true,
+        unansweredAttempts: true,
+        firstCallAt: true,
         tasks: { where: { status: "open" }, select: { dueAt: true } },
       },
     }),
@@ -83,7 +163,17 @@ export async function workloadFor(
           select: { prospectId: true, data: true },
         })
       : [],
+    tx.sourcingPlanEmployee.findFirst({
+      where: { userId: agent.id, plan: { day, operation: "human" } },
+      select: { plannedShares: true },
+    }),
   ]);
+  const profile = row ? effectiveProfile(row, settings.defaultLineId) : null;
+  const plannedShares = lineSharesSchema.safeParse(planned?.plannedShares).data;
+  if (profile && plannedShares?.length) profile.shares = plannedShares;
+  const limit = profile?.allowance ?? 0;
+  const holdingLimit = profile?.holding ?? 0;
+  const available = Boolean(profile && availableOn(profile, day));
   const owned = records.filter((prospect) => activeStatuses.includes(prospect.status));
   const due = new Set(
     owned
@@ -129,11 +219,14 @@ export async function workloadFor(
       })
       .map((outcome) => outcome.prospectId),
   );
-  const untouched = owned.filter((p) => p.status === "assigned" && !p.tasks.length).length;
+  // Untouched: assigned with no call attempt by anyone, ever (§9.4).
+  const untouched = owned.filter((p) => isUntouched({ ...p, openTasks: p.tasks.length })).length;
   const open = owned.length;
   return {
     limit,
     holdingLimit,
+    available,
+    profile,
     open,
     items,
     due,
@@ -142,11 +235,21 @@ export async function workloadFor(
     untouched,
     future: owned.filter((p) => !due.has(p.id) && (p.tasks.length > 0 || (p.workDay ?? "") > day))
       .length,
-    room: Math.max(
-      0,
-      Math.min(limit - used.size, holdingLimit === null ? limit : holdingLimit - untouched),
-    ),
+    room: available ? roomFor(limit, used.size, holdingLimit, untouched) : 0,
   };
+}
+
+/** Slots already used that day, per line, so they count against their own line first (§3.5). */
+export async function usedByLine(tx: Prisma.TransactionClient, used: Set<string>) {
+  const rows = used.size
+    ? await tx.prospect.findMany({
+        where: { id: { in: [...used] } },
+        select: { businessLineId: true },
+      })
+    : [];
+  const out = new Map<string, number>();
+  for (const r of rows) out.set(r.businessLineId, (out.get(r.businessLineId) ?? 0) + 1);
+  return out;
 }
 
 export async function recordDayPlan(
