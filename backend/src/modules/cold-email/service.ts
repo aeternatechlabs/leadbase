@@ -37,6 +37,7 @@ type Deps = {
 const lock = (tx: Tx) => tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('cold-email.send'))`;
 const startOfDay = (now: Date) => new Date(istDate(now) + "T00:00:00+05:30");
 const bounceReason = "Hard bounces above 3% over the last seven days";
+const companyName = "Aeterna Tech Labs";
 export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Transport = transport) {
   async function checkPause(box: ColdMailbox, now: Date) {
     const where = {
@@ -178,12 +179,16 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
         const step = steps[seq.nextStep];
         if (!step) throw new AppError("conflict", "Missing email step.");
         const subject = seq.nextStep ? "Re: " + seq.subject : seq.subject;
+        const addressPrefix = companyName + ", ";
+        const postalAddress = config.postalAddress.startsWith(addressPrefix)
+          ? config.postalAddress.slice(addressPrefix.length)
+          : config.postalAddress;
         const text = [
           render(step.body, seq.prospect, box.senderName),
           "",
-          box.senderName,
-          "Aeterna Tech Labs",
-          config.postalAddress,
+          ...(box.senderName === companyName ? [] : [box.senderName]),
+          companyName,
+          postalAddress,
           "Reply 'unsubscribe' and we won't email you again.",
         ].join("\n");
         if (!plain(text) || !plain(subject) || /[\r\n]/.test(subject) || !subject.trim()) {

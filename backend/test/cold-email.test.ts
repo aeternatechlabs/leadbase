@@ -106,6 +106,19 @@ function inbound(text: string, from = target, extra = "") {
   );
 }
 describe("O5 worker, offline", () => {
+  it("renders the company sender and company postal address once in the footer", async () => {
+    await db.coldMailbox.updateMany({ data: { senderName: "Aeterna Tech Labs" } });
+    await db.coldEmailSettings.updateMany({
+      data: { postalAddress: "Aeterna Tech Labs, 12 Test Road, Bengaluru" },
+    });
+    await cold.send(at);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.text.split("\n").slice(-3)).toEqual([
+      "Aeterna Tech Labs",
+      "12 Test Road, Bengaluru",
+      "Reply 'unsubscribe' and we won't email you again.",
+    ]);
+  });
   it("reserves once per slot across workers and only one sequence per address, ever", async () => {
     await Promise.all([cold.send(at), cold.send(at)]);
     expect(sent).toHaveLength(1);
