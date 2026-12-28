@@ -210,6 +210,7 @@ export function coldEmailRoutes(db: PrismaClient, s: Services, requireAuth: Requ
         select: {
           id: true,
           text: true,
+          senderMatchesAddress: true,
           receivedAt: true,
           action: true,
           channels: true,

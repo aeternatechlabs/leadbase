@@ -23,6 +23,66 @@ psql_q() { # psql_q <database> <sql>
   docker exec -i leadbase-postgres psql -U leadbase -d "$1" -v ON_ERROR_STOP=1 -qtAc "$2"
 }
 
+# The previous release requires legacy keys that the Outreach migration removes.
+outreach_image() {
+  docker image inspect -f '{{index .Config.Labels "com.aeternatechlabs.leadbase.outreach-sourcing"}}' "$1"
+}
+
+capture_legacy_sourcing() {
+  psql_q leadbase "$(cat <<'SQL'
+INSERT INTO public.settings (id, key, value, "createdAt", "updatedAt")
+SELECT 'release_legacy_sourcing', 'release.outreach.legacy_sourcing',
+       jsonb_build_object('value', (SELECT value FROM public.settings WHERE key = 'sourcing')),
+       now(), now()
+WHERE NOT EXISTS (
+  SELECT 1 FROM information_schema.columns
+  WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'lineShares'
+)
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = now();
+SQL
+)"
+}
+
+prepare_outreach_rollback() {
+  local target=$1 outreach snapshot
+  outreach=$(outreach_image "$target") || return 1
+  [[ $outreach == 1 ]] && return 0
+  snapshot=$(psql_q leadbase "SELECT CASE
+    WHEN EXISTS (SELECT 1 FROM public.settings WHERE key = 'release.outreach.legacy_sourcing') THEN 'present'
+    WHEN EXISTS (SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'calls' AND column_name = 'purpose') THEN 'missing'
+    ELSE 'unneeded' END") || return 1
+  [[ $snapshot == unneeded ]] && return 0
+  dc stop leadbase-api leadbase-worker </dev/null || return 1
+  [[ $snapshot == present ]] || return 1
+  psql_q leadbase "$(cat <<'SQL'
+DO $outreach_rollback$
+DECLARE legacy jsonb;
+        compatibility jsonb;
+BEGIN
+  SELECT value::jsonb -> 'value' INTO STRICT legacy
+  FROM public.settings WHERE key = 'release.outreach.legacy_sourcing';
+  IF legacy = 'null'::jsonb THEN
+    -- There was no saved row on the old release. Its required limits had these defaults.
+    legacy := '{"dailyLimit": 20, "getMoreMax": 20}'::jsonb;
+  ELSE
+    INSERT INTO public.settings (id, key, value, "createdAt", "updatedAt")
+    VALUES ('setting_sourcing_rollback', 'sourcing', legacy, now(), now())
+    ON CONFLICT (key) DO NOTHING;
+  END IF;
+  SELECT COALESCE(jsonb_object_agg(key, value), '{}'::jsonb) INTO compatibility
+  FROM jsonb_each(legacy)
+  WHERE key IN ('dailyLimit', 'holdingLimit', 'teamLeadDailyLimit', 'getMoreMax',
+                'callerId140', 'plivoCallerId140');
+  UPDATE public.settings SET value = compatibility || value::jsonb, "updatedAt" = now()
+  WHERE key = 'sourcing';
+END;
+$outreach_rollback$;
+SQL
+)" || return 1
+  log "Legacy sourcing configuration restored before rollback"
+}
+
 # Images built before guest scoping can read existing sessions as ordinary employees.
 prepare_guest_rollback() {
   local target=$1 guest_scope

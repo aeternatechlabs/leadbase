@@ -33,7 +33,8 @@ COPY --from=build --chown=root:root /out/db /app/db
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.source="https://github.com/aeternatechlabs/leadbase" \
       org.opencontainers.image.revision="$GIT_SHA" \
-      com.aeternatechlabs.leadbase.entra-guest-scope="1"
+      com.aeternatechlabs.leadbase.entra-guest-scope="1" \
+      com.aeternatechlabs.leadbase.outreach-sourcing="1"
 ENV GIT_SHA=$GIT_SHA
 USER node
 EXPOSE 4000

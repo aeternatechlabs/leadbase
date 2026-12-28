@@ -87,6 +87,23 @@ beforeEach(async () => {
   });
 });
 afterAll(async () => db.$disconnect());
+function replyOwner() {
+  return {
+    user: {
+      id: userId,
+      name: "Admin",
+      email: "agent@example.invalid",
+      image: null,
+      roleId: "",
+      roleName: "Admin",
+      teamId: null,
+      isBreakGlass: false,
+      onDuty: true,
+    },
+    session: { id: "s", createdAt: at, updatedAt: at, expiresAt: later(90) },
+    permissions: defaultRolePermissions.Admin,
+  };
+}
 function inbound(text: string, from = target, extra = "") {
   inbox.push(
     Buffer.from(
@@ -160,21 +177,7 @@ describe("O5 worker, offline", () => {
     expect(await db.coldSequence.findFirst()).toMatchObject({ status: "replied" });
     const reply = await db.coldReply.findFirstOrThrow();
     expect(reply.text).toContain("Yes please email me");
-    const auth = {
-      user: {
-        id: userId,
-        name: "Admin",
-        email: "agent@example.invalid",
-        image: null,
-        roleId: "",
-        roleName: "Admin",
-        teamId: null,
-        isBreakGlass: false,
-        onDuty: true,
-      },
-      session: { id: "s", createdAt: at, updatedAt: at, expiresAt: later(90) },
-      permissions: defaultRolePermissions.Admin,
-    };
+    const auth = replyOwner();
     await cold.act(auth, reply.id, "interested", [], { actorId: userId });
     const meta = { actorId: userId };
     await expect(
@@ -191,6 +194,18 @@ describe("O5 worker, offline", () => {
       wordingText: reply.text,
       expiresAt: later(2 + 7 * 1440),
     });
+  });
+  it("keeps threaded replies routable and requires address evidence for consent", async () => {
+    await cold.send(at);
+    inbound("Please email me", "colleague@example.in");
+    await cold.read(later(2));
+    const reply = await db.coldReply.findFirstOrThrow();
+    expect(reply.senderMatchesAddress).toBe(false);
+    expect(await db.task.count({ where: { source: "cold_email", sourceRef: reply.id } })).toBe(1);
+    await expect(
+      cold.act(replyOwner(), reply.id, "consent", ["email"], { actorId: userId }, later(3)),
+    ).rejects.toThrow("Consent requires a reply from the original recipient address.");
+    expect(await db.consent.count()).toBe(0);
   });
   it("suppresses email only after unsubscribe", async () => {
     await cold.send(at);
@@ -220,6 +235,21 @@ describe("O5 worker, offline", () => {
     await cold.send(later(3 * 1440));
     expect(sent).toHaveLength(1);
     expect(await db.coldSequence.findFirst()).toMatchObject({ status: "stopped" });
+  });
+  it("applies a later global stop after an email-only block stopped the sequence", async () => {
+    await cold.send(at);
+    await db.suppression.create({
+      data: { emailKey: target, reason: "Opt out", channels: ["email"] },
+    });
+    await cold.send(later(3 * 1440));
+    inbound("Stop contacting us");
+    inbound("Stop contacting us");
+    await cold.read(later(3 * 1440 + 2));
+    expect(await db.coldSequence.findFirst()).toMatchObject({ status: "do_not_contact" });
+    expect(await db.prospect.findFirst()).toMatchObject({ closedReason: "do_not_contact" });
+    expect(
+      await db.suppression.count({ where: { emailKey: target, channels: { has: "ai_call" } } }),
+    ).toBe(1);
   });
   it("honours IST window, holidays, mailbox gap and first-week allowance", async () => {
     await db.coldCampaign.updateMany({ data: { steps: [{ day: 0, body: "Hello" }] } });

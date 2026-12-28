@@ -157,8 +157,10 @@ jobs:
 
   frontend:
     name: Deploy frontend (Cloudflare)
-    needs: gate
-    if: needs.gate.outputs.frontend == 'true'
+    needs: [gate, backend]
+    if: >-
+      ${{ !cancelled() && needs.gate.result == 'success' && needs.gate.outputs.frontend == 'true' &&
+      (needs.backend.result == 'success' || needs.backend.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

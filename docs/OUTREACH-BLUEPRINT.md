@@ -1034,7 +1034,9 @@ If a chat stops partway, open a new chat with: `Read CLAUDE.md and docs/OUTREACH
 
 ## 13. Tracker
 
-The [independent O1–O6 engineering audit](OUTREACH-AUDIT.md) records cross-phase findings, fixes, current validation, and production gates. O5 live mailbox acceptance and O6 live programme call and Sarvam DND verification passed.
+The [integrated O1–O6 release review](OUTREACH-AUDIT.md#integrated-release-review) records local evidence, regression fixes, migration and rollback checks, and the authorized production sequence. O5 live mailbox acceptance and O6 live programme call and Sarvam DND verification passed in the controlled environment.
+
+**Integrated tracker status, 28 December 2026.** O1–O6 remain **Built, merge pending**. PR #49 is a draft. The branch tip tested locally includes changes beyond the remote draft. Production configuration, exact-candidate CI, rollout and activation approvals remain open. Advance the phase rows to **Done** only after confirming the final approved merge, as required below.
 
 Each row moves through three statuses:
 

@@ -222,7 +222,10 @@ test.describe("phase 2 pages pass axe", () => {
       .getByRole("button", { name: /^Save / })
       .first()
       .click();
-    await expect(page.getByText(/routing saved/)).toBeVisible();
+    // Axe measures the rendered colour. Wait for the success toast to finish fading in.
+    await expect(
+      page.locator("[data-sonner-toast]").filter({ hasText: /routing saved/ }),
+    ).toHaveCSS("opacity", "1");
     await expectAccessible(page);
     await page.goto("/settings/tags/");
     await expect(page.getByText("priority")).toBeVisible();

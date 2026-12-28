@@ -1643,10 +1643,10 @@ model SourcingPlanCell {
   businessLineId String
   industryId     String
   industryName   String
-  keywords       String[]
+  keywords       String[]          @default([])
   stateCode      String
   district       String
-  employeeIds    String[]
+  employeeIds    String[]          @default([])
   employeeTargets Json                @default("{}")
   targetPlaces   Int
   requestedPlaces Int
@@ -1802,6 +1802,7 @@ model Prospect {
   @@unique([businessLineId, placeId])
   @@index([strictTeamId, status, territoryId, expiresAt])
   @@index([placeId])
+  @@index([stateCode, district])
   @@index([operation, status, businessLineId])
   @@index([status, businessLineId])
   @@index([ownerId, status])
@@ -2445,6 +2446,7 @@ model ColdReply {
  sequenceId String
  sequence ColdSequence @relation(fields:[sequenceId],references:[id])
  text String
+ senderMatchesAddress Boolean @default(false)
  receivedAt DateTime
  assigneeId String
  action String?

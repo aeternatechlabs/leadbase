@@ -66,4 +66,7 @@ jobs:
       - name: Build
         run: pnpm build
 
+      - name: Build the production backend image
+        run: docker build --file infra/Dockerfile --build-arg "GIT_SHA=${{ github.event.pull_request.head.sha }}" .
+
       # Playwright e2e and axe run locally in each phase's done check (MASTER-PLAN §17), not here.

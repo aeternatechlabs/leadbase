@@ -11,6 +11,7 @@ import { api } from "@/lib/api";
 type Reply = {
   id: string;
   text: string;
+  senderMatchesAddress: boolean;
   action: string | null;
   receivedAt: string;
   channels: string[];
@@ -69,40 +70,46 @@ function Replies() {
                   Stop contacting us
                 </Button>
               </div>
-              <form
-                className="mt-5 space-y-3"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void act(
-                    r.id,
-                    "consent",
-                    new FormData(e.currentTarget).getAll("channels").map(String),
-                  );
-                }}
-              >
-                <fieldset>
-                  <legend className="text-14 font-medium">
-                    Select only the channels requested in this reply · 7 days from receipt
-                  </legend>
-                  <div className="flex flex-wrap gap-4">
-                    {["email", "call", "whatsapp", "ai_call"].map((c) => (
-                      <label key={c}>
-                        <input
-                          type="checkbox"
-                          name="channels"
-                          value={c}
-                          defaultChecked={r.channels.includes(c)}
-                          disabled={r.channels.includes(c)}
-                        />{" "}
-                        {c}
-                      </label>
-                    ))}
-                  </div>
-                </fieldset>
-                <Button variant="secondary" disabled={busy}>
-                  Record consent from this reply
-                </Button>
-              </form>
+              {r.senderMatchesAddress ? (
+                <form
+                  className="mt-5 space-y-3"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void act(
+                      r.id,
+                      "consent",
+                      new FormData(e.currentTarget).getAll("channels").map(String),
+                    );
+                  }}
+                >
+                  <fieldset>
+                    <legend className="text-14 font-medium">
+                      Select only the channels requested in this reply · 7 days from receipt
+                    </legend>
+                    <div className="flex flex-wrap gap-4">
+                      {["email", "call", "whatsapp", "ai_call"].map((c) => (
+                        <label key={c}>
+                          <input
+                            type="checkbox"
+                            name="channels"
+                            value={c}
+                            defaultChecked={r.channels.includes(c)}
+                            disabled={r.channels.includes(c)}
+                          />{" "}
+                          {c}
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <Button variant="secondary" disabled={busy}>
+                    Record consent from this reply
+                  </Button>
+                </form>
+              ) : (
+                <p className="mt-5">
+                  Consent requires a reply from the original recipient address.
+                </p>
+              )}
             </>
           )}
         </SettingsCard>

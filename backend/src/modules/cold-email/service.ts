@@ -357,9 +357,18 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
         },
         include: { prospect: true },
       });
-      if (!seq) return;
-      if (seq.status === "stopped") return;
+      if (!seq || seq.status === "do_not_contact") return;
       const p = seq.prospect;
+      const senderMatchesAddress = input.sender === seq.address;
+      if (input.type === "stop") {
+        if (senderMatchesAddress) await stop(tx, p, seq.address, { actorId: null });
+        return;
+      }
+      if (input.type === "unsubscribe") {
+        if (senderMatchesAddress) await suppress(tx, seq.address, "unsubscribe");
+        return;
+      }
+      if (seq.status === "stopped") return;
       if (input.type === "bounce") {
         if (input.sender && input.sender !== seq.address) return;
         const message =
@@ -376,11 +385,6 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
         await suppress(tx, seq.address, "bounce");
         return true;
       }
-      // References can point at a forwarded message. Consent and opt-outs require the actual sender.
-      if (input.sender !== seq.address && (input.type === "stop" || input.type === "unsubscribe"))
-        return;
-      if (input.type === "unsubscribe") return suppress(tx, seq.address, "unsubscribe");
-      if (input.type === "stop") return stop(tx, p, seq.address, { actorId: null });
       const id = createHash("sha256")
         .update(box.id + ":" + (input.id ?? [validity, uid].join(":")))
         .digest("hex");
@@ -395,7 +399,14 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
           ? input.received
           : now;
       await tx.coldReply.create({
-        data: { id, sequenceId: seq.id, text: input.text, receivedAt, assigneeId },
+        data: {
+          id,
+          sequenceId: seq.id,
+          text: input.text,
+          senderMatchesAddress,
+          receivedAt,
+          assigneeId,
+        },
       });
       await tx.prospect.updateMany({
         where: { id: p.id, status: "pool" },
@@ -451,7 +462,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
       },
       data: { status: "closed", closedReason: "do_not_contact" },
     });
-    await tx.coldSequence.update({ where: { address }, data: { status: "stopped" } });
+    await tx.coldSequence.update({ where: { address }, data: { status: "do_not_contact" } });
     await tx.coldReply.updateMany({ where: { sequence: { address } }, data: { action: "stop" } });
   }
   return {
@@ -529,6 +540,11 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
             });
           }
           if (action === "consent") {
+            if (!reply.senderMatchesAddress)
+              throw new AppError(
+                "conflict",
+                "Consent requires a reply from the original recipient address.",
+              );
             if (reply.receivedAt.getTime() + 7 * dayMs <= now.getTime())
               throw new AppError("conflict", "The seven-day enquiry consent window has expired.");
             if (channels.some((channel) => channel !== "email") && !p.e164)
