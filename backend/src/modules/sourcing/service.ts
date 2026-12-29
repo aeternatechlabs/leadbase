@@ -5134,13 +5134,15 @@ export function createSourcingService(
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
         if (search.versionId) heldBack("Reload campaign.");
         const operation = planner?.operation ?? "human";
-        // Small human planner cells can reserve $1 without lowering other runs' configured cap.
-        const smallHumanCell =
-          planner?.operation === "human" &&
-          runCostMicroUsd({ ...search, maxPlaces: placesPerTerm(search) }, s) <= MICRO;
-        const capMicro = effectiveCapMicroUsd(
-          smallHumanCell ? Math.min(s.runCapUsd, 1) : s.runCapUsd,
-        );
+        const requested = placesPerTerm(search);
+        const estimate = (maxPlaces: number) =>
+          runCostMicroUsd({ ...search, maxPlaces }, s) +
+          (operation === "email" ? 2000 * maxPlaces * search.searchTerms.length : 0);
+        // Include contact scraping when deciding whether the entire cell fits a $1 reservation.
+        const smallCell =
+          (planner?.operation === "human" || planner?.operation === "email") &&
+          estimate(requested) <= MICRO;
+        const capMicro = effectiveCapMicroUsd(smallCell ? Math.min(s.runCapUsd, 1) : s.runCapUsd);
         const accounting = await spend(tx, now, real);
         const limits = await operationSourcingLimits(tx);
         const meter =
@@ -5176,10 +5178,7 @@ export function createSourcingService(
         });
         // Every run is sized to fit under the cap, start fee included, so it finishes and its
         // area counts as searched (owner decision, 11 Dec 2026).
-        let maxPlaces = fitPlacesPerTerm(placesPerTerm(search), capMicro, search, s);
-        const estimate = (maxPlaces: number) =>
-          runCostMicroUsd({ ...search, maxPlaces }, s) +
-          (operation === "email" ? 2000 * maxPlaces * search.searchTerms.length : 0);
+        let maxPlaces = fitPlacesPerTerm(requested, capMicro, search, s);
         if (operation === "email") {
           while (maxPlaces > 0 && estimate(maxPlaces) > capMicro) maxPlaces--;
           if (!maxPlaces)

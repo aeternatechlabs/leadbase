@@ -1381,6 +1381,50 @@ describe("daily planner", () => {
     });
   }
 
+  it("reserves $1 for a small scheduled email search including contact scraping", async () => {
+    await v2Policy();
+    await setupPlanner();
+    await setSourcing({ runCapUsd: 5, monthlyBudgetUsd: 123.06 });
+    apifyLimit = 10;
+    apifyUsed = 7.54;
+    await prisma.coldEmailSettings.create({ data: { postalAddress: "Test office, Bengaluru" } });
+    await prisma.coldMailbox.create({
+      data: {
+        address: "planner@example.test",
+        senderName: "Test",
+        smtpHost: "smtp.example.test",
+        smtpPort: 465,
+        imapHost: "imap.example.test",
+        imapPort: 993,
+      },
+    });
+    await prisma.coldCampaign.create({
+      data: {
+        name: "Clinic email",
+        businessLineId: TECH,
+        targets: [{ code: "KA", districts: ["Bengaluru Urban"] }],
+        industryIds: [clinic.id],
+        dailyNew: 5,
+        subject: "Clinic enquiry",
+        steps: [{ day: 0, body: "Hello {{business_name}}" }],
+        status: "active",
+      },
+    });
+
+    await services.sourcing.planEmailDay(PLAN_DAY, PLAN_AT);
+    await services.sourcing.planEmailDay(PLAN_DAY, TOP_UP_AT);
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      cap: 1,
+      input: { scrapeContacts: true, website: "withWebsite" },
+    });
+    expect(await plannerRun()).toMatchObject({
+      operation: "email",
+      capMicroUsd: 1_000_000,
+      ledgerMicroUsd: 1_000_000,
+    });
+  });
+
   it("runs the 18:30 plan step once when the worker ticks twice", async () => {
     await setupPlanner();
     for (const key of ["topup", "distribution", "midday"])
