@@ -113,6 +113,7 @@ export function ProspectDetailView() {
   // Refer (owner decision, 5 Dec 2026): the owner, or a manager or team lead in scope; never for
   // a business closed as Wrong number, DND blocked or Do not contact.
   const canRefer =
+    !me?.user.isGuest &&
     !p.contactName &&
     (mine || Boolean(me && can(me.permissions, "sourcing.manage"))) &&
     !["review", "discarded"].includes(p.status) &&
@@ -269,7 +270,7 @@ export function ProspectDetailView() {
               ))}
             </section>
           ) : null}
-          {open && mine ? (
+          {open && mine && me && can(me.permissions, "dialer.use") ? (
             <Card aria-label="Call" className="flex flex-col gap-5 p-5">
               <ProspectCallButton
                 prospectId={p.id}

@@ -48,6 +48,7 @@ function Replies() {
         <SettingsCard
           key={r.id}
           title={r.sequence.prospect.name}
+          bodyClassName="p-4 sm:p-5"
           description={r.sequence.address + " · " + new Date(r.receivedAt).toLocaleString("en-IN")}
         >
           <p className="mb-4 whitespace-pre-wrap break-words">{r.text}</p>
@@ -101,7 +102,7 @@ function Replies() {
                       ))}
                     </div>
                   </fieldset>
-                  <Button variant="secondary" disabled={busy}>
+                  <Button type="submit" variant="secondary" disabled={busy}>
                     Record consent from this reply
                   </Button>
                 </form>

@@ -505,7 +505,8 @@ export function EmployeesView() {
   const me = useMe().data;
   const agents = useSourcingAgents();
   const lines = useBusinessLines().data?.lines ?? [];
-  const languageStates = useSourcingSettings().data?.sourcing.languageStates ?? {};
+  const languageStates =
+    useSourcingSettings(Boolean(me && !me.user.isGuest)).data?.sourcing.languageStates ?? {};
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();

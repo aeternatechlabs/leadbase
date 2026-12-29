@@ -592,9 +592,11 @@ export function ProspectsView() {
                   ))}
                 </DropdownMenuContent>
               </DropdownMenu>
-              <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>
-                Change line
-              </Button>
+              {!me?.user.isGuest ? (
+                <Button variant="secondary" size="sm" onClick={() => setChanging(true)}>
+                  Change line
+                </Button>
+              ) : null}
               <Button variant="ghost" size="sm" onClick={selection.clear} className="ml-auto">
                 Clear selection
               </Button>

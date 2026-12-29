@@ -75,6 +75,7 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
  * check. It never dials; the agent clicks Call.
  */
 function ProspectQueue({ busy }: { busy: boolean }) {
+  const isGuest = useMe().data?.user.isGuest;
   const queue = useProspectQueue();
   const [index, setIndex] = useState(0);
   // Callable prospects are worked one at a time; blocked ones are listed with their reason, the
@@ -212,7 +213,7 @@ function ProspectQueue({ busy }: { busy: boolean }) {
               key={active.id}
               prospectId={active.id}
               lostReasons={active.businessLine.lostReasons}
-              lineId={active.businessLineId}
+              lineId={isGuest ? undefined : active.businessLineId}
               saveLabel="Save & next"
               onSaved={() => void next()}
             />
@@ -232,7 +233,7 @@ export function DialerView() {
   const [tab, setTab] = useState<"leads" | "prospects">(startOn);
   const current = useCurrentCall();
   const queue = useQueue();
-  const dialer = useDialerSettings();
+  const dialer = useDialerSettings(Boolean(me && !me.user.isGuest));
   const [index, setIndex] = useState(0);
   // Wrap-up (§13 Dialer): after each call the agent gets a pause before the next lead is offered.
   const callId = current.data?.call?.id ?? null;

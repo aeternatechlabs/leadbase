@@ -113,6 +113,28 @@ test("invites an Entra guest through the existing user screen", async ({ page, b
     businessLineIds: expect.arrayContaining(["bl_study_abroad", "bl_tech_services"]),
   });
   expect((await guest.request.get(API + "/api/leads/export")).status()).toBe(403);
+  await expect(guest.getByRole("link", { name: "Find leads", exact: true })).toHaveCount(0);
+  expect((await guest.request.get(API + "/api/sourcing/searches")).status()).toBe(403);
+  const roles = (await (await page.request.get(API + "/api/roles")).json()).roles as {
+    id: string;
+    name: string;
+  }[];
+  const leadRole = roles.find((role) => role.name === "Lead gen team lead");
+  if (!leadRole) throw new Error("Lead gen team lead role missing");
+  const userId = (await response.json()).user.id as string;
+  const csrf = (await (await page.request.get(API + "/api/csrf")).json()).token as string;
+  const updated = await page.request.patch(API + "/api/users/" + userId, {
+    headers: { origin: new URL(page.url()).origin, "x-csrf-token": csrf },
+    data: { roleId: leadRole.id },
+  });
+  expect(updated.status()).toBe(200);
+  await guest.reload();
+  await guest.getByRole("link", { name: "Find leads", exact: true }).click();
+  await expect(guest.getByRole("heading", { name: "Find leads", exact: true })).toBeVisible();
+  expect((await guest.request.get(API + "/api/unified/campaigns")).status()).toBe(200);
+  await guest.getByRole("link", { name: "Dialer", exact: true }).click();
+  await expect(guest.getByRole("button", { name: "My leads" })).toBeVisible();
+  await expect(guest.getByRole("button", { name: "My prospects" })).toBeVisible();
   await context.close();
 });
 

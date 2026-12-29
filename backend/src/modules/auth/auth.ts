@@ -111,7 +111,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
     return invite;
   }
 
-  async function activateGuest(
+  async function activateInvite(
     invite: NonNullable<Awaited<ReturnType<typeof findPendingInvite>>>,
     oid: string,
     name: string,
@@ -131,7 +131,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
       const accepted = await tx.invite.updateMany({
         where: {
           id: invite.id,
-          entraGuestOid: oid,
+          entraGuestOid: invite.entraGuestOid,
           revokedAt: null,
           acceptedAt: null,
           expiresAt: { gt: now },
@@ -139,17 +139,18 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
         data: { acceptedAt: now },
       });
       if (accepted.count !== 1) return null;
-      await validateGuestAccess(tx, invite);
+      const external = invite.entraGuestOid !== null;
+      if (external) await validateGuestAccess(tx, invite);
       const user = await tx.user.create({
         data: {
           name: name.trim().slice(0, 120) || invite.email,
           email: invite.email,
           emailVerified: true,
-          entraGuestOid: oid,
+          entraGuestOid: invite.entraGuestOid,
           roleId: invite.roleId,
           teamId: invite.teamId,
           businessLineIds: invite.businessLineIds,
-          sourcingPaused: true,
+          sourcingPaused: external,
           accounts: { create: { providerId: "microsoft", accountId: oid } },
         },
       });
@@ -160,7 +161,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
         action: "invite.accepted",
         entity: "invite",
         entityId: invite.id,
-        after: { email: user.email, external: true },
+        after: { email: user.email, external },
       });
       await writeAudit(tx, {
         ...meta,
@@ -173,7 +174,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
           roleId: user.roleId,
           teamId: user.teamId,
           businessLineIds: user.businessLineIds,
-          external: true,
+          external,
         },
       });
       return user;
@@ -240,7 +241,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
           const display: { email?: string; preferred_username?: string; name?: string } = profile;
           const email = (display.email ?? display.preferred_username ?? "").toLowerCase();
           const oid = profile.oid.toLowerCase();
-          setRequestValue(PROFILE_OBJECT_ID, oid);
+          setRequestValue(PROFILE_OBJECT_ID, profile.oid);
           if (profile.tid === env.MS_TENANT_ID) {
             const token = getRequestValue(MICROSOFT_INVITE_TOKEN);
             const invite = typeof token === "string" ? await findPendingInvite(token) : null;
@@ -251,7 +252,7 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
             let guest = await prisma.user.findUnique({ where: { entraGuestOid: oid } });
             if (!guest && invite?.entraGuestOid === oid) {
               try {
-                guest = await activateGuest(invite, oid, display.name ?? "");
+                guest = await activateInvite(invite, profile.oid, display.name ?? "");
               } catch (err) {
                 if (!(err instanceof AppError)) throw err;
               }
@@ -299,12 +300,24 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
             where: { providerId: "microsoft", accountId: oid },
             select: { id: true },
           });
+          if (linked) return {};
+          const email = userInfo.email?.toLowerCase();
           if (
-            !linked &&
-            (!tokens.accessToken ||
-              !userInfo.email ||
-              !(await isDirectoryMember(env, tokens.accessToken, oid, userInfo.email)))
-          )
+            !tokens.accessToken ||
+            !email ||
+            !(await isDirectoryMember(env, tokens.accessToken, oid.toLowerCase(), email))
+          ) {
+            setRequestValue(PROFILE_REFUSAL, "not_invited");
+            return {};
+          }
+          // Known employees can link an existing authorized account after the directory check.
+          if (await prisma.user.findUnique({ where: { email }, select: { id: true } })) return {};
+          const token = getRequestValue(MICROSOFT_INVITE_TOKEN);
+          const invite = typeof token === "string" ? await findPendingInvite(token) : null;
+          if (!invite || invite.entraGuestOid) setRequestValue(PROFILE_REFUSAL, "not_invited");
+          else if (invite.email !== email)
+            setRequestValue(PROFILE_REFUSAL, "invite_email_mismatch");
+          else if (!(await activateInvite(invite, oid, userInfo.name ?? "")))
             setRequestValue(PROFILE_REFUSAL, "not_invited");
           return {};
         },
@@ -363,53 +376,11 @@ export function createAuth({ env, prisma, logger, mailer }: AuthDeps) {
       },
       user: {
         create: {
-          // Invite-only: a Microsoft account becomes a user only with a valid invite for that email.
-          async before(user, ctx) {
+          // Microsoft provisioning must consume an invite in the same transaction as account creation.
+          async before(user) {
             const email = user.email.toLowerCase();
             await enforceProfile(email);
-            const invite = await findPendingInvite(ctx?.getCookie(cookies.invite.name));
-            if (!invite || invite.entraGuestOid) return refuse("not_invited", email);
-            if (invite.email !== email) return refuse("invite_email_mismatch", email);
-            return { data: { ...user, email, roleId: invite.roleId, teamId: invite.teamId } };
-          },
-          async after(user, ctx) {
-            const invite = await findPendingInvite(ctx?.getCookie(cookies.invite.name));
-            const meta = currentRequestMeta();
-            if (invite) {
-              await prisma.invite.updateMany({
-                where: { id: invite.id, acceptedAt: null },
-                data: { acceptedAt: new Date() },
-              });
-              // The business lines chosen on the invite (owner decision, 4 Dec 2026). Better
-              // Auth writes only the fields it knows, so they are set once the user exists.
-              if (invite.businessLineIds.length)
-                await prisma.user.update({
-                  where: { id: user.id },
-                  data: { businessLineIds: invite.businessLineIds },
-                });
-              await writeAudit(prisma, {
-                actorId: user.id,
-                action: "invite.accepted",
-                entity: "invite",
-                entityId: invite.id,
-                after: { email: user.email },
-                ...meta,
-              });
-            }
-            await writeAudit(prisma, {
-              actorId: user.id,
-              action: "user.created",
-              entity: "user",
-              entityId: user.id,
-              after: {
-                email: user.email,
-                name: user.name,
-                roleId: invite?.roleId,
-                teamId: invite?.teamId,
-                businessLineIds: invite?.businessLineIds,
-              },
-              ...meta,
-            });
+            return refuse("not_invited", email);
           },
         },
       },

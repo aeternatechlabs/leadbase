@@ -454,6 +454,82 @@ describe("call checks before Vobiz dials (§11.4 step 2)", () => {
     expect((await place(contactId)).status).toBe(201);
   });
 
+  it("rings the guest for an in-scope lead and uses consent for the same lead", async () => {
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Lead gen agent" } });
+    const team = await prisma.team.create({ data: { name: "Dialer guest team" } });
+    const oid = "f83766ec-94e5-45b6-b4d1-c2b58665152e";
+    const guest = await prisma.user.create({
+      data: {
+        email: "dialer@partner.example",
+        name: "Guest agent",
+        roleId: role.id,
+        teamId: team.id,
+        businessLineIds: ["bl_tech_services"],
+        mobileE164: AGENT_MOBILE,
+        entraGuestOid: oid,
+        accounts: { create: { providerId: "microsoft", accountId: oid } },
+      },
+    });
+    const { agent } = await signInWithMicrosoft(app, idp, {
+      email: guest.email,
+      name: guest.name,
+      tid: env.MS_TENANT_ID,
+      oid,
+      userType: "Guest",
+    });
+    const target = await prisma.contact.create({
+      data: {
+        name: "Scoped company",
+        source: "website",
+        ownerId: guest.id,
+        phones: { create: { e164: TESTER, primary: true } },
+      },
+    });
+    const lead = (businessLineId: string) =>
+      prisma.lead.create({
+        data: { contactId: target.id, ownerId: guest.id, source: "website", businessLineId },
+      });
+    const allowed = await lead("bl_tech_services");
+    const restricted = await lead("bl_study_abroad");
+    const consent = {
+      contactId: target.id,
+      channel: "call",
+      purpose: "enquiry",
+      basis: "enquiry",
+      wordingVersion: "dialer-test",
+      wordingText: "Synthetic test approval",
+      source: "website-form",
+      grantedAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    };
+    await prisma.consent.create({ data: { ...consent, leadId: restricted.id } });
+    const check = (id: string) =>
+      agent.get("/api/dialer/check?contactId=" + target.id + "&leadId=" + id);
+    const callTypeId = await typeId("Lead call");
+    const dial = (id: string) =>
+      post(agent, "/api/dialer/calls", {
+        contactId: target.id,
+        leadId: id,
+        callTypeId,
+      });
+    expect((await check(restricted.id)).status).toBe(404);
+    expect((await dial(restricted.id)).status).toBe(404);
+    expect((await check(allowed.id)).body).toMatchObject({ block: "no_basis" });
+    expect((await dial(allowed.id)).status).toBe(409);
+    expect(placed).toHaveLength(0);
+    const queue = await agent.get("/api/dialer/queue");
+    expect(queue.status).toBe(200);
+    expect(queue.body.leads).toMatchObject([{ id: allowed.id, block: "no_basis" }]);
+    await prisma.consent.create({ data: { ...consent, leadId: allowed.id } });
+    const placedCall = await dial(allowed.id);
+    expect(placedCall.status).toBe(201);
+    expect(placed).toHaveLength(1);
+    expect(placed[0]?.to).toBe(AGENT_MOBILE);
+    expect((await agent.get("/api/dialer/current")).body.call.id).toBe(placedCall.body.call.id);
+    const call = await prisma.call.findUniqueOrThrow({ where: { id: placedCall.body.call.id } });
+    expect(call).toMatchObject({ leadId: allowed.id, contactId: target.id, agentId: guest.id });
+  });
+
   it("refuses a support agent without dialer.use", async () => {
     const roleId = (await prisma.role.findUniqueOrThrow({ where: { name: "Support agent" } })).id;
     const inv = await post(admin, "/api/invites", {

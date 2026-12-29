@@ -58,7 +58,7 @@ export function reportingScope(auth: AuthContext): Scope {
   if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
   const manage = auth.permissions["sourcing.manage"];
   if (manage === "all") return "all";
-  if (manage) return scopeTeamIds(auth).length ? "team" : "own";
+  if (manage) return manage === "team" && scopeTeamIds(auth).length ? "team" : "own";
   if (can(auth.permissions, "sourcing.work") || can(auth.permissions, "reports.read")) return "own";
   throw new AppError("forbidden", "You do not have permission to do this.");
 }
@@ -346,7 +346,14 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
     },
 
     /** Frozen daily plan for one employee. Creates it on first read for the day. */
-    async dayPlan(userId: string, day: string) {
+    async dayPlan(userId: string, day: string, auth?: AuthContext) {
+      if (auth && userId !== auth.user.id) {
+        if (auth.user.isGuest)
+          throw new AppError("forbidden", "You can only view your own day plan.");
+        const { scope, users } = await scopedMembers(prisma, auth, { member: userId });
+        if (scope !== "all" && !users.length)
+          throw new AppError("forbidden", "You can only see your team?s day plans.");
+      }
       const user = await prisma.user.findUnique({
         where: { id: userId },
         select: {
@@ -391,6 +398,22 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
       ]).size;
       const reserved = current ? work.used.size : plan.reserved;
       const fresh = current ? work.room : plan.fresh;
+      const visibleIds = auth?.user.isGuest
+        ? new Set(
+            (
+              await prisma.prospect.findMany({
+                where: {
+                  id: { in: work.items.map((item) => item.prospectId) },
+                  ownerId: auth.user.id,
+                  operation: "human",
+                  businessLineId: { in: auth.user.businessLineIds ?? [] },
+                  businessLine: { active: true },
+                },
+                select: { id: true },
+              })
+            ).map((prospect) => prospect.id),
+          )
+        : null;
       return {
         asOf: nowIso(),
         definitionVersion: POLICY_VERSION,
@@ -411,7 +434,9 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         completed,
         removed,
         remaining: Math.max(0, workTotal - completed - removed),
-        items: work.items,
+        items: visibleIds
+          ? work.items.filter((item) => visibleIds.has(item.prospectId))
+          : work.items,
       };
     },
 

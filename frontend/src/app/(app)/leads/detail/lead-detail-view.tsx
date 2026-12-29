@@ -480,7 +480,7 @@ export function LeadDetailView() {
           scrolls with the page; it is never an independently scrolling rail. */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)] xl:items-start">
         <div className="contents xl:flex xl:flex-col xl:gap-5">
-          {!isGuest ? (
+          {!isGuest || (me && can(me.permissions, "dialer.use")) ? (
             <>
               <div className="order-1 empty:hidden xl:order-none">
                 <LiveCallPanel />

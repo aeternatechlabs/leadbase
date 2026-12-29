@@ -133,7 +133,7 @@ import { toCsv } from "../../lib/csv.js";
 import { AppError, notFound } from "../../lib/errors.js";
 import type { Logger } from "../../lib/logger.js";
 import { phoneType, toE164 } from "../../lib/phone.js";
-import { inScope, scopeFor, scopeTeamIds } from "../access/scope.js";
+import { contactOwnerWhere, inScope, ownerWhere, scopeFor, scopeTeamIds } from "../access/scope.js";
 import type { AuthContext as RequestAuth } from "../auth/types.js";
 type AuthContext = Omit<RequestAuth, "session">;
 import type { NotificationService } from "../notifications/service.js";
@@ -196,10 +196,16 @@ export const agentRole = {
   permissions: { some: { permission: "sourcing.work" } },
 } satisfies Prisma.RoleWhereInput;
 
-// Guest roles may work CRM leads. Prospect assignment has separate workflows.
 const prospectAgentFilter = {
-  entraGuestOid: null,
   roleRef: agentRole,
+  AND: [
+    {
+      OR: [
+        { entraGuestOid: null },
+        { team: { active: true }, businessLineIds: { isEmpty: false } },
+      ],
+    },
+  ],
 } satisfies Prisma.UserWhereInput;
 
 /**
@@ -708,6 +714,7 @@ export function createSourcingService(
     ownerId: string | null,
     actorId: string | null,
     meta: AuditMeta,
+    auth?: RequestAuth,
   ) {
     const id = p.id;
     const source =
@@ -762,6 +769,19 @@ export function createSourcingService(
         known = null;
       }
     }
+    if (known && auth?.user.isGuest) {
+      const scope = scopeFor(auth, "contacts.read");
+      const allowed =
+        scope &&
+        (await tx.contact.count({
+          where: {
+            id: known.contactId,
+            ownerId: auth.user.id,
+            AND: [contactOwnerWhere(auth, scope)],
+          },
+        }));
+      if (!allowed) heldBack("Ask your manager to review this conversion.");
+    }
     let contactId: string;
     let leadId: string | null = null;
     let linked = false;
@@ -776,9 +796,11 @@ export function createSourcingService(
       const open = await tx.lead.findFirst({
         where: { contactId, businessLineId: p.businessLineId, stage: { notIn: ended } },
         orderBy: { createdAt: "desc" },
-        select: { id: true },
+        select: { id: true, ownerId: true },
       });
       if (open) {
+        if (auth?.user.isGuest && open.ownerId !== auth.user.id)
+          heldBack("Ask your manager to review this conversion.");
         leadId = open.id;
         linked = true;
       }
@@ -1127,7 +1149,8 @@ export function createSourcingService(
     if (can(auth.permissions, "sourcing.settings")) return "all";
     const scope = auth.permissions["sourcing.manage"];
     if (scope === "all") return "all";
-    if (scope) return { teamId: auth.user.teamId, teamIds: scopeTeamIds(auth) };
+    if (scope)
+      return { teamId: auth.user.teamId, teamIds: scope === "team" ? scopeTeamIds(auth) : [] };
     return null;
   }
 
@@ -1169,7 +1192,29 @@ export function createSourcingService(
     if (m === "all") return null;
     if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
     if (!m.teamIds.length) return [];
-    return teamLines(m.teamIds, await settings.sourcing());
+    const lines = await teamLines(m.teamIds, await settings.sourcing());
+    const assigned = auth.user.businessLineIds ?? [];
+    const active = await prisma.businessLine.findMany({
+      where: {
+        active: true,
+        id: { in: assigned.length ? lines.filter((id) => assigned.includes(id)) : lines },
+      },
+      select: { id: true },
+    });
+    return active.map((line) => line.id);
+  }
+
+  async function searchScope(auth: AuthContext): Promise<Prisma.SavedSearchWhereInput> {
+    const lines = await searchLines(auth);
+    if (!lines) return {};
+    const scope = manageScope(auth);
+    const teamIds = scope === "all" ? [] : (scope?.teamIds ?? []);
+    if (auth.user.isGuest)
+      return { kind: "company_v2", businessLineId: { in: lines }, strictTeamId: { in: teamIds } };
+    return {
+      businessLineId: { in: lines },
+      OR: [{ strictTeamId: { in: teamIds } }, { strictTeamId: null, kind: { not: "company_v2" } }],
+    };
   }
 
   /** True when now is inside the configured lead generation staff shift. */
@@ -1549,12 +1594,21 @@ export function createSourcingService(
    * Prospect read scope: admins and managers see all; a team lead sees their team's prospects
    * and the unassigned pool in their team's lines; agents see the prospects they own.
    */
-  async function scopeWhere(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
+  async function scopeWhere(
+    auth: AuthContext,
+    ownActivity?: Prisma.ProspectWhereInput | null,
+  ): Promise<Prisma.ProspectWhereInput> {
     // Retain historical attribution, but never expose expired v2 research through the prospect endpoints.
+    const owner = await ownerScope(auth);
+    const assigned = auth.user.businessLineIds ?? [];
+    const restricted = manageScope(auth) !== "all" && (auth.user.isGuest || assigned.length > 0);
     return {
       AND: [
         { operation: "human" },
-        await ownerScope(auth),
+        ...(restricted
+          ? [{ businessLineId: { in: assigned }, businessLine: { active: true } }]
+          : []),
+        ownActivity ? { OR: [owner, ownActivity] } : owner,
         {
           OR: [
             { candidateId: null },
@@ -1592,11 +1646,15 @@ export function createSourcingService(
    * access cannot open, so the page names the owner instead of sending them to an error.
    */
   async function leadAccess(auth: RequestAuth, leadId: string) {
-    const lead = await prisma.lead.findUnique({
-      where: { id: leadId },
+    const scope = scopeFor(auth, "leads.read");
+    if (auth.user.isGuest && !scope) return { canOpen: false, owner: null };
+    const lead = await prisma.lead.findFirst({
+      where: {
+        id: leadId,
+        ...(auth.user.isGuest && scope ? { AND: [ownerWhere(auth, scope)] } : {}),
+      },
       select: { ownerId: true, owner: { select: { name: true, teamId: true } } },
     });
-    const scope = scopeFor(auth, "leads.read");
     return {
       canOpen: Boolean(lead && scope && inScope(auth, scope, lead)),
       owner: lead?.owner ? { name: lead.owner.name } : null,
@@ -1621,9 +1679,8 @@ export function createSourcingService(
             },
           }
         : null;
-    const scope = await scopeWhere(auth);
     const and: Prisma.ProspectWhereInput[] = [
-      ownAct && q.actBy === auth.user.id ? { OR: [scope, ownAct] } : scope,
+      await scopeWhere(auth, !auth.user.isGuest && q.actBy === auth.user.id ? ownAct : null),
     ];
     // Places waiting for review or discarded are shown only when asked for by status.
     if (!q.status?.some((st) => st === "review" || st === "discarded"))
@@ -1905,8 +1962,13 @@ export function createSourcingService(
         throw new AppError("forbidden", "You can only search for your own team.");
     }
     const team = teamId
-      ? await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, name: true } })
+      ? await prisma.team.findUnique({
+          where: { id: teamId, active: true },
+          select: { id: true, name: true },
+        })
       : null;
+    if (scope !== "all" && !team)
+      throw new AppError("forbidden", "Choose an active team you manage.");
     if (!team) teamId = null;
     return { s, line, rule, teamId, team };
   }
@@ -2981,20 +3043,19 @@ export function createSourcingService(
     });
   }
 
-  async function v2BatchOf(id: string) {
+  async function v2BatchOf(auth: AuthContext, id: string) {
     const run = await prisma.sourcingRun.findUnique({ where: { id } });
-    if (run) {
-      const batchId = run.batchId ?? run.rootRunId ?? run.id;
-      const batch = await prisma.sourcingBatch.findUnique({ where: { id: batchId } });
-      if (batch?.state === "archived")
-        heldBack("This search has been archived. Assigned prospects remain in Prospects.");
-      if (batch) return batch;
-    }
-    const batch = await prisma.sourcingBatch.findUnique({ where: { id } });
-    if (batch?.state === "archived")
+    const batch = await prisma.sourcingBatch.findUnique({
+      where: { id: run?.batchId ?? run?.rootRunId ?? id },
+    });
+    if (!batch) throw notFound("Search");
+    const version = await prisma.searchVersion.findUnique({ where: { id: batch.versionId } });
+    if (!version || (version.snapshot as { kind?: string }).kind !== "company_v2")
+      throw notFound("Search");
+    await service.assertSearch(auth, version.searchId);
+    if (batch.state === "archived")
       heldBack("This search has been archived. Assigned prospects remain in Prospects.");
-    if (batch) return batch;
-    throw notFound("Search");
+    return { batch, version };
   }
 
   // ---------- Optional B2BSearch contact lookup for matched companies (blueprint §4, §6) ----------
@@ -3043,10 +3104,7 @@ export function createSourcingService(
     now = new Date(),
     accepted?: string,
   ) {
-    const batch = await v2BatchOf(id);
-    const version = await prisma.searchVersion.findUniqueOrThrow({
-      where: { id: batch.versionId },
-    });
+    const { batch, version } = await v2BatchOf(auth, id);
     const snapshot = version.snapshot as unknown as { kind?: string };
     if (snapshot.kind !== "company_v2") throw notFound("Search");
     const lines = await searchLines(auth);
@@ -3141,7 +3199,7 @@ export function createSourcingService(
   ) {
     if (!deps.apify || !deps.webhookUrl)
       throw new AppError("service_unavailable", "Apify is not connected on this server.");
-    const batch = await v2BatchOf(id);
+    const { batch } = await v2BatchOf(auth, id);
     const existing = await prisma.sourcingRun.findUnique({
       where: { jobKey: `${batch.id}:enrich:${input.idempotencyKey}` },
     });
@@ -3812,22 +3870,7 @@ export function createSourcingService(
       });
     },
     async compare(auth: AuthContext) {
-      const lines = await searchLines(auth);
-      const scope = manageScope(auth);
-      return comparison(
-        prisma,
-        lines
-          ? {
-              businessLineId: { in: lines },
-              OR: [
-                { strictTeamId: null },
-                { strictTeamId: { in: scope === "all" ? [] : (scope?.teamIds ?? []) } },
-              ],
-            }
-          : {},
-        await settings.sourcing(),
-        new Date(),
-      );
+      return comparison(prisma, await searchScope(auth), await settings.sourcing(), new Date());
     },
     async policy(auth: AuthContext) {
       const p = await policy(prisma);
@@ -3935,8 +3978,12 @@ export function createSourcingService(
     },
 
     /** Teams for the Team performance picker. */
-    async teams() {
-      return prisma.team.findMany({ orderBy: { name: "asc" }, select: { id: true, name: true } });
+    async teams(auth?: AuthContext) {
+      return prisma.team.findMany({
+        where: auth?.user.isGuest ? { id: { in: scopeTeamIds(auth) }, active: true } : {},
+        orderBy: { name: "asc" },
+        select: { id: true, name: true },
+      });
     },
 
     async createLine(input: z.infer<typeof lineInputSchema>, meta: AuditMeta) {
@@ -4014,6 +4061,7 @@ export function createSourcingService(
       const m = manageScope(auth);
       if (!m) throw new AppError("forbidden", "You do not have permission to do this.");
       const s = await settings.sourcing();
+      const assigned = auth.user.businessLineIds ?? [];
       const automaticAvailable = await deps.automaticAvailable();
       const users = await prisma.user.findMany({
         where: {
@@ -4025,6 +4073,7 @@ export function createSourcingService(
             : m.teamIds.length
               ? { teamId: { in: m.teamIds } }
               : { id: auth.user.id }),
+          ...(m !== "all" && assigned.length ? { businessLineIds: { hasSome: assigned } } : {}),
         },
         orderBy: { name: "asc" },
         select: {
@@ -4145,6 +4194,18 @@ export function createSourcingService(
       });
       if (!before || !m || (m !== "all" && (!before.teamId || !m.teamIds.includes(before.teamId))))
         throw notFound("Employee");
+      const assigned = auth.user.businessLineIds ?? [];
+      if (
+        m !== "all" &&
+        assigned.length &&
+        [...before.businessLineIds, ...(input.lineShares?.map((share) => share.lineId) ?? [])].some(
+          (lineId) => !assigned.includes(lineId),
+        )
+      )
+        throw new AppError(
+          "forbidden",
+          "Only a manager covering all of these business lines can edit this employee.",
+        );
       if (id === auth.user.id && auth.user.roleName !== "Admin")
         throw new AppError(
           "forbidden",
@@ -4381,19 +4442,9 @@ export function createSourcingService(
           select: { versionId: true },
         })
       ).map((r) => r.versionId);
-      const lines = await searchLines(auth);
-      const scope = manageScope(auth);
       const rows = (
         await prisma.savedSearch.findMany({
-          where: lines
-            ? {
-                businessLineId: { in: lines },
-                OR: [
-                  { strictTeamId: null },
-                  { strictTeamId: { in: scope === "all" ? [] : (scope?.teamIds ?? []) } },
-                ],
-              }
-            : {},
+          where: await searchScope(auth),
           orderBy: { createdAt: "desc" },
           include: {
             businessLine: { select: { id: true, name: true } },
@@ -4460,15 +4511,11 @@ export function createSourcingService(
         mapsOnly?: boolean;
       },
     ) {
-      const lines = await searchLines(auth);
       const scope = manageScope(auth);
       const pageSize = Math.min(100, Math.max(1, Math.floor(q.pageSize ?? 25)));
       const page = Math.max(1, Math.floor(q.page ?? 1));
-      const searchWhere: Prisma.SavedSearchWhereInput = {};
-      if (lines) searchWhere.businessLineId = { in: lines };
-      if (q.line) {
-        searchWhere.businessLineId = lines ? { in: lines.filter((l) => l === q.line) } : q.line;
-      }
+      const searchWhere: Prisma.SavedSearchWhereInput = await searchScope(auth);
+      if (q.line) searchWhere.AND = [{ businessLineId: q.line }];
       if (q.search) searchWhere.name = { contains: q.search, mode: "insensitive" };
       if (scope !== "all" && scope) searchWhere.strictTeamId = { in: scope.teamIds };
       const where: Prisma.SourcingRunWhereInput = {
@@ -4665,15 +4712,11 @@ export function createSourcingService(
 
     /** A search outside a team lead's lines reads as not found, as other scoped records do. */
     async assertSearch(auth: AuthContext, id: string) {
-      const row = await prisma.savedSearch.findUnique({
-        where: { id },
-        select: { businessLineId: true, strictTeamId: true },
+      const row = await prisma.savedSearch.findFirst({
+        where: { id, AND: [await searchScope(auth)] },
+        select: { id: true },
       });
-      const scope = manageScope(auth);
-      if (row?.strictTeamId && scope !== "all" && !scope?.teamIds.includes(row.strictTeamId))
-        throw notFound("Search");
-      const lines = await searchLines(auth);
-      if (!row || (lines && !lines.includes(row.businessLineId))) throw notFound("Search");
+      if (!row) throw notFound("Search");
     },
 
     async search(id: string) {
@@ -5834,10 +5877,7 @@ export function createSourcingService(
     // ---------- Company search v2 (blueprint 17 Dec 2026) ----------
     async recordReview(auth: AuthContext, id: string, body: unknown, meta: AuditMeta) {
       const { minutes } = z.object({ minutes: z.number().int().min(0).max(6000) }).parse(body);
-      const batch = await v2BatchOf(id);
-      const v = await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } });
-      if ((v.snapshot as { kind: string }).kind !== "company_v2") throw notFound("Search");
-      await this.assertSearch(auth, v.searchId);
+      const { batch } = await v2BatchOf(auth, id);
       await prisma.$transaction(async (tx) => {
         await tx.sourcingBatch.update({
           where: { id: batch.id },
@@ -5856,9 +5896,7 @@ export function createSourcingService(
       return directory(prisma, auth.user.id, input, (d) => v2Context(auth, d), meta);
     },
     async networkCheck(auth: AuthContext, id: string, input: unknown) {
-      const batch = await v2BatchOf(id);
-      const v = await prisma.searchVersion.findUniqueOrThrow({ where: { id: batch.versionId } });
-      await this.assertSearch(auth, v.searchId);
+      const { batch } = await v2BatchOf(auth, id);
       if (!deps.network || !(await rights(prisma))?.network)
         heldBack("Mobile verification is disabled.");
       const real = await realUsage(),
@@ -6091,10 +6129,7 @@ export function createSourcingService(
       id: string,
       query: z.infer<typeof companyRunQuerySchema> = { cursor: 0, limit: 50 },
     ) {
-      const batch = await v2BatchOf(id);
-      const version = await prisma.searchVersion.findUniqueOrThrow({
-        where: { id: batch.versionId },
-      });
+      const { batch, version } = await v2BatchOf(auth, id);
       const snapshot = version.snapshot as unknown as {
         kind?: string;
         draft: CompanySearchDraft;
@@ -6106,7 +6141,6 @@ export function createSourcingService(
         requestedLimit: number;
       };
       if (snapshot.kind !== "company_v2") throw notFound("Search");
-      await this.assertSearch(auth, version.searchId);
       const search = await prisma.savedSearch.findUniqueOrThrow({
         where: { id: version.searchId },
         select: { id: true, name: true, businessLineId: true, website: true },
@@ -6185,10 +6219,7 @@ export function createSourcingService(
       meta: AuditMeta,
       now = new Date(),
     ) {
-      const batch = await v2BatchOf(id);
-      const version = await prisma.searchVersion.findUniqueOrThrow({
-        where: { id: batch.versionId },
-      });
+      const { batch, version } = await v2BatchOf(auth, id);
       const snapshot = version.snapshot as unknown as {
         kind?: string;
         draft: CompanySearchDraft;
@@ -6198,7 +6229,6 @@ export function createSourcingService(
         effectiveWebsite?: string;
       };
       if (snapshot.kind !== "company_v2") throw notFound("Search");
-      await this.assertSearch(auth, version.searchId);
       const rollout = await rolloutOf(prisma);
       // The team resolved at start decides who can receive released prospects, even when the
       // caller did not name a team in the draft.
@@ -6534,17 +6564,13 @@ export function createSourcingService(
       input: z.infer<typeof evidenceCorrectionSchema>,
       meta: AuditMeta,
     ) {
-      const batch = await v2BatchOf(id);
-      const version = await prisma.searchVersion.findUniqueOrThrow({
-        where: { id: batch.versionId },
-      });
+      const { batch, version } = await v2BatchOf(auth, id);
       const snapshot = version.snapshot as unknown as {
         kind?: string;
         websiteRule: "any" | "with" | "without";
         effectiveWebsite?: string;
       };
       if (snapshot.kind !== "company_v2") throw notFound("Search");
-      await this.assertSearch(auth, version.searchId);
       return prisma.$transaction(async (tx) => {
         await v2Lock(tx);
         const result = await tx.sourcingCompanyResult.findUnique({
@@ -7348,6 +7374,7 @@ export function createSourcingService(
     async assignmentCapacity(auth: AuthContext, userId: string, requested?: string) {
       const scope = manageScope(auth);
       if (!scope || (scope !== "all" && !scope.teamIds.length)) throw notFound("Agent");
+      const assigned = auth.user.businessLineIds ?? [];
       const person = await prisma.user.findFirst({
         where: {
           id: userId,
@@ -7356,6 +7383,7 @@ export function createSourcingService(
           isBreakGlass: false,
           ...prospectAgentFilter,
           ...(scope === "all" ? {} : { teamId: { in: scope.teamIds } }),
+          ...(scope !== "all" && assigned.length ? { businessLineIds: { hasSome: assigned } } : {}),
         },
         include: { roleRef: { select: { name: true } } },
       });
@@ -7966,7 +7994,7 @@ export function createSourcingService(
           .slice((q.page - 1) * q.pageSize, q.page * q.pageSize)
           .map((x) => x.id);
         const page = await prisma.prospect.findMany({
-          where: { id: { in: ids } },
+          where: { AND: [where, { id: { in: ids } }] },
           select: listSelect,
         });
         rows = ids.flatMap((id) => page.filter((p) => p.id === id));
@@ -8134,6 +8162,7 @@ export function createSourcingService(
               businessLineId: { not: p.businessLine.id },
               status: { notIn: ["review", "discarded"] },
               OR: ors,
+              ...(auth.user.isGuest ? { AND: [await scopeWhere(auth)] } : {}),
             },
             take: 5,
             select: {
@@ -8193,7 +8222,7 @@ export function createSourcingService(
         );
       const ownerId = auth.user.id;
       const result = await prisma.$transaction(async (tx) => {
-        return convertProspect(tx, p, ownerId, auth.user.id, meta);
+        return convertProspect(tx, p, ownerId, auth.user.id, meta, auth);
       });
       const access = await leadAccess(auth, result.leadId);
       return { ...result, canOpenLead: access.canOpen, leadOwner: access.owner };

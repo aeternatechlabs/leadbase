@@ -109,14 +109,12 @@ export function unifiedRoutes({
     handler(async (req, res) => {
       const a = authOf(req);
       const q = dayQuerySchema.parse(req.query);
-      const canViewOthers =
-        can(a.permissions, "sourcing.manage") || can(a.permissions, "sourcing.settings");
+      anyReporting(req);
+      if (a.user.isGuest && !can(a.permissions, "sourcing.work"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
       const userId = q.userId ?? q.member ?? a.user.id;
-      if (userId !== a.user.id && !canViewOthers) {
-        throw new AppError("forbidden", "You can only view your own day plan.");
-      }
       const day = q.day ?? istToday();
-      res.json(await s.unified.dayPlan(userId, day));
+      res.json(await s.unified.dayPlan(userId, day, a));
     }),
   );
 
@@ -342,13 +340,13 @@ export function unifiedRoutes({
       const input = z
         .object({ now: z.coerce.date().optional(), force: z.boolean().optional() })
         .parse(req.body ?? {});
-      res.json(
-        await s.unifiedCampaigns.dispatchBatch(String(req.params.id), {
-          now: input.now,
-          force: input.force,
-          auth: authOf(req),
-        }),
-      );
+      const auth = authOf(req);
+      if ((input.now || input.force) && !can(auth.permissions, "sourcing.settings"))
+        throw new AppError(
+          "forbidden",
+          "Sourcing settings permission is required to override the schedule.",
+        );
+      res.json(await s.unifiedCampaigns.dispatchBatch(String(req.params.id), { ...input, auth }));
     }),
   );
 

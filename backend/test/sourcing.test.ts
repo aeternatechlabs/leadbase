@@ -728,6 +728,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("assigns eligible employees whether or not their on-duty toggle is set", async () => {
+    openWorkShift();
     const a = await member("late@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
       dailyLimitOverride: 3,
@@ -747,6 +748,7 @@ describe("distribution (§11.5 step 5)", () => {
   });
 
   it("skips paused employees but not eligible employees whose on-duty toggle is off", async () => {
+    openWorkShift();
     const off = await member("off@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
       onDuty: false,

@@ -1560,23 +1560,25 @@ export function CompanyResults({ id }: { id: string }) {
           {d.counts.physical} checked · {d.counts.eligible} ready to add · {d.counts.alreadyInCrm}{" "}
           already in CRM · {d.counts.needsAction ?? d.counts.needsReview} need review ·{" "}
           {d.counts.released} added · {d.counts.excluded} skipped ·{" "}
-          <a
-            className="text-primary underline"
-            href={
-              API_URL +
-              "/api/sourcing/runs/" +
-              id +
-              "/results.csv?ids=" +
-              encodeURIComponent(
-                visible
-                  .filter((r) => !selected.size || selected.has(r.id))
-                  .map((r) => r.id)
-                  .join(","),
-              )
-            }
-          >
-            {selected.size ? "Export selected" : "Export new businesses"}
-          </a>
+          {!me.data?.user.isGuest ? (
+            <a
+              className="text-primary underline"
+              href={
+                API_URL +
+                "/api/sourcing/runs/" +
+                id +
+                "/results.csv?ids=" +
+                encodeURIComponent(
+                  visible
+                    .filter((r) => !selected.size || selected.has(r.id))
+                    .map((r) => r.id)
+                    .join(","),
+                )
+              }
+            >
+              {selected.size ? "Export selected" : "Export new businesses"}
+            </a>
+          ) : null}
         </p>
         <div className="flex flex-wrap items-center gap-2 text-13">
           <SegmentedControl label="Filter company results" className="max-w-full">

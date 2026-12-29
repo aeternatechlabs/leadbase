@@ -34,7 +34,16 @@ export async function validateGuestAccess(db: Prisma.TransactionClient, guest: G
     throw new AppError("validation_failed", "Choose valid access settings for the guest.", details);
 }
 
-const guestScopedPermissions = ["leads.read", "leads.write", "contacts.read"] as const;
+const guestScopedPermissions = [
+  "leads.read",
+  "leads.write",
+  "contacts.read",
+  "sourcing.work",
+  "sourcing.manage",
+  "dialer.use",
+  "calls.read",
+  "recordings.control",
+] as const;
 
 export function guestPermissions(permissions: PermissionMap): PermissionMap {
   const result: PermissionMap = {};
@@ -49,6 +58,22 @@ export function guestPermissions(permissions: PermissionMap): PermissionMap {
 export function guestRouteAllowed(method: string, url: string): boolean {
   const path = url.split("?", 1)[0]?.replace(/\/$/, "");
   if (!path) return false;
+  const prospect =
+    /^\/api\/sourcing\/prospects\/[a-z0-9_-]+(?:\/(call-check|call|manual-start|manual-call|convert))?$/.exec(
+      path,
+    );
+  const call = /^\/api\/dialer\/calls\/[a-z0-9_-]+(?:\/(hangup|notes|outcome|recording))?$/.exec(
+    path,
+  );
+  const search = /^\/api\/sourcing\/searches\/[a-z0-9_-]+(?:\/(archive|control))?$/.exec(path);
+  const run =
+    /^\/api\/sourcing\/runs\/[a-z0-9_-]+(?:\/(companies|release-companies|review-time|network|enrichment(?:\/preview)?|companies\/[a-z0-9_-]+\/evidence))?$/.exec(
+      path,
+    );
+  const campaign =
+    /^\/api\/unified\/campaigns\/[a-z0-9_-]+\/(pause|resume|stop|archive|activate|dispatch)$/.test(
+      path,
+    );
   if (method === "GET") {
     if (
       [
@@ -61,14 +86,64 @@ export function guestRouteAllowed(method: string, url: string): boolean {
         "/api/tasks",
         "/api/tags",
         "/api/directory/agents",
+        "/api/sourcing/agents",
+        "/api/sourcing/my-profile",
+        "/api/sourcing/prospects",
+        "/api/sourcing/manual-attempt",
+        "/api/sourcing/searches",
+        "/api/sourcing/runs",
+        "/api/sourcing/teams",
+        "/api/settings/sourcing",
+        "/api/unified/campaigns",
+        "/api/dialer/queue",
+        "/api/dialer/check",
+        "/api/dialer/prospect-queue",
+        "/api/dialer/current",
+        "/api/call-types",
+        "/api/settings/recording",
+        "/api/unified/clock",
+        "/api/unified/day-plan",
       ].includes(path)
     )
       return true;
-    return /^\/api\/(leads|contacts)\/[a-z0-9_-]+$/.test(path) && !path.endsWith("/export");
+    return (
+      (call !== null && !call[1]) ||
+      (search !== null && search[1] !== "control") ||
+      (run !== null && (!run[1] || run[1] === "companies")) ||
+      (prospect !== null &&
+        !path.endsWith("/export") &&
+        (!prospect[1] || prospect[1] === "call-check")) ||
+      /^\/api\/sourcing\/agents\/[a-z0-9_-]+\/assignment-capacity$/.test(path) ||
+      (/^\/api\/(leads|contacts)\/[a-z0-9_-]+$/.test(path) && !path.endsWith("/export"))
+    );
   }
   return (
-    (method === "PATCH" && /^\/api\/(leads|tasks)\/[a-z0-9_-]+$/.test(path)) ||
-    (method === "POST" && ["/api/leads", "/api/tasks"].includes(path)) ||
-    (method === "PUT" && path === "/api/me/duty")
+    (method === "PATCH" &&
+      (call?.[1] === "notes" || /^\/api\/(leads|tasks)\/[a-z0-9_-]+$/.test(path))) ||
+    (method === "POST" &&
+      ([
+        "/api/leads",
+        "/api/tasks",
+        "/api/sourcing/prospects/assign",
+        "/api/sourcing/get-more",
+        "/api/sourcing/my-profile/change-request",
+        "/api/sourcing/company-directory",
+        "/api/sourcing/company-searches",
+        "/api/sourcing/company-searches/preview",
+        "/api/unified/campaigns",
+        "/api/unified/campaigns/preview",
+        "/api/dialer/calls",
+      ].includes(path) ||
+        campaign ||
+        /^\/api\/unified\/campaigns\/segments\/[a-z0-9_-]+\/reset-hold$/.test(path) ||
+        search?.[1] === "archive" ||
+        search?.[1] === "control" ||
+        (run !== null && !!run[1] && run[1] !== "companies") ||
+        ["call", "manual-start", "manual-call", "convert"].includes(prospect?.[1] ?? "") ||
+        ["hangup", "outcome", "recording"].includes(call?.[1] ?? ""))) ||
+    (method === "PUT" &&
+      (path === "/api/me/duty" ||
+        /^\/api\/sourcing\/employees\/[a-z0-9_-]+\/profile$/.test(path))) ||
+    (method === "DELETE" && /^\/api\/sourcing\/manual-attempt\/[a-z0-9_-]+$/.test(path))
   );
 }

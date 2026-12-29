@@ -101,12 +101,28 @@ export function sourcingRoutes({
   r.get(
     "/settings/sourcing",
     handler(async (req, res) => {
+      const a = authOf(req);
+      if (a.user.isGuest && !can(a.permissions, "sourcing.manage"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
       anyWork(req);
+      const sourcing = await s.settings.sourcing();
+      const capabilities = await s.sourcing.capabilities(a);
       res.json({
-        sourcing: await s.settings.sourcing(),
+        sourcing: a.user.isGuest
+          ? {
+              defaultMaxPlaces: sourcing.defaultMaxPlaces,
+              defaultLineId: a.user.businessLineIds?.[0] ?? "",
+            }
+          : sourcing,
         apify: Boolean(s.integrations.apify),
         automaticCalling: await s.sourcing.automaticAvailable(),
-        capabilities: await s.sourcing.capabilities(authOf(req)),
+        capabilities: a.user.isGuest
+          ? {
+              sources: capabilities.sources,
+              networkCheck: capabilities.networkCheck,
+              addToProspects: capabilities.addToProspects,
+            }
+          : capabilities,
       });
     }),
   );
@@ -656,7 +672,7 @@ export function sourcingRoutes({
   );
   r.post(
     "/sourcing/distribute",
-    manage,
+    requirePermission("sourcing.manage", "team"),
     handler(async (_req, res) => {
       // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
       const auth = authOf(_req);
@@ -776,8 +792,8 @@ export function sourcingRoutes({
   r.get(
     "/sourcing/teams",
     requirePermission("sourcing.manage"),
-    handler(async (_req, res) => {
-      res.json({ teams: await s.sourcing.teams() });
+    handler(async (req, res) => {
+      res.json({ teams: await s.sourcing.teams(authOf(req)) });
     }),
   );
 

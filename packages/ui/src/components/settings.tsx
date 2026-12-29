@@ -12,6 +12,7 @@ export function SettingsCard({
   footer,
   children,
   className,
+  bodyClassName,
 }: {
   title: ReactNode;
   description?: ReactNode;
@@ -19,6 +20,7 @@ export function SettingsCard({
   footer?: ReactNode;
   children: ReactNode;
   className?: string;
+  bodyClassName?: string;
 }) {
   return (
     <section
@@ -37,7 +39,7 @@ export function SettingsCard({
         </div>
         {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
       </div>
-      <div className="border-t border-border">{children}</div>
+      <div className={cn("min-w-0 border-t border-border", bodyClassName)}>{children}</div>
       {footer ? (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-subtle/60 px-5 py-3">
           {footer}
