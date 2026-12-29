@@ -56,6 +56,7 @@ Every call type and every AI campaign has a **purpose**:
 
 - The switch is for admins only. It needs a recent sign-in, it is off by default, and every change is audited.
 - **"Prospect calls"** can be turned on when a 140 number is set **or** the switch is on. This replaces today's rule that requires a 140 number. Code: `backend/src/modules/crm/routes.ts:456-458`.
+- Automatic Sarvam prospect programmes require a 140 number and its matching provider connection. The ordinary-number switch does not enable these programmes.
 - The Vobiz 140 hours (09:00–21:00) apply only to calls that actually use the 140 number.
 - **Manual mode** (agents' own phones) is not affected. It still needs "Manual prospect calls".
 - Every call record stores the number and series it used. Reports show promotional calls made from ordinary numbers.
@@ -180,7 +181,7 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
 
 - **A search cell** is one line, one industry's keywords and one district. Apify gets the keywords as its search terms and "{district}, {state}, India" as `locationQuery` (the existing actor input). If Apify cannot resolve the location, the run fails and the Daily plan page shows the reason for that cell.
   - Employees whose targeting overlaps share the same cell, so the business is bought once.
-  - A cell is searched again only after **90 days**.
+  - A completed cell waits **90 days**. If a successful search reaches its requested place limit and falls short of usable stock, a later working-day plan can make one deeper search in that cell. The deeper request must fit the run cap. Duplicate and relevance checks still apply to every result.
   - A cell whose share of new unique places falls below **20%** rests for **180 days** ("exhausted").
   - Cells that produced interested prospects are bought from first.
 - **Run size:** shortage ÷ the cell's historical usable rate (0.6 when there is no history), within the per-run cap.
@@ -188,6 +189,7 @@ Times are editable in Settings → Lead sourcing. These are the defaults.
   - Runs start in parallel up to **max parallel runs** (default 3).
   - Each run checks the monthly human-sourcing budget under a lock (existing logic).
   - A run stuck in `starting` or `importing` for 10 minutes is marked failed, its held budget is released and admins are alerted (old fix A2).
+  - The worker revisits unsubmitted cells left waiting on budget or a shared run slot after 15 minutes. It recomputes demand before starting a run. Scheduled AI and email searches reserve at most $1 each.
 - **Import** keeps the existing checks: place ID, phone and domain duplicates; existing CRM contacts; suppression; closed places; no phone. It also checks for duplicates **across operations** (section 6.2).
   - Human and AI cells need a phone.
   - Email cells need a usable email instead (section 5.3); a phone is optional.

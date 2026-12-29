@@ -1672,6 +1672,7 @@ model SourcingCellHistory {
   stateCode      String
   district       String
   lastSearchedAt DateTime?
+  nextSearchPlaces Int?
   restUntil      DateTime?
   placesFound    Int       @default(0)
   uniquePlaces   Int       @default(0)

@@ -1425,6 +1425,85 @@ describe("daily planner", () => {
     });
   });
 
+  it("resumes the automatic AI search when the shared Apify balance recovers after top-up", async () => {
+    await setupPlanner(1, 10);
+    await setSourcing({ runCapUsd: 5 });
+    await prisma.aiProgramme.create({
+      data: {
+        name: "Clinic AI",
+        businessLineId: TECH,
+        targets: [{ code: "KA", districts: ["Bengaluru Urban"] }],
+        industryIds: [clinic.id],
+        dailyNew: 5,
+        active: true,
+      },
+    });
+    apifyUsed = 4.8;
+    await services.sourcing.tick(TOP_UP_AT);
+    const cell = await prisma.sourcingPlanCell.findFirstOrThrow({ where: { operation: "ai" } });
+    expect(cell.status).toBe("budget_used");
+    expect(started).toHaveLength(0);
+    await prisma.sourcingPlanCell.update({
+      where: { id: cell.id },
+      data: { updatedAt: TOP_UP_AT },
+    });
+    apifyUsed = 0;
+    const recovered = new Date(+TOP_UP_AT + 16 * 60_000);
+    await services.sourcing.tick(recovered);
+    await services.sourcing.tick(recovered);
+    expect(started).toHaveLength(1);
+    expect(started[0]?.cap).toBe(1);
+    expect(await plannerRun()).toMatchObject({ operation: "ai", requested: 10 });
+  });
+
+  it("discards a blocked human search when existing stock now fills the day", async () => {
+    await setupPlanner();
+    await setSourcing({ monthlyBudgetUsd: 0 });
+    await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
+    expect(await prisma.sourcingPlanCell.findFirstOrThrow()).toMatchObject({
+      status: "budget_used",
+    });
+    await prospects(2, TECH, {
+      stateCode: "KA",
+      district: "Bengaluru Urban",
+      industryId: clinic.id,
+      domain: null,
+    });
+    await setSourcing({ monthlyBudgetUsd: 5 });
+    await services.sourcing.planHumanDay(TOP_UP_AT, { day: PLAN_DAY });
+    expect(await prisma.sourcingPlanCell.count()).toBe(0);
+    expect(started).toHaveLength(0);
+  });
+
+  it("allows one deeper pass on a later day when a capped search left demand unfilled", async () => {
+    await setupPlanner();
+    await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
+    const first = await plannerRun();
+    expect(first.requested).toBe(5);
+    dataset = Array.from({ length: 5 }, (_, index) =>
+      place(910 + index, {
+        website: null,
+        postalCode: "560034",
+        state: "Karnataka",
+        ...(index ? { phone: null, phoneUnformatted: null } : {}),
+      }),
+    );
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.04 };
+    await services.sourcing.syncRun(remote.id, PLAN_AT);
+    expect(await prisma.sourcingCellHistory.findFirst()).toMatchObject({ nextSearchPlaces: 10 });
+    expect(started).toHaveLength(1);
+
+    const nextPlan = new Date("2026-12-26T18:31:00+05:30");
+    await services.sourcing.planHumanDay(nextPlan, { day: "2026-12-28" });
+    expect(started).toHaveLength(2);
+    expect((await plannerRun()).requested).toBe(10);
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.04 };
+    await services.sourcing.syncRun(remote.id, nextPlan);
+    expect(await prisma.sourcingCellHistory.findFirst()).toMatchObject({ nextSearchPlaces: null });
+    await services.sourcing.planHumanDay(nextPlan, { day: "2026-12-29" });
+    expect(started).toHaveLength(2);
+  });
+
   it("runs the 18:30 plan step once when the worker ticks twice", async () => {
     await setupPlanner();
     for (const key of ["topup", "distribution", "midday"])

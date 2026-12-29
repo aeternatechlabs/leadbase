@@ -49,6 +49,7 @@ export function shortageWithBuffer(shortage: number, percent: number): number {
 
 export type CellHistory = {
   lastSearchedAt: Date | null;
+  nextSearchPlaces?: number | null;
   restUntil: Date | null;
   interested: number;
   usablePlaces: number;
@@ -62,6 +63,7 @@ export function cellAvailability(
 ): "available" | "cooldown" | "exhausted" {
   if (history?.restUntil && history.restUntil > now) return "exhausted";
   if (
+    !history?.nextSearchPlaces &&
     history?.lastSearchedAt &&
     now.getTime() - history.lastSearchedAt.getTime() < cooldownDays * DAY_MS
   )
@@ -71,6 +73,25 @@ export function cellAvailability(
 
 export function shouldRestCell(uniquePlaces: number, placesFound: number, threshold = 0.2) {
   return placesFound > 0 && uniquePlaces / placesFound < threshold;
+}
+
+export function nextSearchDepth(
+  hasContinuation: boolean,
+  requested: number,
+  found: number,
+  usable: number,
+  target: number,
+  maximum: number,
+) {
+  // A result that reached the requested depth only proves coverage to that depth.
+  // Try one deeper search, and keep the cooldown when the deeper run completes.
+  return !hasContinuation &&
+    requested > 0 &&
+    found >= requested &&
+    usable < target &&
+    requested < maximum
+    ? Math.min(maximum, requested * 2)
+    : null;
 }
 
 export function usableRate(history: Pick<CellHistory, "usablePlaces" | "placesFound"> | null) {
@@ -112,6 +133,7 @@ export function buildSearchCells(
   catalogues: Map<string, Industry[]>,
   bufferPercent: number,
   availableKey: (key: string) => boolean = () => true,
+  concentrate = false,
 ): SearchCell[] {
   const cells = new Map<string, SearchCell>();
   for (const { employee, byLine } of shortages) {
@@ -142,7 +164,7 @@ export function buildSearchCells(
         );
       const target = shortageWithBuffer(shortage, bufferPercent);
       for (let index = 0; index < target; index++) {
-        const option = options[index % options.length];
+        const option = options[concentrate ? 0 : index % options.length];
         if (!option) break;
         const key = cellKey(line.lineId, option.industry.id, option.stateCode, option.district);
         const current = cells.get(key);

@@ -74,7 +74,14 @@ import {
   splitByShare,
   targetingWhere,
 } from "./allocation.js";
-import { buildSearchCells, cellAvailability, rankCells, usableRate } from "./planner.js";
+import {
+  buildSearchCells,
+  cellAvailability,
+  nextSearchDepth,
+  rankCells,
+  shouldRestCell,
+  usableRate,
+} from "./planner.js";
 import { aiCallingHours } from "../ai-calls/rules.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { backfillDistricts, districtOf } from "./districts.js";
@@ -641,6 +648,10 @@ const blockLabels = {
   webhook_not_configured: "APIFY_WEBHOOK_SECRET is not set on this server.",
 } as const;
 
+function isBudgetBlock(error: unknown) {
+  return error instanceof AppError && error.code === "conflict" && /budget/i.test(error.message);
+}
+
 export const companySearchStartSchema = companySearchDraftSchema.extend({
   quoteFingerprint: z.string().min(16).max(128),
   idempotencyKey: z.string().min(8).max(100),
@@ -968,12 +979,20 @@ export function createSourcingService(
     operation: "human" | "email" | "ai",
   ) {
     const ranked = rankCells(proposed, historyByKey);
+    await tx.sourcingPlanCell.deleteMany({
+      where: {
+        planId,
+        status: { in: ["pending", "budget_used"] },
+        runs: { none: {} },
+        cellKey: { notIn: ranked.map(({ key }) => key) },
+      },
+    });
     for (const cell of ranked) {
       const history = historyByKey.get(cell.key) ?? null;
       const availability = cellAvailability(history, now, s.areaCooldownDays);
       const requestedPlaces = Math.min(
         s.defaultMaxPlaces,
-        Math.max(1, Math.ceil(cell.target / usableRate(history))),
+        Math.max(history?.nextSearchPlaces ?? 1, Math.ceil(cell.target / usableRate(history))),
       );
       const status = availability === "available" ? "pending" : availability;
       const reason =
@@ -1008,8 +1027,21 @@ export function createSourcingService(
           requestedPlaces,
         },
       });
+      if (status === "pending")
+        await tx.sourcingPlanCell.updateMany({
+          where: { planId, cellKey: cell.key, status: "budget_used", runs: { none: {} } },
+          data: { status: "pending", reason: null },
+        });
     }
     return ranked;
+  }
+
+  async function startedCellKeys(tx: Tx, planId: string) {
+    const cells = await tx.sourcingPlanCell.findMany({
+      where: { planId, OR: [{ runs: { some: {} } }, { status: "failed" }] },
+      select: { cellKey: true },
+    });
+    return new Set(cells.map(({ cellKey }) => cellKey));
   }
   // ---------- Helpers ----------
 
@@ -5103,6 +5135,17 @@ export function createSourcingService(
       }
       // Read outside the lock: an HTTP call must not hold the database lock.
       const real = await realUsage();
+      if (
+        planner &&
+        (!real ||
+          !(Date.parse(real.cycleStart) <= +now && +now < Date.parse(real.cycleEnd)) ||
+          !Number.isFinite(real.usedUsd) ||
+          !Number.isFinite(real.maxUsd))
+      )
+        throw new AppError(
+          "conflict",
+          "Apify account budget is unavailable. Retrying after refresh.",
+        );
       const run = await prisma.$transaction(async (tx) => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.budget'))`;
         if (planner) {
@@ -5139,11 +5182,17 @@ export function createSourcingService(
           runCostMicroUsd({ ...search, maxPlaces }, s) +
           (operation === "email" ? 2000 * maxPlaces * search.searchTerms.length : 0);
         // Include contact scraping when deciding whether the entire cell fits a $1 reservation.
-        const smallCell =
-          (planner?.operation === "human" || planner?.operation === "email") &&
-          estimate(requested) <= MICRO;
+        const smallCell = planner && (operation !== "human" || estimate(requested) <= MICRO);
         const capMicro = effectiveCapMicroUsd(smallCell ? Math.min(s.runCapUsd, 1) : s.runCapUsd);
         const accounting = await spend(tx, now, real);
+        if (
+          planner &&
+          real &&
+          real.usedUsd + (accounting.heldMicro + capMicro) / MICRO > real.maxUsd
+        )
+          throw new AppError("conflict", "Apify account budget would be exceeded.", {
+            block: "cap_exceeds_budget",
+          });
         const limits = await operationSourcingLimits(tx);
         const meter =
           operation === "email"
@@ -5184,6 +5233,28 @@ export function createSourcingService(
           if (!maxPlaces)
             throw new AppError("conflict", "Email contact add-on exceeds the run budget.");
         }
+        const submittedPlaces = maxPlaces * search.searchTerms.length;
+        if (planner) {
+          const cell = await tx.sourcingPlanCell.findUniqueOrThrow({
+            where: { id: planner.cellId },
+          });
+          const history = await tx.sourcingCellHistory.findUnique({
+            where: { operation_cellKey: { operation, cellKey: cell.cellKey } },
+          });
+          if (cellAvailability(history, now, s.areaCooldownDays) !== "available")
+            throw new AppError("conflict", "This area is on cooldown.");
+          if (history?.nextSearchPlaces && submittedPlaces < history.nextSearchPlaces)
+            throw new AppError("conflict", "The deeper search exceeds the per-run charge cap.", {
+              block: "planner_depth_cap",
+            });
+          const overlapping = await tx.sourcingRun.count({
+            where: { searchId, status: { in: ["starting", "running", "importing", "uncertain"] } },
+          });
+          if (overlapping)
+            throw new AppError("conflict", "A search for this area is already in progress.", {
+              block: "planner_parallel_limit",
+            });
+        }
         await ledger(tx, capMicro, now, operation);
         const created = await tx.sourcingRun.create({
           data: {
@@ -5199,6 +5270,7 @@ export function createSourcingService(
             planCellId: planner?.cellId,
             retryOfId: planner?.retryOfId,
             retryCount: planner?.retryCount ?? 0,
+            requested: planner ? submittedPlaces : 0,
             createdAt: now,
             // "Run now" waits for review before its prospects go out; automated runs do not.
             review: trigger === "manual" ? "pending" : null,
@@ -5490,36 +5562,54 @@ export function createSourcingService(
             0,
             counts.placesFound - counts.duplicates - counts.workedByAnotherOperation,
           );
-          const exhausted =
-            counts.placesFound > 0 && unique / counts.placesFound < s.exhaustionPercent / 100;
+          const exhausted = shouldRestCell(unique, counts.placesFound, s.exhaustionPercent / 100);
           const usable = await tx.prospect.count({
             where: { runId: run.id, operation: run.operation, status: "pool" },
           });
-          await tx.sourcingCellHistory.upsert({
-            where: { operation_cellKey: { operation: run.operation, cellKey: cell.cellKey } },
-            create: {
-              operation: run.operation,
-              cellKey: cell.cellKey,
-              businessLineId: cell.businessLineId,
-              industryId: cell.industryId,
-              stateCode: cell.stateCode,
-              district: cell.district,
-              lastSearchedAt: now,
-              restUntil: exhausted ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS) : null,
-              placesFound: counts.placesFound,
-              uniquePlaces: unique,
-              usablePlaces: usable,
-            },
-            update: {
-              lastSearchedAt: now,
-              restUntil: exhausted
-                ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
-                : undefined,
-              placesFound: { increment: counts.placesFound },
-              uniquePlaces: { increment: unique },
-              usablePlaces: { increment: usable },
-            },
+          const historyKey = { operation: run.operation, cellKey: cell.cellKey };
+          const prior = await tx.sourcingCellHistory.findUnique({
+            where: { operation_cellKey: historyKey },
           });
+          const continuation =
+            final === "succeeded" && !exhausted
+              ? nextSearchDepth(
+                  Boolean(prior?.nextSearchPlaces),
+                  run.requested,
+                  counts.placesFound,
+                  usable,
+                  cell.targetPlaces,
+                  s.defaultMaxPlaces,
+                )
+              : null;
+          if (final === "succeeded" || counts.placesFound > 0)
+            await tx.sourcingCellHistory.upsert({
+              where: { operation_cellKey: historyKey },
+              create: {
+                ...historyKey,
+                businessLineId: cell.businessLineId,
+                industryId: cell.industryId,
+                stateCode: cell.stateCode,
+                district: cell.district,
+                lastSearchedAt: final === "succeeded" ? now : null,
+                nextSearchPlaces: continuation,
+                restUntil: exhausted
+                  ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
+                  : null,
+                placesFound: counts.placesFound,
+                uniquePlaces: unique,
+                usablePlaces: usable,
+              },
+              update: {
+                lastSearchedAt: final === "succeeded" ? now : undefined,
+                nextSearchPlaces: final === "succeeded" || exhausted ? continuation : undefined,
+                restUntil: exhausted
+                  ? new Date(now.getTime() + s.exhaustionRestDays * DAY_MS)
+                  : undefined,
+                placesFound: { increment: counts.placesFound },
+                uniquePlaces: { increment: unique },
+                usablePlaces: { increment: usable },
+              },
+            });
           const cellStatus =
             final === "succeeded"
               ? usable < cell.targetPlaces
@@ -5544,16 +5634,17 @@ export function createSourcingService(
       if (cell) {
         const planDay = (await prisma.sourcingDailyPlan.findUnique({ where: { id: cell.planId } }))
           ?.day;
-        await (
-          run.operation === "ai" && planDay
-            ? this.planAiDay(planDay, now)
-            : run.operation === "email" && planDay
-              ? this.planEmailDay(planDay, now)
-              : this.planHumanDay(now, { day: planDay })
-        ).catch(async (err: unknown) => {
-          logger.warn({ err, planId: cell.planId }, "planner continuation failed");
-          await refreshPlanState(cell.planId);
-        });
+        if (!planDay || planDay >= istDay(now))
+          await (
+            run.operation === "ai" && planDay
+              ? this.planAiDay(planDay, now)
+              : run.operation === "email" && planDay
+                ? this.planEmailDay(planDay, now)
+                : this.planHumanDay(now, { day: planDay })
+          ).catch(async (err: unknown) => {
+            logger.warn({ err, planId: cell.planId }, "planner continuation failed");
+            await refreshPlanState(cell.planId);
+          });
       }
       await budgetAlerts(now);
       // A reviewed manual run goes out only when someone releases it.
@@ -8469,8 +8560,8 @@ export function createSourcingService(
             cellId: cell.id,
             operation: cell.operation as "human" | "email" | "ai",
           });
-          await prisma.sourcingPlanCell.update({
-            where: { id: cell.id },
+          await prisma.sourcingPlanCell.updateMany({
+            where: { id: cell.id, status: "starting" },
             data: { status: "running" },
           });
           started++;
@@ -8486,13 +8577,17 @@ export function createSourcingService(
             });
             break;
           }
-          const budgetUsed =
-            error instanceof AppError && error.code === "conflict" && /budget/i.test(error.message);
+          if (block === "planner_depth_cap")
+            await prisma.sourcingCellHistory.updateMany({
+              where: { operation: cell.operation, cellKey: cell.cellKey },
+              data: { nextSearchPlaces: null },
+            });
+          const budgetUsed = isBudgetBlock(error);
           await prisma.sourcingPlanCell.update({
             where: { id: cell.id },
             data: {
               status: budgetUsed ? "budget_used" : "failed",
-              reason: budgetUsed ? "Monthly sourcing budget used up" : apifyErrorMessage(error),
+              reason: apifyErrorMessage(error),
             },
           });
           if (budgetUsed) break;
@@ -8589,23 +8684,18 @@ export function createSourcingService(
               h,
             ]),
           );
+          const started = await startedCellKeys(tx, plan.id);
           const cells = buildSearchCells(
             demand,
             catalogues,
             s.planningBufferPercent,
             (key) =>
+              !started.has(`ai:${key}`) &&
               cellAvailability(history.get(`ai:${key}`) ?? null, now, s.areaCooldownDays) ===
-              "available",
+                "available",
+            true,
           );
           for (const cell of cells) cell.key = `ai:${cell.key}`;
-          await tx.sourcingPlanCell.deleteMany({
-            where: {
-              planId: plan.id,
-              status: "pending",
-              runs: { none: {} },
-              cellKey: { notIn: cells.map((cell) => cell.key) },
-            },
-          });
           await saveCells(tx, plan.id, cells, history, s, now, "ai");
           return plan.id;
         },
@@ -8650,21 +8740,39 @@ export function createSourcingService(
             domain: { not: null },
           },
         });
-        const blocked = new Set(
+        const suppressions = await tx.suppression.findMany({
+          where: {
+            OR: [
+              { emailKey: { in: pool.flatMap((p) => (p.emailKey ? [p.emailKey] : [])) } },
+              { e164: { in: pool.flatMap((p) => (p.e164 ? [p.e164] : [])) } },
+            ],
+            channels: { has: "email" },
+          },
+          select: { emailKey: true, e164: true },
+        });
+        const blocked = new Set(suppressions.map((row) => row.emailKey));
+        const blockedPhones = new Set(suppressions.flatMap((row) => (row.e164 ? [row.e164] : [])));
+        const priorAddresses = await tx.coldSequence.findMany({
+          where: { address: { in: pool.flatMap((p) => (p.emailKey ? [p.emailKey] : [])) } },
+          select: { address: true },
+        });
+        for (const { address } of priorAddresses) blocked.add(address);
+        const newToday = new Map(
           (
-            await tx.suppression.findMany({
+            await tx.coldSequence.groupBy({
+              by: ["campaignId"],
               where: {
-                emailKey: { in: pool.flatMap((p) => (p.emailKey ? [p.emailKey] : [])) },
-                channels: { has: "email" },
+                campaignId: { in: campaigns.map(({ id }) => id) },
+                startedAt: { gte: istDayStart(day), lt: istNextDayStart(day) },
               },
-              select: { emailKey: true },
+              _count: { _all: true },
             })
-          ).map((r) => r.emailKey),
+          ).map(({ campaignId, _count }) => [campaignId, _count._all]),
         );
         const reserved = new Set<string>();
         // Reserve a matching address once even where campaign targets overlap.
         const demand = campaigns.map((c) => {
-          let need = c.dailyNew;
+          let need = Math.max(0, c.dailyNew - (newToday.get(c.id) ?? 0));
           if (!catalogues.has(c.businessLineId)) need = 0;
           for (const p of pool) {
             if (!need) break;
@@ -8673,7 +8781,8 @@ export function createSourcingService(
               reserved.has(p.emailKey) ||
               !matches(p, c) ||
               !eligibleEmail(p.emailKey, p.domain, cfg.namedAllowed, now) ||
-              blocked.has(p.emailKey)
+              blocked.has(p.emailKey) ||
+              (p.e164 && blockedPhones.has(p.e164))
             )
               continue;
             reserved.add(p.emailKey);
@@ -8697,23 +8806,18 @@ export function createSourcingService(
             h,
           ]),
         );
+        const started = await startedCellKeys(tx, plan.id);
         const cells = buildSearchCells(
           demand,
           catalogues,
           s.planningBufferPercent,
           (key) =>
+            !started.has("email:" + key) &&
             cellAvailability(history.get("email:" + key) ?? null, now, s.areaCooldownDays) ===
-            "available",
+              "available",
+          true,
         );
         for (const cell of cells) cell.key = "email:" + cell.key;
-        await tx.sourcingPlanCell.deleteMany({
-          where: {
-            planId: plan.id,
-            status: "pending",
-            runs: { none: {} },
-            cellKey: { notIn: cells.map((c) => c.key) },
-          },
-        });
         await saveCells(tx, plan.id, cells, history, s, now, "email");
         return plan.id;
       });
@@ -8880,9 +8984,11 @@ export function createSourcingService(
             where: { operation: "human" },
           });
           const historyByKey = new Map(histories.map((history) => [history.cellKey, history]));
+          const started = await startedCellKeys(tx, plan.id);
           const availableCell = (key: string) =>
+            !started.has(key) &&
             cellAvailability(historyByKey.get(key) ?? null, now, s.areaCooldownDays) ===
-            "available";
+              "available";
           const proposed = buildSearchCells(
             shortages
               .filter((item) => item.shortage > 0)
@@ -9158,7 +9264,10 @@ export function createSourcingService(
               },
             },
           },
-          data: { status: "failed", reason: apifyErrorMessage(error) },
+          data: {
+            status: isBudgetBlock(error) ? "budget_used" : "failed",
+            reason: apifyErrorMessage(error),
+          },
         });
         throw error;
       }
@@ -9219,33 +9328,111 @@ export function createSourcingService(
       const working = isWorkingDay(hours, now);
       await this.pollRuns(now);
 
-      // 18:30 on the previous working day: freeze tomorrow's employee demand and start cells.
-      if (working && time >= s.planTime && !(await doneToday("sourcing.done.plan", day))) {
-        const target = nextWorkingDay(
-          istDate(istNextDayStart(day)),
-          hours.outbound.days,
-          hours.holidays,
-        );
-        if (target) {
-          await this.planEmailDay(target, now);
-          await this.planHumanDay(now, { day: target });
+      const runSteps = async (key: string, steps: (() => Promise<unknown>)[]) => {
+        const errors: unknown[] = [];
+        for (const step of steps) {
+          try {
+            await step();
+          } catch (err) {
+            errors.push(err);
+          }
         }
-        const aiHours = aiCallingHours(hours, await settings.aiCalls());
-        const aiDay = nextWorkingDay(
-          istDate(istNextDayStart(day)),
-          aiHours.outbound.days,
-          aiHours.holidays,
-        );
-        if (aiDay) await this.planAiDay(aiDay, now);
-        await markDone("sourcing.done.plan", day);
+        if (errors.length) {
+          logger.warn({ errors, key }, "Daily sourcing step will retry on the next tick");
+          return;
+        }
+        await markDone(key, day);
+      };
+
+      // 18:30 on the previous working day: freeze tomorrow's employee demand and start cells.
+      if (time >= s.planTime && !(await doneToday("sourcing.done.plan", day))) {
+        const tomorrow = istDate(istNextDayStart(day));
+        await runSteps("sourcing.done.plan", [
+          async () => {
+            const cfg = await prisma.coldEmailSettings.findUnique({
+              where: { id: "email" },
+              select: { weekdays: true },
+            });
+            const target = cfg && nextWorkingDay(tomorrow, cfg.weekdays, hours.holidays);
+            if (target) await this.planEmailDay(target, now);
+          },
+          async () => {
+            const effective = aiCallingHours(hours, await settings.aiCalls());
+            const target = nextWorkingDay(tomorrow, effective.outbound.days, effective.holidays);
+            if (target) await this.planAiDay(target, now);
+          },
+          async () => {
+            const target = nextWorkingDay(tomorrow, hours.outbound.days, hours.holidays);
+            if (working && target) await this.planHumanDay(now, { day: target });
+          },
+        ]);
       }
 
       // 07:00: recompute from live pool/profile facts and retry each failed run at most once.
-      if (working && time >= s.topUpTime && !(await doneToday("sourcing.done.topup", day))) {
-        await this.planEmailDay(day, now, true);
-        await this.planAiDay(day, now, true);
-        await this.planHumanDay(now, { day, retryFailed: true });
-        await markDone("sourcing.done.topup", day);
+      if (time >= s.topUpTime && !(await doneToday("sourcing.done.topup", day))) {
+        await runSteps("sourcing.done.topup", [
+          () => this.planEmailDay(day, now, true),
+          () => this.planAiDay(day, now, true),
+          async () => {
+            if (working) await this.planHumanDay(now, { day, retryFailed: true });
+          },
+        ]);
+      }
+
+      // Credits and shared run slots can recover between the fixed planning times.
+      const resumeBefore = new Date(+now - 15 * 60_000);
+      const resumable = await prisma.sourcingDailyPlan.findMany({
+        where: {
+          day: { gte: day },
+          cells: {
+            some: {
+              updatedAt: { lte: resumeBefore },
+              OR: [
+                { status: { in: ["pending", "budget_used", "starting"] }, runs: { none: {} } },
+                {
+                  status: "budget_used",
+                  runs: {
+                    some: { status: { in: ["failed", "timed_out", "refused"] }, retryCount: 0 },
+                    none: { retryCount: { gt: 0 } },
+                  },
+                },
+              ],
+            },
+          },
+        },
+        orderBy: [{ day: "asc" }, { operation: "asc" }],
+        select: { id: true, day: true, operation: true },
+      });
+      for (const plan of resumable) {
+        // Leave tomorrow's plan eligible overnight. Today's work expires when its window ends.
+        if (plan.day === day) {
+          if (time < s.topUpTime) continue;
+          if (plan.operation === "email") {
+            const config = await prisma.coldEmailSettings.findUnique({ where: { id: "email" } });
+            if (!config || istMinutes(now) >= config.endMinute) continue;
+          } else {
+            const effective =
+              plan.operation === "ai" ? aiCallingHours(hours, await settings.aiCalls()) : hours;
+            if (time >= effective.outbound.end) continue;
+          }
+        }
+        try {
+          await prisma.sourcingPlanCell.updateMany({
+            where: {
+              planId: plan.id,
+              status: "starting",
+              updatedAt: { lte: resumeBefore },
+              runs: { none: {} },
+            },
+            data: { status: "pending", reason: null },
+          });
+          if (plan.operation === "email") await this.planEmailDay(plan.day, now, true);
+          else if (plan.operation === "ai") await this.planAiDay(plan.day, now, true);
+          else if (working || plan.day !== day)
+            await this.planHumanDay(now, { day: plan.day, retryFailed: true });
+        } catch (err) {
+          logger.warn({ err, planId: plan.id }, "Daily sourcing continuation will retry");
+        }
       }
 
       // Recycle once at 09:00, then refill again when a human planner run adds stock for today.

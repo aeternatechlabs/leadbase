@@ -427,12 +427,12 @@ export function createAiCallService(
   }
 
   async function callerFor(programme: boolean, sarvam: SarvamClient) {
-    const [numbers, compliance] = await Promise.all([settings.numbers(), settings.compliance()]);
+    const numbers = await settings.numbers();
     const choice = chooseCallerNumber({
       purpose: programme ? "promotional" : "service",
       ordinary: sarvam.agentNumber ?? null,
       number140: numbers.sarvam140,
-      ordinaryAllowed: compliance.ordinaryUntil140,
+      ordinaryAllowed: false,
     });
     return {
       choice,
@@ -679,6 +679,8 @@ export function createAiCallService(
       if (!deps.sarvam) return;
       const ctx = await checkContext(now);
       if (istMinutes(now) < 600 || !ctx.withinHours) return;
+      const { choice, connectionId } = await callerFor(true, deps.sarvam);
+      if (!choice.callerId || !connectionId) return;
       const day = istDate(now);
       const programmes = await prisma.aiProgramme.findMany({
         where: { active: true, businessLine: { active: true } },
@@ -762,14 +764,14 @@ export function createAiCallService(
                 nextAttemptAt: waiting ? due : null,
               });
             }
+            if (!candidates.length) return;
             await tx.campaign.create({
               data: {
                 name: programme.name,
                 programmeId: programme.id,
                 programmeDay: day,
                 purpose: "promotional",
-                status: candidates.length ? "launch_pending" : "ended",
-                endedAt: candidates.length ? null : now,
+                status: "launch_pending",
                 callList: {
                   create: {
                     source: "programme",
