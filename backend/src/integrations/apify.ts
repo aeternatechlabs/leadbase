@@ -55,7 +55,12 @@ export type ApifyClient = {
   deleteDataset?(id: string): Promise<void>;
   datasetItems(datasetId: string, limit: number, offset?: number): Promise<unknown[]>;
   /** Cheap authenticated read, for Settings → Integrations and the input check. */
-  me(): Promise<{ username: string; plan: string }>;
+  me(): Promise<{
+    username: string;
+    plan: string;
+    accountId?: string;
+    monthlyUsageCreditsUsd?: number;
+  }>;
   /**
    * The account's real usage in its current billing cycle (GET /v2/users/me/limits), which
    * includes runs started outside Leadbase or from another server on the same account.
@@ -207,9 +212,18 @@ export function createApifyClient(token: string): ApifyClient {
 
     async me() {
       const res = (await call("/users/me")) as {
-        data: { username?: string; plan?: { id?: string } };
+        data: {
+          id?: string;
+          username?: string;
+          plan?: { id?: string; monthlyUsageCreditsUsd?: number };
+        };
       };
-      return { username: res.data.username ?? "", plan: res.data.plan?.id ?? "" };
+      return {
+        username: res.data.username ?? "",
+        plan: res.data.plan?.id ?? "",
+        accountId: res.data.id,
+        monthlyUsageCreditsUsd: res.data.plan?.monthlyUsageCreditsUsd,
+      };
     },
 
     async limits() {

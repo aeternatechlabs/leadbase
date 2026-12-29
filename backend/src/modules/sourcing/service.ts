@@ -78,7 +78,12 @@ import { buildSearchCells, cellAvailability, rankCells, usableRate } from "./pla
 import { aiCallingHours } from "../ai-calls/rules.js";
 import { followUpWhere, ownedStatuses, retryWhere, untouchedWhere } from "./definitions.js";
 import { backfillDistricts, districtOf } from "./districts.js";
-import { applyTransition, closeOwnership, TransitionError } from "./unified/transitions.js";
+import {
+  applyTransition,
+  assignPoolProspects,
+  closeOwnership,
+  TransitionError,
+} from "./unified/transitions.js";
 import {
   companySearchDraftSchema,
   COMPANY_LIMIT_MAX,
@@ -1494,6 +1499,24 @@ export function createSourcingService(
     const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
     if (!room) return [];
     const rules = await lineRules(tx);
+    // Exclude these before taking each target's stock window so blocked older rows do not hide
+    // suitable stock farther down the pool. Existing cross-line work keeps its owners.
+    const blockedPhones = (
+      await tx.$queryRaw<{ e164: string }[]>`
+        SELECT DISTINCT pool.e164
+        FROM prospects AS pool
+        WHERE pool.operation = 'human' AND pool.status = 'pool' AND pool.e164 IS NOT NULL
+          AND (
+            EXISTS (
+              SELECT 1 FROM suppressions
+              WHERE e164 = pool.e164 AND 'call' = ANY(channels)
+            ) OR EXISTS (
+              SELECT 1 FROM prospects AS work
+              WHERE work.e164 = pool.e164 AND work.status IN ('assigned', 'retry', 'follow_up')
+            )
+          )
+      `
+    ).map(({ e164 }) => e164);
     const rows = (
       await Promise.all(
         agents.flatMap((agent) =>
@@ -1504,7 +1527,7 @@ export function createSourcingService(
                     operation: "human",
                     status: "pool",
                     candidateId: null,
-                    e164: { not: null },
+                    e164: { not: null, notIn: blockedPhones },
                     businessLineId: line.lineId,
                     OR: [
                       { strictTeamId: null },
@@ -1520,6 +1543,7 @@ export function createSourcingService(
                   take: Math.min(room, 5_000),
                   select: {
                     id: true,
+                    e164: true,
                     businessLineId: true,
                     strictTeamId: true,
                     recycled: true,
@@ -3970,6 +3994,36 @@ export function createSourcingService(
       };
     },
     checkBudgetAlerts: (now = new Date()) => budgetAlerts(now),
+    async apifyCreditBudget(now: Date) {
+      if (!deps.apify) return null;
+      try {
+        const [account, usage] = await Promise.all([deps.apify.me(), deps.apify.limits()]);
+        const creditUsd = account.monthlyUsageCreditsUsd ?? 0;
+        const cycleStart = Date.parse(usage.cycleStart);
+        if (
+          !account.accountId ||
+          !Number.isFinite(creditUsd) ||
+          creditUsd <= 0 ||
+          !Number.isFinite(usage.usedUsd) ||
+          !(cycleStart <= +now && +now < Date.parse(usage.cycleEnd))
+        )
+          return null;
+        // Apify credits are included by the plan. Its hard spending limit can be higher.
+        const used = Math.round(usage.usedUsd * MICRO);
+        const credits = Math.round(creditUsd * MICRO);
+        const level = used >= credits ? 100 : used >= 0.8 * credits ? 80 : 0;
+        return {
+          accountId: account.accountId,
+          cycleStart,
+          level,
+          usedUsd: usage.usedUsd,
+          creditUsd,
+        };
+      } catch (err) {
+        logger.warn({ err }, "Apify plan credit usage could not be checked");
+        return null;
+      }
+    },
 
     // ---------- Business lines and agents ----------
 
@@ -5047,7 +5101,6 @@ export function createSourcingService(
         await budgetAlerts(now);
         return runView(result);
       }
-      const capMicro = effectiveCapMicroUsd(s.runCapUsd);
       // Read outside the lock: an HTTP call must not hold the database lock.
       const real = await realUsage();
       const run = await prisma.$transaction(async (tx) => {
@@ -5080,8 +5133,15 @@ export function createSourcingService(
         if (!search) throw notFound("Search");
         if (!search.areas.length) throw new AppError("conflict", "Add an area to this search.");
         if (search.versionId) heldBack("Reload campaign.");
-        const accounting = await spend(tx, now, real);
         const operation = planner?.operation ?? "human";
+        // Small human planner cells can reserve $1 without lowering other runs' configured cap.
+        const smallHumanCell =
+          planner?.operation === "human" &&
+          runCostMicroUsd({ ...search, maxPlaces: placesPerTerm(search) }, s) <= MICRO;
+        const capMicro = effectiveCapMicroUsd(
+          smallHumanCell ? Math.min(s.runCapUsd, 1) : s.runCapUsd,
+        );
+        const accounting = await spend(tx, now, real);
         const limits = await operationSourcingLimits(tx);
         const meter =
           operation === "email"
@@ -5102,10 +5162,10 @@ export function createSourcingService(
           now,
           accounting.heldMicro / MICRO,
         );
-        const block = runBlock(
-          meter,
-          operation === "human" ? s : { ...s, monthlyBudgetUsd: limits[operation] },
-        );
+        const block = runBlock(meter, {
+          monthlyBudgetUsd: operation === "human" ? s.monthlyBudgetUsd : limits[operation],
+          runCapUsd: capMicro / MICRO,
+        });
         if (block) throw new AppError("conflict", blockLabels[block], { block });
         const at = refillAreaName ? search.areas.indexOf(refillAreaName) : -1;
         const index = at >= 0 ? at : search.nextAreaIndex % search.areas.length;
@@ -5148,6 +5208,7 @@ export function createSourcingService(
         });
         return { ...created, sizedMaxPlaces: maxPlaces };
       });
+      const capMicro = run.capMicroUsd;
       let started: Awaited<ReturnType<typeof apify.startRun>>;
       // Once the provider request may be sent, a crash can no longer prove there was no charge.
       const submitting = await prisma.sourcingRun.updateMany({
@@ -7198,38 +7259,44 @@ export function createSourcingService(
         );
       }
       if (opts.strictOnly) return { assigned: strictAssigned };
-      const result = await prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
-        const agents = await eligibleAgents(tx, s, now, day, opts.teamId);
-        const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
-        if (!room) return 0;
-        const pool = await humanPool(tx, agents);
-        const last = await tx.setting.findUnique({ where: { key: "sourcing.rr.last" } });
-        const plan = planDistribution(
-          agents,
-          pool,
-          typeof last?.value === "string" ? last.value : null,
-        );
-        const byAgent = new Map<string, string[]>();
-        for (const [pid, aid] of plan) byAgent.set(aid, [...(byAgent.get(aid) ?? []), pid]);
-        for (const [aid, pids] of byAgent)
-          await assignTo(tx, pids, aid, "distribution", null, now, day);
-        const lastAgent = [...plan.values()].at(-1);
-        if (lastAgent)
-          await tx.setting.upsert({
-            where: { key: "sourcing.rr.last" },
-            create: { key: "sourcing.rr.last", value: lastAgent },
-            update: { value: lastAgent },
-          });
-        for (const [aid, pids] of byAgent)
-          await notifications.notify(tx, {
-            userId: aid,
-            kind: "sourcing",
-            title: `${String(pids.length)} new prospect${pids.length === 1 ? "" : "s"} to call`,
-            link: "/sourcing/prospects/?view=mine",
-          });
-        return plan.size;
-      });
+      const result = await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('sourcing.distribute'))`;
+          const agents = await eligibleAgents(tx, s, now, day, opts.teamId);
+          const room = agents.reduce((sum, agent) => sum + agent.limit, 0);
+          if (!room) return 0;
+          const pool = await humanPool(tx, agents);
+          const last = await tx.setting.findUnique({ where: { key: "sourcing.rr.last" } });
+          const plan = planDistribution(
+            agents,
+            pool,
+            typeof last?.value === "string" ? last.value : null,
+          );
+          const byAgent = new Map<string, string[]>();
+          for (const [pid, aid] of plan) byAgent.set(aid, [...(byAgent.get(aid) ?? []), pid]);
+          const issued = new Set<string>();
+          for (const [aid, pids] of byAgent) {
+            const assigned = await assignPoolProspects(tx, pids, aid, now, day);
+            if (!assigned.length) continue;
+            for (const id of assigned) issued.add(id);
+            await notifications.notify(tx, {
+              userId: aid,
+              kind: "sourcing",
+              title: `${String(assigned.length)} new prospect${assigned.length === 1 ? "" : "s"} to call`,
+              link: "/sourcing/prospects/?view=mine",
+            });
+          }
+          const lastAgent = [...plan].findLast(([id]) => issued.has(id))?.[1];
+          if (lastAgent)
+            await tx.setting.upsert({
+              where: { key: "sourcing.rr.last" },
+              create: { key: "sourcing.rr.last", value: lastAgent },
+              update: { value: lastAgent },
+            });
+          return issued.size;
+        },
+        { timeout: 30_000 },
+      );
       return { assigned: result + strictAssigned };
     },
 
@@ -8740,13 +8807,20 @@ export function createSourcingService(
                   assigned.filter((prospect) => prospect.businessLineId === share.lineId).length,
               ),
             }));
-            let remaining = shortage - quotaLeft.reduce((sum, item) => sum + item.left, 0);
+            const quotaShortage = quotaLeft.reduce((sum, item) => sum + item.left, 0);
+            const remaining = shortage - quotaShortage;
             if (remaining > 0) {
               const extra = splitByShare(remaining, agent.profile.shares);
               for (const item of quotaLeft) item.left += extra.get(item.lineId) ?? 0;
-              remaining = 0;
             }
-            const byLine = new Map(quotaLeft.map((item) => [item.lineId, item.left]));
+            // Other lines' eligible stock can already have filled part of these quotas.
+            const byLine =
+              remaining < 0
+                ? splitByShare(
+                    shortage,
+                    quotaLeft.map(({ lineId, left }) => ({ lineId, share: left })),
+                  )
+                : new Map(quotaLeft.map(({ lineId, left }) => [lineId, left]));
             const preAssigned = agent.workload.used.size;
             const carryover = Math.max(0, agent.workload.open - preAssigned);
             return {
@@ -9175,15 +9249,28 @@ export function createSourcingService(
         await markDone("sourcing.done.topup", day);
       }
 
-      // 09:00: recycling must finish before the same fair-round assignment used by the dry run.
-      if (
-        working &&
-        time >= s.distributionTime &&
-        !(await doneToday("sourcing.done.distribution", day))
-      ) {
-        await this.recycle(now);
-        await this.distribute(now);
-        await markDone("sourcing.done.distribution", day);
+      // Recycle once at 09:00, then refill again when a human planner run adds stock for today.
+      // Record the observed import count only after distribution succeeds so the worker can retry.
+      if (working && time >= s.distributionTime) {
+        const key = "sourcing.done.distribution";
+        const marker = (await prisma.setting.findUnique({ where: { key } }))?.value;
+        const checkpoint = z
+          .object({ day: z.string(), importedRuns: z.number() })
+          .safeParse(marker).data;
+        const recycled = marker === day || checkpoint?.day === day;
+        const importedRuns = await prisma.sourcingRun.count({
+          where: { operation: "human", created: { gt: 0 }, planCell: { plan: { day } } },
+        });
+        if (!recycled || importedRuns > (checkpoint?.importedRuns ?? 0)) {
+          if (!recycled) await this.recycle(now);
+          await this.distribute(now);
+          const value = { day, importedRuns };
+          await prisma.setting.upsert({
+            where: { key },
+            create: { key, value },
+            update: { value },
+          });
+        }
       }
 
       // 12:30: top up only while the human pool is below today's configured buffer.

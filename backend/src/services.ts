@@ -157,9 +157,9 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
       if (integrations.meta) await templates.sync();
     },
     budgetToday: () => budget.today(),
-    budgetCheck: async () => {
-      await budget.check();
-      for (const { day, level, label, provider } of await budget.alertedDaily()) {
+    budgetCheck: async (now) => {
+      await budget.check(now);
+      for (const { day, level, label, provider } of await budget.alertedDaily(now)) {
         await operations.alertAdmins(
           `${provider}.budget.${day}.${level}`,
           `${label} reached ${level}% of the daily budget`,
@@ -167,9 +167,9 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
           false,
         );
       }
-      const human = await sourcing.checkBudgetAlerts();
-      const email = await sourcing.emailBudget();
-      const ai = await sourcing.aiBudget();
+      const human = await sourcing.checkBudgetAlerts(now);
+      const email = await sourcing.emailBudget(now);
+      const ai = await sourcing.aiBudget(now);
       for (const [operation, label, entry, level] of [
         ["human", "Human", human, human.level],
         [
@@ -197,6 +197,15 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
               ".",
             operation !== "human",
           );
+      }
+      const credits = await sourcing.apifyCreditBudget(now);
+      if (credits?.level) {
+        const { accountId, cycleStart, creditUsd, usedUsd, level } = credits;
+        await operations.alertAdmins(
+          `apify.credits.${accountId}.${cycleStart}.${level}`,
+          `Apify plan credits reached ${level}%`,
+          `Apify reports $${usedUsd.toFixed(2)} used of $${creditUsd.toFixed(2)} in included plan credits this billing cycle.`,
+        );
       }
     },
     healthChecks: [

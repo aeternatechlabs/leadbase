@@ -387,6 +387,31 @@ describe("distribution (§11.5 step 5)", () => {
     const short = planDistribution(two, [...pool.slice(0, 10), p("s0", "study"), p("s1", "study")]);
     expect([lineOf(short, "s"), lineOf(short, "t")]).toEqual([2, 8]);
   });
+
+  it("uses the employee's line priority for unused quota when several lines have stock", () => {
+    const employee = {
+      id: "a",
+      lines: ["tech", "study", "payroll"],
+      untouched: 0,
+      limit: 4,
+      quotas: new Map([
+        ["tech", 1],
+        ["study", 2],
+        ["payroll", 1],
+      ]),
+    };
+    const plan = planDistribution(
+      [employee],
+      [
+        p("p1", "payroll"),
+        p("p2", "payroll"),
+        p("p3", "payroll"),
+        p("t1", "tech"),
+        p("t2", "tech"),
+      ],
+    );
+    expect([...plan.keys()]).toEqual(["p1", "t1", "t2", "p2"]);
+  });
 });
 
 describe("working days (owner decision, 11 Dec 2026)", () => {

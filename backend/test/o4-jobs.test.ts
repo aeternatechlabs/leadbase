@@ -1,7 +1,9 @@
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { enqueueMissedSchedules, type JobName } from "../src/lib/queue.js";
+import { noIntegrations } from "../src/integrations/index.js";
 import { createMemoryStore } from "../src/integrations/r2.js";
 import { createOperationsService } from "../src/modules/operations/service.js";
+import { defaultSourcing } from "../src/modules/settings/schema.js";
 import { createServices } from "../src/services.js";
 import { memoryMailer, nullQueue, resetDatabase, silentLogger, testPrisma } from "./helpers.js";
 
@@ -18,6 +20,90 @@ beforeEach(async () => resetDatabase(prisma));
 afterAll(async () => prisma.$disconnect());
 
 describe("O4 durable operational jobs", () => {
+  it("alerts independently for Apify plan credits and the CRM budget, once per threshold and cycle", async () => {
+    await user("admin@aeternatechlabs.com");
+    await prisma.setting.create({
+      data: { key: "sourcing", value: { ...defaultSourcing, monthlyBudgetUsd: 100 } },
+    });
+    const day = "2026-12-29";
+    const ledger = await prisma.budgetLedger.create({
+      data: { provider: "apify", day, amount: 79_000_000n },
+    });
+    const mailer = memoryMailer();
+    let providerUsedUsd = 3.99;
+    let providerUnavailable = false;
+    let cycleStart = "2026-12-13T00:00:00Z";
+    let cycleEnd = "2027-01-13T00:00:00Z";
+    const unexpectedProviderCall = () =>
+      Promise.reject(new Error("Budget monitoring must not start or fetch a sourcing run"));
+    const services = createServices(prisma, {
+      mailer,
+      integrations: {
+        ...noIntegrations(),
+        apify: {
+          startRun: unexpectedProviderCall,
+          getRun: unexpectedProviderCall,
+          datasetItems: unexpectedProviderCall,
+          me: () =>
+            Promise.resolve({
+              username: "fixture",
+              plan: "FREE",
+              accountId: "apify-account",
+              monthlyUsageCreditsUsd: 5,
+            }),
+          limits: () =>
+            providerUnavailable
+              ? Promise.reject(new Error("Apify temporarily unavailable"))
+              : Promise.resolve({ cycleStart, cycleEnd, usedUsd: providerUsedUsd, maxUsd: 10 }),
+        },
+      },
+    });
+    const hour = (value: string) => services.operations.budgets(new Date(`${day}T${value}:00:00Z`));
+    const subjects = () => mailer.sent.map((message) => message.subject);
+
+    await hour("01");
+    expect(subjects()).toEqual([]);
+    providerUsedUsd = 4;
+    await hour("02");
+    expect(subjects()).toEqual(["Apify plan credits reached 80%"]);
+
+    providerUnavailable = true;
+    await prisma.budgetLedger.update({ where: { id: ledger.id }, data: { amount: 80_000_000n } });
+    await hour("03");
+    expect(subjects().at(-1)).toBe("Human sourcing reached 80%");
+
+    providerUnavailable = false;
+    providerUsedUsd = 5;
+    await hour("04");
+    expect(subjects().at(-1)).toBe("Apify plan credits reached 100%");
+
+    await prisma.budgetLedger.update({ where: { id: ledger.id }, data: { amount: 100_000_000n } });
+    await hour("05");
+    await hour("06");
+    expect(subjects()).toEqual([
+      "Apify plan credits reached 80%",
+      "Human sourcing reached 80%",
+      "Apify plan credits reached 100%",
+      "Human sourcing reached 100%",
+    ]);
+    const notifications = await prisma.notification.findMany({ select: { title: true } });
+    expect(notifications.map(({ title }) => title).sort()).toEqual(
+      [
+        "Apify plan credits reached 80%",
+        "Apify plan credits reached 100%",
+        "Apify: 80% of the monthly budget used",
+        "Apify: monthly budget used up",
+      ].sort(),
+    );
+
+    cycleStart = "2027-01-13T00:00:00Z";
+    cycleEnd = "2027-02-13T00:00:00Z";
+    providerUsedUsd = 4;
+    await services.operations.budgets(new Date("2027-01-13T01:00:00Z"));
+    expect(subjects()).toHaveLength(5);
+    expect(subjects().at(-1)).toBe("Apify plan credits reached 80%");
+  });
+
   it("retries failed admin mail without duplicating the in-app alert", async () => {
     const admin = await user("admin@aeternatechlabs.com");
     const mailer = memoryMailer();

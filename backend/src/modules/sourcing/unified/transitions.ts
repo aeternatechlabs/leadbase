@@ -73,6 +73,14 @@ export type TransitionOutcome = {
 };
 
 type Tx = Prisma.TransactionClient;
+type AssignmentBatch = {
+  target?: { id: string; status: string; teamId: string | null };
+  capacity?: Awaited<ReturnType<typeof workloadFor>>;
+  planId?: string;
+  assignments: Prisma.ProspectAssignmentCreateManyInput[];
+  movements: Prisma.ProspectMovementCreateManyInput[];
+  events: Prisma.ProspectEventCreateManyInput[];
+};
 
 const hashOf = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -87,7 +95,51 @@ async function lockKeys(tx: Tx, keys: string[]) {
  * Applies one ownership transition inside the caller's transaction, so legacy writers can
  * share the same rules, receipts, periods and movements instead of mirroring them.
  */
-export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<TransitionOutcome> {
+export function applyTransition(tx: Tx, req: OwnershipRequest): Promise<TransitionOutcome> {
+  return transition(tx, req);
+}
+
+/** Issue a fair-round selection for one employee under the caller's distribution lock. */
+export async function assignPoolProspects(
+  tx: Tx,
+  prospectIds: string[],
+  ownerId: string,
+  now: Date,
+  workDay: string,
+) {
+  const batch: AssignmentBatch = { assignments: [], movements: [], events: [] };
+  const assigned: string[] = [];
+  for (const prospectId of prospectIds) {
+    const outcome = await transition(
+      tx,
+      {
+        prospectId,
+        action: "assign",
+        actorId: null,
+        toOwnerId: ownerId,
+        method: "distribution",
+        occurredAt: now,
+        workDay,
+        lastActivityAt: now,
+      },
+      batch,
+    );
+    if (outcome.status === "changed") assigned.push(prospectId);
+  }
+  if (!assigned.length) return assigned;
+  await tx.prospectAssignment.createMany({ data: batch.assignments });
+  await tx.prospectMovement.createMany({ data: batch.movements });
+  await tx.prospectEvent.createMany({ data: batch.events });
+  if (batch.capacity && assigned.length > 1)
+    await recordDayPlan(tx, ownerId, workDay, batch.capacity);
+  return assigned;
+}
+
+async function transition(
+  tx: Tx,
+  req: OwnershipRequest,
+  batch?: AssignmentBatch,
+): Promise<TransitionOutcome> {
   {
     const occurredAt = req.occurredAt ?? new Date();
     const body = {
@@ -117,26 +169,18 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           return existing.outcomes as unknown as TransitionOutcome;
         }
       }
-      const prospect = await tx.prospect.findUnique({
+      const keys = [`prospect:${req.prospectId}`];
+      const targetId = req.toOwnerId ?? null;
+      if (targetId && !batch?.target) keys.push(`user:${targetId}`);
+      await lockKeys(tx, keys);
+      const locked = await tx.prospect.findUnique({
         where: { id: req.prospectId },
         include: {
           owner: { select: { id: true, teamId: true, status: true } },
           tasks: { where: { status: "open" }, select: { id: true, dueAt: true, assigneeId: true } },
         },
       });
-      if (!prospect) throw new TransitionError("not_found", "Prospect not found.");
-      const keys = [`prospect:${prospect.id}`];
-      const targetId = req.toOwnerId ?? null;
-      if (targetId) keys.push(`user:${targetId}`);
-      await lockKeys(tx, keys);
-      // Re-read under lock.
-      const locked = await tx.prospect.findUniqueOrThrow({
-        where: { id: prospect.id },
-        include: {
-          owner: { select: { id: true, teamId: true, status: true } },
-          tasks: { where: { status: "open" }, select: { id: true, dueAt: true, assigneeId: true } },
-        },
-      });
+      if (!locked) throw new TransitionError("not_found", "Prospect not found.");
       const lineId = req.lineId ?? locked.businessLineId;
       const routeConversations = async (toOwnerId: string | null, fromOwnerId: string | null) => {
         const assigneeId =
@@ -237,6 +281,9 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           toOwnerId: locked.ownerId,
           previousOwnerIds: locked.previousOwnerIds,
         });
+
+      // An outcome can close a pool row before the distribution transaction reaches it.
+      if (batch && (locked.status !== "pool" || locked.ownerId)) return unchanged();
 
       if (req.action === "line_move") {
         // Line move (§4.2): keep activity and ID, end old responsibility and record a line
@@ -526,17 +573,12 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
       // assign / transfer
       if (!targetId)
         throw new TransitionError("owner_not_found", "Choose a person to own this prospect.");
-      const target = await tx.user.findUnique({
-        where: { id: targetId },
-        select: {
-          id: true,
-          status: true,
-          teamId: true,
-          sourcingPaused: true,
-          dailyLimitOverride: true,
-          roleRef: { select: { name: true } },
-        },
-      });
+      const target =
+        batch?.target ??
+        (await tx.user.findUnique({
+          where: { id: targetId },
+          select: { id: true, status: true, teamId: true },
+        }));
       if (!target) throw new TransitionError("owner_not_found", "The chosen person was not found.");
       if (target.status !== "active") {
         throw new TransitionError("owner_inactive", "The chosen person is not active.");
@@ -568,13 +610,13 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
         );
       }
       const planDay = req.workDay ?? istDate(occurredAt);
-      const capacity = await workloadFor(
-        tx,
-        target,
-        await assignmentSettings(tx),
-        planDay,
-        istDate(occurredAt),
-      );
+      const capacity =
+        batch?.capacity ??
+        (await workloadFor(tx, target, await assignmentSettings(tx), planDay, istDate(occurredAt)));
+      if (batch) {
+        batch.target = target;
+        batch.capacity = capacity;
+      }
       // Returning a retry to the pool clears its owner and status, but keeps the outcome and
       // unanswered-attempt count. Restore Retry on the next assignment so a reissue never becomes
       // new, untouched work. Also repair records already left assigned by older transitions.
@@ -633,17 +675,19 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           data: { endedAt: occurredAt, endReason: "transferred", transitionOutId: transitionId },
         });
       }
-      const assignment = await tx.prospectAssignment.create({
-        data: {
-          prospectId: locked.id,
-          ownerId: targetId,
-          lineId,
-          teamId: target.teamId,
-          method,
-          startedAt: occurredAt,
-          transitionInId: transitionId,
-        },
-      });
+      const assignmentData = {
+        prospectId: locked.id,
+        ownerId: targetId,
+        lineId,
+        teamId: target.teamId,
+        method,
+        startedAt: occurredAt,
+        transitionInId: transitionId,
+      };
+      const assignmentId = batch
+        ? randomUUID()
+        : (await tx.prospectAssignment.create({ data: assignmentData })).id;
+      if (batch) batch.assignments.push({ id: assignmentId, ...assignmentData });
       // Move outstanding tasks and obligation accountability to the new owner. Due dates stay.
       if (locked.tasks.length) {
         await tx.task.updateMany({
@@ -668,7 +712,7 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
             teamId: fromTeamId,
             action: "transfer_out",
             reason: req.reason ?? null,
-            assignmentId: assignment.id,
+            assignmentId,
             idempotencyKey: req.requestKey ? `${req.requestKey}:out` : null,
             occurredAt,
             policyVersion: POLICY_VERSION,
@@ -684,50 +728,52 @@ export async function applyTransition(tx: Tx, req: OwnershipRequest): Promise<Tr
           data: { state: "removed", removedReason: "transfer_out" },
         });
       }
-      await tx.prospectMovement.create({
-        data: {
-          transitionId,
-          prospectId: locked.id,
-          actorId: req.actorId,
-          responsibleId: targetId,
-          fromOwnerId,
-          toOwnerId: targetId,
-          lineId,
-          teamId: target.teamId,
-          action: fromOwnerId ? "transfer_in" : isReissue ? "reissue" : "first_issuance",
-          reason: req.reason ?? null,
-          assignmentId: assignment.id,
-          idempotencyKey: req.requestKey ? `${req.requestKey}:in` : null,
-          occurredAt,
-          policyVersion: POLICY_VERSION,
-        },
-      });
-      await tx.prospectEvent.create({
-        data: {
-          prospectId: locked.id,
-          userId: targetId,
-          actorId: req.actorId,
-          kind: "assigned",
-          detail: fromOwnerId ? "transfer" : method,
-          result: statusToAssign === "pool" ? "assigned" : statusToAssign,
-        },
-      });
+      const movement = {
+        transitionId,
+        prospectId: locked.id,
+        actorId: req.actorId,
+        responsibleId: targetId,
+        fromOwnerId,
+        toOwnerId: targetId,
+        lineId,
+        teamId: target.teamId,
+        action: fromOwnerId ? "transfer_in" : isReissue ? "reissue" : "first_issuance",
+        reason: req.reason ?? null,
+        assignmentId,
+        idempotencyKey: req.requestKey ? `${req.requestKey}:in` : null,
+        occurredAt,
+        policyVersion: POLICY_VERSION,
+      };
+      const event = {
+        prospectId: locked.id,
+        userId: targetId,
+        actorId: req.actorId,
+        kind: "assigned",
+        detail: fromOwnerId ? "transfer" : method,
+        result: statusToAssign === "pool" ? "assigned" : statusToAssign,
+      };
+      if (batch) {
+        batch.movements.push(movement);
+        batch.events.push(event);
+      } else {
+        await tx.prospectMovement.create({ data: movement });
+        await tx.prospectEvent.create({ data: event });
+      }
       const kind = ongoing ? "carryover" : fromOwnerId ? "transfer_in" : "fresh";
       if (!ongoing) {
         capacity.used.add(locked.id);
+        capacity.untouched++;
         capacity.room = Math.max(
           0,
-          Math.min(
-            capacity.limit - capacity.used.size,
-            capacity.holdingLimit - capacity.untouched - 1,
-          ),
+          Math.min(capacity.limit - capacity.used.size, capacity.holdingLimit - capacity.untouched),
         );
       }
-      const plan = await recordDayPlan(tx, targetId, planDay, capacity);
+      const planId = batch?.planId ?? (await recordDayPlan(tx, targetId, planDay, capacity)).id;
+      if (batch) batch.planId = planId;
       await tx.dayPlanItem.upsert({
         where: { userId_day_prospectId: { userId: targetId, day: planDay, prospectId: locked.id } },
         create: {
-          planId: plan.id,
+          planId,
           userId: targetId,
           day: planDay,
           prospectId: locked.id,

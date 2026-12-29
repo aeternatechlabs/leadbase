@@ -31,7 +31,7 @@ export function createOperationsService(
     backupRequired: boolean;
     syncTemplates: () => Promise<unknown>;
     budgetToday: () => Promise<unknown>;
-    budgetCheck: () => Promise<unknown>;
+    budgetCheck: (now: Date) => Promise<unknown>;
     healthChecks: {
       provider: string;
       configured: boolean;
@@ -241,7 +241,7 @@ export function createOperationsService(
       return runOnce(
         jobNames.budgetsCheck,
         async () => {
-          await deps.budgetCheck();
+          await deps.budgetCheck(now);
         },
         now,
       );

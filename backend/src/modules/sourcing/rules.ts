@@ -300,6 +300,7 @@ export type Agent = {
 
 export type PoolProspect = {
   id: string;
+  e164?: string | null;
   strictTeamId?: string | null;
   businessLineId: string;
   recycled: boolean;
@@ -336,53 +337,70 @@ export function planDistribution(
     for (const lineId of agent.lines)
       quotas.set(key(agent.id, lineId), agent.quotas?.get(lineId) ?? each);
   }
-  const remaining = [...pool].sort((a, b) => Number(b.recycled) - Number(a.recycled));
+  const ranked = [...pool].sort((a, b) => Number(b.recycled) - Number(a.recycled));
+  const issuedPhones = new Set<string>();
   const baseMatch = (agent: Agent, prospect: PoolProspect) =>
     agent.lines.includes(prospect.businessLineId) &&
     (!prospect.strictTeamId || prospect.strictTeamId === agent.teamId) &&
     !prospect.previousOwnerIds.includes(agent.id) &&
     (!agent.matches || agent.matches(prospect));
+  // Targeting is fixed during a pass. Reuse those matches and count only employees with room.
+  const matches = new Map<string, PoolProspect[]>();
+  const flexibility = new Map<string, number>();
+  for (const agent of ring) {
+    if (!room.get(agent.id)) continue;
+    const eligible = ranked.filter((prospect) => baseMatch(agent, prospect));
+    matches.set(agent.id, eligible);
+    for (const prospect of eligible)
+      flexibility.set(prospect.id, (flexibility.get(prospect.id) ?? 0) + 1);
+  }
   const candidates = (agent: Agent) => {
-    const all = remaining.filter((prospect) => baseMatch(agent, prospect));
+    const all = (matches.get(agent.id) ?? []).filter(
+      (prospect) => !out.has(prospect.id) && (!prospect.e164 || !issuedPhones.has(prospect.e164)),
+    );
     const underQuota = all.filter(
       (prospect) =>
         (taken.get(key(agent.id, prospect.businessLineId)) ?? 0) <
         (quotas.get(key(agent.id, prospect.businessLineId)) ?? 0),
     );
-    return underQuota.length ? underQuota : all;
+    if (underQuota.length) return underQuota;
+    // Once the usable quotas are filled, spill into the first line with matching stock (§3.5).
+    const priority = agent.lines.find((line) =>
+      all.some((prospect) => prospect.businessLineId === line),
+    );
+    return all.filter((prospect) => prospect.businessLineId === priority);
   };
 
-  while ([...room.values()].some((value) => value > 0) && remaining.length) {
+  while (out.size < ranked.length) {
     const round = ring
       .filter((agent) => (room.get(agent.id) ?? 0) > 0)
       .map((agent) => ({ agent, count: candidates(agent).length }))
       .filter(({ count }) => count > 0)
       .sort((a, b) => a.count - b.count || (tie.get(a.agent.id) ?? 0) - (tie.get(b.agent.id) ?? 0));
     if (!round.length) break;
-    let assignedThisRound = 0;
     for (const { agent } of round) {
-      if (!(room.get(agent.id) ?? 0)) continue;
       const options = candidates(agent);
       if (!options.length) continue;
       // Leave scarce prospects for narrowly-targeted colleagues when this employee has a choice.
-      const prospect = options
-        .map((item) => ({
-          item,
-          flexibility: ring.filter(
-            (other) => (room.get(other.id) ?? 0) > 0 && baseMatch(other, item),
-          ).length,
-          index: remaining.indexOf(item),
-        }))
-        .sort((a, b) => a.flexibility - b.flexibility || a.index - b.index)[0]?.item;
+      let prospect: PoolProspect | undefined;
+      let fewest = Infinity;
+      for (const option of options) {
+        const count = flexibility.get(option.id) ?? 0;
+        if (count >= fewest) continue;
+        prospect = option;
+        fewest = count;
+      }
       if (!prospect) continue;
       out.set(prospect.id, agent.id);
-      room.set(agent.id, (room.get(agent.id) ?? 0) - 1);
+      if (prospect.e164) issuedPhones.add(prospect.e164);
+      const left = (room.get(agent.id) ?? 0) - 1;
+      room.set(agent.id, left);
+      if (!left)
+        for (const match of matches.get(agent.id) ?? [])
+          flexibility.set(match.id, (flexibility.get(match.id) ?? 0) - 1);
       const lineKey = key(agent.id, prospect.businessLineId);
       taken.set(lineKey, (taken.get(lineKey) ?? 0) + 1);
-      remaining.splice(remaining.indexOf(prospect), 1);
-      assignedThisRound++;
     }
-    if (!assignedThisRound) break;
   }
   return out;
 }
