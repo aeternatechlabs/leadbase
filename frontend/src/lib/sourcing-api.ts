@@ -806,9 +806,10 @@ export type SourcingCapabilities = {
   canManage: boolean;
 };
 
-export const useSourcingSettings = () =>
+export const useSourcingSettings = (enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.settings,
+    enabled,
     queryFn: () =>
       api<{
         sourcing: SourcingSettings;

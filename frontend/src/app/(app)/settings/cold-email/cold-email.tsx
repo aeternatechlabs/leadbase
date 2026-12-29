@@ -50,8 +50,9 @@ type Model = {
   lines: { id: string; name: string; industries: Industry[] }[];
   usage: { usedUsd: number; limitUsd: number };
 };
-const field = "block min-w-0 space-y-1 text-14 font-medium";
-const control = "block w-full rounded-md border border-border bg-surface p-2 text-14 text-text";
+const field = "grid min-w-0 gap-1.5 text-14 font-medium";
+const control =
+  "block min-h-10 w-full min-w-0 rounded-md border border-border bg-surface px-3 py-2 text-14 text-text";
 const grid = "grid gap-4 sm:grid-cols-2";
 const time = (n: number) =>
   String(Math.floor(n / 60)).padStart(2, "0") + ":" + String(n % 60).padStart(2, "0");
@@ -309,14 +310,16 @@ function CampaignForm({
 export function ColdEmail() {
   const query = useQuery({ queryKey: ["cold-email"], queryFn: () => api<Model>(path) });
   const [saving, setSaving] = useState(false);
-  const [selected, setSelected] = useState("");
+  const [selected, setSelected] = useState<string | null>(null);
   const [boxId, setBoxId] = useState("");
   if (query.isPending) return <ListSkeleton label="Loading cold email" />;
   if (query.isError) return <ListError error={query.error} onRetry={() => void query.refetch()} />;
   const { config, admin, boxes, campaigns, lines, usage } = query.data;
   const setup = config ?? defaults;
   const box = boxes.find((b) => b.id === boxId) ?? mailbox;
-  const campaign = campaigns.find((c) => c.id === selected) ?? {
+  const currentCampaign =
+    selected === null ? campaigns[0] : campaigns.find((c) => c.id === selected);
+  const campaign = currentCampaign ?? {
     name: "",
     businessLineId: "",
     subject: "",
@@ -348,9 +351,10 @@ export function ColdEmail() {
         title="Cold email"
         description="Plan plain-text sequences for businesses with their own website."
       />
-      <div className="flex max-w-3xl flex-col gap-5">
+      <div className="flex min-w-0 max-w-3xl flex-col gap-5">
         <SettingsCard
           title="Sending and sourcing"
+          bodyClassName="p-4 sm:p-5"
           description={
             "IST · Working holidays excluded · $" +
             usage.usedUsd.toFixed(2) +
@@ -378,7 +382,7 @@ export function ColdEmail() {
               });
             }}
           >
-            <fieldset disabled={!admin} className="space-y-4">
+            <fieldset disabled={!admin} className="min-w-0 space-y-4">
               <Fields
                 values={{
                   postalAddress: ["Company postal address", setup.postalAddress],
@@ -397,34 +401,39 @@ export function ColdEmail() {
               </div>
               <fieldset>
                 <legend className={field}>Sending days</legend>
-                <div className="flex flex-wrap gap-4">
+                <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">
                   {days.map((day, i) => (
-                    <label key={day}>
+                    <label key={day} className="inline-flex min-h-8 items-center gap-2">
                       <input
                         type="checkbox"
                         name="weekday"
                         value={i}
                         defaultChecked={setup.weekdays.includes(i)}
-                      />{" "}
+                      />
                       {day}
                     </label>
                   ))}
                 </div>
               </fieldset>
-              <label className="block">
-                <input type="checkbox" name="namedAllowed" defaultChecked={setup.namedAllowed} />{" "}
+              <label className="flex min-h-8 items-center gap-2">
+                <input type="checkbox" name="namedAllowed" defaultChecked={setup.namedAllowed} />
                 Named addresses allowed (lawyer approved)
               </label>
-              {admin && <Button disabled={saving}>Save settings</Button>}
+              {admin && (
+                <Button type="submit" disabled={saving}>
+                  Save settings
+                </Button>
+              )}
             </fieldset>
           </form>
         </SettingsCard>
         <SettingsCard
           title="Mailboxes"
+          bodyClassName="space-y-3 p-4 sm:p-5"
           description="Sending starts at 5 emails a day and increases by 5 each week up to the cap."
         >
           {boxes.map((b) => (
-            <p className="mb-2 text-14" key={b.id}>
+            <p className="break-words text-14" key={b.id}>
               {b.address} · {b.pausedReason ?? (b.configured ? "Active" : "Waiting for password")} ·
               ${b.monthlyCostUsd} USD/month
             </p>
@@ -432,7 +441,7 @@ export function ColdEmail() {
           {admin && (
             <details>
               <summary className="cursor-pointer font-medium">Configure mailbox</summary>
-              <label className={field}>
+              <label className={field + " mt-3"}>
                 Mailbox
                 <select
                   className={control}
@@ -484,20 +493,23 @@ export function ColdEmail() {
                   Pause reason · clear to resume
                   <Input name="pausedReason" defaultValue={box.pausedReason ?? ""} />
                 </label>
-                <Button disabled={saving}>Save mailbox</Button>
+                <Button type="submit" disabled={saving}>
+                  Save mailbox
+                </Button>
               </form>
             </details>
           )}
         </SettingsCard>
         <SettingsCard
           title="Campaigns"
+          bodyClassName="space-y-5 p-4 sm:p-5"
           description="Follow-ups take priority. Each address gets one sequence."
         >
           <label className={field}>
             Campaign
             <select
               className={control}
-              value={selected}
+              value={currentCampaign?.id ?? ""}
               onChange={(e) => setSelected(e.target.value)}
             >
               <option value="">New draft</option>
@@ -509,7 +521,7 @@ export function ColdEmail() {
             </select>
           </label>
           <CampaignForm
-            key={selected + campaign.status}
+            key={(currentCampaign?.id ?? "new") + campaign.status}
             lines={lines}
             initial={campaign}
             save={save}

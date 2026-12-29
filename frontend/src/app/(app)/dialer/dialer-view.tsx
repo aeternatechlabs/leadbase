@@ -75,6 +75,7 @@ function QueueCard({ lead, active }: { lead: QueueLead; active: boolean }) {
  * check. It never dials; the agent clicks Call.
  */
 function ProspectQueue({ busy }: { busy: boolean }) {
+  const isGuest = useMe().data?.user.isGuest;
   const queue = useProspectQueue();
   const [index, setIndex] = useState(0);
   // Callable prospects are worked one at a time; blocked ones are listed with their reason, the
@@ -212,7 +213,7 @@ function ProspectQueue({ busy }: { busy: boolean }) {
               key={active.id}
               prospectId={active.id}
               lostReasons={active.businessLine.lostReasons}
-              lineId={active.businessLineId}
+              lineId={isGuest ? undefined : active.businessLineId}
               saveLabel="Save & next"
               onSaved={() => void next()}
             />
@@ -225,6 +226,30 @@ function ProspectQueue({ busy }: { busy: boolean }) {
 }
 
 export function DialerView() {
+  const me = useMe().data;
+  if (!me) return <ListSkeleton label="Loading the dialer" />;
+  if (me.user.isGuest) {
+    return (
+      <>
+        <PageHeader title="Dialer" description="Call assigned prospects and save the outcomes." />
+        <ScopedProspectDialer />
+      </>
+    );
+  }
+  return <EmployeeDialerView />;
+}
+
+function ScopedProspectDialer() {
+  const current = useCurrentCall();
+  return (
+    <div className="flex flex-col gap-5">
+      <LiveCallPanel />
+      <ProspectQueue busy={Boolean(current.data?.call)} />
+    </div>
+  );
+}
+
+function EmployeeDialerView() {
   const me = useMe().data;
   const canProspects = me ? worksProspects(me.permissions, me.user.role.name) : false;
   // "Start calling" on the Prospects page opens this queue directly (?queue=prospects).

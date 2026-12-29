@@ -87,10 +87,10 @@ describe("Entra B2B guest onboarding", () => {
   const overseas = "bl_study_abroad";
   const tech = "bl_tech_services";
 
-  async function sendInvite() {
+  async function sendInvite(roleName = "Manager") {
     const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
     const team = await prisma.team.create({ data: { name: "Test Partner" } });
-    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Manager" } });
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: roleName } });
     const response = await post(admin, "/api/invites", {
       email,
       external: true,
@@ -229,7 +229,7 @@ describe("Entra B2B guest onboarding", () => {
       "/api/leads/export",
       "/api/contacts/export",
       "/api/calls",
-      "/api/sourcing/prospects",
+      "/api/sourcing/prospects/export",
       "/api/users",
     ])
       expect((await agent.get(path)).status, path).toBe(403);
@@ -283,6 +283,126 @@ describe("Entra B2B guest onboarding", () => {
     expect((await signInWithMicrosoft(app, idp, identity)).redirect.searchParams.get("error")).toBe(
       "account_deactivated",
     );
+  });
+
+  it("scopes prospect work for internal and external team leads by team, line and operation", async () => {
+    const { admin, team, role, token } = await sendInvite("Lead gen team lead");
+    const employeeEmail = "team.lead@aeternatechlabs.com";
+    const internal = await post(admin, "/api/invites", {
+      email: employeeEmail,
+      roleId: role.id,
+      teamId: team.id,
+      businessLineIds: [overseas],
+    });
+    expect(internal.status).toBe(201);
+    const employeeToken = new URL(
+      /https?:\/\/\S+\/invite\/\?token=\S+/.exec(mailer.sent.at(-1)?.text ?? "")?.[0] ?? "",
+    ).searchParams.get("token");
+    if (!employeeToken) throw new Error("Missing internal invitation token");
+    const guest = await signInWithMicrosoft(app, idp, identity, { inviteToken: token });
+    const employee = await signInWithMicrosoft(
+      app,
+      idp,
+      {
+        email: employeeEmail,
+        name: "Employee",
+        tid: TENANT,
+      },
+      { inviteToken: employeeToken },
+    );
+    expect(guest.redirect.pathname).toBe("/home/");
+    expect(employee.redirect.pathname).toBe("/home/");
+    const guestId = (await guest.agent.get("/api/me")).body.user.id as string;
+    const employeeId = (await employee.agent.get("/api/me")).body.user.id as string;
+    const other = await prisma.user.create({
+      data: { name: "Other team", email: "other.team@example.test", roleId: role.id },
+    });
+    const prospect = (name: string, ownerId: string, businessLineId: string, operation = "human") =>
+      prisma.prospect.create({
+        data: {
+          name,
+          ownerId,
+          businessLineId,
+          operation,
+          status: "assigned",
+          e164: "+919800000070",
+          categories: [],
+        },
+      });
+    const visible = await prospect("Assigned client", guestId, overseas);
+    const personal = await prospect("Employee client", employeeId, overseas);
+    const hiddenLine = await prospect("Out of scope line", guestId, tech);
+    const hiddenTeam = await prospect("Another team", other.id, overseas);
+    const hiddenOperation = await prospect("Email only", guestId, overseas, "email");
+    for (const agent of [guest.agent, employee.agent]) {
+      expect((await agent.get("/api/sourcing/my-profile")).status).toBe(200);
+      expect((await agent.get("/api/sourcing/agents")).status).toBe(200);
+      expect((await agent.get(`/api/sourcing/prospects/${visible.id}`)).status).toBe(200);
+      expect((await agent.get(`/api/sourcing/prospects/${personal.id}`)).status).toBe(200);
+      for (const row of [hiddenLine, hiddenTeam, hiddenOperation]) {
+        expect((await agent.get(`/api/sourcing/prospects/${row.id}`)).status).toBe(404);
+        expect((await agent.get(`/api/sourcing/prospects/${row.id}/call-check`)).status).toBe(404);
+      }
+      expect((await agent.get(`/api/sourcing/agents/${other.id}/assignment-capacity`)).status).toBe(
+        404,
+      );
+    }
+    expect((await guest.agent.get(`/api/unified/day-plan?userId=${other.id}`)).status).toBe(403);
+    expect(
+      (await guest.agent.get(`/api/sourcing/prospects/${personal.id}/call-check`)).status,
+    ).toBe(404);
+    expect((await guest.agent.get(`/api/sourcing/prospects/${visible.id}/call-check`)).status).toBe(
+      200,
+    );
+    expect(
+      (await employee.agent.get(`/api/sourcing/prospects/${personal.id}/call-check`)).status,
+    ).toBe(200);
+    expect(
+      (await guest.agent.get(`/api/sourcing/prospects/${visible.id}`)).body.prospect.otherLines,
+    ).toEqual([]);
+
+    const callFor = (prospectId: string, agentId: string) =>
+      prisma.call.create({
+        data: {
+          prospectId,
+          agentId,
+          channel: "human",
+          direction: "outbound",
+          e164: "+919800000070",
+          providerCallId: `fixture:${prospectId}`,
+          status: "failed",
+        },
+      });
+    const ownCall = await callFor(visible.id, guestId);
+    const restrictedCall = await callFor(hiddenLine.id, guestId);
+    const otherCall = await callFor(personal.id, employeeId);
+    for (const call of [restrictedCall, otherCall]) {
+      expect((await guest.agent.get(`/api/dialer/calls/${call.id}`)).status).toBe(404);
+      expect(
+        (
+          await patch(guest.agent, `/api/dialer/calls/${call.id}/notes`, {
+            notes: "Restricted note",
+          })
+        ).status,
+      ).toBe(404);
+    }
+    expect(
+      (
+        await patch(guest.agent, `/api/dialer/calls/${ownCall.id}/notes`, {
+          notes: "Scoped call note",
+        })
+      ).body.call.notes,
+    ).toBe("Scoped call note");
+
+    const move = await post(guest.agent, "/api/sourcing/prospects/assign", {
+      ids: [visible.id, hiddenTeam.id, hiddenLine.id],
+      ownerId: null,
+    });
+    expect(move.status).toBe(200);
+    expect(move.body).toMatchObject({ updated: 1, skipped: 2 });
+    expect(
+      (await prisma.prospect.findUniqueOrThrow({ where: { id: hiddenLine.id } })).ownerId,
+    ).toBe(guestId);
   });
 
   it("does not link an uninvited Microsoft guest to an employee by email", async () => {

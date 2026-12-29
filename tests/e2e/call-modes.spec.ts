@@ -73,6 +73,7 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     }
   ).agents;
   const me = agents.find((a) => a.email === email);
+  if (!me) throw new Error("The invited agent is missing from the sourcing directory.");
   for (const a of agents) {
     const duty = await page.request.patch(`${API}/api/sourcing/agents/${a.id}`, {
       headers: h,
@@ -124,12 +125,12 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
   await page.request.post(`${API}/webhooks/apify/${SECRET}`, {
     data: { eventType: "ACTOR.RUN.SUCCEEDED", eventData: { actorRunId: started.providerRunId } },
   });
-  // A "Run now" waits for review; release it so the places go out to agents.
+  // Assign the reviewed run explicitly so the call test can start before scheduled distribution.
   await expect
     .poll(async () => {
       const r = await page.request.post(`${API}/api/sourcing/runs/${started.id}/review`, {
         headers: h,
-        data: { action: "release" },
+        data: { action: "assign", ownerId: me.id },
       });
       return r.status();
     })

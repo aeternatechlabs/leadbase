@@ -232,7 +232,10 @@ export function dialerRoutes({
   // ---------- Call types and settings (§13) ----------
   r.get(
     "/call-types",
-    handler(async (_req, res) => {
+    handler(async (req, res) => {
+      const a = authOf(req);
+      if (a.user.isGuest && !a.permissions["dialer.use"])
+        throw new AppError("forbidden", "You do not have permission to do this.");
       res.json({
         callTypes: await prisma.callType.findMany({
           orderBy: [{ sortOrder: "asc" }, { name: "asc" }],
@@ -320,8 +323,14 @@ export function dialerRoutes({
 
   r.get(
     "/settings/recording",
-    handler(async (_req, res) => {
-      res.json({ recording: await s.settings.recording() });
+    handler(async (req, res) => {
+      const a = authOf(req);
+      if (a.user.isGuest && !a.permissions["dialer.use"])
+        throw new AppError("forbidden", "You do not have permission to do this.");
+      const recording = await s.settings.recording();
+      res.json({
+        recording: a.user.isGuest ? { recordAll: recording.recordAll } : recording,
+      });
     }),
   );
   r.put(

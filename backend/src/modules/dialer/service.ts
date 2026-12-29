@@ -423,6 +423,30 @@ export function createDialerService(
   }
 
   /** A prospect the agent may call: only their own. */
+  function callingProspectScope(auth: AuthContext): Prisma.ProspectWhereInput {
+    const assigned = auth.user.businessLineIds ?? [];
+    return {
+      operation: "human",
+      ...(auth.user.isGuest || assigned.length
+        ? { businessLineId: { in: assigned }, businessLine: { active: true } }
+        : {}),
+    };
+  }
+
+  function guestCallScope(auth: AuthContext): Prisma.CallWhereInput {
+    if (!auth.user.isGuest) return {};
+    requireScope(auth, "calls.read");
+    return {
+      agentId: auth.user.id,
+      channel: "human",
+      direction: "outbound",
+      manual: false,
+      contactId: null,
+      leadId: null,
+      prospect: { ...callingProspectScope(auth), ownerId: auth.user.id },
+    };
+  }
+
   async function prospectFor(
     auth: AuthContext,
     prospectId: string,
@@ -430,9 +454,15 @@ export function createDialerService(
     now = new Date(),
     saving = false,
   ) {
-    const p = await prisma.prospect.findUnique({ where: { id: prospectId } });
+    const p = await prisma.prospect.findFirst({
+      where: { id: prospectId, ...callingProspectScope(auth) },
+    });
     if (!p) throw notFound("Prospect");
-    if (p.operation !== "human") throw notFound("Human outreach prospect");
+    if (
+      auth.user.isGuest &&
+      (p.status === "converted" || p.convertedContactId || p.convertedLeadId)
+    )
+      throw notFound("Prospect");
     if (p.candidateId)
       await guard(prisma, p.id, auth.user.id, await settings.sourcing(), new Date(), true);
     // Only the agent who owns a prospect calls it; managers reassign instead (2 Dec 2026). A
@@ -706,7 +736,7 @@ export function createDialerService(
   }
 
   /** A call this agent has finished talking on but not given an outcome (§11.4 step 7). */
-  async function awaitingOutcome(agentId: string) {
+  async function awaitingOutcome(agentId: string, scope?: Prisma.CallWhereInput) {
     return prisma.call.findFirst({
       where: {
         channel: "human",
@@ -714,13 +744,14 @@ export function createDialerService(
         outcome: null,
         answeredAt: { not: null },
         endedAt: { not: null },
+        AND: scope,
       },
       orderBy: { createdAt: "desc" },
       select: { id: true },
     });
   }
 
-  async function liveCallOf(agentId: string) {
+  async function liveCallOf(agentId: string, scope?: Prisma.CallWhereInput) {
     return prisma.call.findFirst({
       where: {
         channel: "human",
@@ -728,6 +759,7 @@ export function createDialerService(
         endedAt: null,
         status: { in: [...liveTeamCallStatuses] },
         createdAt: { gt: new Date(Date.now() - STALE_CALL_MS) },
+        AND: scope,
       },
       select: { id: true },
     });
@@ -1302,7 +1334,12 @@ export function createDialerService(
     `manual:${createHash("sha256").update(`${agentId}:${now.toISOString()}:${Math.random()}`).digest("hex").slice(0, 32)}`;
 
   /** The agent's Manual call still waiting for its outcome, within the save window. */
-  async function openManualAttempt(agentId: string, now: Date, prospectId?: string) {
+  async function openManualAttempt(
+    agentId: string,
+    now: Date,
+    prospectId?: string,
+    scope?: Prisma.ProspectWhereInput,
+  ) {
     return prisma.call.findFirst({
       where: {
         agentId,
@@ -1310,6 +1347,7 @@ export function createDialerService(
         status: "manual_pending",
         startedAt: { gt: new Date(now.getTime() - MANUAL_SAVE_WINDOW_MS) },
         ...(prospectId ? { prospectId } : {}),
+        ...(scope ? { prospect: scope } : {}),
       },
       orderBy: { createdAt: "desc" },
       include: { prospect: { select: { id: true, name: true } } },
@@ -1677,8 +1715,8 @@ export function createDialerService(
 
     /** One team call for the live panel, if the user may see it. */
     async get(auth: AuthContext, callId: string) {
-      const call = await prisma.call.findUnique({
-        where: { id: callId },
+      const call = await prisma.call.findFirst({
+        where: { id: callId, ...guestCallScope(auth) },
         include: {
           contact: {
             select: {
@@ -1786,14 +1824,16 @@ export function createDialerService(
 
     /** The agent's live call, or the last one still waiting for an outcome (dialer reload). */
     async current(auth: AuthContext) {
-      const live = (await liveCallOf(auth.user.id)) ?? (await awaitingOutcome(auth.user.id));
+      const scope = guestCallScope(auth);
+      const live =
+        (await liveCallOf(auth.user.id, scope)) ?? (await awaitingOutcome(auth.user.id, scope));
       return live ? this.get(auth, live.id) : null;
     },
 
     /** Record / Stop on "Agent decides" call types (§11.4 step 5). Each start is a new segment. */
     async setRecording(auth: AuthContext, callId: string, on: boolean, meta: AuditMeta) {
-      const call = await prisma.call.findUnique({
-        where: { id: callId },
+      const call = await prisma.call.findFirst({
+        where: { id: callId, ...guestCallScope(auth) },
         include: { contact: { select: { doNotRecord: true, language: true } } },
       });
       if (!call || call.agentId !== auth.user.id) throw notFound("Call");
@@ -1828,7 +1868,7 @@ export function createDialerService(
     },
 
     async hangup(auth: AuthContext, callId: string, meta: AuditMeta) {
-      const call = await prisma.call.findUnique({ where: { id: callId } });
+      const call = await prisma.call.findFirst({ where: { id: callId, ...guestCallScope(auth) } });
       if (!call || call.agentId !== auth.user.id) throw notFound("Call");
       if (call.endedAt) return this.get(auth, callId);
       if (call.telephonyProvider === "plivo") {
@@ -1861,7 +1901,7 @@ export function createDialerService(
     },
 
     async saveNotes(auth: AuthContext, callId: string, notes: string) {
-      const call = await prisma.call.findUnique({ where: { id: callId } });
+      const call = await prisma.call.findFirst({ where: { id: callId, ...guestCallScope(auth) } });
       if (!call || call.agentId !== auth.user.id) throw notFound("Call");
       await prisma.call.update({ where: { id: callId }, data: { notes } });
       return this.get(auth, callId);
@@ -1872,7 +1912,7 @@ export function createDialerService(
      * the contact on every channel (§3.2); Booked moves the lead to Discovery booked.
      */
     async setOutcome(auth: AuthContext, callId: string, input: OutcomeInput, meta: AuditMeta) {
-      const call = await prisma.call.findUnique({ where: { id: callId } });
+      const call = await prisma.call.findFirst({ where: { id: callId, ...guestCallScope(auth) } });
       if (!call || call.agentId !== auth.user.id || call.channel !== "human")
         throw notFound("Call");
       if (!call.endedAt) throw new AppError("conflict", "Choose the outcome after the call ends.");
@@ -1968,6 +2008,8 @@ export function createDialerService(
       const p = await prospectFor(auth, prospectId, false, now);
       const open = await openManualAttempt(auth.user.id, now);
       if (open && open.prospectId === p.id) return { attempt: attemptView(open) };
+      if (open && auth.user.isGuest)
+        throw new AppError("conflict", "Finish the previous manual call first.");
       if (open)
         throw new AppError(
           "conflict",
@@ -2011,7 +2053,12 @@ export function createDialerService(
 
     /** The agent's Manual call still waiting for its outcome, for the CRM after a reload. */
     async manualAttempt(auth: AuthContext, now = new Date()) {
-      const open = await openManualAttempt(auth.user.id, now);
+      const open = await openManualAttempt(
+        auth.user.id,
+        now,
+        undefined,
+        callingProspectScope(auth),
+      );
       return open ? attemptView(open) : null;
     },
 
@@ -2128,6 +2175,7 @@ export function createDialerService(
       now = new Date(),
       viaLead = false,
     ) {
+      if (auth.user.isGuest) requireScope(auth, "calls.read");
       const pending = await awaitingOutcome(auth.user.id);
       if (pending)
         throw new AppError(
@@ -2368,6 +2416,7 @@ export function createDialerService(
       for (const p of await prisma.prospect.findMany({
         where: {
           ownerId: auth.user.id,
+          ...callingProspectScope(auth),
           candidateId: { not: null },
           status: { in: ["assigned", "retry", "follow_up"] },
         },
@@ -2408,6 +2457,7 @@ export function createDialerService(
           },
         ],
         ownerId: auth.user.id,
+        ...callingProspectScope(auth),
         status: { in: ["assigned", "retry", "follow_up"] },
         e164: { not: null },
       } satisfies Prisma.ProspectWhereInput;

@@ -9,6 +9,61 @@ const routes = readdirSync("frontend/src/app", { recursive: true, encoding: "utf
   .filter((file) => file.endsWith("/page.tsx"))
   .map((file) => file.slice(0, -"page.tsx".length));
 
+test("Cold email keeps its controls inside the cards and opens the saved campaign", async ({
+  page,
+}) => {
+  await signInAsAdmin(page);
+  await page.route("**/api/settings/cold-email", (route) =>
+    route.fulfill({
+      json: {
+        admin: true,
+        config: null,
+        boxes: [],
+        campaigns: [
+          {
+            id: "saved-draft",
+            name: "Existing sequence",
+            businessLineId: "services",
+            targets: [],
+            industryIds: [],
+            dailyNew: 10,
+            subject: "Existing subject",
+            steps: [{ day: 0, body: "Existing message" }],
+            status: "draft",
+          },
+        ],
+        lines: [{ id: "services", name: "Services", industries: [] }],
+        usage: { usedUsd: 0, limitUsd: 10 },
+      },
+    }),
+  );
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.goto("/settings/cold-email/");
+  await expect(page.getByLabel("Campaign name")).toHaveValue("Existing sequence");
+  const formCard = page
+    .locator('[data-slot="settings-card"]')
+    .filter({ hasText: "Sending and sourcing" });
+  const inset = await formCard
+    .getByLabel("Company postal address")
+    .evaluate(
+      (input) =>
+        input.getBoundingClientRect().left - input.closest("section")!.getBoundingClientRect().left,
+    );
+  expect(inset).toBeGreaterThanOrEqual(16);
+  await formCard.getByLabel("Company postal address").fill("Example business address");
+  const update = page.waitForRequest(
+    (request) =>
+      request.method() === "PUT" && new URL(request.url()).pathname === "/api/settings/cold-email",
+  );
+  await formCard.getByRole("button", { name: "Save settings" }).click();
+  expect((await update).postDataJSON()).toMatchObject({
+    postalAddress: "Example business address",
+  });
+  await page.getByRole("combobox", { name: "Campaign", exact: true }).selectOption("");
+  await expect(page.getByLabel("Campaign name")).toHaveValue("");
+  await expectAccessible(page);
+});
+
 for (const group of ["(app)", "(auth)"]) {
   test(`shared layout reflows on every ${group} entry page`, async ({ page }) => {
     test.setTimeout(360_000);

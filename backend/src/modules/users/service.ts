@@ -173,7 +173,6 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
         }
         const after = await tx.user.update({ where: { id }, data: input, include });
         if (
-          !before.entraGuestOid &&
           input.roleId !== undefined &&
           input.roleId !== before.roleId &&
           !(await roleWorksProspects(tx, input.roleId))
@@ -212,10 +211,7 @@ export function createUserService(prisma: PrismaClient, deps: { handOver: HandOv
         // Someone on a live call is not deactivated mid-call (owner decision, 5 Dec 2026); an open
         // Manual attempt is cancelled the way "Didn't call" does it.
         const now = new Date();
-        if (
-          !before.entraGuestOid &&
-          (await tx.call.findFirst({ where: liveCallOfWhere(id, now), select: { id: true } }))
-        )
+        if (await tx.call.findFirst({ where: liveCallOfWhere(id, now), select: { id: true } }))
           throw new AppError("conflict", "Wait until their call ends.");
         await tx.call.deleteMany({
           where: { agentId: id, manual: true, status: "manual_pending", outcome: null },

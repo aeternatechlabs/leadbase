@@ -109,14 +109,12 @@ export function unifiedRoutes({
     handler(async (req, res) => {
       const a = authOf(req);
       const q = dayQuerySchema.parse(req.query);
-      const canViewOthers =
-        can(a.permissions, "sourcing.manage") || can(a.permissions, "sourcing.settings");
+      anyReporting(req);
+      if (a.user.isGuest && !can(a.permissions, "sourcing.work"))
+        throw new AppError("forbidden", "You do not have permission to do this.");
       const userId = q.userId ?? q.member ?? a.user.id;
-      if (userId !== a.user.id && !canViewOthers) {
-        throw new AppError("forbidden", "You can only view your own day plan.");
-      }
       const day = q.day ?? istToday();
-      res.json(await s.unified.dayPlan(userId, day));
+      res.json(await s.unified.dayPlan(userId, day, a));
     }),
   );
 

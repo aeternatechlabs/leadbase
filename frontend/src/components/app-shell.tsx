@@ -180,7 +180,15 @@ function Sidebar({
   const sections = visibleNav(me.permissions).flatMap((section) => {
     if (!me.user.isGuest) return [section];
     const items = section.items.filter((item) =>
-      ["/home/", "/leads/", "/contacts/", "/tasks/"].includes(item.href),
+      [
+        "/home/",
+        "/leads/",
+        "/contacts/",
+        "/tasks/",
+        "/dialer/",
+        "/sourcing/prospects/",
+        "/sourcing/employees/",
+      ].includes(item.href),
     );
     return items.length ? [{ ...section, items }] : [];
   });

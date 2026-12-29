@@ -656,7 +656,7 @@ export function sourcingRoutes({
   );
   r.post(
     "/sourcing/distribute",
-    manage,
+    requirePermission("sourcing.manage", "team"),
     handler(async (_req, res) => {
       // A manager's own choice runs on any day (owner decision, 11 Dec 2026).
       const auth = authOf(_req);
