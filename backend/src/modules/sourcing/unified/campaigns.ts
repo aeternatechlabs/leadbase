@@ -202,6 +202,16 @@ function assertManager(auth: AuthContext) {
   }
 }
 
+function campaignScope(auth: AuthContext): Prisma.SourcingCampaignPlanWhereInput {
+  if (managesAll(auth)) return {};
+  const teams = auth.permissions["sourcing.manage"] === "team" ? scopeTeamIds(auth) : [];
+  const lines = auth.user.businessLineIds ?? [];
+  return {
+    teamId: { in: teams },
+    ...(auth.user.isGuest || lines.length ? { businessLineId: { in: lines } } : {}),
+  };
+}
+
 type PlanRow = Prisma.SourcingCampaignPlanGetPayload<{ include: { segments: true } }>;
 
 export type CampaignFunds = { known: boolean; remainingMicroUsd: number | null };
@@ -270,7 +280,7 @@ export function createUnifiedCampaigns(
       where: {
         status: "active",
         isBreakGlass: false,
-        entraGuestOid: null,
+        sourcingPaused: false,
         roleRef: { name: { in: ["Lead gen agent", "Lead gen team lead"] } },
         businessLineIds: { has: plan.businessLineId },
         ...(plan.teamId ? { teamId: plan.teamId } : {}),
@@ -307,7 +317,9 @@ export function createUnifiedCampaigns(
     const openOwned = await prisma.prospect.count({
       where: {
         businessLineId: plan.businessLineId,
+        operation: "human",
         status: { in: ["assigned", "retry", "follow_up"] },
+        ...(plan.teamId ? { owner: { teamId: plan.teamId } } : {}),
       },
     });
     const unfilled = workingDays.map((_, i) => (i === 0 ? Math.max(0, daily - openOwned) : daily));
@@ -325,13 +337,22 @@ export function createUnifiedCampaigns(
     const usableInStock = await prisma.prospect.count({
       where: {
         businessLineId: plan.businessLineId,
+        operation: "human",
         status: "pool",
         ...websiteFilter,
-        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        AND: [
+          { OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] },
+          ...(plan.teamId ? [{ OR: [{ strictTeamId: null }, { strictTeamId: plan.teamId }] }] : []),
+        ],
       },
     });
     const pendingReview = await prisma.prospect.count({
-      where: { businessLineId: plan.businessLineId, status: "review" },
+      where: {
+        businessLineId: plan.businessLineId,
+        operation: "human",
+        status: "review",
+        ...(plan.teamId ? { search: { strictTeamId: plan.teamId } } : {}),
+      },
     });
     const supply = forecastSupply({
       unfilledSlotsByDay: unfilled,
@@ -480,24 +501,66 @@ export function createUnifiedCampaigns(
   }
 
   async function getPlanFor(auth: AuthContext, id: string): Promise<PlanRow> {
-    const plan = await prisma.sourcingCampaignPlan.findUnique({
-      where: { id },
+    assertManager(auth);
+    const plan = await prisma.sourcingCampaignPlan.findFirst({
+      where: { id, AND: [campaignScope(auth)] },
       include: { segments: { orderBy: { pairKey: "asc" } } },
     });
     if (!plan) throw new AppError("not_found", "Campaign plan not found.");
-    if (!managesAll(auth) && (!plan.teamId || !scopeTeamIds(auth).includes(plan.teamId))) {
-      throw new AppError("not_found", "Campaign plan not found.");
-    }
     return plan;
+  }
+
+  async function validateDestination(
+    auth: AuthContext,
+    input: z.infer<typeof campaignInputSchema>,
+  ) {
+    if (input.teamId === undefined)
+      input.teamId = managesAll(auth) ? null : (auth.user.teamId ?? scopeTeamIds(auth)[0] ?? null);
+    const allowed = campaignScope(auth);
+    if (
+      (!managesAll(auth) &&
+        (!input.teamId ||
+          auth.permissions["sourcing.manage"] !== "team" ||
+          !scopeTeamIds(auth).includes(input.teamId))) ||
+      (allowed.businessLineId && !(auth.user.businessLineIds ?? []).includes(input.businessLineId))
+    )
+      throw new AppError("forbidden", "Choose a business line and team within your scope.");
+    if (!(await prisma.businessLine.count({ where: { id: input.businessLineId, active: true } })))
+      throw new AppError("validation_failed", "Choose an active business line.");
+    if (input.teamId && !(await prisma.team.count({ where: { id: input.teamId, active: true } })))
+      throw new AppError("validation_failed", "Choose an active team.");
+    if (input.savedSearchId || input.versionId) {
+      const version = input.versionId
+        ? await prisma.searchVersion.findUnique({
+            where: { id: input.versionId },
+            select: { searchId: true },
+          })
+        : null;
+      const searchId = input.savedSearchId ?? version?.searchId;
+      if (
+        !searchId ||
+        (input.versionId && version?.searchId !== searchId) ||
+        !(await prisma.savedSearch.count({
+          where: {
+            id: searchId,
+            businessLineId: input.businessLineId,
+            ...(managesAll(auth) ? {} : { strictTeamId: input.teamId }),
+          },
+        }))
+      )
+        throw new AppError(
+          "validation_failed",
+          "Choose a search and version from the campaign's scope.",
+        );
+      input.savedSearchId = searchId;
+    }
   }
 
   return {
     async list(auth: AuthContext) {
       assertManager(auth);
       return prisma.sourcingCampaignPlan.findMany({
-        where: {
-          ...(managesAll(auth) ? {} : { teamId: { in: scopeTeamIds(auth) } }),
-        },
+        where: campaignScope(auth),
         include: { segments: { orderBy: { pairKey: "asc" } } },
         orderBy: [{ updatedAt: "desc" }, { id: "desc" }],
       });
@@ -512,6 +575,8 @@ export function createUnifiedCampaigns(
     async preview(auth: AuthContext, raw: unknown, now = new Date()) {
       assertManager(auth);
       const input = campaignInputSchema.parse(raw);
+      if (input.id) await getPlanFor(auth, input.id);
+      await validateDestination(auth, input);
       const today = istDayOf(now);
       const pairKeys = new Set<string>();
       for (const s of input.segments) {
@@ -596,26 +661,8 @@ export function createUnifiedCampaigns(
     async save(auth: AuthContext, raw: unknown, meta: AuditMeta) {
       assertManager(auth);
       const input = campaignInputSchema.parse(raw);
-      if (input.teamId === undefined)
-        input.teamId = managesAll(auth)
-          ? null
-          : (auth.user.teamId ?? scopeTeamIds(auth)[0] ?? null);
-      if (!managesAll(auth) && (!input.teamId || !scopeTeamIds(auth).includes(input.teamId))) {
-        throw new AppError("forbidden", "You can only create campaigns for your managed teams.");
-      }
-      const line = await prisma.businessLine.findUnique({
-        where: { id: input.businessLineId },
-        select: { id: true },
-      });
-      if (!line) throw new AppError("validation_failed", "Business line not found.");
-      if (input.teamId) {
-        const team = await prisma.team.findUnique({
-          where: { id: input.teamId },
-          select: { id: true },
-        });
-        if (!team) throw new AppError("validation_failed", "Receiving team not found.");
-      }
       const existing = input.id ? await getPlanFor(auth, input.id) : null;
+      await validateDestination(auth, input);
       if (existing && ["archived"].includes(existing.status)) {
         throw new AppError(
           "validation_failed",
@@ -832,10 +879,12 @@ export function createUnifiedCampaigns(
     ) {
       const now = opts.now ?? new Date();
       const today = istDayOf(now);
-      const plan = await prisma.sourcingCampaignPlan.findUnique({
-        where: { id: planId },
-        include: { segments: true },
-      });
+      const plan = opts.auth
+        ? await getPlanFor(opts.auth, planId)
+        : await prisma.sourcingCampaignPlan.findUnique({
+            where: { id: planId },
+            include: { segments: true },
+          });
       if (!plan) throw new AppError("not_found", "Campaign plan not found.");
       if (plan.status !== "active") {
         return { status: "blocked" as const, reasons: ["Plan is not active."], lease: null };
@@ -1073,6 +1122,11 @@ export function createUnifiedCampaigns(
 
     /** Webhook/poll reconciliation. Replays do not double-count a settled order (T15). */
     async reconcile(leaseId: string, obs: LeaseObservation, auth?: AuthContext) {
+      if (auth && !auth.permissions["sourcing.settings"])
+        throw new AppError(
+          "forbidden",
+          "Sourcing settings permission is required to reconcile provider orders.",
+        );
       const lease = await prisma.sourcingCampaignLease.findUnique({ where: { id: leaseId } });
       if (!lease) throw new AppError("not_found", "Campaign order not found.");
       if (lease.state === "settled" || lease.state === "released") {
@@ -1165,7 +1219,11 @@ export function createUnifiedCampaigns(
 
     /** Cutover overlap report and explicit pause of legacy schedulers/refill on a line (§6, T19). */
     async cutover(auth: AuthContext, lineId: string, acknowledge: boolean, meta: AuditMeta) {
-      assertManager(auth);
+      if (!auth.permissions["sourcing.settings"])
+        throw new AppError(
+          "forbidden",
+          "Sourcing settings permission is required to pause legacy schedules.",
+        );
       const legacy = await prisma.savedSearch.findMany({
         where: {
           businessLineId: lineId,

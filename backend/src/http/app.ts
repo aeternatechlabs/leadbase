@@ -112,22 +112,25 @@ export function createApp(deps: AppDeps): Express {
                 webhookUrl: apifyWebhook,
               })
             : undefined,
-        campaignFunds: apify
-          ? async () => {
-              try {
-                const limits = await apify.limits();
-                return {
-                  known: true,
-                  remainingMicroUsd: Math.max(
-                    0,
-                    Math.round((limits.maxUsd - limits.usedUsd) * 1_000_000),
-                  ),
-                };
-              } catch {
-                return { known: false, remainingMicroUsd: null };
+        campaignFunds:
+          apify && apifyWebhook
+            ? async () => {
+                try {
+                  const limits = await apify.limits();
+                  return {
+                    known: true,
+                    remainingMicroUsd: Math.max(
+                      0,
+                      Math.round((limits.maxUsd - limits.usedUsd) * 1_000_000),
+                    ),
+                  };
+                } catch {
+                  return { known: false, remainingMicroUsd: null };
+                }
               }
-            }
-          : undefined,
+            : env.NODE_ENV === "production"
+              ? () => Promise.resolve({ known: false, remainingMicroUsd: null })
+              : undefined,
       });
     })();
 

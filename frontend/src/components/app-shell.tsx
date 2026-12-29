@@ -186,6 +186,7 @@ function Sidebar({
         "/contacts/",
         "/tasks/",
         "/dialer/",
+        "/sourcing/searches/",
         "/sourcing/prospects/",
         "/sourcing/employees/",
       ].includes(item.href),

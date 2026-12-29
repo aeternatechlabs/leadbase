@@ -340,7 +340,7 @@ export function ProspectsView() {
   const work = useUnifiedDayPlan(clock.data?.day, canWork);
   const atCapacity = work.data?.plan.fresh === 0;
   const canExport = me ? can(me.permissions, "data.export") : false;
-  const searches = useSearches(canManage && !me?.user.isGuest);
+  const searches = useSearches(canManage);
   const agents = useSourcingAgents(canManage);
   // The lines shown as tabs: an agent's own lines, every line for a manager.
   const myLines = canManage

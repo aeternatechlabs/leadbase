@@ -1,5 +1,7 @@
 "use client";
 
+import { useMe } from "@/lib/auth";
+
 import {
   Badge,
   Button,
@@ -235,6 +237,7 @@ function CutoverPanel({ lines }: { lines: { id: string; name: string }[] }) {
 }
 
 export function CampaignPlans() {
+  const me = useMe().data;
   const qc = useQueryClient();
   const plans = useCampaignPlans();
   const lines = useBusinessLines().data?.lines ?? [];
@@ -766,7 +769,7 @@ export function CampaignPlans() {
           ))}
         </ul>
       )}
-      <CutoverPanel lines={lines} />
+      {me?.permissions["sourcing.settings"] ? <CutoverPanel lines={lines} /> : null}
     </div>
   );
 }

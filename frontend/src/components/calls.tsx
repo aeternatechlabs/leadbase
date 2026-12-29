@@ -104,7 +104,7 @@ export function CallButton({
   const outbound = types.data?.callTypes.filter((t) => t.key !== "inbound") ?? [];
   const [typeId, setTypeId] = useState("");
   const chosen = typeId || outbound[0]?.id || "";
-  const check = useCallCheck(allowed ? contactId : null, chosen);
+  const check = useCallCheck(allowed ? contactId : null, chosen, leadId);
   const recordingSettings = useRecordingSettings();
   const invalidate = useInvalidateCalls();
   const [recordingPreference, setRecordingPreference] = useState<"default" | "record" | "skip">(

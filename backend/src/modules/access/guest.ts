@@ -65,6 +65,15 @@ export function guestRouteAllowed(method: string, url: string): boolean {
   const call = /^\/api\/dialer\/calls\/[a-z0-9_-]+(?:\/(hangup|notes|outcome|recording))?$/.exec(
     path,
   );
+  const search = /^\/api\/sourcing\/searches\/[a-z0-9_-]+(?:\/(archive|control))?$/.exec(path);
+  const run =
+    /^\/api\/sourcing\/runs\/[a-z0-9_-]+(?:\/(companies|release-companies|review-time|network|enrichment(?:\/preview)?|companies\/[a-z0-9_-]+\/evidence))?$/.exec(
+      path,
+    );
+  const campaign =
+    /^\/api\/unified\/campaigns\/[a-z0-9_-]+\/(pause|resume|stop|archive|activate|dispatch)$/.test(
+      path,
+    );
   if (method === "GET") {
     if (
       [
@@ -81,6 +90,13 @@ export function guestRouteAllowed(method: string, url: string): boolean {
         "/api/sourcing/my-profile",
         "/api/sourcing/prospects",
         "/api/sourcing/manual-attempt",
+        "/api/sourcing/searches",
+        "/api/sourcing/runs",
+        "/api/sourcing/teams",
+        "/api/settings/sourcing",
+        "/api/unified/campaigns",
+        "/api/dialer/queue",
+        "/api/dialer/check",
         "/api/dialer/prospect-queue",
         "/api/dialer/current",
         "/api/call-types",
@@ -92,6 +108,8 @@ export function guestRouteAllowed(method: string, url: string): boolean {
       return true;
     return (
       (call !== null && !call[1]) ||
+      (search !== null && search[1] !== "control") ||
+      (run !== null && (!run[1] || run[1] === "companies")) ||
       (prospect !== null &&
         !path.endsWith("/export") &&
         (!prospect[1] || prospect[1] === "call-check")) ||
@@ -109,7 +127,18 @@ export function guestRouteAllowed(method: string, url: string): boolean {
         "/api/sourcing/prospects/assign",
         "/api/sourcing/get-more",
         "/api/sourcing/my-profile/change-request",
+        "/api/sourcing/company-directory",
+        "/api/sourcing/company-searches",
+        "/api/sourcing/company-searches/preview",
+        "/api/unified/campaigns",
+        "/api/unified/campaigns/preview",
+        "/api/dialer/calls",
       ].includes(path) ||
+        campaign ||
+        /^\/api\/unified\/campaigns\/segments\/[a-z0-9_-]+\/reset-hold$/.test(path) ||
+        search?.[1] === "archive" ||
+        search?.[1] === "control" ||
+        (run !== null && !!run[1] && run[1] !== "companies") ||
         ["call", "manual-start", "manual-call", "convert"].includes(prospect?.[1] ?? "") ||
         ["hangup", "outcome", "recording"].includes(call?.[1] ?? ""))) ||
     (method === "PUT" &&

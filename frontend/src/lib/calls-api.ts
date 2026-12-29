@@ -168,12 +168,12 @@ export const useQueue = (enabled = true) =>
     enabled,
   });
 
-export const useCallCheck = (contactId: string | null, callTypeId = "") =>
+export const useCallCheck = (contactId: string | null, callTypeId = "", leadId?: string) =>
   useQuery({
-    queryKey: callsKeys.check(contactId ?? "", callTypeId),
+    queryKey: [...callsKeys.check(contactId ?? "", callTypeId), leadId],
     queryFn: () =>
       api<CallCheck>(
-        `/api/dialer/check?contactId=${encodeURIComponent(contactId ?? "")}${callTypeId ? `&callTypeId=${encodeURIComponent(callTypeId)}` : ""}`,
+        `/api/dialer/check?contactId=${encodeURIComponent(contactId ?? "")}${callTypeId ? `&callTypeId=${encodeURIComponent(callTypeId)}` : ""}${leadId ? `&leadId=${encodeURIComponent(leadId)}` : ""}`,
       ),
     enabled: Boolean(contactId),
     refetchInterval: 30_000,
@@ -206,9 +206,10 @@ export const useRecordingSettings = () =>
     queryFn: () => api<{ recording: RecordingSettings }>("/api/settings/recording"),
   });
 
-export const useDialerSettings = () =>
+export const useDialerSettings = (enabled = true) =>
   useQuery({
     queryKey: callsKeys.dialer,
+    enabled,
     queryFn: () =>
       api<{
         dialer: DialerSettings;

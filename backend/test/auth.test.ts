@@ -394,6 +394,157 @@ describe("Entra B2B guest onboarding", () => {
       ).body.call.notes,
     ).toBe("Scoped call note");
 
+    const otherTeam = await prisma.team.create({ data: { name: "Other sourcing team" } });
+    const searchFor = (name: string, businessLineId: string, strictTeamId: string) =>
+      prisma.savedSearch.create({
+        data: {
+          name,
+          kind: "company_v2",
+          businessLineId,
+          strictTeamId,
+          searchTerms: ["Cafe"],
+          categories: [],
+          areas: ["Bengaluru"],
+          maxPlaces: 10,
+        },
+      });
+    const inScopeSearch = await searchFor("Our company search", overseas, team.id);
+    const otherLineSearch = await searchFor("Other line search", tech, team.id);
+    const otherTeamSearch = await searchFor("Other team search", overseas, otherTeam.id);
+    const version = await prisma.searchVersion.create({
+      data: { searchId: otherTeamSearch.id, author: "fixture", snapshot: { kind: "company_v2" } },
+    });
+    const archived = await prisma.sourcingBatch.create({
+      data: { versionId: version.id, state: "archived" },
+    });
+    const companyDraft = {
+      businessLineId: overseas,
+      teamId: team.id,
+      terms: ["cafe"],
+      companyLimit: 5,
+      locations: [{ country: "IN", state: "Karnataka", city: "Bengaluru" }],
+      filters: {
+        website: "any",
+        employeeRanges: [],
+        industries: [],
+        exclude: [],
+        minimumRating: null,
+        categories: [],
+      },
+    };
+    const campaignInput = {
+      name: "Our scoped plan",
+      businessLineId: overseas,
+      teamId: team.id,
+      mode: "one_time",
+      savedSearchId: inScopeSearch.id,
+      segments: [{ industry: "Cafe", location: "Bengaluru" }],
+    };
+    const scopedPlan = await post(guest.agent, "/api/unified/campaigns", campaignInput);
+    expect(scopedPlan.status).toBe(201);
+    const otherPlan = await post(admin, "/api/unified/campaigns", {
+      ...campaignInput,
+      name: "Another team plan",
+      teamId: otherTeam.id,
+      savedSearchId: undefined,
+    });
+    const wrongLinePlan = await post(admin, "/api/unified/campaigns", {
+      ...campaignInput,
+      name: "Another line plan",
+      businessLineId: tech,
+      savedSearchId: undefined,
+    });
+    expect(otherPlan.status).toBe(201);
+    expect(wrongLinePlan.status).toBe(201);
+    for (const agent of [guest.agent, employee.agent]) {
+      const rows = await agent.get("/api/sourcing/searches");
+      expect(rows.status).toBe(200);
+      expect((rows.body as { searches: { id: string }[] }).searches.map((s) => s.id)).toEqual([
+        inScopeSearch.id,
+      ]);
+      expect((await agent.get("/api/sourcing/searches/" + inScopeSearch.id)).status).toBe(200);
+      for (const hidden of [otherLineSearch, otherTeamSearch]) {
+        expect((await agent.get("/api/sourcing/searches/" + hidden.id)).status).toBe(404);
+        expect(
+          (
+            await post(agent, "/api/sourcing/searches/" + hidden.id + "/control", {
+              action: "pause",
+            })
+          ).status,
+        ).toBe(404);
+      }
+      expect((await agent.get("/api/sourcing/runs/" + archived.id + "/companies")).status).toBe(
+        404,
+      );
+      expect(
+        (await post(agent, "/api/sourcing/company-searches/preview", companyDraft)).status,
+      ).toBe(200);
+      expect(
+        (
+          await post(agent, "/api/sourcing/company-searches/preview", {
+            ...companyDraft,
+            businessLineId: tech,
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (
+          await post(agent, "/api/sourcing/company-searches/preview", {
+            ...companyDraft,
+            teamId: otherTeam.id,
+          })
+        ).status,
+      ).toBe(403);
+      const plans = await agent.get("/api/unified/campaigns");
+      expect(plans.status).toBe(200);
+      expect((plans.body as { id: string }[]).map((p) => p.id)).toEqual([scopedPlan.body.id]);
+      expect((await post(agent, "/api/unified/campaigns/preview", campaignInput)).status).toBe(200);
+      expect(
+        (
+          await post(agent, "/api/unified/campaigns/preview", {
+            ...campaignInput,
+            businessLineId: tech,
+          })
+        ).status,
+      ).toBe(403);
+      expect(
+        (await post(agent, "/api/unified/campaigns", { ...campaignInput, teamId: otherTeam.id }))
+          .status,
+      ).toBe(403);
+      expect(
+        (
+          await post(agent, "/api/unified/campaigns", {
+            ...campaignInput,
+            savedSearchId: otherTeamSearch.id,
+          })
+        ).status,
+      ).toBe(400);
+      for (const hidden of [otherPlan, wrongLinePlan]) {
+        expect(
+          (await post(agent, "/api/unified/campaigns/" + (hidden.body.id as string) + "/dispatch"))
+            .status,
+        ).toBe(404);
+        expect(
+          (await post(agent, "/api/unified/campaigns/" + (hidden.body.id as string) + "/pause"))
+            .status,
+        ).toBe(404);
+      }
+      const ownDispatch = await post(
+        agent,
+        "/api/unified/campaigns/" + (scopedPlan.body.id as string) + "/dispatch",
+      );
+      expect(ownDispatch.status).toBe(200);
+      expect(ownDispatch.body).toMatchObject({ status: "blocked", lease: null });
+      expect(
+        (
+          await post(agent, "/api/unified/campaigns/cutover", {
+            lineId: overseas,
+            acknowledge: true,
+          })
+        ).status,
+      ).toBe(403);
+    }
+
     const move = await post(guest.agent, "/api/sourcing/prospects/assign", {
       ids: [visible.id, hiddenTeam.id, hiddenLine.id],
       ownerId: null,

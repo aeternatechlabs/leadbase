@@ -79,7 +79,12 @@ export function dialerRoutes({
     requirePermission("dialer.use"),
     handler(async (req, res) => {
       const q = z
-        .object({ contactId: cuid, phoneId: cuid.optional(), callTypeId: cuid.optional() })
+        .object({
+          contactId: cuid,
+          phoneId: cuid.optional(),
+          leadId: cuid.optional(),
+          callTypeId: cuid.optional(),
+        })
         .parse(req.query);
       res.json(await s.dialer.check(authOf(req), q));
     }),

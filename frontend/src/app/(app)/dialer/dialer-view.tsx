@@ -227,37 +227,13 @@ function ProspectQueue({ busy }: { busy: boolean }) {
 
 export function DialerView() {
   const me = useMe().data;
-  if (!me) return <ListSkeleton label="Loading the dialer" />;
-  if (me.user.isGuest) {
-    return (
-      <>
-        <PageHeader title="Dialer" description="Call assigned prospects and save the outcomes." />
-        <ScopedProspectDialer />
-      </>
-    );
-  }
-  return <EmployeeDialerView />;
-}
-
-function ScopedProspectDialer() {
-  const current = useCurrentCall();
-  return (
-    <div className="flex flex-col gap-5">
-      <LiveCallPanel />
-      <ProspectQueue busy={Boolean(current.data?.call)} />
-    </div>
-  );
-}
-
-function EmployeeDialerView() {
-  const me = useMe().data;
   const canProspects = me ? worksProspects(me.permissions, me.user.role.name) : false;
   // "Start calling" on the Prospects page opens this queue directly (?queue=prospects).
   const startOn = useSearchParams().get("queue") === "prospects" ? "prospects" : "leads";
   const [tab, setTab] = useState<"leads" | "prospects">(startOn);
   const current = useCurrentCall();
   const queue = useQueue();
-  const dialer = useDialerSettings();
+  const dialer = useDialerSettings(Boolean(me && !me.user.isGuest));
   const [index, setIndex] = useState(0);
   // Wrap-up (§13 Dialer): after each call the agent gets a pause before the next lead is offered.
   const callId = current.data?.call?.id ?? null;
