@@ -652,6 +652,12 @@ describe("recordings and transcripts (Â§11.3 steps 7â€“8)", () => {
 });
 
 async function aiProgramme() {
+  await prisma.setting.create({
+    data: {
+      key: "numbers",
+      value: { sarvam140: "+911401234567", sarvam140ConnectionId: "test-promotional" },
+    },
+  });
   const line = await prisma.businessLine.findUniqueOrThrow({ where: { id: "bl_tech_services" } });
   const programme = await services.aiCalls.saveProgramme(
     null,
@@ -683,6 +689,24 @@ async function aiProgramme() {
 }
 
 describe("O6 programme calling and accounting", () => {
+  it("waits for a designated promotional route and can prepare after late stock arrives", async () => {
+    const { programme, prospect } = await aiProgramme();
+    await prisma.setting.delete({ where: { key: "numbers" } });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    expect(await prisma.campaign.count({ where: { programmeId: programme.id } })).toBe(0);
+    await prisma.setting.create({
+      data: {
+        key: "numbers",
+        value: { sarvam140: "+911401234567", sarvam140ConnectionId: "test-promotional" },
+      },
+    });
+    await prisma.prospect.update({ where: { id: prospect.id }, data: { status: "closed" } });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    expect(await prisma.campaign.count({ where: { programmeId: programme.id } })).toBe(0);
+    await prisma.prospect.update({ where: { id: prospect.id }, data: { status: "pool" } });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    expect(await prisma.campaign.count({ where: { programmeId: programme.id } })).toBe(1);
+  });
   it("records the requested callback basis for the follow-up salesperson", async () => {
     const { prospect } = await aiProgramme();
     await services.aiCalls.prepareProgrammes(MONDAY_11);
@@ -891,9 +915,13 @@ describe("O6 programme calling and accounting", () => {
       interested: 1,
       converted: 1,
       connected: 1,
-      promotionalOrdinary: 1,
+      promotionalOrdinary: 0,
       channelInr: 7.8,
       costPerInterestedInr: 7.8,
+    });
+    expect(await prisma.call.findFirst({ where: { prospectId: prospect.id } })).toMatchObject({
+      purpose: "promotional",
+      numberSeries: "140",
     });
   });
 
