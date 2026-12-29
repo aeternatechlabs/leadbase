@@ -706,6 +706,96 @@ describe("import: normalisation and de-duplication (§11.5 step 3)", () => {
 });
 
 describe("distribution (§11.5 step 5)", () => {
+  it("distributes 1,000 prospects across ten employees through the API", async () => {
+    const team = await prisma.team.create({
+      data: { name: "Bengaluru", officeLocation: "Bengaluru", workingDays: [0, 1, 2, 3, 4, 5, 6] },
+    });
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Lead gen agent" } });
+    const employees = Array.from({ length: 10 }, (_, index) => ({
+      id: `distribution-employee-${String(index)}`,
+      name: `Distribution employee ${String(index)}`,
+      email: `distribution-employee-${String(index)}@aeternatechlabs.com`,
+      teamId: team.id,
+      roleId: role.id,
+      businessLineIds: [TECH],
+    }));
+    await prisma.user.createMany({ data: employees });
+    await prisma.prospect.createMany({
+      data: Array.from({ length: 1_000 }, (_, index) => ({
+        businessLineId: TECH,
+        name: `Distribution prospect ${String(index)}`,
+        e164: `+9198450${String(10000 + index)}`,
+        stateCode: "TS",
+        district: "Hyderabad",
+      })),
+    });
+
+    const response = await post(admin, "/api/sourcing/distribute", {});
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ assigned: 1_000 });
+    const counts = await prisma.prospect.groupBy({ by: ["ownerId"], _count: true });
+    expect(counts).toHaveLength(10);
+    expect(counts.every((row) => row._count === 100)).toBe(true);
+    expect(await prisma.prospectAssignment.count({ where: { method: "distribution" } })).toBe(
+      1_000,
+    );
+    expect(await prisma.prospectMovement.count({ where: { action: "first_issuance" } })).toBe(
+      1_000,
+    );
+    expect(await prisma.dayPlanItem.count({ where: { kind: "fresh" } })).toBe(1_000);
+    const replay = await post(admin, "/api/sourcing/distribute", {});
+    expect(replay.body).toEqual({ assigned: 0 });
+  }, 45_000);
+
+  it("serializes concurrent distribution without assigning blocked or overlapping phones", async () => {
+    openWorkShift();
+    const tech = await member("distribution.tech@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const study = await member("distribution.study@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [STUDY],
+    });
+    const activePhone = "+919845012001";
+    const blockedPhone = "+919845012002";
+    const sharedPhone = "+919845012003";
+    const emailOnlyPhone = "+919845012004";
+    const [followUp] = await prospects(1, STUDY, {
+      ownerId: study.id,
+      status: "follow_up",
+      e164: activePhone,
+    });
+    await prisma.suppression.createMany({
+      data: [
+        { e164: blockedPhone, channels: ["call"], reason: "Test call suppression" },
+        { e164: emailOnlyPhone, channels: ["email"], reason: "Test email-only suppression" },
+      ],
+    });
+    await prisma.prospect.createMany({
+      data: [
+        { businessLineId: TECH, name: "Duplicate of follow-up", e164: activePhone },
+        { businessLineId: TECH, name: "Call suppressed", e164: blockedPhone },
+        { businessLineId: TECH, name: "Shared, Tech", e164: sharedPhone },
+        { businessLineId: STUDY, name: "Shared, Study", e164: sharedPhone },
+        { businessLineId: TECH, name: "Email only suppressed", e164: emailOnlyPhone },
+      ],
+    });
+    const responses = await Promise.all([
+      post(admin, "/api/sourcing/distribute", {}),
+      post(admin, "/api/sourcing/distribute", {}),
+    ]);
+    expect(responses.map((response) => response.status)).toEqual([200, 200]);
+    expect(
+      responses.map((response) => (response.body as { assigned: number }).assigned).sort(),
+    ).toEqual([0, 2]);
+    const assigned = await prisma.prospect.findMany({ where: { assignedBy: "distribution" } });
+    expect(assigned.map((prospect) => prospect.e164).sort()).toEqual([sharedPhone, emailOnlyPhone]);
+    expect(assigned.find((prospect) => prospect.e164 === emailOnlyPhone)?.ownerId).toBe(tech.id);
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: followUp } })).toMatchObject({
+      status: "follow_up",
+      ownerId: study.id,
+    });
+  });
+
   it("tops each agent up to their limit with prospects from their lines only", async () => {
     openWorkShift();
     const a = await member("a.tech@aeternatechlabs.com", "Lead gen agent", {
@@ -1499,6 +1589,116 @@ describe("daily planner", () => {
     });
   });
 
+  it("fills remaining room with a late, budget-capped import from the employee's targeted district", async () => {
+    const employee = await setupPlanner(5);
+    await prisma.team.create({
+      data: { id: "planner-team", name: "Bengaluru", officeLocation: "Bengaluru" },
+    });
+    await prisma.user.update({
+      where: { id: employee.id },
+      data: {
+        teamId: "planner-team",
+        holdingCapacityOverride: 4,
+        workingLanguages: ["te"],
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [{ code: "TS", districts: ["Hyderabad"] }],
+            industryIds: [clinic.id],
+            keywords: [],
+            website: null,
+          },
+        ],
+      },
+    });
+    await prisma.businessLine.update({ where: { id: TECH }, data: { websiteRule: "without" } });
+    const [existing] = await prospects(1, TECH, {
+      stateCode: "TS",
+      district: "Hyderabad",
+      industryId: clinic.id,
+    });
+    await prospects(1, TECH, {
+      stateCode: "TS",
+      district: "Hyderabad",
+      industryId: clinic.id,
+      previousOwnerIds: [employee.id],
+    });
+    await prospects(2, TECH, { ownerId: employee.id, status: "assigned", workDay: "2026-12-25" });
+    await prospects(1, TECH, { ownerId: employee.id, status: "assigned", workDay: PLAN_DAY });
+    await setSourcing({ runCapUsd: 5, monthlyBudgetUsd: 123.06 });
+    apifyLimit = 10;
+    apifyUsed = 7.54;
+
+    expect(await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY })).toMatchObject({
+      employees: 1,
+      shortage: 0,
+      started: 0,
+    });
+    // Closing one untouched carryover frees that holding slot without refunding today's usage.
+    await prisma.prospect.updateMany({
+      where: { ownerId: employee.id, workDay: "2026-12-25" },
+      data: { status: "closed" },
+      limit: 1,
+    });
+    expect(await services.sourcing.planHumanDay(TOP_UP_AT, { day: PLAN_DAY })).toMatchObject({
+      employees: 1,
+      shortage: 1,
+      started: 1,
+    });
+    expect(started).toHaveLength(1);
+    expect(started[0]).toMatchObject({
+      cap: 1,
+      input: { searchStringsArray: ["clinic"], locationQuery: "Hyderabad, Telangana, India" },
+    });
+    const run = await plannerRun();
+    expect(run).toMatchObject({ capMicroUsd: 1_000_000, ledgerMicroUsd: 1_000_000 });
+    for (const key of ["plan", "topup", "midday"])
+      await prisma.setting.create({ data: { key: `sourcing.done.${key}`, value: PLAN_DAY } });
+
+    vi.setSystemTime(new Date(`${PLAN_DAY}T09:01:00+05:30`));
+    await services.sourcing.tick(new Date());
+    expect(await prisma.prospect.findUniqueOrThrow({ where: { id: existing } })).toMatchObject({
+      ownerId: employee.id,
+      assignedBy: "distribution",
+    });
+    expect(await prisma.prospect.count({ where: { runId: run.id } })).toBe(0);
+
+    vi.setSystemTime(new Date(`${PLAN_DAY}T10:01:00+05:30`));
+    const eligible = place(902, { website: null, postalCode: "500001", state: "Telangana" });
+    const suppressed = place(903, { website: null, postalCode: "500001", state: "Telangana" });
+    const duplicate = place(904, { website: null, postalCode: "500001", state: "Telangana" });
+    await prisma.suppression.create({
+      data: { e164: "+919845010903", channels: ["call"], reason: "Test phone suppression" },
+    });
+    await prisma.prospect.create({
+      data: {
+        businessLineId: STUDY,
+        operation: "ai",
+        placeId: duplicate.placeId,
+        name: "Already in the AI operation",
+      },
+    });
+    dataset = [eligible, suppressed, duplicate];
+    remote = { ...remote, status: "SUCCEEDED", usageTotalUsd: 0.04 };
+    expect((await webhook(remote.id)).status).toBe(200);
+    await services.sourcing.tick(new Date());
+    await services.sourcing.tick(new Date());
+    expect(
+      await prisma.prospect.findFirstOrThrow({ where: { runId: run.id, status: "assigned" } }),
+    ).toMatchObject({ ownerId: employee.id, assignedBy: "distribution", workDay: PLAN_DAY });
+    expect(
+      await prisma.prospect.count({ where: { ownerId: employee.id, status: "assigned" } }),
+    ).toBe(4);
+    expect(await prisma.sourcingRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+      ledgerMicroUsd: 40_000,
+      workedByAnotherOperation: 1,
+      suppressed: 1,
+    });
+    expect(placed).toEqual([]);
+    expect((await services.settings.sourcing()).runCapUsd).toBe(5);
+  });
+
   it("buys only the dry-run shortage plus buffer", async () => {
     await setupPlanner(3, 2);
     const result = await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
@@ -1517,6 +1717,42 @@ describe("daily planner", () => {
       searchStringsArray: ["clinic"],
       locationQuery: "Bengaluru Urban, Karnataka, India",
       maxCrawledPlacesPerSearch: 4,
+    });
+  });
+
+  it("subtracts spillover pool stock from the shortage before buying for an empty line", async () => {
+    const employee = await setupPlanner(4, 3);
+    await prisma.businessLine.update({
+      where: { id: STUDY },
+      data: { websiteRule: "any", industries: [clinic] },
+    });
+    await prisma.user.update({
+      where: { id: employee.id },
+      data: {
+        businessLineIds: [TECH, STUDY],
+        lineShares: [TECH, STUDY].map((lineId) => ({
+          lineId,
+          share: 50,
+          states: [{ code: "KA", districts: ["Bengaluru Urban"] }],
+          industryIds: [clinic.id],
+          keywords: [],
+          website: null,
+        })),
+      },
+    });
+
+    expect(await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY })).toMatchObject({
+      employees: 1,
+      shortage: 1,
+      started: 1,
+    });
+    expect(await prisma.sourcingPlanEmployee.findFirstOrThrow()).toMatchObject({
+      filledFromPool: 3,
+      shortage: 1,
+    });
+    expect(await prisma.sourcingPlanCell.findFirstOrThrow()).toMatchObject({
+      businessLineId: STUDY,
+      targetPlaces: 2,
     });
   });
 });
