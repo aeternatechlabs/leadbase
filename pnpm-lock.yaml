@@ -2982,7 +2982,7 @@ packages:
     resolution: {integrity: sha512-Q3awXrwOfEV+qc3WmO5ONyE0yO7Q1gQ9/oyHxGLZ/pl7N3NO/ZztqQwKLuwMkV+CA1JYSIeO3gkHnRDIo4AVaA==}
 
   '@vobiz/sdk@https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873':
-    resolution: {gitHosted: true, integrity: sha512-8VM1e9kRJUNuL63QVcQ67RV13yIf5WCqfmURyHjrqkCaLUHtKjcy2GXEvK1ZxnEgRf4UD9ug+tArDGwX0UpAZg==, tarball: https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873}
+    resolution: {gitHosted: true, integrity: sha512-+8ElYdUsPdplI820vLVtPwTEBTOBWv9LQXE9fWEhs/aJOpWuuMyOFmccDYMC9ZrTyRX+lSM7tKQfecd77Cf8eg==, tarball: https://codeload.github.com/vobiz-ai/Vobiz-Node-SDK/tar.gz/a32dde85a249636bedac43649f7b81a169af6873}
     version: 0.1.0
 
   '@zone-eu/mailsplit@5.4.33':
