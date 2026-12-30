@@ -298,7 +298,7 @@ function MetricChart({ rows, col }: { rows: PerformanceRow[]; col: Col | undefin
 
 const metricLabels: Record<DailyMetric, string> = {
   worked: "Worked",
-  assigned: "New assigned",
+  assigned: "Assigned",
   qualified: "Interested",
   converted: "Converted",
   calls: "Calls",

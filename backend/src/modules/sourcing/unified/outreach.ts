@@ -129,7 +129,7 @@ export async function outreachReport(
         select: { id: true, startedAt: true, monthlyCostUsd: true },
       }),
       prisma.coldMessage.findMany({
-        where: { sentAt: range, status: { in: ["sent", "bounce"] } },
+        where: { sentAt: range, status: { in: ["sent", "bounce", "unknown"] } },
         select: {
           mailboxId: true,
           sentAt: true,
@@ -171,6 +171,7 @@ export async function outreachReport(
       attempts: 0,
       emailSent: 0,
       emailBounced: 0,
+      emailUnconfirmed: 0,
       connected: 0,
       promotionalOrdinary: 0,
       sourcesMicroUsd: 0,
@@ -275,6 +276,7 @@ export async function outreachReport(
         r.attempts++;
         if (message.status === "sent") r.emailSent++;
         if (message.status === "bounce") r.emailBounced++;
+        if (message.status === "unknown") r.emailUnconfirmed++;
         r.channelUsd += cost / sent.length;
       }
     }

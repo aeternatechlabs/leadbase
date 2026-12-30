@@ -43,6 +43,7 @@ type Row = Record<(typeof counts)[number][0], number> & {
   attempts: number;
   emailSent?: number;
   emailBounced?: number;
+  emailUnconfirmed?: number;
   sourcingUsd: number;
   channelUsd: number;
   channelInr: number;
@@ -181,10 +182,13 @@ export function OutreachView() {
                       {r.operation === "email" &&
                       r.emailSent !== undefined &&
                       r.emailBounced !== undefined ? (
-                        <div className="flex gap-3">
+                        <div className="flex flex-wrap gap-x-3 gap-y-1">
                           <span>{number.format(r.attempts)} attempted</span>
                           <span className="font-medium">{number.format(r.emailSent)} sent</span>
                           <span>{number.format(r.emailBounced)} bounced</span>
+                          {!!r.emailUnconfirmed && (
+                            <span>{number.format(r.emailUnconfirmed)} unconfirmed</span>
+                          )}
                         </div>
                       ) : (
                         <>{number.format(r.attempts)} attempts</>

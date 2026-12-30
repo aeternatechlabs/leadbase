@@ -22,6 +22,8 @@ import {
 } from "../src/integrations/vobiz.js";
 import { createInlineQueue } from "../src/lib/queue.js";
 import { applyProspectOutcome, callOutcomeSchema } from "../src/modules/sourcing/outcomes.js";
+import { createSourcingService } from "../src/modules/sourcing/service.js";
+import { createNotificationService } from "../src/modules/notifications/service.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedCallTypes } from "../src/modules/dialer/call-types.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
@@ -364,6 +366,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 
 it("strict campaign reserves once, verifies a named employee and routes by language", async () => {
@@ -1336,7 +1339,9 @@ describe("daily planner", () => {
       where: { id: TECH },
       data: { websiteRule: "any", industries: [clinic] },
     });
+    const team = await prisma.team.create({ data: { name: "Planner team" } });
     const employee = await member("planner@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
       onDuty: false,
       businessLineIds: [TECH],
       lineShares: [
@@ -1382,6 +1387,7 @@ describe("daily planner", () => {
   }
 
   it("reserves $1 for a small scheduled email search including contact scraping", async () => {
+    vi.stubEnv("COLD_EMAIL_PASSWORD_1", "mail-test-only");
     await v2Policy();
     await setupPlanner();
     await setSourcing({ runCapUsd: 5, monthlyBudgetUsd: 123.06 });
@@ -1396,6 +1402,7 @@ describe("daily planner", () => {
         smtpPort: 465,
         imapHost: "imap.example.test",
         imapPort: 993,
+        startedAt: PLAN_AT,
       },
     });
     await prisma.coldCampaign.create({
@@ -1428,6 +1435,16 @@ describe("daily planner", () => {
   it("resumes the automatic AI search when the shared Apify balance recovers after top-up", async () => {
     await setupPlanner(1, 10);
     await setSourcing({ runCapUsd: 5 });
+    const aiSourcing = createSourcingService(prisma, {
+      apify: fakeApify,
+      sarvam: { appId: "service-fixture" },
+      settings: services.settings,
+      notifications: createNotificationService(prisma),
+      webhookUrl: apifyWebhookUrl(BASE, SECRET),
+      logger: silentLogger,
+      automaticAvailable: () => Promise.resolve(false),
+    });
+    await setCompliance({ aiCallsToCustomers: true });
     await prisma.aiProgramme.create({
       data: {
         name: "Clinic AI",
@@ -1436,10 +1453,22 @@ describe("daily planner", () => {
         industryIds: [clinic.id],
         dailyNew: 5,
         active: true,
+        appId: "cold-fixture",
+        appVersion: 1,
       },
     });
     apifyUsed = 4.8;
-    await services.sourcing.tick(TOP_UP_AT);
+    await aiSourcing.planAiDay(PLAN_DAY, TOP_UP_AT);
+    expect(await prisma.sourcingPlanCell.count({ where: { operation: "ai" } })).toBe(0);
+    await services.settings.setNumbers(
+      {
+        ...(await services.settings.numbers()),
+        sarvam140: "+911401234567",
+        sarvam140ConnectionId: "fixture",
+      },
+      { actorId: adminId },
+    );
+    await aiSourcing.tick(TOP_UP_AT);
     const cell = await prisma.sourcingPlanCell.findFirstOrThrow({ where: { operation: "ai" } });
     expect(cell.status).toBe("budget_used");
     expect(started).toHaveLength(0);
@@ -1449,8 +1478,8 @@ describe("daily planner", () => {
     });
     apifyUsed = 0;
     const recovered = new Date(+TOP_UP_AT + 16 * 60_000);
-    await services.sourcing.tick(recovered);
-    await services.sourcing.tick(recovered);
+    await aiSourcing.tick(recovered);
+    await aiSourcing.tick(recovered);
     expect(started).toHaveLength(1);
     expect(started[0]?.cap).toBe(1);
     expect(await plannerRun()).toMatchObject({ operation: "ai", requested: 10 });
@@ -1574,19 +1603,40 @@ describe("daily planner", () => {
   });
 
   it("stops planner runs at the monthly budget and reports the shortage reason", async () => {
-    await setupPlanner();
+    const employee = await setupPlanner();
+    await prisma.user.update({
+      where: { id: employee.id },
+      data: {
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [{ code: "KA", districts: ["Bengaluru Urban", "Mysuru"] }],
+            industryIds: [clinic.id],
+            keywords: [],
+            website: null,
+          },
+        ],
+      },
+    });
     await setSourcing({ monthlyBudgetUsd: 0 });
     const result = await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
     expect(result.started).toBe(0);
     expect(await prisma.sourcingRun.count()).toBe(0);
-    expect(await prisma.sourcingPlanCell.findFirstOrThrow()).toMatchObject({
-      status: "budget_used",
-    });
+    const cells = await prisma.sourcingPlanCell.findMany({ select: { status: true } });
+    expect(cells).toEqual(
+      expect.arrayContaining([{ status: "budget_used" }, { status: "pending" }]),
+    );
     const view = await services.sourcing.dailyPlan(adminAuth(), PLAN_DAY);
+    expect(view.status).toBe("blocked");
     expect(view.teams[0]?.employees[0]).toMatchObject({
       short: 2,
       shortageReason: "Budget used up",
     });
+    await setSourcing({ monthlyBudgetUsd: 5 });
+    const recovered = await services.sourcing.planHumanDay(TOP_UP_AT, { day: PLAN_DAY });
+    expect(recovered.started).toBeGreaterThan(0);
+    expect((await services.sourcing.dailyPlan(adminAuth(), PLAN_DAY)).status).toBe("running");
   });
 
   it("fails a run stuck for ten minutes, releases its budget hold and alerts admins", async () => {
@@ -2128,8 +2178,10 @@ describe("team lead and default line", () => {
 
   it("runs scheduled distribution without the retired advanced-rollout gate", async () => {
     await setSourcing({ distributionTime: "00:00" });
+    const team = await prisma.team.create({ data: { name: "Scheduled distribution team" } });
     const agent = await member("schedule@aeternatechlabs.com", "Lead gen agent", {
       businessLineIds: [TECH],
+      teamId: team.id,
     });
     const [prospectId] = await prospects(1, TECH);
     const morning = new Date("2026-12-22T05:00:00Z");
@@ -2138,6 +2190,47 @@ describe("team lead and default line", () => {
     expect(await prisma.prospect.findUniqueOrThrow({ where: { id: prospectId } })).toMatchObject({
       ownerId: agent.id,
       status: "assigned",
+    });
+  });
+
+  it("refills within the next slot using existing stock and never issues a returned retry as fresh", async () => {
+    await setSourcing({ distributionTime: "09:00" });
+    const team = await prisma.team.create({ data: { name: "Refill team" } });
+    const agent = await member("refill@aeternatechlabs.com", "Lead gen agent", {
+      teamId: team.id,
+      businessLineIds: [TECH],
+      dailyLimitOverride: 2,
+    });
+    const unteamed = await member("test-pool@aeternatechlabs.com", "Lead gen agent", {
+      businessLineIds: [TECH],
+    });
+    const [first] = await prospects(1, TECH, { e164: "+919845011101" });
+    const morning = new Date("2026-12-22T09:00:30+05:30");
+    await services.sourcing.tick(morning);
+    const [oldRetry] = await prospects(1, TECH, {
+      e164: "+919845011102",
+      recycled: true,
+      lastOutcome: "no_answer",
+    });
+    const [expired] = await prospects(1, TECH, {
+      e164: "+919845011103",
+      expiresAt: new Date(+morning - 1),
+    });
+    const [fresh] = await prospects(1, TECH, { e164: "+919845011104" });
+    const [surplus] = await prospects(1, TECH, { e164: "+919845011105" });
+    const refill = new Date(+morning + 15 * 60_000);
+    await services.sourcing.tick(refill);
+    await services.sourcing.tick(new Date(+refill + 60_000));
+    expect(await prisma.sourcingRun.count()).toBe(0);
+    expect(await prisma.prospect.count({ where: { ownerId: unteamed.id } })).toBe(0);
+    expect(
+      await prisma.prospect.count({ where: { id: { in: [oldRetry!, expired!] }, ownerId: null } }),
+    ).toBe(2);
+    expect(
+      await prisma.prospect.count({ where: { id: { in: [fresh!, surplus!] }, ownerId: agent.id } }),
+    ).toBe(1);
+    expect(await prisma.prospect.findUnique({ where: { id: first! } })).toMatchObject({
+      ownerId: agent.id,
     });
   });
 });

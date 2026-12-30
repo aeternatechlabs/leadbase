@@ -135,6 +135,7 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     settings,
     notifications,
     apify: integrations.apify,
+    sarvam: integrations.sarvam,
     network: integrations.network,
     logger,
     webhookUrl: deps.apifyWebhookUrl ?? null,

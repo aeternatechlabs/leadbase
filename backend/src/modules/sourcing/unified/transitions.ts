@@ -1,7 +1,8 @@
 import type { Prisma, PrismaClient } from "@leadbase/db";
-import { POLICY_VERSION, istDate, unansweredCallStatuses } from "@leadbase/shared";
+import { POLICY_VERSION, istDate } from "@leadbase/shared";
 import { createHash, randomUUID } from "node:crypto";
 import { assignmentSettings, recordDayPlan, workloadFor } from "./workload.js";
+import { ownedStatuses, previouslyWorkedWhere } from "../definitions.js";
 
 // Unified ownership transition service (docs/LEADBASE-UNIFIED-WORKFLOW.md §4.2, §9 phase 3).
 // One transaction writes state, tasks, periods, movements and the receipt. Callers must pass an
@@ -44,6 +45,8 @@ export type OwnershipRequest = {
   workDay?: string;
   /** How the assignment was made: distribution | get_more | manual | transfer. */
   method?: string;
+  /** Automatic allocation may only issue fresh stock. */
+  requireFresh?: boolean;
   /** Line at the time of the action (defaults to the prospect's current line). */
   lineId?: string;
   /** Target business line for a line_move action. */
@@ -118,6 +121,7 @@ export async function assignPoolProspects(
         actorId: null,
         toOwnerId: ownerId,
         method: "distribution",
+        requireFresh: true,
         occurredAt: now,
         workDay,
         lastActivityAt: now,
@@ -149,6 +153,7 @@ async function transition(
       toOwnerId: req.toOwnerId ?? null,
       reason: req.reason ?? null,
       method: req.method ?? null,
+      ...(req.requireFresh ? { requireFresh: true } : {}),
       cancelOpenTasksReason: req.cancelOpenTasksReason ?? null,
       occurredAt: occurredAt.toISOString(),
       ...(req.workDay ? { workDay: req.workDay } : {}),
@@ -236,33 +241,7 @@ async function transition(
         locked.lastOutcome !== null ||
         locked.unansweredAttempts > 0 ||
         locked.firstCallAt !== null ||
-        (await tx.prospect.count({
-          where: {
-            id: locked.id,
-            OR: [
-              { events: { some: { kind: "outcome" } } },
-              {
-                events: {
-                  some: {
-                    kind: { in: ["line_changed", "recycled", "unassigned"] },
-                    data: { path: ["previouslyWorked"], equals: true },
-                  },
-                },
-              },
-              {
-                calls: {
-                  some: {
-                    OR: [
-                      { outcome: { not: null } },
-                      { answeredAt: { not: null } },
-                      { status: { in: [...unansweredCallStatuses] } },
-                    ],
-                  },
-                },
-              },
-            ],
-          },
-        })) > 0;
+        (await tx.prospect.count({ where: { id: locked.id, ...previouslyWorkedWhere } })) > 0;
       const finish = async (outcome: TransitionOutcome) => {
         if (req.requestKey) {
           await tx.assignmentReceipt.create({
@@ -283,7 +262,7 @@ async function transition(
         });
 
       // An outcome can close a pool row before the distribution transaction reaches it.
-      if (batch && (locked.status !== "pool" || locked.ownerId)) return unchanged();
+      if (req.requireFresh && (locked.status !== "pool" || locked.ownerId)) return unchanged();
 
       if (req.action === "line_move") {
         // Line move (§4.2): keep activity and ID, end old responsibility and record a line
@@ -609,6 +588,29 @@ async function transition(
           "Closed or converted prospects cannot be reassigned.",
         );
       }
+      if (req.action === "assign" && req.requireFresh) {
+        const phone = locked.e164;
+        if (
+          !phone ||
+          locked.tasks.length ||
+          locked.previousOwnerIds.includes(targetId) ||
+          (locked.expiresAt && locked.expiresAt <= occurredAt) ||
+          (await previouslyWorked())
+        )
+          return unchanged();
+        // The same phone may be present on multiple prospects. Recheck after taking its lock.
+        const numberLocks = await tx.$queryRaw<{ locked: boolean }[]>`
+          SELECT pg_try_advisory_xact_lock(hashtext(${"sourcing.phone:" + phone})) AS locked
+        `;
+        if (
+          !numberLocks[0]?.locked ||
+          (await tx.prospect.count({
+            where: { e164: phone, status: { in: [...ownedStatuses] } },
+          })) ||
+          (await tx.suppression.count({ where: { e164: phone, channels: { has: "call" } } }))
+        )
+          return unchanged();
+      }
       const planDay = req.workDay ?? istDate(occurredAt);
       const capacity =
         batch?.capacity ??
@@ -625,6 +627,7 @@ async function transition(
         : (locked.status === "pool" ||
               locked.status === "assigned" ||
               locked.status === "follow_up") &&
+            !req.requireFresh &&
             (await previouslyWorked())
           ? "retry"
           : locked.status;

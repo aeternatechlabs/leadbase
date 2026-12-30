@@ -118,6 +118,7 @@ export async function workloadFor(
   settings: SourcingSettings,
   day: string,
   today = istDate(new Date()),
+  asOf = new Date(),
 ) {
   const start = istDayStart(day);
   const end = istNextDayStart(day);
@@ -146,6 +147,11 @@ export async function workloadFor(
         lastOutcome: true,
         unansweredAttempts: true,
         firstCallAt: true,
+        businessLineId: true,
+        businessLine: { select: { active: true } },
+        candidateId: true,
+        search: { select: { kind: true } },
+        expiresAt: true,
         tasks: { where: { status: "open" }, select: { dueAt: true } },
       },
     }),
@@ -174,7 +180,15 @@ export async function workloadFor(
   const limit = profile?.allowance ?? 0;
   const holdingLimit = profile?.holding ?? 0;
   const available = Boolean(profile && availableOn(profile, day));
-  const owned = records.filter((prospect) => activeStatuses.includes(prospect.status));
+  const owned = records.filter(
+    (p) =>
+      activeStatuses.includes(p.status) &&
+      p.businessLine.active &&
+      (!row?.businessLineIds.length || row.businessLineIds.includes(p.businessLineId)) &&
+      (!p.candidateId ||
+        p.search?.kind !== "company_v2" ||
+        (p.expiresAt && p.expiresAt > (day > today ? start : asOf))),
+  );
   const due = new Set(
     owned
       .filter(

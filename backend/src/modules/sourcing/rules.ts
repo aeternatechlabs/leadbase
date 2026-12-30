@@ -402,7 +402,64 @@ export function planDistribution(
       taken.set(lineKey, (taken.get(lineKey) ?? 0) + 1);
     }
   }
+  if (ring.some((agent) => (room.get(agent.id) ?? 0) > 0))
+    fillRemainingRoom(ring, ranked, matches, room, out);
   return out;
+}
+
+/**
+ * Fair rounds give everyone a first choice. If that leaves a shortage, try changing picks
+ * inside this distribution before buying more stock. A replacement leaves its recipient
+ * with the same number of prospects. Each phone can be picked once across all lines.
+ */
+function fillRemainingRoom(
+  agents: Agent[],
+  pool: PoolProspect[],
+  matches: Map<string, PoolProspect[]>,
+  room: Map<string, number>,
+  out: Map<string, string>,
+) {
+  const key = (p: PoolProspect) => (p.e164 ? `phone:${p.e164}` : `prospect:${p.id}`);
+  const picked = new Map<string, { id: string; agent: string }>();
+  for (const p of pool) {
+    const agent = out.get(p.id);
+    if (agent) picked.set(key(p), { id: p.id, agent });
+  }
+  function next(root: string) {
+    const path = new Map<string, { agent: string; prospect: PoolProspect }>();
+    const queue = [root];
+    const visitedAgents = new Set(queue);
+    const visitedNumbers = new Set<string>();
+    for (const agent of queue) {
+      for (const p of matches.get(agent) ?? []) {
+        const number = key(p);
+        const holder = picked.get(number);
+        if (holder?.agent === agent || visitedNumbers.has(number)) continue;
+        visitedNumbers.add(number);
+        if (!holder) {
+          let step: { agent: string; prospect: PoolProspect } | undefined = { agent, prospect: p };
+          while (step) {
+            const replacement = key(step.prospect);
+            const previous = picked.get(replacement);
+            if (previous) out.delete(previous.id);
+            out.set(step.prospect.id, step.agent);
+            picked.set(replacement, { id: step.prospect.id, agent: step.agent });
+            step = path.get(step.agent);
+          }
+          return true;
+        }
+        if (visitedAgents.has(holder.agent)) continue;
+        visitedAgents.add(holder.agent);
+        path.set(holder.agent, { agent, prospect: p });
+        queue.push(holder.agent);
+      }
+    }
+    return false;
+  }
+  for (const { id } of agents) {
+    let slots = room.get(id) ?? 0;
+    while (slots > 0 && next(id)) slots--;
+  }
 }
 
 /** The IST calendar day, YYYY-MM-DD. */

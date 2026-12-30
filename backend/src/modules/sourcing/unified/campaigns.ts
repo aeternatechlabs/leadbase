@@ -922,13 +922,17 @@ export function createUnifiedCampaigns(
         where: { planId, workingDate: today },
         orderBy: [{ slot: "asc" }, { id: "asc" }],
       });
-      if (leasesToday.some((l) => ["reserved", "dispatched", "uncertain"].includes(l.state))) {
+      const outstanding = leasesToday.find((l) =>
+        ["reserved", "dispatched", "uncertain"].includes(l.state),
+      );
+      if (outstanding?.state === "uncertain") {
         return {
           status: "waiting" as const,
-          reasons: ["An in-flight or uncertain batch must settle before another purchase."],
-          lease: null,
+          reasons: ["An uncertain batch must settle before another purchase."],
+          lease: outstanding,
         };
       }
+      if (outstanding) return { status: "existing" as const, reasons: [], lease: outstanding };
       const paidToday = leasesToday.filter((l) => !["released", "failed"].includes(l.state)).length;
       if (paidToday >= plan.maxPaidBatchesPerDay) {
         return {

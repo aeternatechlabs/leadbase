@@ -1,5 +1,5 @@
 import { workloadFor } from "./unified/workload.js";
-import { isUntouched } from "./definitions.js";
+import { employeeWorkLines, isUntouched, visibleHumanProspect } from "./definitions.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { can } from "@leadbase/shared";
 import { z } from "zod";
@@ -92,6 +92,7 @@ export function createPerformanceService(
         sourcingPaused: true,
         status: true,
         dailyLimitOverride: true,
+        businessLineIds: true,
         roleRef: { select: { name: true } },
       } as const;
       const activeAgents = await prisma.user.findMany({
@@ -253,7 +254,7 @@ export function createPerformanceService(
         return m;
       };
       const num = (m: Map<string, Set<string>>, id: string) => m.get(id)?.size ?? 0;
-      const assigned = setBy((e) => e.kind === "assigned");
+      const assigned = setBy((e) => e.kind === "assigned" && e.detail !== "transfer");
       const worked = setBy((e) => e.kind === "outcome");
       const recycled = setBy((e) => e.kind === "recycled");
       const converted = setBy((e) => e.kind === "converted");
@@ -315,9 +316,12 @@ export function createPerformanceService(
       const endOfToday = istDayEnd(today);
       const open = await prisma.prospect.findMany({
         where: {
-          ownerId: { in: ids },
           status: { in: ["assigned", "retry", "follow_up"] },
-          ...(q.line ? { businessLineId: q.line } : {}),
+          AND: [
+            visibleHumanProspect(now),
+            { OR: agents.map((a) => ({ ownerId: a.id, ...employeeWorkLines(a.businessLineIds) })) },
+            ...(q.line ? [{ businessLineId: q.line }] : []),
+          ],
         },
         select: {
           ownerId: true,
@@ -350,6 +354,7 @@ export function createPerformanceService(
       };
       const rows = await Promise.all(
         agents.map(async (a) => {
+          const pending = pendingOf(a.id);
           const mine = calls.filter((c) => c.agentId === a.id);
           const connected = mine.filter((c) => c.answeredAt);
           // Manual calls count as calls and outcomes, with no talk time (§11.5 step 11), so the
@@ -429,11 +434,11 @@ export function createPerformanceService(
               worked: todayWorked.get(a.id)?.size ?? 0,
               limit: work.limit,
               slotsUsed: work.used.size,
-              untouched: work.untouched,
-              open: work.open,
+              untouched: pending.untouched,
+              open: pending.total,
               holdingLimit: work.holdingLimit,
             },
-            pending: pendingOf(a.id),
+            pending,
           };
         }),
       );
