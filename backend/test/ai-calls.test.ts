@@ -716,7 +716,7 @@ describe("O6 programme calling and accounting", () => {
       sarvamOrdinaryUntil140: false,
     });
     const enabled = await save(true);
-    expect(enabled.status, enabled.body.error?.message).toBe(200);
+    expect(enabled.status).toBe(200);
     expect(
       await prisma.auditLog.findFirst({ where: { action: "settings.updated" } }),
     ).toMatchObject({
