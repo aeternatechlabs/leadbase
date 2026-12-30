@@ -27,14 +27,12 @@ const languages = Object.keys(aiCallLanguages) as AiCallLanguage[];
 function ProgrammeForm({
   id,
   initial,
-  defaults,
   lines,
   onClose,
   onSaved,
 }: {
   id: string | null;
   initial: AiProgrammeInput;
-  defaults: AiProgrammeSettings["defaults"];
   lines: AiProgrammeSettings["lines"];
   onClose: () => void;
   onSaved: () => void;
@@ -89,7 +87,7 @@ function ProgrammeForm({
           <Input
             id="programme-app"
             maxLength={100}
-            placeholder={defaults.appId ?? "Server default"}
+            placeholder="Dedicated cold-call agent ID"
             value={form.appId ?? ""}
             onChange={(e) => setForm({ ...form, appId: e.target.value || null })}
           />
@@ -99,7 +97,7 @@ function ProgrammeForm({
             id="programme-version"
             type="number"
             min={1}
-            placeholder={defaults.appVersion ? String(defaults.appVersion) : "Server default"}
+            placeholder="Committed version number"
             value={form.appVersion ?? ""}
             onChange={(e) =>
               setForm({ ...form, appVersion: e.target.value ? Number(e.target.value) : null })
@@ -215,7 +213,10 @@ export function AiProgrammes() {
           active: false,
         };
   return (
-    <SettingsCard title="AI calling programmes">
+    <SettingsCard
+      title="AI calling programmes"
+      description="Cold calls run between 10:00 AM and 6:00 PM IST within your configured outbound hours."
+    >
       <div className="grid gap-4 p-5">
         {programmes.length ? (
           <ul className="divide-y divide-border">
@@ -227,7 +228,13 @@ export function AiProgrammes() {
                     {lines.find((line) => line.id === programme.businessLineId)?.name ??
                       "Inactive business line"}{" "}
                     · {programme.dailyNew} new numbers per day ·{" "}
-                    {programme.active ? "Active" : "Off"}
+                    {!programme.active
+                      ? "Off"
+                      : !programme.appId ||
+                          !programme.appVersion ||
+                          programme.appId === defaults.appId
+                        ? "Needs a dedicated agent"
+                        : "Active"}
                   </p>
                 </div>
                 <Button type="button" variant="secondary" onClick={() => setEditing(programme)}>
@@ -244,7 +251,6 @@ export function AiProgrammes() {
             key={editing === "new" ? "new" : editing.id}
             id={editing === "new" ? null : editing.id}
             initial={initial}
-            defaults={defaults}
             lines={lines}
             onClose={() => setEditing(null)}
             onSaved={() => {

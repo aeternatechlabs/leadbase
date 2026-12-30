@@ -107,7 +107,9 @@ const template = z
   .refine(
     (v) =>
       plain(v) &&
-      !/[{}]/.test(v.replace(/{{(?:business_name|category|city|sender_first_name)}}/g, "")),
+      !/[{}]/.test(
+        v.replace(/{{(?:business_name|category|city|sender_first_name|greeting)}}/g, ""),
+      ),
     "Use plain text and supported variables only.",
   );
 export const stepsSchema = z
@@ -164,13 +166,30 @@ export function render(
   source: string,
   p: {
     name: string;
+    contactName?: string | null;
+    verified?: boolean;
     category: string | null;
     area: string | null;
     district: string | null;
   },
   sender: string,
+  address?: string,
 ) {
+  const contact = p.verified ? p.contactName?.trim().split(/\s+/)[0] : null;
+  const local = address?.toLowerCase().split("@")[0];
+  const business = p.name.trim();
+  const team =
+    business && !/^(unnamed place|unknown|n\/?a|-)$/i.test(business) ? business + " team" : null;
+  const firstName =
+    contact &&
+    /^[\p{L}\p{M}][\p{L}\p{M}'\u2019-]+$/u.test(contact) &&
+    local &&
+    !general.includes(local)
+      ? contact
+      : null;
+  const greetedName = firstName ?? team;
   const values: Record<string, string> = {
+    greeting: greetedName ? "Hello " + greetedName + "," : "Hello,",
     business_name: p.name,
     category: p.category ?? "",
     city: p.area?.trim() || p.district || "",

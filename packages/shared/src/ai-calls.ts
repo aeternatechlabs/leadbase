@@ -12,11 +12,15 @@ export const aiCallOutcomes = [
   "opted_out",
   "transferred",
   "voicemail",
+  "interested",
+  "incomplete",
 ] as const;
 export type AiCallOutcome = (typeof aiCallOutcomes)[number];
 export const aiCallOutcomeSchema = z.enum(aiCallOutcomes);
 export const aiCallOutcomeLabels: Record<AiCallOutcome, string> = {
   booked: "Discovery call requested",
+  interested: "Interested",
+  incomplete: "Conversation incomplete",
   callback: "Callback",
   not_interested: "Not interested",
   wrong_number: "Wrong number",
