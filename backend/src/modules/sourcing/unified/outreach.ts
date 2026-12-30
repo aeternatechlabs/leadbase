@@ -133,6 +133,7 @@ export async function outreachReport(
         select: {
           mailboxId: true,
           sentAt: true,
+          status: true,
           sequence: { select: { campaign: { select: { businessLineId: true } } } },
         },
       }),
@@ -168,6 +169,8 @@ export async function outreachReport(
       completed: 0,
       converted: 0,
       attempts: 0,
+      emailSent: 0,
+      emailBounced: 0,
       connected: 0,
       promotionalOrdinary: 0,
       sourcesMicroUsd: 0,
@@ -270,6 +273,8 @@ export async function outreachReport(
       for (const message of sent) {
         const r = entry("email", message.sequence.campaign.businessLineId);
         r.attempts++;
+        if (message.status === "sent") r.emailSent++;
+        if (message.status === "bounce") r.emailBounced++;
         r.channelUsd += cost / sent.length;
       }
     }
