@@ -106,7 +106,13 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
     e.preventDefault();
     setPending(true);
     try {
-      await crmApi.setCompliance(c);
+      await crmApi.setCompliance({
+        ...c,
+        sarvamOrdinaryUntil140:
+          isAdmin && c.sarvamOrdinaryUntil140 !== initial.sarvamOrdinaryUntil140
+            ? c.sarvamOrdinaryUntil140
+            : undefined,
+      });
       await qc.invalidateQueries({ queryKey: crmKeys.compliance });
       setError(undefined);
       toast.success("Compliance settings saved");
@@ -166,6 +172,14 @@ function ComplianceForm({ initial }: { initial: Compliance }) {
           checked={c.ordinaryUntil140}
           disabled={!isAdmin}
           onChange={(v) => setC({ ...c, ordinaryUntil140: v })}
+        />
+        <Switch
+          id="sarvam-ordinary-until-140"
+          label="Allow ordinary number for Sarvam cold AI calls"
+          hint="Uses the configured ordinary Sarvam number when no Sarvam 140-series number is set. Customer calling settings and call limits still apply. Admin only."
+          checked={c.sarvamOrdinaryUntil140 ?? false}
+          disabled={!isAdmin}
+          onChange={(v) => setC({ ...c, sarvamOrdinaryUntil140: v })}
         />
         <Switch
           id="prospect-calls"

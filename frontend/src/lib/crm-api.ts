@@ -193,6 +193,7 @@ export type Compliance = {
   manualProspectCalls: boolean;
   /** OUTREACH-BLUEPRINT §2.2: promotional calls use the ordinary number until a 140 number is set, admin only */
   ordinaryUntil140: boolean;
+  sarvamOrdinaryUntil140?: boolean;
 };
 
 export type ImportResult = {

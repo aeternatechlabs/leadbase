@@ -46,24 +46,32 @@ async function read<T>(db: Db, key: string, schema: z.ZodType<T>, fallback: T): 
 }
 
 export function createSettingsService(prisma: PrismaClient) {
-  async function write<T>(key: string, value: T, meta: AuditMeta, before: T) {
-    await prisma.$transaction(async (tx) => {
-      const json = value as Prisma.InputJsonValue;
-      await tx.setting.upsert({
-        where: { key },
-        create: { key, value: json },
-        update: { value: json },
-      });
-      await writeAudit(tx, {
-        ...meta,
-        action: "settings.updated",
-        entity: "setting",
-        entityId: key,
-        before,
-        after: value,
-      });
+  async function writeSetting<T>(
+    tx: Prisma.TransactionClient,
+    key: string,
+    value: T,
+    meta: AuditMeta,
+    before: T,
+  ) {
+    const json = value as Prisma.InputJsonValue;
+    await tx.setting.upsert({
+      where: { key },
+      create: { key, value: json },
+      update: { value: json },
+    });
+    await writeAudit(tx, {
+      ...meta,
+      action: "settings.updated",
+      entity: "setting",
+      entityId: key,
+      before,
+      after: value,
     });
     return value;
+  }
+
+  function write<T>(key: string, value: T, meta: AuditMeta, before: T) {
+    return prisma.$transaction((tx) => writeSetting(tx, key, value, meta, before));
   }
 
   return {
@@ -87,8 +95,28 @@ export function createSettingsService(prisma: PrismaClient) {
       const before = await this.hours();
       return write(settingKeys.hours, hoursSchema.parse({ ...before, ...input }), meta, before);
     },
-    async setCompliance(input: ComplianceSettings, meta: AuditMeta) {
-      return write(settingKeys.compliance, input, meta, await this.compliance());
+    async setCompliance(
+      input: z.input<typeof complianceSchema>,
+      meta: AuditMeta,
+      canChangeSarvamFallback = false,
+    ) {
+      return prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('settings.compliance'))`;
+        const before = await this.compliance(tx);
+        const next = complianceSchema.parse({
+          ...input,
+          sarvamOrdinaryUntil140: input.sarvamOrdinaryUntil140 ?? before.sarvamOrdinaryUntil140,
+        });
+        if (
+          !canChangeSarvamFallback &&
+          next.sarvamOrdinaryUntil140 !== before.sarvamOrdinaryUntil140
+        )
+          throw new AppError(
+            "forbidden",
+            "Only an admin can change Allow ordinary number for Sarvam cold AI calls.",
+          );
+        return writeSetting(tx, settingKeys.compliance, next, meta, before);
+      });
     },
     async setAi(input: AiSettings, meta: AuditMeta) {
       return write(settingKeys.ai, input, meta, await this.ai());

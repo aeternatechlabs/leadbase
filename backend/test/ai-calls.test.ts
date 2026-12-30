@@ -15,7 +15,7 @@ import { createAuth } from "../src/modules/auth/auth.js";
 import { seedAdmins } from "../src/modules/users/bootstrap.js";
 import { createServices, jobHandlers } from "../src/services.js";
 import { SARVAM_SIGNATURE_HEADER, SARVAM_TIMESTAMP_HEADER } from "../src/webhooks/sarvam.js";
-import { post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
+import { APP, csrfToken, post, signInWithMicrosoft, type Agent } from "./auth-flow.js";
 import { memoryMailer, resetDatabase, silentLogger, testEnv, testPrisma } from "./helpers.js";
 import { startMockIdp, type MockIdp } from "./mock-idp.js";
 
@@ -39,7 +39,12 @@ const SUNDAY_11 = new Date("2026-11-29T05:30:00Z");
 const DAY = 24 * 60 * 60 * 1000;
 
 type Cohort = { campaignId: string; name: string; users: SarvamCohortUser[] };
-const created: { name: string; schedule: SarvamSchedule; metadata: Record<string, string> }[] = [];
+const created: {
+  name: string;
+  schedule: SarvamSchedule;
+  metadata: Record<string, string>;
+  caller?: { number: string; connectionId: string };
+}[] = [];
 const cohorts: Cohort[] = [];
 let rejectedRows: { memberId: string; reason: string }[] = [];
 let recordingBytes: Buffer | null = Buffer.from("RIFF-wav-bytes");
@@ -53,7 +58,12 @@ const fakeSarvam: SarvamClient = {
   connectionId: "test-connection",
   cohortResult: () => Promise.resolve({ status: "completed", rejected: rejectedRows }),
   createCampaign(input) {
-    created.push({ name: input.name, schedule: input.schedule, metadata: input.metadata });
+    created.push({
+      name: input.name,
+      schedule: input.schedule,
+      metadata: input.metadata,
+      caller: input.caller,
+    });
     return Promise.resolve({ campaignId: `sv-${String(created.length)}`, status: "scheduled" });
   },
   streamCohort(campaignId, name, users) {
@@ -689,6 +699,121 @@ async function aiProgramme() {
 }
 
 describe("O6 programme calling and accounting", () => {
+  it("defaults the Sarvam fallback off, audits admin changes, and preserves it for older clients", async () => {
+    const save = async (fallback: boolean | undefined) =>
+      admin
+        .put("/api/settings/compliance")
+        .set("origin", APP)
+        .set("x-csrf-token", await csrfToken(admin))
+        .send({ ...(await services.settings.compliance()), sarvamOrdinaryUntil140: fallback });
+
+    const initial = await admin.get("/api/settings/compliance");
+    expect(initial.status).toBe(200);
+    expect(initial.body.compliance).toMatchObject({
+      ordinaryUntil140: true,
+      sarvamOrdinaryUntil140: false,
+    });
+    expect((await save(true)).status).toBe(200);
+    expect(
+      await prisma.auditLog.findFirst({ where: { action: "settings.updated" } }),
+    ).toMatchObject({
+      actorId: expect.any(String),
+      entityId: "compliance",
+      before: { sarvamOrdinaryUntil140: false },
+      after: { sarvamOrdinaryUntil140: true },
+    });
+    expect((await save(undefined)).status).toBe(200);
+    expect((await services.settings.compliance()).sarvamOrdinaryUntil140).toBe(true);
+
+    const role = await prisma.role.create({
+      data: {
+        name: "Compliance delegate",
+        permissions: { create: { permission: "compliance.manage", scope: "all" } },
+      },
+    });
+    await prisma.user.update({
+      where: { email: "arun.s@aeternatechlabs.com" },
+      data: { roleId: role.id },
+    });
+    expect((await admin.get("/api/settings/compliance")).status).toBe(200);
+    expect((await save(false)).status).toBe(403);
+    expect((await services.settings.compliance()).sarvamOrdinaryUntil140).toBe(true);
+  });
+
+  it.each([false, true])(
+    "uses the expected Sarvam caller with a 140 route present: %s",
+    async (has140) => {
+      const { programme } = await aiProgramme();
+      if (!has140) await prisma.setting.delete({ where: { key: "numbers" } });
+      await setCompliance({ aiCallsToCustomers: true, testNumbers: [] });
+      const compliance = await services.settings.compliance();
+      await services.settings.setCompliance(
+        { ...compliance, sarvamOrdinaryUntil140: true },
+        meta,
+        true,
+      );
+
+      await services.aiCalls.prepareProgrammes(MONDAY_11);
+      await services.aiCalls.sweepLaunches(MONDAY_11);
+      const campaign = await prisma.campaign.findFirstOrThrow({
+        where: { programmeId: programme.id },
+      });
+      const caller = has140
+        ? { number: "+911401234567", connectionId: "test-promotional" }
+        : { number: fakeSarvam.agentNumber, connectionId: fakeSarvam.connectionId };
+      expect(created[0]?.caller).toEqual(caller);
+      expect(campaign).toMatchObject({
+        callerId: caller.number,
+        numberSeries: has140 ? "140" : "ordinary",
+        purpose: "promotional",
+        status: "running",
+      });
+      expect(cohorts).toHaveLength(1);
+
+      await services.settings.setCompliance(
+        { ...compliance, sarvamOrdinaryUntil140: false },
+        meta,
+        true,
+      );
+      await services.aiCalls.sweepRetries(MONDAY_11);
+      expect(cancelled).toEqual(has140 ? [] : [campaign.providerCampaignId]);
+      expect(
+        await prisma.campaignMember.findFirst({ where: { campaignId: campaign.id } }),
+      ).toMatchObject({
+        status: has140 ? "queued" : "not_dialled",
+      });
+    },
+  );
+
+  it("applies the existing ordinary promotional cap to Sarvam fallback calls", async () => {
+    const { programme } = await aiProgramme();
+    await services.settings.setCompliance(
+      { ...(await services.settings.compliance()), sarvamOrdinaryUntil140: true },
+      meta,
+      true,
+    );
+    await services.settings.setNumbers(
+      {
+        sarvam140: null,
+        sarvam140ConnectionId: null,
+        vobiz140: null,
+        plivo140: null,
+        caps: { vobiz: 200, plivo: 200, sarvam: 0 },
+      },
+      meta,
+    );
+
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    expect(cohorts).toHaveLength(0);
+    expect(
+      await prisma.campaignMember.findFirst({ where: { campaign: { programmeId: programme.id } } }),
+    ).toMatchObject({
+      status: "rejected",
+      rejectionReason: "promotional_cap",
+    });
+  });
+
   it("waits for a designated promotional route and can prepare after late stock arrives", async () => {
     const { programme, prospect } = await aiProgramme();
     await prisma.setting.delete({ where: { key: "numbers" } });
