@@ -6,7 +6,6 @@ import {
   aiProgrammeSchema,
   consentChannels,
   districtsByState,
-  istMinutes,
   websiteRuleSchema,
   istDate,
   istDayStart,
@@ -59,9 +58,11 @@ import { syncSarvamDnd } from "./dnd.js";
 import {
   aiCallingHours,
   campaignSchedule,
+  coldCallingHours,
   crmLanguage,
   isWithinOutboundHours,
   mapAttempt,
+  mapColdAttempt,
   nextAttemptAt,
   nextCallingSlot,
   outputVar,
@@ -358,13 +359,14 @@ export function createAiCallService(
     );
   }
 
-  async function checkContext(now: Date) {
+  async function checkContext(now: Date, cold = false) {
     const [compliance, hours, rules] = await Promise.all([
       settings.compliance(),
       settings.hours(),
       settings.aiCalls(),
     ]);
-    const callingHours = aiCallingHours(hours, rules);
+    const effectiveHours = aiCallingHours(hours, rules);
+    const callingHours = cold ? coldCallingHours(effectiveHours) : effectiveHours;
     return {
       now,
       testNumbers: compliance.testNumbers,
@@ -385,7 +387,6 @@ export function createAiCallService(
       language: string;
       leadId: string | null;
       contactId: string | null;
-      allowedLanguages?: string[];
     },
     now: Date,
   ): Promise<SarvamCohortUser> {
@@ -405,14 +406,15 @@ export function createAiCallService(
         language: sarvamLanguage(m.language),
         whatsapp_consent: whatsapp ? "yes" : "no",
         transfer_allowed: "no",
-        // Single-language agents already receive the starting language. Sarvam rejects
-        // undeclared app variables, so only send the list for language switching.
-        ...(m.allowedLanguages && m.allowedLanguages.length > 1
-          ? { allowed_languages: m.allowedLanguages.map(sarvamLanguage).join(", ") }
-          : {}),
       },
       app_overrides: { initial_language_name: sarvamLanguage(m.language) },
     };
+  }
+
+  function coldAgent(input: { appId: string | null; appVersion: number | null }) {
+    return input.appId && input.appVersion && input.appId !== deps.sarvam?.appId
+      ? { appId: input.appId, appVersion: input.appVersion }
+      : null;
   }
 
   async function hasWhatsappConsent(contactId: string, now: Date) {
@@ -486,7 +488,22 @@ export function createAiCallService(
     const campaign = await prisma.campaign.findUniqueOrThrow({ where: { id: campaignId } });
     if (!campaign.providerCampaignId)
       throw new AppError("conflict", "The campaign is not launched.");
-    const ctx = await checkContext(now);
+    const ctx = await checkContext(now, Boolean(campaign.programmeId));
+    const snapshot = campaign.settings;
+    const allowedLanguages =
+      snapshot &&
+      typeof snapshot === "object" &&
+      !Array.isArray(snapshot) &&
+      Array.isArray(snapshot.coldLanguages)
+        ? snapshot.coldLanguages.filter(
+            (language): language is string => typeof language === "string",
+          )
+        : [];
+    if (campaign.programmeId && !allowedLanguages.length)
+      throw new AppError(
+        "conflict",
+        "A cold campaign needs a committed Sarvam agent and languages.",
+      );
     const { choice, connectionId, cap } = await callerFor(
       Boolean(campaign.programmeId),
       sarvam,
@@ -588,12 +605,24 @@ export function createAiCallService(
         "conflict",
         "No rows can be called within today's budget and calling rules.",
       );
-    const users = [];
-    const programme = campaign.programmeId
-      ? await prisma.aiProgramme.findUnique({ where: { id: campaign.programmeId } })
-      : null;
-    for (const m of members)
-      users.push(await cohortUser({ ...m, allowedLanguages: programme?.allowedLanguages }, now));
+    const users: SarvamCohortUser[] = [];
+    for (const m of members) {
+      if (!campaign.programmeId) {
+        users.push(await cohortUser(m, now));
+        continue;
+      }
+      const language = sarvamLanguage(m.language);
+      users.push({
+        user_phone_number: m.e164 ?? "",
+        user_identifier: m.id,
+        app_variables: {
+          business_name: m.name === "Unnamed place" ? "" : m.name,
+          language,
+          allowed_languages: allowedLanguages.map(sarvamLanguage).join(", "),
+        },
+        app_overrides: { initial_language_name: language },
+      });
+    }
     const ids = members.map((m) => m.id);
     await prisma.campaignMember.updateMany({
       where: { id: { in: ids }, status: "queued" },
@@ -659,6 +688,11 @@ export function createAiCallService(
             "validation_failed",
             "Choose industries from the programme's business line.",
           );
+        if (input.active && !coldAgent(input))
+          throw new AppError(
+            "validation_failed",
+            "Enter the dedicated Sarvam cold-call agent ID and committed version before activating the programme.",
+          );
         const { lineId, states, ...fields } = input;
         const data = {
           ...fields,
@@ -682,8 +716,8 @@ export function createAiCallService(
 
     async prepareProgrammes(now = new Date()) {
       if (!deps.sarvam) return;
-      const ctx = await checkContext(now);
-      if (istMinutes(now) < 600 || !ctx.withinHours) return;
+      const ctx = await checkContext(now, true);
+      if (!ctx.withinHours) return;
       const { choice, connectionId } = await callerFor(
         true,
         deps.sarvam,
@@ -697,6 +731,7 @@ export function createAiCallService(
         include: { businessLine: { select: { websiteRule: true } } },
       });
       for (const programme of programmes) {
+        if (!coldAgent(programme)) continue;
         await prisma.$transaction(
           async (tx) => {
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ai-calls.programmes'))`;
@@ -800,7 +835,7 @@ export function createAiCallService(
 
     async sweepLaunches(now = new Date()) {
       if (!deps.sarvam) return;
-      const ctx = await checkContext(now);
+      const ctx = await checkContext(now, true);
       await prisma.campaign.updateMany({
         where: {
           kind: "ai_call",
@@ -975,13 +1010,17 @@ export function createAiCallService(
         throw new AppError("conflict", "This campaign has already been launched.");
       }
       try {
-        const ctx = await checkContext(now);
         const batch = await prisma.campaign.findUniqueOrThrow({
           where: { id: campaignId },
           include: { programme: true },
         });
-        if (batch.programmeId && !batch.programme?.active)
-          throw new AppError("conflict", "The AI programme is inactive.");
+        const ctx = await checkContext(now, Boolean(batch.programmeId));
+        const agent = batch.programme ? coldAgent(batch.programme) : null;
+        if (batch.programmeId && (!batch.programme?.active || !agent || !ctx.withinHours))
+          throw new AppError(
+            "conflict",
+            "The AI programme needs an active cold agent, committed version and open calling hours.",
+          );
         const { choice, connectionId } = await callerFor(
           Boolean(batch.programmeId),
           sarvam,
@@ -1052,12 +1091,7 @@ export function createAiCallService(
               choice.callerId && connectionId
                 ? { number: choice.callerId, connectionId }
                 : undefined,
-            agent: batch.programme
-              ? {
-                  appId: batch.programme.appId ?? undefined,
-                  appVersion: batch.programme.appVersion ?? undefined,
-                }
-              : undefined,
+            agent: agent ?? undefined,
           });
         } catch (err) {
           throw providerError("Sarvam", err);
@@ -1075,7 +1109,9 @@ export function createAiCallService(
               schedule,
               retries: "leadbase",
               maxAttempts: ctx.rules.maxAttempts,
-              appId: batch.programme?.appId ?? sarvam.appId,
+              appId: agent?.appId ?? sarvam.appId,
+              appVersion: agent?.appVersion ?? sarvam.appVersion,
+              ...(batch.programme ? { coldLanguages: batch.programme.allowedLanguages } : {}),
             },
           },
         });
@@ -1339,14 +1375,10 @@ export function createAiCallService(
     },
 
     async recordAttempt(a: SarvamAttempt) {
-      const result = mapAttempt(a);
       const [rules, hours] = await Promise.all([settings.aiCalls(), settings.hours()]);
       const startedAt = parseDate(a.start_datetime ?? a.executed_at);
       const endedAt = parseDate(a.end_datetime);
       const durationSec = a.duration ? Math.round(a.duration) : null;
-      const cost = sarvamCallCostMicroInr(
-        result.status === "connected" || result.status === "voicemail" ? durationSec : null,
-      );
       const now = startedAt ?? new Date();
       const dnd = providerDnd(a.failure_reason ?? "");
 
@@ -1362,6 +1394,13 @@ export function createAiCallService(
           logger.warn({ attemptId: a.attempt_id }, "Sarvam result did not match a campaign member");
           return null;
         }
+        const cold = Boolean(member.campaign.programmeId);
+        const result = cold ? mapColdAttempt(a) : { ...mapAttempt(a), evidence: null };
+        const cost = sarvamCallCostMicroInr(
+          result.status === "connected" || result.status === "voicemail" ? durationSec : null,
+        );
+        const effectiveHours = aiCallingHours(hours, rules);
+        const retryHours = cold ? coldCallingHours(effectiveHours) : effectiveHours;
         const call = await tx.call.create({
           data: {
             channel: "ai",
@@ -1414,7 +1453,11 @@ export function createAiCallService(
             },
           });
         }
-        const retry = !dnd && result.retryable && member.attempts < rules.maxAttempts;
+        const retry =
+          !dnd &&
+          result.retryable &&
+          member.attempts < rules.maxAttempts &&
+          member.campaign.status !== "cancelled";
         const retryAt =
           retry &&
           member.campaign.endsAt &&
@@ -1424,7 +1467,7 @@ export function createAiCallService(
                 startedAt ?? member.lastAttemptAt ?? now,
                 member.campaign.endsAt,
                 rules,
-                member.campaign.testOnly ? undefined : aiCallingHours(hours, rules),
+                member.campaign.testOnly && !cold ? undefined : retryHours,
               )
             : null;
         await budget.releaseSarvam(tx, member.id, member.budgetHeldDay);
@@ -1485,7 +1528,15 @@ export function createAiCallService(
             now,
           });
         } else if (member.prospectId && member.campaign.programmeId) {
-          await applyProgrammeOutcome(tx, call, member.prospectId, retry, now, hours);
+          await applyProgrammeOutcome(
+            tx,
+            call,
+            member.prospectId,
+            retry,
+            now,
+            hours,
+            result.evidence,
+          );
         }
         if (!member.prospectId && result.status === "connected")
           await applyOutcome(tx, call, member);
@@ -1577,6 +1628,8 @@ export function createAiCallService(
             continue;
           }
         }
+        const retryCtx = campaign.programmeId ? await checkContext(now, true) : ctx;
+        if (campaign.programmeId && !retryCtx.withinHours) continue;
         const ready: string[] = [];
         for (const m of members) {
           const reason = await check(
@@ -1592,7 +1645,7 @@ export function createAiCallService(
               lastAttemptAt: m.lastAttemptAt,
             },
             new Set(),
-            { ...ctx, campaignId, programmeId: campaign.programmeId },
+            { ...retryCtx, campaignId, programmeId: campaign.programmeId },
           );
           if (reason === "outside_hours") {
             const next = nextCallingSlot(now, ctx.hours);
@@ -1798,13 +1851,14 @@ export function createAiCallService(
     retry: boolean,
     at: Date,
     hours: Awaited<ReturnType<SettingsService["hours"]>>,
+    evidence: string | null,
   ) {
     const p = await tx.prospect.findUnique({
       where: { id: prospectId },
       include: { businessLine: true, run: { select: { planCell: { select: { cellKey: true } } } } },
     });
     if (!p || p.operation !== "ai" || !["pool", "retry"].includes(p.status)) return;
-    const interested = ["booked", "callback", "transferred"].includes(call.outcome ?? "");
+    const interested = ["booked", "callback", "interested"].includes(call.outcome ?? "");
     const now = new Date();
     const cellKey = p.run?.planCell?.cellKey;
     if (cellKey)
@@ -1849,9 +1903,9 @@ export function createAiCallService(
       }
       if (
         call.outcome === "callback" &&
+        evidence &&
         !(await consent.isSuppressed(tx, { e164: call.e164 }, "call"))
       ) {
-        const transcript = await tx.callTranscript.findUnique({ where: { callId: call.id } });
         await consent.record(tx, {
           contactId: converted.contactId,
           leadId: lead.id,
@@ -1860,22 +1914,23 @@ export function createAiCallService(
           evidence: {
             source: "ai_call_callback",
             sourceRef: call.id,
-            wordingVersion: "sarvam-callback-v1",
-            wordingText:
-              transcript?.text.slice(0, 5000) ||
-              call.summary ||
-              "Sarvam recorded a customer callback request.",
+            wordingVersion: "sarvam-cold-callback-v1",
+            wordingText: evidence.slice(0, 5000),
           },
         });
       }
       const dueAt =
-        preferredTimeAt(call.preferredTime, at) ??
+        (booked || call.outcome === "callback" ? preferredTimeAt(call.preferredTime, at) : null) ??
         addWorkingHours(at, route.firstResponseHours, hours);
       const assigneeId = lead.ownerId ?? route.triageAssigneeId;
       await tx.task.create({
         data: {
-          type: booked ? "meeting" : "callback",
-          title: `${booked ? "Confirm booking with" : "Call back"} ${p.name}`.slice(0, 200),
+          type: booked ? "meeting" : call.outcome === "callback" ? "callback" : "follow_up",
+          title:
+            `${booked ? "Confirm booking with" : call.outcome === "callback" ? "Call back" : "Review interest from"} ${p.name}`.slice(
+              0,
+              200,
+            ),
           assigneeId,
           contactId: converted.contactId,
           leadId: lead.id,
@@ -1896,9 +1951,11 @@ export function createAiCallService(
     const closedReason =
       call.outcome === "not_interested"
         ? "not_interested"
-        : !retry && call.status !== "connected"
-          ? "unreachable_ai"
-          : null;
+        : call.outcome === "incomplete"
+          ? "incomplete_ai"
+          : !retry && call.status !== "connected"
+            ? "unreachable_ai"
+            : null;
     await tx.prospect.update({
       where: { id: prospectId },
       data: {

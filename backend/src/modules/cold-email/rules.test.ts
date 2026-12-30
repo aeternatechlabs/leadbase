@@ -68,6 +68,20 @@ describe("campaign personalization", () => {
     area: "Pune",
     district: "Pune District",
   };
+  it("uses the named greeting only with verified person data and a personal inbox", () => {
+    const p = { ...prospect, contactName: "Asha Rao", verified: true };
+    expect(render("{{greeting}}", p, "Aeterna", "asha@example.in")).toBe("Hello Asha,");
+    expect(render("{{greeting}}", p, "Aeterna", "info@example.in")).toBe(
+      "Hello Example Works team,",
+    );
+    expect(render("{{greeting}}", { ...p, verified: false }, "Aeterna", "asha@example.in")).toBe(
+      "Hello Example Works team,",
+    );
+    expect(render("{{greeting}}", { ...prospect, name: "Unnamed place" }, "Aeterna")).toBe(
+      "Hello,",
+    );
+  });
+
   it("uses the prospect's stored area for the city variable", () => {
     expect(render("{{city}}", prospect, "Asha Rao")).toBe("Pune");
   });

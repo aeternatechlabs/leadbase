@@ -110,6 +110,18 @@ export function aiCallingHours(
   };
 }
 
+/** Restrict cold calls to the pilot window within the configured outbound hours. */
+export function coldCallingHours(hours: HoursSettings): HoursSettings {
+  return {
+    ...hours,
+    outbound: {
+      ...hours.outbound,
+      start: hours.outbound.start > "10:00" ? hours.outbound.start : "10:00",
+      end: hours.outbound.end < "18:00" ? hours.outbound.end : "18:00",
+    },
+  };
+}
+
 export function nextCallingSlot(at: Date, hours: HoursSettings): Date | null {
   const { days, start, end } = hours.outbound;
   if (start >= end || days.length === 0) return null;
@@ -260,6 +272,75 @@ export function mapAttempt(
   if (outcome === "voicemail") return { status: "voicemail", outcome, retryable: true };
   if (status !== "connected") return { status, outcome: null, retryable: true };
   return { status, outcome, retryable: false };
+}
+
+const normalizeSpeech = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{M}\p{N}]+/gu, " ")
+    .trim();
+
+function confirmedColdOutcome(outcome: AiCallOutcome, said: string, prompt: string): boolean {
+  const negative = /\b(no|not|never|don t|do not|can t|cannot|won t|but)\b/.test(said);
+  const agrees = !negative && /^(yes|yeah|sure|okay|ok|please do|that works)( |$)/.test(said);
+  switch (outcome) {
+    case "callback":
+      return (
+        !negative &&
+        (/\b(call (me|us) (back|later|tomorrow)|call back (at|after|on|tomorrow|later)|please call (me|us)|can you call (me|us))\b/.test(
+          said,
+        ) ||
+          (agrees &&
+            /\b(would you like (me|us|our team|someone) to call (you )?back|may (i|we|our team) call (you )?back|can (i|we|our team) call (you )?back|shall (i|we) call (you )?back)\b/.test(
+              prompt,
+            )))
+      );
+    case "booked":
+      return (
+        agrees &&
+        /\b(book|schedule|confirm)\b.*\b(meeting|demo|walkthrough|appointment|consultation)\b/.test(
+          prompt,
+        )
+      );
+    case "interested":
+      return (
+        !negative &&
+        (/\b(i m interested|i am interested|we re interested|we are interested|tell me more|send (me|us) (more |the )?(details|information|pricing)|i d like to know more)\b/.test(
+          said,
+        ) ||
+          (agrees &&
+            /\b(would you like (us|our team) to (send|share)|would you like (more information|a demo|a walkthrough))\b/.test(
+              prompt,
+            )))
+      );
+    case "wrong_number":
+      return /\b(wrong number|wrong business|wrong person)\b/.test(said);
+    case "not_interested":
+      return /\b(not interested|no thanks|no thank you|don t need|do not need)\b/.test(said);
+    default:
+      return false;
+  }
+}
+
+/** Require the extracted evidence to match a customer turn before acting on a cold outcome. */
+export function mapColdAttempt(a: SarvamAttempt) {
+  const result = mapAttempt(a);
+  const turns = a.interaction_transcript ?? [];
+  const outcome = result.outcome;
+  if (result.status !== "connected" || outcome === "opted_out")
+    return { ...result, evidence: null };
+  const evidence = normalizeSpeech(outputVar(a, "customer_evidence") ?? "");
+  if (outcome && evidence) {
+    const confirmed = turns.find((turn, index) => {
+      if (turn.role !== "user" || normalizeSpeech(turn.en_text) !== evidence) return false;
+      const prior = turns[index - 1];
+      const prompt =
+        prior && ["agent", "assistant"].includes(prior.role) ? normalizeSpeech(prior.en_text) : "";
+      return confirmedColdOutcome(outcome, evidence, prompt);
+    });
+    if (confirmed) return { ...result, evidence: confirmed.en_text.trim() };
+  }
+  return { ...result, outcome: "incomplete" as const, evidence: null };
 }
 
 /** The next attempt time, or null when the campaign may not try this number again. */

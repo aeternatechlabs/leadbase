@@ -222,7 +222,9 @@ function CampaignForm({
         />
       </label>
       <p className="text-14 text-text-muted">
-        Plain text only. Use {"{{business_name}}, {{category}}, {{city}}, {{sender_first_name}}"}.
+        Plain text only. Use{" "}
+        {"{{greeting}}, {{business_name}}, {{category}}, {{city}}, {{sender_first_name}}"}.
+        {" {{greeting}} adds the full greeting based on the recipient."}
         The sender, postal address and opt-out text are added automatically.
       </p>
       {campaign.steps.map((step, index) => (
@@ -417,7 +419,7 @@ export function ColdEmail() {
               </fieldset>
               <label className="flex min-h-8 items-center gap-2">
                 <input type="checkbox" name="namedAllowed" defaultChecked={setup.namedAllowed} />
-                Named addresses allowed (lawyer approved)
+                Keep allowing named addresses from 13 May 2027 (lawyer approved)
               </label>
               {admin && (
                 <Button type="submit" disabled={saving}>

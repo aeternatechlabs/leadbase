@@ -184,7 +184,7 @@ export function createColdEmailService(db: PrismaClient, deps: Deps, mail: Trans
           ? config.postalAddress.slice(addressPrefix.length)
           : config.postalAddress;
         const text = [
-          render(step.body, seq.prospect, box.senderName),
+          render(step.body, seq.prospect, box.senderName, seq.address),
           "",
           ...(box.senderName === companyName ? [] : [box.senderName]),
           companyName,

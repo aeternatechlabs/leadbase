@@ -44,6 +44,7 @@ const created: {
   schedule: SarvamSchedule;
   metadata: Record<string, string>;
   caller?: { number: string; connectionId: string };
+  agent?: { appId?: string; appVersion?: number };
 }[] = [];
 const cohorts: Cohort[] = [];
 let rejectedRows: { memberId: string; reason: string }[] = [];
@@ -63,6 +64,7 @@ const fakeSarvam: SarvamClient = {
       schedule: input.schedule,
       metadata: input.metadata,
       caller: input.caller,
+      agent: input.agent,
     });
     return Promise.resolve({ campaignId: `sv-${String(created.length)}`, status: "scheduled" });
   },
@@ -680,8 +682,8 @@ async function aiProgramme() {
       dailyNew: 5,
       startingLanguage: "ta",
       allowedLanguages: ["ta", "en"],
-      appId: null,
-      appVersion: null,
+      appId: "cold-agent-test",
+      appVersion: 3,
       active: true,
     },
     meta,
@@ -853,7 +855,15 @@ describe("O6 programme calling and accounting", () => {
         executed_at: at,
         start_datetime: at,
         end_datetime: at,
-        output_agent_variables: { outcome: "callback", summary: "Asked for a callback" },
+        interaction_transcript: [
+          { role: "agent", en_text: "Would you like our team to call you back?" },
+          { role: "user", en_text: "Yes, tomorrow please." },
+        ],
+        output_agent_variables: {
+          outcome: "callback",
+          summary: "Asked for a callback",
+          customer_evidence: "Yes, tomorrow please.",
+        },
       }),
     );
     const lead = await prisma.lead.findFirstOrThrow({ where: { source: "ai_call" } });
@@ -866,6 +876,39 @@ describe("O6 programme calling and accounting", () => {
       type: "callback",
       assigneeId: lead.ownerId,
     });
+  });
+
+  it("logs a false callback as incomplete without a lead, task or consent", async () => {
+    const { prospect } = await aiProgramme();
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    await services.aiCalls.sweepLaunches(MONDAY_11);
+    const member = await prisma.campaignMember.findFirstOrThrow({
+      where: { prospectId: prospect.id },
+    });
+    await deliver(
+      attempt(member.id, {
+        interaction_transcript: [
+          { role: "agent", en_text: "You asked us to call you back. Is now a good time?" },
+          { role: "user", en_text: "Yes, I can speak now." },
+        ],
+        output_agent_variables: { outcome: "callback", customer_evidence: "Yes, I can speak now." },
+      }),
+    );
+    const call = await prisma.call.findFirstOrThrow({ where: { memberId: member.id } });
+    expect(call).toMatchObject({ status: "connected", outcome: "incomplete", leadId: null });
+    expect(await prisma.consent.count({ where: { source: "ai_call_callback" } })).toBe(0);
+    expect(await prisma.task.count({ where: { type: "callback" } })).toBe(0);
+  });
+
+  it("does not prepare campaigns for a legacy programme using the service agent", async () => {
+    const { programme } = await aiProgramme();
+    await prisma.aiProgramme.update({
+      where: { id: programme.id },
+      data: { appId: null, appVersion: null },
+    });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    expect(await prisma.campaign.count({ where: { programmeId: programme.id } })).toBe(0);
+    expect(created).toHaveLength(0);
   });
 
   it("cancels provider work and releases queued holds when its programme is switched off", async () => {
@@ -908,7 +951,7 @@ describe("O6 programme calling and accounting", () => {
     expect(cohorts[0]?.users[0]?.app_variables.allowed_languages).toBe("Tamil, English");
   });
 
-  it("launches a single-language programme without requiring an allowed_languages agent variable", async () => {
+  it("uses the cold agent contract even for a single-language programme", async () => {
     const { programme } = await aiProgramme();
     await prisma.aiProgramme.update({
       where: { id: programme.id },
@@ -920,7 +963,12 @@ describe("O6 programme calling and accounting", () => {
     const user = cohorts[0]?.users[0];
     expect(user?.app_overrides?.initial_language_name).toBe("Tamil");
     expect(user?.app_variables.language).toBe("Tamil");
-    expect(user?.app_variables).not.toHaveProperty("allowed_languages");
+    expect(user?.app_variables).toEqual({
+      business_name: "Programme prospect",
+      language: "Tamil",
+      allowed_languages: "Tamil",
+    });
+    expect(created[0]?.agent).toEqual({ appId: "cold-agent-test", appVersion: 3 });
   });
 
   it("counts ledger holds under concurrent launches", async () => {
@@ -1026,7 +1074,15 @@ describe("O6 programme calling and accounting", () => {
         executed_at: at.toISOString(),
         start_datetime: at.toISOString(),
         end_datetime: at.toISOString(),
-        output_agent_variables: { outcome: "booked", summary: "Interested in a discovery call" },
+        interaction_transcript: [
+          { role: "agent", en_text: "May I book a discovery meeting for tomorrow at 3 PM?" },
+          { role: "user", en_text: "Yes, that works." },
+        ],
+        output_agent_variables: {
+          outcome: "booked",
+          summary: "Interested in a discovery call",
+          customer_evidence: "Yes, that works.",
+        },
       }),
     );
     const converted = await prisma.prospect.findUniqueOrThrow({ where: { id: prospect.id } });
@@ -1081,7 +1137,11 @@ describe("O6 programme calling and accounting", () => {
       attempt(member.id, {
         start_datetime: at,
         end_datetime: at,
-        output_agent_variables: { outcome: "not_interested" },
+        interaction_transcript: [{ role: "user", en_text: "No thanks, we are not interested." }],
+        output_agent_variables: {
+          outcome: "not_interested",
+          customer_evidence: "No thanks, we are not interested.",
+        },
       }),
     );
     expect(await prisma.prospect.findUnique({ where: { id: prospect.id } })).toMatchObject({
