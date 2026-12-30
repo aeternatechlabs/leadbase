@@ -3858,6 +3858,9 @@ export function createSourcingService(
       include: { employees: true, cells: { include: { runs: true } } },
     });
     if (!plan) return;
+    const budgetBlock = plan.cells.find((cell) => cell.status === "budget_used");
+    const waitingOnBudget =
+      !!budgetBlock && !plan.cells.some((cell) => ["starting", "running"].includes(cell.status));
     for (const employee of plan.employees) {
       const remaining = employee.shortage;
       if (!remaining) {
@@ -3870,14 +3873,19 @@ export function createSourcingService(
       }
       const cells = plan.cells.filter((cell) => cell.employeeIds.includes(employee.userId));
       const statuses = new Set(cells.map((cell) => cell.status));
+      const blocked =
+        cells.find((cell) => cell.status === "budget_used") ??
+        (waitingOnBudget && statuses.has("pending") ? budgetBlock : undefined);
       const reasons = cells
         .map((cell) => cell.reason ?? "")
         .join(" ")
         .toLowerCase();
       const shortageReason = reasons.includes("location")
         ? "Unresolved location"
-        : statuses.has("budget_used")
-          ? "Budget used up"
+        : blocked
+          ? blocked.reason === blockLabels.budget_reached
+            ? "Budget used up"
+            : (blocked.reason ?? "Sourcing budget unavailable")
           : statuses.has("running") || statuses.has("starting") || statuses.has("pending")
             ? "Runs pending"
             : statuses.has("failed")
@@ -3891,13 +3899,13 @@ export function createSourcingService(
           data: { shortageReason },
         });
     }
-    const active = plan.cells.some((cell) =>
-      ["pending", "starting", "running"].includes(cell.status),
-    );
+    const active =
+      !waitingOnBudget &&
+      plan.cells.some((cell) => ["pending", "starting", "running"].includes(cell.status));
     const unresolved = plan.employees.reduce((sum, employee) => sum + employee.shortage, 0);
     await prisma.sourcingDailyPlan.update({
       where: { id: plan.id },
-      data: { status: active ? "running" : "complete" },
+      data: { status: waitingOnBudget ? "blocked" : active ? "running" : "complete" },
     });
     if (!active && unresolved) {
       const statuses = new Set(plan.cells.map((cell) => cell.status));

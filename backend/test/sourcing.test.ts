@@ -1603,19 +1603,40 @@ describe("daily planner", () => {
   });
 
   it("stops planner runs at the monthly budget and reports the shortage reason", async () => {
-    await setupPlanner();
+    const employee = await setupPlanner();
+    await prisma.user.update({
+      where: { id: employee.id },
+      data: {
+        lineShares: [
+          {
+            lineId: TECH,
+            share: 100,
+            states: [{ code: "KA", districts: ["Bengaluru Urban", "Mysuru"] }],
+            industryIds: [clinic.id],
+            keywords: [],
+            website: null,
+          },
+        ],
+      },
+    });
     await setSourcing({ monthlyBudgetUsd: 0 });
     const result = await services.sourcing.planHumanDay(PLAN_AT, { day: PLAN_DAY });
     expect(result.started).toBe(0);
     expect(await prisma.sourcingRun.count()).toBe(0);
-    expect(await prisma.sourcingPlanCell.findFirstOrThrow()).toMatchObject({
-      status: "budget_used",
-    });
+    const cells = await prisma.sourcingPlanCell.findMany({ select: { status: true } });
+    expect(cells).toEqual(
+      expect.arrayContaining([{ status: "budget_used" }, { status: "pending" }]),
+    );
     const view = await services.sourcing.dailyPlan(adminAuth(), PLAN_DAY);
+    expect(view.status).toBe("blocked");
     expect(view.teams[0]?.employees[0]).toMatchObject({
       short: 2,
       shortageReason: "Budget used up",
     });
+    await setSourcing({ monthlyBudgetUsd: 5 });
+    const recovered = await services.sourcing.planHumanDay(TOP_UP_AT, { day: PLAN_DAY });
+    expect(recovered.started).toBeGreaterThan(0);
+    expect((await services.sourcing.dailyPlan(adminAuth(), PLAN_DAY)).status).toBe("running");
   });
 
   it("fails a run stuck for ten minutes, releases its budget hold and alerts admins", async () => {
