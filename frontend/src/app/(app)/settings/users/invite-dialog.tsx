@@ -18,11 +18,20 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
+  toast,
 } from "@leadbase/ui";
-import { Loader2, UserPlus } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Copy, Link, Loader2, UserPlus } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiError } from "@/lib/api";
-import { adminApi, keys, useApiMutation, type Role, type Team } from "@/lib/admin-api";
+import {
+  adminApi,
+  formatDateTime,
+  keys,
+  useApiMutation,
+  type InviteInput,
+  type Role,
+  type Team,
+} from "@/lib/admin-api";
 import { useBusinessLines } from "@/lib/sourcing-api";
 
 const NO_TEAM = "none";
@@ -36,13 +45,42 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
   const [lineIds, setLineIds] = useState<string[]>([]);
   const lines = useBusinessLines();
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
-  const invite = useApiMutation(adminApi.invite, {
-    invalidate: [keys.invites],
-    success: "Invite sent",
-    fieldErrors: true,
-  });
+  const [link, setLink] = useState<Awaited<ReturnType<typeof adminApi.createInviteLink>> | null>(
+    null,
+  );
+  const [copyStatus, setCopyStatus] = useState("");
+  const linkInput = useRef<HTMLInputElement>(null);
+  const submitting = useRef(false);
+  const invite = useApiMutation(
+    async ({ delivery, ...input }: InviteInput & { delivery: "email" | "link" }) => {
+      if (delivery === "link") {
+        // Keep the activation URL in the dialog, outside the shared mutation cache.
+        setLink(await adminApi.createInviteLink(input));
+      } else {
+        await adminApi.invite(input);
+      }
+    },
+    { invalidate: [keys.invites], fieldErrors: true },
+  );
+
+  useEffect(() => {
+    if (link) linkInput.current?.focus();
+  }, [link]);
+
+  async function copyLink() {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link.activationUrl);
+      setCopyStatus("Link copied.");
+    } catch {
+      linkInput.current?.focus();
+      linkInput.current?.select();
+      setCopyStatus("Clipboard access is unavailable. Copy the selected link manually.");
+    }
+  }
 
   function reset(next: boolean) {
+    if (!next && submitting.current) return;
     setOpen(next);
     if (!next) {
       setRoleId("");
@@ -50,6 +88,8 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
       setTeamId(NO_TEAM);
       setLineIds([]);
       setErrors({});
+      setLink(null);
+      setCopyStatus("");
       invite.reset();
     }
   }
@@ -68,6 +108,9 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (submitting.current) return;
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const delivery = submitter?.getAttribute("value") === "link" ? "link" : "email";
     const email = String(new FormData(e.currentTarget).get("email")).trim();
     const next: Record<string, string | undefined> = {};
     if (!email) next.email = "Enter an email address.";
@@ -76,19 +119,27 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
     if (external && !lineIds.length) next.businessLineIds = "Choose one or more business lines.";
     setErrors(next);
     if (Object.keys(next).length) return;
+    submitting.current = true;
     try {
       await invite.mutateAsync({
+        delivery,
         email,
         roleId,
         external,
         teamId: teamId === NO_TEAM ? null : teamId,
         businessLineIds: external || sellsProspects ? lineIds : [],
       });
-      reset(false);
     } catch (err) {
       if (err instanceof ApiError && err.details) {
         setErrors(Object.fromEntries(Object.entries(err.details).map(([k, v]) => [k, v?.[0]])));
       }
+      return;
+    } finally {
+      submitting.current = false;
+    }
+    if (delivery === "email") {
+      toast.success("Invite sent");
+      reset(false);
     }
   }
 
@@ -102,13 +153,47 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Invite a colleague</DialogTitle>
+          <DialogTitle>{link ? "Invite link created" : "Invite a colleague"}</DialogTitle>
           <DialogDescription>
-            They get an email from no-reply@aeternatechlabs.com and sign in with Microsoft. The link
-            expires in 48 hours.
+            {link
+              ? "Copy the link before closing and share it privately with the invited person."
+              : "Send an invite email or create a link for a company Microsoft account."}
           </DialogDescription>
         </DialogHeader>
-        <form className="flex flex-col gap-5" onSubmit={(e) => void onSubmit(e)} noValidate>
+        {link ? (
+          <div className="flex min-w-0 flex-col gap-4">
+            <p className="break-words text-sm text-text">
+              They sign in as <strong>{link.invite.email}</strong>. The link works once and expires{" "}
+              {formatDateTime(link.invite.expiresAt)} IST.
+            </p>
+            <Field id="created-invite-link" label="Activation link">
+              <Input
+                id="created-invite-link"
+                ref={linkInput}
+                value={link.activationUrl}
+                readOnly
+                spellCheck={false}
+              />
+            </Field>
+            <p role="status" className="text-sm text-text-muted">
+              {copyStatus}
+            </p>
+            <DialogFooter>
+              <Button variant="secondary" onClick={() => reset(false)} disabled={invite.isPending}>
+                Done
+              </Button>
+              <Button onClick={() => void copyLink()}>
+                <Copy aria-hidden />
+                Copy link
+              </Button>
+            </DialogFooter>
+          </div>
+        ) : null}
+        <form
+          className={link ? "hidden" : "flex flex-col gap-5"}
+          onSubmit={(e) => void onSubmit(e)}
+          noValidate
+        >
           <section aria-labelledby="invite-identity" className="flex flex-col gap-3">
             <h3 id="invite-identity" className="text-sm font-semibold text-text">
               Identity
@@ -116,7 +201,7 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
             <Field
               id="invite-email"
               label="Work email"
-              hint="Required. They sign in with Microsoft using this address."
+              hint="Enter their Microsoft sign-in address. Company accounts can use a link without a mailbox."
               error={errors.email}
             >
               <Input
@@ -252,13 +337,24 @@ export function InviteDialog({ roles, teams }: { roles: Role[]; teams: Team[] })
             ) : null}
           </section>
           <DialogFooter>
-            <Button variant="secondary" onClick={() => reset(false)}>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => reset(false)}
+              disabled={invite.isPending}
+            >
               Cancel
             </Button>
-            <Button type="submit" disabled={invite.isPending}>
+            <Button type="submit" value="email" disabled={invite.isPending}>
               {invite.isPending ? <Loader2 aria-hidden className="animate-spin" /> : null}
               Send invite
             </Button>
+            {external ? null : (
+              <Button type="submit" value="link" variant="secondary" disabled={invite.isPending}>
+                <Link aria-hidden />
+                Create invite link
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

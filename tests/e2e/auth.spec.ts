@@ -5,6 +5,7 @@ import {
   OTHER_TENANT,
   TENANT,
   completeMicrosoft,
+  expectAccessible,
   latestEmailTo,
   signIn,
   signInAsAdmin,
@@ -75,6 +76,67 @@ test("admin invites a colleague, who signs in and sees only what their role allo
   // The filter lives in the URL and survives a reload.
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Filter events" })).toHaveText("Invites");
+});
+
+test("admin can copy and privately share a company invite link", async ({ page, browser }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signInAsAdmin(page);
+  await page.goto("/settings/users/");
+  await page.getByRole("button", { name: "Invite colleague" }).click();
+  const form = page.getByRole("dialog", { name: "Invite a colleague" });
+  await form.getByLabel("Invite as a Microsoft guest").check();
+  await expect(form.getByRole("button", { name: "Create invite link" })).toHaveCount(0);
+  await form.getByLabel("Invite as a Microsoft guest").uncheck();
+  const email = uniqueEmail("copy-link");
+  await form.getByLabel("Work email").fill(email);
+  await form.getByLabel("Role").click();
+  await page.getByRole("option", { name: "Lead gen agent" }).click();
+  await form.getByRole("button", { name: "Create invite link" }).click();
+
+  const result = page.getByRole("dialog", { name: "Invite link created" });
+  const input = result.getByLabel("Activation link");
+  await expect(input).toBeFocused();
+  const link = await input.inputValue();
+  expect(new URL(link).pathname).toBe("/invite/");
+  await expectAccessible(page);
+
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await result.getByRole("button", { name: "Copy link" }).click();
+  await expect(result.getByRole("status")).toHaveText("Link copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(link);
+
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, "writeText", {
+      value: () => Promise.reject(new Error("Clipboard blocked")),
+    });
+  });
+  await result.getByRole("button", { name: "Copy link" }).click();
+  await expect(result.getByRole("status")).toContainText("Copy the selected link manually.");
+  await expect(input).toBeFocused();
+  expect(
+    await input.evaluate((field: HTMLInputElement) =>
+      field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0),
+    ),
+  ).toBe(link);
+
+  await result.getByRole("button", { name: "Done" }).click();
+  await expect(input).toHaveCount(0);
+  await page.getByRole("button", { name: "Invite colleague" }).click();
+  await expect(form.getByLabel("Work email")).toHaveValue("");
+  await expect(input).toHaveCount(0);
+
+  const colleague = await browser.newPage();
+  try {
+    await colleague.goto(link);
+    await expect(colleague.getByRole("heading", { name: "Accept your invite" })).toBeVisible();
+    await colleague.getByRole("button", { name: "Sign in with Microsoft" }).click();
+    await colleague.waitForURL(/127\.0\.0\.1:4456/);
+    await expect(colleague.getByLabel("Email")).toHaveValue(email);
+    await completeMicrosoft(colleague, { name: "Belagavi Agent" });
+    await colleague.waitForURL(/\/home\/$/);
+  } finally {
+    await colleague.close();
+  }
 });
 
 test("invites an Entra guest through the existing user screen", async ({ page, browser }) => {

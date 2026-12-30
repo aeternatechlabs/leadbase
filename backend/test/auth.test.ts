@@ -3,6 +3,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "../src/http/app.js";
+import { createServices } from "../src/services.js";
 import { createAuth } from "../src/modules/auth/auth.js";
 import { seedAdmins, setupBreakGlass } from "../src/modules/users/bootstrap.js";
 import { APP, patch, post, signInWithMicrosoft } from "./auth-flow.js";
@@ -677,6 +678,141 @@ describe("Microsoft sign-in", () => {
       tid: "9188040d-6c67-4c5b-b112-36a304b66dad",
     });
     expect(redirect.searchParams.get("error")).toBe("wrong_tenant");
+  });
+});
+
+describe("internal invite links", () => {
+  it("activates a mailbox-free member and automatically distributes only available Study Abroad capacity", async () => {
+    const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Lead gen agent" } });
+    const team = await prisma.team.create({
+      data: { name: "Lead Gen – Belagavi", dailyAllowance: 1 },
+    });
+    const email = "belagavi.agent@aeternatechlabs.com";
+    const requestedAt = Date.now();
+    const response = await post(admin, "/api/invites/link", {
+      email,
+      roleId: role.id,
+      teamId: team.id,
+      businessLineIds: ["bl_study_abroad"],
+    });
+    expect(response.status).toBe(201);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body.invite).toMatchObject({ email, status: "pending", external: false });
+    expect(mailer.sent).toHaveLength(0);
+    expect(guestReturnUrl).toBe("");
+    const link = new URL(String(response.body.activationUrl));
+    expect(link.origin).toBe(APP);
+    expect(link.pathname).toBe("/invite/");
+    const token = link.searchParams.get("token");
+    if (!token) throw new Error("Missing link token");
+    const invite = await prisma.invite.findUniqueOrThrow({
+      where: { id: response.body.invite.id },
+    });
+    expect(invite.tokenHash).not.toBe(token);
+    const ttl = 48 * 60 * 60 * 1000;
+    expect(invite.expiresAt.getTime()).toBeGreaterThanOrEqual(requestedAt + ttl);
+    expect(invite.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + ttl);
+    expect((await admin.get("/api/invites")).text).not.toContain(token);
+    const audit = await prisma.auditLog.findFirstOrThrow({
+      where: { action: "invite.link_created" },
+    });
+    expect(audit.entityId).toBe(invite.id);
+    expect(JSON.stringify(audit)).not.toContain(token);
+    expect(await prisma.user.count({ where: { email } })).toBe(0);
+
+    const wrong = await signInWithMicrosoft(
+      app,
+      idp,
+      { email: "wrong@aeternatechlabs.com", name: "Wrong account", tid: TENANT, noMailbox: true },
+      { inviteToken: token },
+    );
+    expect(wrong.redirect.searchParams.get("error")).toBe("invite_email_mismatch");
+    expect(
+      (await prisma.invite.findUniqueOrThrow({ where: { id: invite.id } })).acceptedAt,
+    ).toBeNull();
+
+    const identity = { email, name: "Belagavi Agent", tid: TENANT, noMailbox: true } as const;
+    const activated = await signInWithMicrosoft(app, idp, identity, { inviteToken: token });
+    expect(activated.redirect.pathname).toBe("/home/");
+    const user = await prisma.user.findUniqueOrThrow({ where: { email } });
+    expect(user).toMatchObject({
+      roleId: role.id,
+      teamId: team.id,
+      businessLineIds: ["bl_study_abroad"],
+      status: "active",
+      sourcingPaused: false,
+    });
+    expect((await post(request.agent(app), "/api/invites/accept", { token })).status).toBe(404);
+    expect((await signInWithMicrosoft(app, idp, identity)).redirect.pathname).toBe("/home/");
+
+    const workday = "2026-12-30";
+    const pool = ["bl_study_abroad", "bl_study_abroad", "bl_tech_services"].map(
+      (businessLineId, index) => ({
+        name: "Test prospect",
+        businessLineId,
+        categories: [],
+        status: "pool" as const,
+        e164: "+91980000008" + String(index),
+        expiresAt: new Date(`${workday}T18:00:00Z`),
+      }),
+    );
+    await prisma.prospect.createMany({ data: pool });
+    const { sourcing } = createServices(prisma);
+    await sourcing.tick(new Date(`${workday}T09:01:00+05:30`));
+    const assigned = await prisma.prospect.findMany({ where: { ownerId: user.id } });
+    expect(assigned).toHaveLength(1);
+    expect(assigned[0]).toMatchObject({
+      businessLineId: "bl_study_abroad",
+      assignedBy: "distribution",
+      workDay: workday,
+    });
+  });
+
+  it("replaces an older link and honors expiry and explicit revocation", async () => {
+    const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Viewer" } });
+    const payload = { email: "recipient@aeternatechlabs.com", roleId: role.id };
+    const visitor = request.agent(app);
+    const first = await post(admin, "/api/invites/link", payload);
+    const next = await post(admin, "/api/invites/link", payload);
+    expect([first.status, next.status]).toEqual([201, 201]);
+    const firstToken = new URL(String(first.body.activationUrl)).searchParams.get("token");
+    const nextToken = new URL(String(next.body.activationUrl)).searchParams.get("token");
+    expect((await post(visitor, "/api/invites/accept", { token: firstToken })).status).toBe(404);
+    expect((await post(visitor, "/api/invites/accept", { token: nextToken })).status).toBe(200);
+    await prisma.invite.update({
+      where: { id: next.body.invite.id },
+      data: { expiresAt: new Date(0) },
+    });
+    expect((await post(visitor, "/api/invites/accept", { token: nextToken })).status).toBe(404);
+
+    const last = await post(admin, "/api/invites/link", payload);
+    expect(last.status).toBe(201);
+    const lastToken = new URL(String(last.body.activationUrl)).searchParams.get("token");
+    expect((await post(admin, `/api/invites/${last.body.invite.id}/revoke`)).status).toBe(200);
+    expect((await post(visitor, "/api/invites/accept", { token: lastToken })).status).toBe(404);
+  });
+
+  it("requires user-management access and rejects guest or outside-domain link requests", async () => {
+    const { agent: admin } = await signInWithMicrosoft(app, idp, ravi);
+    const { token } = await inviteAs(admin, "viewer@aeternatechlabs.com", "Viewer");
+    const { agent: viewer } = await signInWithMicrosoft(
+      app,
+      idp,
+      { email: "viewer@aeternatechlabs.com", name: "Viewer", tid: TENANT },
+      { inviteToken: token },
+    );
+    const role = await prisma.role.findUniqueOrThrow({ where: { name: "Viewer" } });
+    const input = { email: "next@aeternatechlabs.com", roleId: role.id };
+    expect((await post(request.agent(app), "/api/invites/link", input)).status).toBe(401);
+    expect((await post(viewer, "/api/invites/link", input)).status).toBe(403);
+    expect(
+      (await post(admin, "/api/invites/link", { ...input, email: "next@partner.example" })).status,
+    ).toBe(400);
+    expect((await post(admin, "/api/invites/link", { ...input, external: true })).status).toBe(400);
+    expect(await prisma.invite.count()).toBe(1);
+    expect(guestReturnUrl).toBe("");
   });
 });
 

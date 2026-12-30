@@ -53,6 +53,13 @@ export type Invite = {
   expiresAt: string;
   createdAt: string;
 };
+export type InviteInput = {
+  email: string;
+  roleId: string;
+  teamId?: string | null;
+  businessLineIds?: string[];
+  external?: boolean;
+};
 export type AuditEntry = {
   id: string;
   action: string;
@@ -120,13 +127,9 @@ export function useApiMutation<TInput, TOutput>(
 }
 
 export const adminApi = {
-  invite: (body: {
-    email: string;
-    roleId: string;
-    teamId?: string | null;
-    businessLineIds?: string[];
-    external?: boolean;
-  }) => api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
+  invite: (body: InviteInput) => api<{ invite: Invite }>("/api/invites", { method: "POST", body }),
+  createInviteLink: (body: InviteInput) =>
+    api<{ invite: Invite; activationUrl: string }>("/api/invites/link", { method: "POST", body }),
   revokeInvite: (id: string) => api(`/api/invites/${id}/revoke`, { method: "POST" }),
   updateUser: ({
     id,
