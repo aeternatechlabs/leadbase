@@ -26,14 +26,13 @@ const operations = {
   whatsapp: "WhatsApp",
 };
 const counts = [
-  ["attempts", "Attempts"],
   ["connected", "Connected"],
   ["promotionalOrdinary", "Promotional on ordinary"],
   ["untouched", "Untouched"],
   ["previouslyAttempted", "Previously attempted"],
   ["retries", "Retry"],
   ["followUps", "Follow-up"],
-  ["completed", "Completed"],
+  ["completed", "Closed or converted"],
   ["interested", "Interested"],
   ["converted", "Converted"],
 ] as const;
@@ -41,6 +40,9 @@ type Row = Record<(typeof counts)[number][0], number> & {
   lineId: string | null;
   lineName: string;
   operation: keyof typeof operations;
+  attempts: number;
+  emailSent?: number;
+  emailBounced?: number;
   sourcingUsd: number;
   channelUsd: number;
   channelInr: number;
@@ -153,6 +155,7 @@ export function OutreachView() {
                 <TableRow>
                   <TableHead scope="col">Business line</TableHead>
                   <TableHead scope="col">Operation</TableHead>
+                  <TableHead scope="col">Activity</TableHead>
                   {counts.map(([key, label]) => (
                     <TableHead scope="col" key={key} className="text-right">
                       {label}
@@ -174,6 +177,19 @@ export function OutreachView() {
                   <TableRow key={`${r.lineId ?? "none"}:${r.operation}`}>
                     <TableHead scope="row">{r.lineName}</TableHead>
                     <TableCell>{operations[r.operation]}</TableCell>
+                    <TableCell className="tabular-nums">
+                      {r.operation === "email" &&
+                      r.emailSent !== undefined &&
+                      r.emailBounced !== undefined ? (
+                        <div className="flex gap-3">
+                          <span>{number.format(r.attempts)} attempted</span>
+                          <span className="font-medium">{number.format(r.emailSent)} sent</span>
+                          <span>{number.format(r.emailBounced)} bounced</span>
+                        </div>
+                      ) : (
+                        <>{number.format(r.attempts)} attempts</>
+                      )}
+                    </TableCell>
                     {counts.map(([key]) => (
                       <TableCell key={key} className="text-right tabular-nums">
                         {number.format(r[key])}

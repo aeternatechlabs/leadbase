@@ -123,6 +123,37 @@ function inbound(text: string, from = target, extra = "") {
   );
 }
 describe("O5 worker, offline", () => {
+  it("reports sent and bounced emails independently of closed prospects", async () => {
+    await db.prospect.updateMany({ where: { operation: "email" }, data: { createdAt: at } });
+    await db.prospect.createMany({
+      data: ["one", "two", "three", "four"].map((name) => ({
+        businessLineId: line,
+        operation: "email",
+        name,
+        domain: name + ".example.in",
+        emailKey: "info@" + name + ".example.in",
+        createdAt: at,
+      })),
+    });
+    const sender = createColdEmailService(db, services, {
+      ...offline,
+      send: (box, letter) =>
+        sent.length === 4 ? Promise.resolve("bounce" as const) : offline.send(box, letter),
+    });
+    for (const minute of [0, 15, 30, 45, 60]) await sender.send(later(minute));
+
+    const day = "2026-12-28";
+    const report = await services.unified.outreach(replyOwner(), { from: day, to: day });
+    expect(
+      report.rows.find((row) => row.operation === "email" && row.lineId === line),
+    ).toMatchObject({
+      attempts: 5,
+      emailSent: 4,
+      emailBounced: 1,
+      completed: 1,
+    });
+  });
+
   it("renders the company sender and company postal address once in the footer", async () => {
     await db.coldMailbox.updateMany({ data: { senderName: "Aeterna Tech Labs" } });
     await db.coldEmailSettings.updateMany({
