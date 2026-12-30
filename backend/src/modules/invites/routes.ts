@@ -45,7 +45,18 @@ export function inviteRoutes({ service, requireAuth, inviteCookie }: Deps): Rout
       if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
       const input = createInviteSchema.parse(req.body);
       if (input.external) assertFresh(req.auth);
-      res.status(201).json({ invite: await service.create(input, req.auth, requestMeta(req)) });
+      res.status(201).json(await service.create(input, req.auth, requestMeta(req)));
+    }),
+  );
+
+  router.post(
+    "/invites/link",
+    ...canManage,
+    handler(async (req, res) => {
+      if (!req.auth) throw new AppError("unauthenticated", "Sign in to continue.");
+      const input = createInviteSchema.parse(req.body);
+      const result = await service.create(input, req.auth, requestMeta(req), "link");
+      res.set("cache-control", "no-store").status(201).json(result);
     }),
   );
 

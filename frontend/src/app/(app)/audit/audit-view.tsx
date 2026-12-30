@@ -48,6 +48,7 @@ const actionLabels: Record<string, string> = {
   "auth.sign_in_refused": "Sign-in refused",
   "auth.break_glass_used": "Break-glass sign-in",
   "invite.created": "Invite sent",
+  "invite.link_created": "Invite link created",
   "invite.accepted": "Invite accepted",
   "invite.revoked": "Invite revoked",
   "user.created": "User created",

@@ -96,8 +96,22 @@ export function createInviteService(deps: {
       return invites.map(serialize);
     },
 
-    async create(input: CreateInviteInput, actor: AuthContext, meta: Meta) {
+    async create(
+      input: CreateInviteInput,
+      actor: AuthContext,
+      meta: Meta,
+      delivery: "email" | "link" = "email",
+    ) {
       const email = input.email;
+      if (delivery === "link" && input.external) {
+        throw new AppError(
+          "validation_failed",
+          "Invite links are for company Microsoft accounts.",
+          {
+            email: [`Enter an @${env.ALLOWED_EMAIL_DOMAIN} Microsoft sign-in address.`],
+          },
+        );
+      }
       if (!input.external && !isAllowedEmail(email, env.ALLOWED_EMAIL_DOMAIN)) {
         throw new AppError("validation_failed", "Some fields are invalid.", {
           email: [`Only @${env.ALLOWED_EMAIL_DOMAIN} addresses can be invited.`],
@@ -192,7 +206,7 @@ export function createInviteService(deps: {
         });
         await writeAudit(tx, {
           ...meta,
-          action: "invite.created",
+          action: delivery === "link" ? "invite.link_created" : "invite.created",
           entity: "invite",
           entityId: created.id,
           after: {
@@ -205,6 +219,8 @@ export function createInviteService(deps: {
         });
         return created;
       });
+
+      if (delivery === "link") return { invite: serialize(invite), activationUrl: returnUrl };
 
       try {
         await mailer.send(
@@ -221,7 +237,7 @@ export function createInviteService(deps: {
           "The invite could not be emailed. Try again in a few minutes.",
         );
       }
-      return serialize(invite);
+      return { invite: serialize(invite) };
     },
 
     async revoke(id: string, meta: Meta) {

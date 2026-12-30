@@ -13,6 +13,7 @@ export type MockIdentity = {
   tid: string;
   oid?: string;
   userType?: "Member" | "Guest";
+  noMailbox?: boolean;
 };
 
 export type MockIdp = {
@@ -67,7 +68,7 @@ export async function startMockIdp({
   const guests = new Map<string, string>();
   const graphUsers = new Map<
     string,
-    { id: string; userType: "Member" | "Guest"; mail: string; userPrincipalName: string }
+    { id: string; userType: "Member" | "Guest"; mail: string | null; userPrincipalName: string }
   >();
   const redemptions = new Map<string, string>();
 
@@ -146,7 +147,7 @@ export async function startMockIdp({
       const idToken = await new SignJWT({
         tid: identity.tid,
         oid,
-        email: identity.email,
+        email: identity.noMailbox ? undefined : identity.email,
         preferred_username: identity.email,
         name: identity.name,
       })
@@ -162,7 +163,7 @@ export async function startMockIdp({
         id: oid,
         userType:
           identity.userType ?? (guests.has(identity.email.toLowerCase()) ? "Guest" : "Member"),
-        mail: identity.email,
+        mail: identity.noMailbox ? null : identity.email,
         userPrincipalName: identity.email,
       });
       json(res, 200, {
