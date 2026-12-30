@@ -700,12 +700,14 @@ async function aiProgramme() {
 
 describe("O6 programme calling and accounting", () => {
   it("defaults the Sarvam fallback off, audits admin changes, and preserves it for older clients", async () => {
-    const save = async (fallback: boolean | undefined) =>
-      admin
+    const save = async (fallback: boolean | undefined) => {
+      const token = await csrfToken(admin);
+      return admin
         .put("/api/settings/compliance")
         .set("origin", APP)
-        .set("x-csrf-token", await csrfToken(admin))
+        .set("x-csrf-token", token)
         .send({ ...(await services.settings.compliance()), sarvamOrdinaryUntil140: fallback });
+    };
 
     const initial = await admin.get("/api/settings/compliance");
     expect(initial.status).toBe(200);
@@ -713,7 +715,8 @@ describe("O6 programme calling and accounting", () => {
       ordinaryUntil140: true,
       sarvamOrdinaryUntil140: false,
     });
-    expect((await save(true)).status).toBe(200);
+    const enabled = await save(true);
+    expect(enabled.status, enabled.body.error?.message).toBe(200);
     expect(
       await prisma.auditLog.findFirst({ where: { action: "settings.updated" } }),
     ).toMatchObject({
@@ -736,7 +739,12 @@ describe("O6 programme calling and accounting", () => {
       data: { roleId: role.id },
     });
     expect((await admin.get("/api/settings/compliance")).status).toBe(200);
-    expect((await save(false)).status).toBe(403);
+    const denied = await save(false);
+    expect(denied.status).toBe(403);
+    expect(denied.body.error).toMatchObject({
+      code: "forbidden",
+      message: "Only an admin can change Allow ordinary number for Sarvam cold AI calls.",
+    });
     expect((await services.settings.compliance()).sarvamOrdinaryUntil140).toBe(true);
   });
 
