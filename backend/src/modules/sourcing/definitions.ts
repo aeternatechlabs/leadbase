@@ -1,4 +1,61 @@
 import type { Prisma } from "@leadbase/db";
+import { unansweredCallStatuses } from "@leadbase/shared";
+
+/** Attempt evidence survives recycling and changes to the current outcome. */
+export const previouslyWorkedWhere = {
+  OR: [
+    { lastOutcome: { not: null } },
+    { unansweredAttempts: { gt: 0 } },
+    { firstCallAt: { not: null } },
+    { events: { some: { kind: "outcome" } } },
+    {
+      events: {
+        some: {
+          kind: { in: ["line_changed", "recycled", "unassigned"] },
+          data: { path: ["previouslyWorked"], equals: true },
+        },
+      },
+    },
+    {
+      calls: {
+        some: {
+          OR: [
+            { outcome: { not: null } },
+            { answeredAt: { not: null } },
+            { status: { in: [...unansweredCallStatuses] } },
+          ],
+        },
+      },
+    },
+  ],
+} satisfies Prisma.ProspectWhereInput;
+
+export const freshPoolWhere = {
+  status: "pool",
+  ownerId: null,
+  NOT: previouslyWorkedWhere,
+  tasks: { none: { status: "open" } },
+} satisfies Prisma.ProspectWhereInput;
+
+export function visibleHumanProspect(now: Date): Prisma.ProspectWhereInput {
+  return {
+    operation: "human",
+    OR: [
+      { candidateId: null },
+      { search: null },
+      { search: { kind: { not: "company_v2" } } },
+      { expiresAt: { gt: now } },
+    ],
+  };
+}
+
+/** Current work available to an employee in their configured business lines. */
+export function employeeWorkLines(lineIds: string[]): Prisma.ProspectWhereInput {
+  return {
+    businessLine: { active: true },
+    ...(lineIds.length ? { businessLineId: { in: lineIds } } : {}),
+  };
+}
 
 // One set of definitions (OUTREACH-BLUEPRINT §9.4). Every count in the CRM uses these, so Team
 // performance, Home, the prospect tabs and the capacity calculation always agree.

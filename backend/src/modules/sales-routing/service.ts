@@ -66,16 +66,21 @@ export function createSalesRoutingService(prisma: PrismaClient) {
             mode: line.salesRoutingRule?.mode ?? "unassigned",
             userIds: line.salesRoutingRule?.userIds ?? [],
             firstResponseHours: line.salesRoutingRule?.firstResponseHours ?? 2,
-            warnings: (line.salesRoutingRule?.userIds ?? [])
-              .filter(
-                (id) =>
-                  !users.some(
-                    (user) =>
-                      user.id === id &&
-                      (!user.entraGuestOid || user.businessLineIds.includes(line.id)),
-                  ),
-              )
-              .map((id) => `Selected user ${id} is no longer eligible.`),
+            warnings:
+              line.active &&
+              line.salesRoutingRule?.mode !== "unassigned" &&
+              !line.salesRoutingRule?.userIds.length
+                ? ["Choose at least one eligible recipient to assign new enquiries automatically."]
+                : (line.salesRoutingRule?.userIds ?? [])
+                    .filter(
+                      (id) =>
+                        !users.some(
+                          (user) =>
+                            user.id === id &&
+                            (!user.entraGuestOid || user.businessLineIds.includes(line.id)),
+                        ),
+                    )
+                    .map((id) => `Selected user ${id} is no longer eligible.`),
           })),
         };
       });

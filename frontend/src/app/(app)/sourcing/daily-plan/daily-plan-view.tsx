@@ -140,7 +140,7 @@ export function DailyPlanView() {
           >
             {[
               ["Allowance", totals.allowance],
-              ["Covered", totals.filled],
+              ["Available to assign", totals.filled],
               ["Still short", totals.short],
             ].map(([label, value]) => (
               <div key={label} className="bg-surface px-4 py-3 sm:px-5 sm:py-4">
@@ -167,8 +167,8 @@ export function DailyPlanView() {
                   <TableHead className="text-right">Allowance</TableHead>
                   <TableHead className="text-right">Carryover</TableHead>
                   <TableHead className="text-right">Pre-assigned</TableHead>
-                  <TableHead className="text-right">From pool</TableHead>
-                  <TableHead className="text-right">Bought</TableHead>
+                  <TableHead className="text-right">Available from pool</TableHead>
+                  <TableHead className="text-right">Available from plan imports</TableHead>
                   <TableHead className="text-right">Short</TableHead>
                   <TableHead>Reason</TableHead>
                 </TableRow>

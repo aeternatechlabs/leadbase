@@ -777,8 +777,10 @@ export function createAiCallService(
               },
             });
             const candidates = [];
+            const seen = new Set<string>();
             let newNumbers = 0;
             for (const p of prospects) {
+              if (!p.e164 || seen.has(p.e164)) continue;
               const last = p.calls[0];
               if (last && (p.calls.length >= ctx.rules.maxAttempts || last.status === "connected"))
                 continue;
@@ -793,12 +795,31 @@ export function createAiCallService(
                   ctx.hours,
                 );
               if (last && !due) continue;
+              if (
+                !last &&
+                (await check(
+                  {
+                    row: candidates.length + 1,
+                    rawPhone: p.e164,
+                    e164: p.e164,
+                    name: p.name,
+                    language: programme.startingLanguage,
+                    contactId: null,
+                    leadId: null,
+                    prospectId: p.id,
+                  },
+                  seen,
+                  { ...ctx, programmeId: programme.id, callerAvailable: true, db: tx },
+                ))
+              )
+                continue;
+              seen.add(p.e164);
               if (!last) newNumbers++;
               const waiting = due && due > now;
               candidates.push({
                 rowNumber: candidates.length + 1,
                 prospectId: p.id,
-                rawPhone: p.e164 ?? "",
+                rawPhone: p.e164,
                 e164: p.e164,
                 name: p.name.slice(0, 120),
                 language: programme.startingLanguage,

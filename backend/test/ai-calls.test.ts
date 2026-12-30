@@ -971,6 +971,36 @@ describe("O6 programme calling and accounting", () => {
     expect(created[0]?.agent).toEqual({ appId: "cold-agent-test", appVersion: 3 });
   });
 
+  it("uses the fresh quota on eligible numbers when older stock was suppressed", async () => {
+    const { programme, prospect } = await aiProgramme();
+    await prisma.aiProgramme.update({ where: { id: programme.id }, data: { dailyNew: 1 } });
+    const phone = "+919845019991";
+    const blocked = await prisma.prospect.create({
+      data: {
+        businessLineId: prospect.businessLineId,
+        operation: "ai",
+        name: "Suppressed clinic",
+        stateCode: prospect.stateCode,
+        district: prospect.district,
+        industryId: prospect.industryId,
+        domain: prospect.domain,
+        e164: phone,
+        createdAt: new Date(+prospect.createdAt - 60_000),
+      },
+    });
+    await setCompliance({ aiCallsToCustomers: true });
+    await prisma.suppression.create({
+      data: { e164: phone, channels: ["ai_call"], reason: "test" },
+    });
+    await services.aiCalls.prepareProgrammes(MONDAY_11);
+    const members = await prisma.campaignMember.findMany({
+      where: { campaign: { programmeId: programme.id } },
+      select: { prospectId: true },
+    });
+    expect(members).toEqual([{ prospectId: prospect.id }]);
+    expect(members).not.toContainEqual({ prospectId: blocked.id });
+  });
+
   it("counts ledger holds under concurrent launches", async () => {
     await setCompliance({ testNumbers: [TESTER, CUSTOMER] });
     await enquirer("First test contact", TESTER);

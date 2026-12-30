@@ -355,6 +355,28 @@ describe("distribution (§11.5 step 5)", () => {
     expect(plan.get("s1")).toBe("b");
   });
 
+  it("uses existing stock when a different match can fill an apparent shortage", () => {
+    const eligible = [
+      [3, 4],
+      [1, 2],
+      [2, 3],
+      [1, 2, 4],
+      [0, 3],
+    ].map((ids) => new Set(ids.map(String)));
+    const agents = eligible.map((ids, index) => ({
+      id: String(index),
+      lines: ["tech"],
+      limit: 1,
+      untouched: 0,
+      matches: ({ id }: { id: string }) => ids.has(id),
+    }));
+    const pool = Array.from({ length: 5 }, (_, i) => p(String(i), "tech"));
+    const plan = planDistribution(agents, pool);
+    expect(plan.size).toBe(5);
+    expect(new Set(plan.values()).size).toBe(5);
+    for (const [prospect, agent] of plan) expect(eligible[Number(agent)]?.has(prospect)).toBe(true);
+  });
+
   it("sends recycled prospects first, never to their previous owner", () => {
     const plan = planDistribution(
       [

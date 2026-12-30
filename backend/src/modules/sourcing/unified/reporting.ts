@@ -820,9 +820,7 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           if (period) delays.push(firstAt.getTime() - period.startedAt.getTime());
         }
         const assigned = distinct((e) => e.kind === "assigned" && e.detail !== "transfer");
-        const worked = distinct(
-          (e) => e.kind === "outcome" || e.result === "closed" || e.result === "converted",
-        );
+        const worked = distinct((e) => e.kind === "outcome");
         const recycled = distinct((e) => e.kind === "recycled");
         const converted = distinct((e) => e.kind === "converted");
         const interested = distinct(
@@ -911,10 +909,37 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         ).length;
         return { userId: u.id, name: u.name, entries, exits };
       });
-      const prior = await prisma.prospect.findMany({
-        where: { ownerId: { in: ids }, assignedAt: { lt: from } },
-        select: { ownerId: true },
-      });
+      const [prior, ending, withoutPeriod] = await Promise.all([
+        prisma.prospectAssignment.groupBy({
+          by: ["ownerId"],
+          where: {
+            ownerId: { in: ids },
+            startedAt: { lt: from },
+            OR: [{ endedAt: null }, { endedAt: { gte: from } }],
+          },
+          _count: { _all: true },
+        }),
+        prisma.prospectAssignment.groupBy({
+          by: ["ownerId"],
+          where: {
+            ownerId: { in: ids },
+            startedAt: { lt: to },
+            OR: [{ endedAt: null }, { endedAt: { gte: to } }],
+          },
+          _count: { _all: true },
+        }),
+        prisma.prospect.groupBy({
+          by: ["ownerId"],
+          where: {
+            operation: "human",
+            ownerId: { in: ids },
+            status: { in: ["assigned", "retry", "follow_up"] },
+            assignedAt: { lt: to },
+            assignments: { none: { endedAt: null } },
+          },
+          _count: { _all: true },
+        }),
+      ]);
       return {
         asOf: nowIso(),
         definitionVersion: POLICY_VERSION,
@@ -922,13 +947,16 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         day: q.day,
         filters: { scope, member: q.member ?? null },
         rows: rows.map((r) => {
-          const opening = prior.filter((p) => p.ownerId === r.userId).length;
+          const opening = prior.find((p) => p.ownerId === r.userId)?._count._all ?? 0;
+          const closing = ending.find((p) => p.ownerId === r.userId)?._count._all ?? 0;
+          const unverified = withoutPeriod.find((p) => p.ownerId === r.userId)?._count._all ?? 0;
           return {
             ...r,
             openingActive: opening,
-            closingActive: opening + r.entries - r.exits,
-            balanced: opening + r.entries - r.exits >= 0,
-            note: "Opening uses prior ownership; unified movements cover transitions logged from 20 Dec 2026. Ambiguous legacy days are shown for review, not invented.",
+            closingActive: closing,
+            balanced: unverified === 0 && opening + r.entries - r.exits === closing,
+            unverified,
+            note: "Opening and closing use recorded ownership periods. Legacy gaps require review.",
           };
         }),
       };
