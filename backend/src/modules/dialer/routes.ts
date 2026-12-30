@@ -391,7 +391,10 @@ export function dialerRoutes({
       const provider = await s.dialer.selectedProvider();
       const number140 = provider === "plivo" ? numbers.plivo140 : numbers.vobiz140;
       if (compliance.prospectCalls && !number140 && !compliance.ordinaryUntil140)
-        await s.settings.setCompliance({ ...compliance, prospectCalls: false }, requestMeta(req));
+        await s.settings.setCompliance(
+          { ...compliance, prospectCalls: false, sarvamOrdinaryUntil140: undefined },
+          requestMeta(req),
+        );
       res.json({ numbers });
     }),
   );

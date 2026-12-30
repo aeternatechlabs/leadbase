@@ -65,6 +65,8 @@ export const complianceSchema = z.object({
    * is set. Admin only, off by default, every change audited.
    */
   ordinaryUntil140: z.boolean().default(false),
+  /** Allows the ordinary Sarvam caller for automatic cold AI calls until a 140 number is set. */
+  sarvamOrdinaryUntil140: z.boolean().default(false),
 });
 export type ComplianceSettings = z.infer<typeof complianceSchema>;
 
@@ -107,6 +109,7 @@ export const defaultCompliance: ComplianceSettings = {
   prospectCalls: false,
   manualProspectCalls: false,
   ordinaryUntil140: false,
+  sarvamOrdinaryUntil140: false,
 };
 
 /** Lead sourcing (MASTER-PLAN §11.5, §13; owner decision 1 Dec 2026). Times are IST. */

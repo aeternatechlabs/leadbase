@@ -369,6 +369,7 @@ export function createAiCallService(
       now,
       testNumbers: compliance.testNumbers,
       realCustomers: compliance.aiCallsToCustomers,
+      sarvamOrdinaryUntil140: compliance.sarvamOrdinaryUntil140,
       withinHours: isWithinOutboundHours(callingHours, now),
       rules,
       hours: callingHours,
@@ -426,13 +427,13 @@ export function createAiCallService(
     return n > 0;
   }
 
-  async function callerFor(programme: boolean, sarvam: SarvamClient) {
+  async function callerFor(programme: boolean, sarvam: SarvamClient, ordinaryAllowed: boolean) {
     const numbers = await settings.numbers();
     const choice = chooseCallerNumber({
       purpose: programme ? "promotional" : "service",
       ordinary: sarvam.agentNumber ?? null,
       number140: numbers.sarvam140,
-      ordinaryAllowed: false,
+      ordinaryAllowed,
     });
     return {
       choice,
@@ -486,7 +487,11 @@ export function createAiCallService(
     if (!campaign.providerCampaignId)
       throw new AppError("conflict", "The campaign is not launched.");
     const ctx = await checkContext(now);
-    const { choice, connectionId, cap } = await callerFor(Boolean(campaign.programmeId), sarvam);
+    const { choice, connectionId, cap } = await callerFor(
+      Boolean(campaign.programmeId),
+      sarvam,
+      ctx.sarvamOrdinaryUntil140,
+    );
     const callerAvailable =
       !campaign.programmeId ||
       Boolean(connectionId && campaign.callerId && campaign.callerId === choice.callerId);
@@ -679,7 +684,11 @@ export function createAiCallService(
       if (!deps.sarvam) return;
       const ctx = await checkContext(now);
       if (istMinutes(now) < 600 || !ctx.withinHours) return;
-      const { choice, connectionId } = await callerFor(true, deps.sarvam);
+      const { choice, connectionId } = await callerFor(
+        true,
+        deps.sarvam,
+        ctx.sarvamOrdinaryUntil140,
+      );
       if (!choice.callerId || !connectionId) return;
       const day = istDate(now);
       const programmes = await prisma.aiProgramme.findMany({
@@ -973,7 +982,11 @@ export function createAiCallService(
         });
         if (batch.programmeId && !batch.programme?.active)
           throw new AppError("conflict", "The AI programme is inactive.");
-        const { choice, connectionId } = await callerFor(Boolean(batch.programmeId), sarvam);
+        const { choice, connectionId } = await callerFor(
+          Boolean(batch.programmeId),
+          sarvam,
+          ctx.sarvamOrdinaryUntil140,
+        );
         const callerAvailable = !batch.programmeId || Boolean(choice.callerId && connectionId);
         const members = await prisma.campaignMember.findMany({
           where: { campaignId, status: "accepted" },
@@ -1507,6 +1520,9 @@ export function createAiCallService(
           OR: [
             { programme: { is: { OR: [{ active: false }, { businessLine: { active: false } }] } } },
             ...(!ctx.realCustomers ? [{ providerCampaignId: { not: null }, testOnly: false }] : []),
+            ...(!ctx.sarvamOrdinaryUntil140
+              ? [{ programmeId: { not: null }, purpose: "promotional", numberSeries: "ordinary" }]
+              : []),
           ],
         },
         select: { id: true },

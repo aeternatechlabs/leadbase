@@ -52,6 +52,10 @@ function authOf(req: Request): AuthContext {
 
 const id = (req: Request) => idParamSchema.parse(req.params).id;
 
+const complianceUpdateSchema = complianceSchema.extend({
+  sarvamOrdinaryUntil140: z.boolean().optional(),
+});
+
 /** A CSV download (§12). The BOM makes Excel read it as UTF-8, so Indian names keep their script. */
 function sendCsv(res: Response, what: string, csv: string) {
   const day = new Date().toISOString().slice(0, 10);
@@ -450,7 +454,7 @@ export function crmRoutes({
     requirePermission("compliance.manage"),
     requireFreshSession,
     handler(async (req, res) => {
-      const input = complianceSchema.parse(req.body);
+      const input = complianceUpdateSchema.parse(req.body);
       // "Prospect calls" can be turned on when a 140 number is set, or when the ordinary number
       // is allowed until one is ready (OUTREACH-BLUEPRINT §2.2).
       const numbers = await s.settings.numbers();
@@ -479,7 +483,11 @@ export function crmRoutes({
         authOf(req).user.roleName !== "Admin"
       )
         throw new AppError("forbidden", "Only an admin can change Manual prospect calls.");
-      const compliance = await s.settings.setCompliance(input, requestMeta(req));
+      const compliance = await s.settings.setCompliance(
+        input,
+        requestMeta(req),
+        authOf(req).user.roleName === "Admin",
+      );
       // Every change is recorded as management's decision (management decision, 2 Dec 2026).
       if (input.manualProspectCalls !== before.manualProspectCalls)
         await writeAudit(prisma, {
