@@ -8,6 +8,13 @@ const TRANSIENT = ["new", "filters"];
 
 const storageKey = (pathname: string) => `leadbase:list:${pathname}`;
 
+function isDrillDown(query: string): boolean {
+  const params = new URLSearchParams(query);
+  return ["act", "pending", "next", "attention", "handoff", "inventory", "metric"].some((key) =>
+    params.has(key),
+  );
+}
+
 /** The part of a query worth remembering: filters, sort, view and page, without one-off keys. */
 function rememberable(query: string): string {
   const p = new URLSearchParams(query);
@@ -18,7 +25,8 @@ function rememberable(query: string): string {
 function readRemembered(pathname: string): string {
   if (typeof window === "undefined") return "";
   try {
-    return window.sessionStorage.getItem(storageKey(pathname)) ?? "";
+    const query = window.sessionStorage.getItem(storageKey(pathname)) ?? "";
+    return isDrillDown(query) ? "" : query;
   } catch {
     return "";
   }
@@ -75,13 +83,13 @@ export function useUrlState() {
   // remember. A URL with only one-off keys (?new=1) leaves the remembered filters alone.
   useEffect(() => {
     const keep = rememberable(actual);
-    if (keep) writeRemembered(pathname, keep);
+    if (keep && !isDrillDown(keep)) writeRemembered(pathname, keep);
   }, [pathname, actual]);
 
   const go = useCallback(
     (qs: string) => {
       // Written before navigating, so clearing every filter is remembered as cleared.
-      writeRemembered(pathname, rememberable(qs));
+      if (!isDrillDown(qs)) writeRemembered(pathname, rememberable(qs));
       router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
     },
     [pathname, router],

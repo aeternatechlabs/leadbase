@@ -208,6 +208,7 @@ export type ImportResult = {
 };
 
 export type HomeSummary = {
+  today: string;
   dueTodayCount?: number;
   dueToday: Omit<Task, "assignee">[];
   overdue: number;
@@ -273,8 +274,7 @@ export const useLeads = (query: string) =>
 export const useLeadCounts = (query: string) =>
   useQuery({
     queryKey: crmKeys.leadCounts(query),
-    queryFn: () =>
-      api<{ counts: Partial<Record<LeadStage, number>> }>(withQuery("/api/leads/counts", query)),
+    queryFn: () => api<{ counts: Record<string, number> }>(withQuery("/api/leads/counts", query)),
   });
 
 export const useLead = (id: string) =>
@@ -381,13 +381,18 @@ export const useCompliance = () =>
   });
 
 export const useHome = () =>
-  useQuery({ queryKey: crmKeys.home, queryFn: () => api<HomeSummary>("/api/home") });
+  useQuery({
+    queryKey: crmKeys.home,
+    queryFn: () => api<HomeSummary>("/api/home"),
+    refetchInterval: 60_000,
+  });
 
 /** Under the "home" key, so everything that refreshes Home refreshes these too. */
 export const useHomeSourcing = (enabled: boolean) =>
   useQuery({
     queryKey: [...crmKeys.home, "sourcing"],
     queryFn: () => api<HomeSourcing>("/api/home/sourcing"),
+    refetchInterval: 60_000,
     enabled,
   });
 

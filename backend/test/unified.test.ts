@@ -11,6 +11,7 @@ import {
 import { createUnifiedBackfill } from "../src/modules/sourcing/unified/backfill.js";
 import { TransitionError } from "../src/modules/sourcing/unified/transitions.js";
 import { createServices } from "../src/services.js";
+import { prospectQuerySchema } from "../src/modules/sourcing/service.js";
 import { resetDatabase, testPrisma } from "./helpers.js";
 
 // Unified lead generation integration tests (docs/LEADBASE-UNIFIED-WORKFLOW.md §10).
@@ -1993,5 +1994,144 @@ describe("Unified ownership exits and line moves", () => {
     const inv = await services.unified.inventory(adminAuth);
     expect(recRow!.closingActive).toBe(1);
     expect(inv.counts.activeOwned).toBe(1);
+  });
+});
+
+describe("Reporting parity", () => {
+  it("reconciles saved work across employee, team and admin views after a close and a line change", async () => {
+    const admin = authFor(await makeUser("Reporting Admin", "Admin", teamId), "Admin");
+    const lead = authFor(
+      await makeUser("Reporting Lead", "Lead gen team lead", teamId),
+      "Lead gen team lead",
+    );
+    const agent = authFor(
+      await makeUser("Reporting Agent", "Lead gen agent", teamId),
+      "Lead gen agent",
+    );
+    const outsider = authFor(
+      await makeUser("Other Agent", "Lead gen agent", null),
+      "Lead gen agent",
+    );
+    const worked = await makeProspect({
+      status: "closed",
+      ownerId: agent.user.id,
+      businessLineId: STUDY,
+    });
+    const now = new Date();
+    const day = istDate(now);
+    const morning = new Date(`${day}T00:00:00+05:30`);
+    const at = new Date(morning.getTime() + 1000);
+    await prisma.prospectEvent.createMany({
+      data: [
+        {
+          prospectId: worked.id,
+          userId: agent.user.id,
+          kind: "assigned",
+          detail: "distribution",
+          createdAt: at,
+        },
+        {
+          prospectId: worked.id,
+          userId: agent.user.id,
+          kind: "outcome",
+          detail: "interested",
+          result: "follow_up",
+          data: { nextStep: "callback" },
+          createdAt: at,
+        },
+        {
+          prospectId: worked.id,
+          userId: agent.user.id,
+          kind: "outcome",
+          detail: "wrong_number",
+          result: "wrong_number",
+          createdAt: at,
+        },
+        {
+          prospectId: worked.id,
+          userId: agent.user.id,
+          kind: "outcome",
+          detail: "wrong_number",
+          result: "wrong_number",
+          createdAt: at,
+        },
+        {
+          prospectId: worked.id,
+          userId: agent.user.id,
+          kind: "line_changed",
+          data: { fromLineId: TECH, toLineId: STUDY },
+          createdAt: new Date(at.getTime() + 1000),
+        },
+      ],
+    });
+    const filters = { member: agent.user.id, line: TECH, from: day, to: day };
+    const query = (act: "worked" | "callback" | "closed") =>
+      prospectQuerySchema.parse({
+        act,
+        actBy: agent.user.id,
+        actFrom: day,
+        actTo: day,
+        line: TECH,
+      });
+    const results = await Promise.all(
+      [agent, lead, admin].map(async (viewer) => {
+        const report = await services.performance.report(viewer, filters);
+        const daily = await services.unified.daily(viewer, { ...filters, metric: "worked" });
+        const results = await Promise.all(
+          ["worked", "callback", "closed"].map((metric) =>
+            services.sourcing.list(viewer, query(metric as "worked" | "callback" | "closed")),
+          ),
+        );
+        expect(report.totals).toMatchObject({
+          assigned: 1,
+          worked: 1,
+          callbacks: 1,
+          closed: 1,
+          interested: 1,
+        });
+        expect(daily.total).toBe(1);
+        expect(results.map((r) => r.total)).toEqual([1, 1, 1]);
+        return report.totals;
+      }),
+    );
+    expect(results[0]).toEqual(results[2]);
+    expect((await services.sourcing.home(agent)).workedToday).toBe(1);
+    await expect(services.sourcing.list(outsider, query("worked"))).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    const outreach = await services.unified.outreach(admin, { from: day, to: day });
+    expect(
+      outreach.rows.find((row) => row.operation === "human" && row.lineId === TECH)?.interested,
+    ).toBe(1);
+  });
+
+  it("counts a prospect once in a period and keeps daily counts independent", async () => {
+    const agent = authFor(
+      await makeUser("Repeat Agent", "Lead gen agent", teamId),
+      "Lead gen agent",
+    );
+    const p = await makeProspect({ ownerId: agent.user.id, status: "retry" });
+    const to = istDate(new Date());
+    const today = new Date(`${to}T00:00:00+05:30`);
+    const yesterday = new Date(today.getTime() - 86_400_000);
+    await prisma.prospectEvent.createMany({
+      data: [yesterday, today].map((createdAt) => ({
+        prospectId: p.id,
+        userId: agent.user.id,
+        kind: "outcome",
+        detail: "busy",
+        createdAt,
+      })),
+    });
+    const report = await services.unified.daily(agent, {
+      from: istDate(yesterday),
+      to,
+      metric: "worked",
+    });
+    expect(report.rows.map((r) => r.value)).toEqual([1, 1]);
+    expect(report.total).toBe(1);
+    expect(
+      (await services.performance.report(agent, { from: istDate(yesterday), to })).totals.worked,
+    ).toBe(1);
   });
 });

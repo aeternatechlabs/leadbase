@@ -207,6 +207,7 @@ export type Estimate = {
 };
 
 export type ProspectRow = {
+  historicalOnly?: boolean;
   additionalPhones?: string[];
   stateCode?: string | null;
   businessCity?: string | null;
@@ -457,13 +458,33 @@ export type PerformanceRow = {
     holdingLimit: number | null;
   };
   /** Live, not tied to the dates (owner decision, 5 Dec 2026) */
-  pending: { untouched: number; retry: number; due: number; later: number; total: number };
+  pending: {
+    untouched: number;
+    retry: number;
+    overdue: number;
+    today: number;
+    due: number;
+    later: number;
+    total: number;
+  };
 };
 
 export type Performance = {
   scope: "own" | "team" | "all";
   from: string;
   to: string;
+  asOf: string;
+  totals: Pick<
+    PerformanceRow,
+    | "assigned"
+    | "worked"
+    | "interested"
+    | "callbacks"
+    | "converted"
+    | "closed"
+    | "callsMade"
+    | "connected"
+  >;
   rows: PerformanceRow[];
   attention: {
     noActivity: Ref[];
@@ -729,6 +750,7 @@ export const useEstimate = (id: string | null) =>
 export const useProspects = (q: string, enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.prospects(q),
+    refetchInterval: 60_000,
     enabled,
     queryFn: () =>
       api<{
@@ -958,11 +980,13 @@ export const campaignPlanApi = {
     }>("/api/unified/campaigns/cutover", { method: "POST", body: { lineId, acknowledge } }),
 };
 
-export const usePerformance = (q: string) =>
+export const usePerformance = (q: string, enabled = true) =>
   useQuery({
     queryKey: sourcingKeys.performance(q),
     queryFn: () => api<Performance>(withQuery("/api/team-performance", q)),
     placeholderData: (prev) => prev,
+    enabled,
+    refetchInterval: 60_000,
   });
 
 /** The agent's Manual call still waiting for its outcome, so a reload never loses it. */

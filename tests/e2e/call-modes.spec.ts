@@ -223,6 +223,19 @@ test("an agent in Manual calls a prospect from their phone and saves the outcome
     await expect(calls.getByText(/Manual, not recorded/)).toBeVisible();
     await expect(calls.getByText("Owner wants a demo next week")).toBeVisible();
     await expectAccessible(agent);
+
+    await agent.goto("/home/");
+    const worked = agent.getByRole("link", { name: /Worked today/ });
+    await expect(worked).toContainText("1");
+    const drillDown = agent.waitForRequest(
+      (request) =>
+        request.url().includes("/api/sourcing/prospects?") && request.url().includes("act=worked"),
+    );
+    await worked.click();
+    const url = new URL((await drillDown).url());
+    expect(url.searchParams.has("tab")).toBe(false);
+    expect(url.searchParams.has("view")).toBe(false);
+    await expect(agent.getByRole("link", { name: prospect.name, exact: true })).toBeVisible();
   } finally {
     await phone.close();
     expect(

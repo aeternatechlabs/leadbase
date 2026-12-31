@@ -4103,11 +4103,21 @@ describe("business lines, queues and phone rules (owner decisions, 5 Dec 2026)",
       attention: { oldUntouched: number; recycledThisWeek: number; overdueFollowUps: number };
     };
     const row = report.rows.find((r) => r.agent.id === a.id);
-    expect(row?.pending).toEqual({ untouched: 1, retry: 1, due: 1, later: 1, total: 4 });
+    expect(row?.pending).toEqual({
+      untouched: 1,
+      retry: 1,
+      overdue: 1,
+      today: 0,
+      due: 1,
+      later: 1,
+      total: 4,
+    });
     expect(row?.today.untouched).toBe(1);
     expect(report.rows.find((r) => r.agent.id === b.id)?.pending).toEqual({
       untouched: 0,
       retry: 2,
+      overdue: 0,
+      today: 0,
       due: 0,
       later: 0,
       total: 2,

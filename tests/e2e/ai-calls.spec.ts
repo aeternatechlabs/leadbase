@@ -215,7 +215,9 @@ test("the Outreach report passes axe", async ({ page }) => {
   await signInAsAdmin(page);
   await page.goto("/sourcing/outreach/");
   await expect(page.getByRole("heading", { name: "Outreach report", exact: true })).toBeVisible();
-  await expect(page.getByRole("table")).toBeVisible();
+  await expect(page.getByRole("columnheader", { name: "Interested prospects" })).toBeVisible();
+  await expectAccessible(page);
+  await page.getByText("Costs and prospect breakdown", { exact: true }).click();
   await expect(page.getByRole("columnheader", { name: "Cost per interested" })).toBeVisible();
   await expectAccessible(page);
 });

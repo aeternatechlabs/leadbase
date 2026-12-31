@@ -108,10 +108,11 @@ export function DailyPlanView() {
     .reduce(
       (sum, employee) => ({
         allowance: sum.allowance + employee.allowance,
+        assigned: sum.assigned + employee.preAssigned,
         filled: sum.filled + employee.filledFromPool + employee.bought,
         short: sum.short + employee.short,
       }),
-      { allowance: 0, filled: 0, short: 0 },
+      { allowance: 0, assigned: 0, filled: 0, short: 0 },
     );
 
   return (
@@ -139,9 +140,10 @@ export function DailyPlanView() {
             className="grid gap-px overflow-hidden rounded-card border border-border bg-border sm:grid-cols-3"
           >
             {[
-              ["Allowance", totals.allowance],
+              ["Daily allowance", totals.allowance],
+              ["Assignment slots used", totals.assigned],
               ["Available to assign", totals.filled],
-              ["Still short", totals.short],
+              ["Sourcing shortfall", totals.short],
             ].map(([label, value]) => (
               <div key={label} className="bg-surface px-4 py-3 sm:px-5 sm:py-4">
                 <p className="text-sm text-text-muted">{label}</p>
@@ -166,7 +168,7 @@ export function DailyPlanView() {
                   <TableHead>Team / employee</TableHead>
                   <TableHead className="text-right">Allowance</TableHead>
                   <TableHead className="text-right">Carryover</TableHead>
-                  <TableHead className="text-right">Pre-assigned</TableHead>
+                  <TableHead className="text-right">Assignment slots used</TableHead>
                   <TableHead className="text-right">Available from pool</TableHead>
                   <TableHead className="text-right">Available from plan imports</TableHead>
                   <TableHead className="text-right">Short</TableHead>

@@ -1,3 +1,4 @@
+import { toCsv } from "../../lib/csv.js";
 import {
   can,
   catalogueInputSchema,
@@ -785,6 +786,56 @@ export function sourcingRoutes({
               q.line ?? null,
             );
       res.json({ ...report, attention });
+    }),
+  );
+
+  r.get(
+    "/team-performance/export",
+    requirePermission("data.export"),
+    handler(async (req, res) => {
+      const auth = authOf(req);
+      const query = performanceQuerySchema.parse(req.query);
+      const { rows, scope, from, to } = await s.performance.report(auth, query);
+      const csv = toCsv([
+        [
+          "Employee",
+          "Scope",
+          "From (IST)",
+          "To (IST)",
+          "Business line",
+          "Team",
+          "New assignments",
+          "Prospects worked",
+          "Outbound calls",
+          "Connected",
+          "Interested",
+          "Callbacks",
+          "Closed",
+          "Converted",
+        ],
+        ...rows.map((row) =>
+          [
+            row.agent.name,
+            scope,
+            from,
+            to,
+            query.line ?? "",
+            query.team ?? "",
+            row.assigned,
+            row.worked,
+            row.callsMade,
+            row.connected,
+            row.interested,
+            row.callbacks,
+            row.closed,
+            row.converted,
+          ].map(String),
+        ),
+      ]);
+      res
+        .set("content-type", "text/csv; charset=utf-8")
+        .set("content-disposition", 'attachment; filename="leadbase-team-performance.csv"')
+        .send(csv);
     }),
   );
 

@@ -3,6 +3,7 @@
 import { can, prospectClosedReasonLabels, type ProspectClosedReason } from "@leadbase/shared";
 import {
   Avatar,
+  Button,
   ChartContainer,
   ChartTooltip,
   ChartTooltipContent,
@@ -29,6 +30,7 @@ import { useMediaQuery } from "@/lib/use-media";
 import { DateRange, rangeLabel } from "@/components/date-range";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useMe } from "@/lib/auth";
+import { API_URL } from "@/lib/api";
 import {
   useBusinessLines,
   usePerformance,
@@ -37,6 +39,7 @@ import {
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
 import { useUnifiedDaily, type DailyMetric } from "@/lib/unified-api";
+import { LeaderboardPanel } from "./leaderboard-panel";
 
 // Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
 // team, an agent only their own row. Three groups (owner decision, 5 Dec 2026): Pending now is
@@ -177,125 +180,6 @@ function Group({
   );
 }
 
-export function WorkloadChart({ rows }: { rows: PerformanceRow[] }) {
-  const data = rows.map((r) => ({
-    name: r.agent.name,
-    untouched: r.pending.untouched,
-    retry: r.pending.retry,
-    due: r.pending.due,
-    later: r.pending.later,
-  }));
-  const height = Math.max(180, data.length * 44 + 60);
-  return (
-    <section
-      aria-labelledby="tp-workload-chart"
-      className="mb-6 overflow-clip rounded-card border border-border bg-surface p-5 shadow-xs"
-    >
-      <h3 id="tp-workload-chart" className="text-[15px] font-semibold text-text">
-        Pending workload by teammate
-      </h3>
-      <p className="mb-3 mt-0.5 text-13 text-text-muted">
-        Live now, not tied to the dates. Each bar stacks untouched, retry, due by today and later.
-        The table below gives the exact values.
-      </p>
-      <ChartContainer
-        config={{
-          untouched: { label: "Untouched", color: "var(--lb-chart-1)" },
-          retry: { label: "Retry", color: "var(--lb-chart-2)" },
-          due: { label: "Due by today", color: "var(--lb-chart-3)" },
-          later: { label: "Due later", color: "var(--lb-chart-4)" },
-        }}
-        className="w-full"
-        style={{ height }}
-      >
-        <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
-          <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-          <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} />
-          <YAxis type="category" dataKey="name" width={120} tickLine={false} axisLine={false} />
-          <ChartTooltip
-            cursor={{ fill: "var(--lb-subtle)" }}
-            content={<ChartTooltipContent hideLabel />}
-          />
-          <Bar
-            dataKey="untouched"
-            name="untouched"
-            stackId="a"
-            fill="var(--lb-chart-1)"
-            isAnimationActive={false}
-          />
-          <Bar
-            dataKey="retry"
-            name="retry"
-            stackId="a"
-            fill="var(--lb-chart-2)"
-            isAnimationActive={false}
-          />
-          <Bar
-            dataKey="due"
-            name="due"
-            stackId="a"
-            fill="var(--lb-chart-3)"
-            isAnimationActive={false}
-          />
-          <Bar
-            dataKey="later"
-            name="later"
-            stackId="a"
-            fill="var(--lb-chart-4)"
-            radius={[0, 4, 4, 0]}
-            isAnimationActive={false}
-          />
-        </BarChart>
-      </ChartContainer>
-    </section>
-  );
-}
-
-function MetricChart({ rows, col }: { rows: PerformanceRow[]; col: Col | undefined }) {
-  if (!col) return null;
-  const data = rows.map((r) => {
-    const v = col.value(r);
-    return { name: r.agent.name, value: typeof v === "number" ? v : 0, display: String(v) };
-  });
-  const height = Math.max(180, data.length * 44 + 60);
-  return (
-    <section
-      aria-labelledby="tp-metric-chart"
-      className="mb-6 rounded-card border border-border bg-surface p-5 shadow-xs"
-    >
-      <h3 id="tp-metric-chart" className="text-[15px] font-semibold text-text">
-        {col.label} by teammate
-      </h3>
-      <p className="mb-3 mt-0.5 text-13 text-text-muted">
-        {col.meaning} Only people you may see are shown. The tables below give the exact values.
-      </p>
-      <ChartContainer
-        config={{ value: { label: col.label, color: "var(--lb-chart-1)" } }}
-        className="w-full"
-        style={{ height }}
-      >
-        <BarChart data={data} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
-          <CartesianGrid horizontal={false} strokeDasharray="3 3" />
-          <XAxis type="number" allowDecimals={false} tickLine={false} axisLine={false} />
-          <YAxis type="category" dataKey="name" width={120} tickLine={false} axisLine={false} />
-          <ChartTooltip
-            cursor={{ fill: "var(--lb-subtle)" }}
-            content={<ChartTooltipContent hideLabel />}
-          />
-          <Bar
-            dataKey="value"
-            name="value"
-            fill="var(--lb-chart-1)"
-            radius={[0, 4, 4, 0]}
-            maxBarSize={24}
-            isAnimationActive={false}
-          />
-        </BarChart>
-      </ChartContainer>
-    </section>
-  );
-}
-
 const metricLabels: Record<DailyMetric, string> = {
   worked: "Worked",
   assigned: "Assigned",
@@ -309,17 +193,19 @@ function MetricTrendChart({
   metric,
   line,
   team,
+  member,
   from,
   to,
 }: {
   metric: DailyMetric;
   line?: string;
   team?: string;
+  member?: string;
   from: string;
   to: string;
 }) {
   const trend = useUnifiedDaily(
-    { from: from || undefined, to: to || undefined, metric, line, team },
+    { from: from || undefined, to: to || undefined, metric, line, team, member },
     Boolean(from && to),
   );
   const rows = trend.data?.rows ?? [];
@@ -405,8 +291,12 @@ function trendFor(sort: string): DailyMetric {
 export function PerformanceView() {
   const url = useUrlState();
   const lines = useBusinessLines();
-  const report = usePerformance(url.query);
   const me = useMe().data;
+  const params = new URLSearchParams(url.query);
+  const defaultTeam = me?.user.role.name === "Lead gen team lead" ? me.user.teamId : null;
+  if (!params.has("team") && defaultTeam) params.set("team", defaultTeam);
+  if (params.get("team") === "any") params.delete("team");
+  const report = usePerformance(params.toString(), Boolean(me));
   // Anyone who sees everyone can pick a team, including a manager with no team (11 Dec 2026).
   const teams = useSourcingTeams(
     report.data?.scope === "all" && (me ? can(me.permissions, "sourcing.manage") : false),
@@ -416,13 +306,10 @@ export function PerformanceView() {
   const from = report.data?.from ?? "";
   const to = report.data?.to ?? "";
   const line = url.get("line");
-  const team = url.get("team");
+  const team = params.get("team");
+  const member = params.get("member");
   const rawView = url.get("view");
-  // Old call and outcome links resolve to Performance. Other old views resolve to Workload.
-  const tab: "workload" | "activity" =
-    rawView === "activity" || rawView === "calls" || rawView === "outcomes"
-      ? "activity"
-      : "workload";
+  const tab = rawView === "workload" || rawView === "leaderboard" ? rawView : "activity";
   const setTab = (next: typeof tab) => url.set({ view: next });
   const lineQ = line ? `&line=${line}` : "";
   const range = from && to ? rangeLabel(from, to) : "";
@@ -434,28 +321,42 @@ export function PerformanceView() {
     prospects(`pending=${group}&pendingBy=${r.agent.id}`);
   // Outbound calls to prospects, as they are counted here.
   const calls = (r: PerformanceRow, q = "") =>
-    `/calls/?agent=${r.agent.id}&channel=human&direction=outbound&prospects=yes&from=${from}&to=${to}${lineQ}${q ? `&${q}` : ""}`;
+    `/calls/?agent=${r.agent.id}&channel=human&direction=outbound&prospects=yes&metric=attempts&from=${from}&to=${to}${lineQ}${q ? `&${q}` : ""}`;
   const pendingCols: Col[] = [
     {
       id: "untouched",
-      label: "Untouched",
+      label: "First calls pending",
       meaning: "Assigned and not called yet, with no next step booked.",
       value: (r) => r.pending.untouched,
       link: (r) => pending(r, "untouched"),
     },
     {
       id: "retry",
-      label: "Retry",
+      label: "Retries pending",
       meaning: "Not answered last time and waiting for another try.",
       value: (r) => r.pending.retry,
       link: (r) => pending(r, "retry"),
     },
     {
-      id: "followUp",
-      label: "Follow-up",
-      meaning: "Prospects with a scheduled next step, due today or later.",
-      value: (r) => r.pending.due + r.pending.later,
-      link: (r) => pending(r, "follow_up"),
+      id: "overdue",
+      label: "Overdue follow-ups",
+      meaning: "Prospects whose next open commitment is past due.",
+      value: (r) => r.pending.overdue,
+      link: (r) => pending(r, "overdue"),
+    },
+    {
+      id: "today",
+      label: "Later today",
+      meaning: "Prospects with a follow-up remaining today.",
+      value: (r) => r.pending.today,
+      link: (r) => pending(r, "today"),
+    },
+    {
+      id: "later",
+      label: "Future follow-ups",
+      meaning: "Prospects whose next follow-up is tomorrow or later.",
+      value: (r) => r.pending.later,
+      link: (r) => pending(r, "later"),
     },
     {
       id: "pendingTotal",
@@ -467,6 +368,20 @@ export function PerformanceView() {
   ];
 
   const resultCols: Col[] = [
+    {
+      id: "assigned",
+      label: "New assignments",
+      meaning: "Distinct fresh prospects issued in the selected dates.",
+      value: (r) => r.assigned,
+      link: (r) => acted(r, "assigned"),
+    },
+    {
+      id: "worked",
+      label: "Prospects worked",
+      meaning: "Distinct prospects with a saved outcome.",
+      value: (r) => r.worked,
+      link: (r) => acted(r, "worked"),
+    },
     {
       id: "interested",
       label: "Interested",
@@ -490,7 +405,7 @@ export function PerformanceView() {
     },
     {
       id: "converted",
-      label: "CRM conversions",
+      label: "Prospects converted",
       meaning: "Distinct prospects transferred or linked to a CRM lead in these dates.",
       value: (r) => r.converted,
       link: (r) => acted(r, "converted"),
@@ -500,16 +415,15 @@ export function PerformanceView() {
   const callCols: Col[] = [
     {
       id: "callsMade",
-      label: "Calls",
-      meaning: "Every call attempt, so one prospect called three times counts three.",
+      label: "Outbound calls",
+      meaning: "Each outbound prospect call attempt is counted.",
       value: (r) => r.callsMade,
       link: (r) => calls(r),
     },
     {
       id: "connected",
       label: "Connected",
-      meaning:
-        "Someone answered. A Manual call counts unless saved as No answer, Busy or Declined.",
+      meaning: "Answered calls, excluding voicemail.",
       value: (r) => r.connected,
       link: (r) => calls(r, "connected=yes"),
     },
@@ -523,7 +437,7 @@ export function PerformanceView() {
         ? "Closed after the set number of unanswered calls."
         : `Closed as ${prospectClosedReasonLabels[k]}.`,
     value: (r) => r.closedBy[k] ?? 0,
-    link: (r) => acted(r, "closed", `&reason=${k}`),
+    link: (r) => acted(r, "closed", `&actReason=${k}`),
   }));
 
   const rankable = [...resultCols, ...callCols];
@@ -544,7 +458,7 @@ export function PerformanceView() {
         description={
           report.data?.scope === "own"
             ? "Your lead sourcing and calling figures."
-            : report.data?.scope === "team"
+            : team || report.data?.scope === "team"
               ? "Your team's lead sourcing and calling figures."
               : "Everyone's lead sourcing and calling figures."
         }
@@ -554,6 +468,9 @@ export function PerformanceView() {
         aria-label="Dashboard filters"
         className="mb-4 flex flex-wrap items-center gap-2 border-b border-border pb-3"
       >
+        <Button variant="secondary" size="sm" onClick={() => void report.refetch()}>
+          Refresh
+        </Button>
         {tab === "activity" ? (
           <DateRange label="Dates" from={from} to={to} onChange={(r) => url.set(r)} />
         ) : null}
@@ -577,7 +494,9 @@ export function PerformanceView() {
         {report.data?.scope === "all" && teams.data?.teams.length ? (
           <Select
             value={team || "any"}
-            onValueChange={(v) => url.set({ team: v === "any" ? null : v })}
+            onValueChange={(v) =>
+              url.set({ team: v === "any" && !defaultTeam ? null : v, member: null })
+            }
           >
             <SelectTrigger className="h-8 w-auto min-w-32 max-w-64" aria-label="Team">
               <SelectValue />
@@ -592,13 +511,57 @@ export function PerformanceView() {
             </SelectContent>
           </Select>
         ) : null}
+        {report.data?.scope !== "own" && report.data?.rows.length ? (
+          <label className="flex items-center gap-2 text-sm">
+            Employee
+            <select
+              value={member ?? ""}
+              onChange={(e) => url.set({ member: e.target.value || null })}
+              className="rounded-input border border-border bg-surface px-2 py-1"
+            >
+              <option value="">Everyone in scope</option>
+              {report.data.rows.map(({ agent }) => (
+                <option key={agent.id} value={agent.id}>
+                  {agent.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
       </div>
 
+      {report.data && tab === "activity" ? (
+        <div className="mb-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+          <span>
+            <strong>{report.data.totals.assigned}</strong> new assignments
+          </span>
+          <span>
+            <strong>{report.data.totals.worked}</strong> prospects worked
+          </span>
+          <span>
+            <strong>{report.data.totals.callsMade}</strong> outbound calls
+          </span>
+          <span>
+            <strong>{report.data.totals.interested}</strong> interested prospects
+          </span>
+          <span>
+            <strong>{report.data.totals.converted}</strong> prospects converted
+          </span>
+          {me && can(me.permissions, "data.export") ? (
+            <a
+              className="text-primary hover:underline"
+              href={`${API_URL}/api/team-performance/export?${params}`}
+            >
+              Export CSV
+            </a>
+          ) : null}
+        </div>
+      ) : null}
       {report.isPending ? (
         <ListSkeleton label="Loading team performance" rows={5} />
       ) : report.isError ? (
         <ListError error={report.error} onRetry={() => void report.refetch()} />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && tab !== "leaderboard" ? (
         <EmptyState
           icon={ChartColumn}
           title="Nobody works prospects yet"
@@ -614,8 +577,9 @@ export function PerformanceView() {
           >
             {(
               [
-                ["workload", "Workload"],
+                ["workload", "Current workload"],
                 ["activity", "Performance"],
+                ["leaderboard", "Recognition"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -636,9 +600,16 @@ export function PerformanceView() {
               </button>
             ))}
           </div>
+          {tab === "leaderboard" ? (
+            <LeaderboardPanel
+              line={line || undefined}
+              team={team ?? undefined}
+              week={url.get("week") || undefined}
+              onWeekChange={(week) => url.set({ week })}
+            />
+          ) : null}
           {tab === "workload" ? (
             <div id="tp-panel-workload" role="tabpanel" aria-labelledby="tp-tab-workload">
-              <WorkloadChart rows={rows} />
               <Group
                 id="pending"
                 title="Pending now"
@@ -656,38 +627,37 @@ export function PerformanceView() {
               aria-labelledby="tp-tab-activity"
               className="flex flex-col gap-8"
             >
-              <MetricChart rows={rows} col={rankable.find((c) => c.id === sort)} />
-              <MetricTrendChart
-                metric={trendFor(sort)}
-                line={line ?? undefined}
-                team={report.data?.scope === "all" && team ? team : undefined}
-                from={from}
-                to={to}
-              />
+              <details className="rounded-card border border-border bg-surface p-4">
+                <summary className="cursor-pointer font-medium">Daily trend</summary>{" "}
+                <MetricTrendChart
+                  metric={trendFor(sort)}
+                  line={line ?? undefined}
+                  team={team ?? undefined}
+                  member={member ?? undefined}
+                  from={from}
+                  to={to}
+                />
+              </details>
               <Group
                 id="results"
                 title="Results"
                 intro={`Prospects, ${range}. Each prospect is counted once per column.`}
                 caption={`Prospect results per agent, ${range}`}
-                cols={resultCols}
+                cols={[...resultCols, ...callCols]}
                 rows={rows}
               />
-              <Group
-                id="calls"
-                title="Calls"
-                intro={`Outbound calls to prospects, ${range}. Each call is counted, so these can be higher than the prospect numbers.`}
-                caption={`Calls per agent, ${range}`}
-                cols={callCols}
-                rows={rows}
-              />
-              <Group
-                id="closed-why"
-                title="Why closed"
-                intro={`The Closed number split by reason, ${range}. DND blocked calls are under Calls.`}
-                caption={`Closed prospects by reason, ${range}`}
-                cols={closedCols}
-                rows={rows}
-              />
+
+              <details className="rounded-card border border-border bg-surface p-4">
+                <summary className="cursor-pointer font-medium">Closure reasons</summary>{" "}
+                <Group
+                  id="closed-why"
+                  title="Why closed"
+                  intro={`The Closed number split by reason, ${range}. DND blocked calls are under Calls.`}
+                  caption={`Closed prospects by reason, ${range}`}
+                  cols={closedCols}
+                  rows={rows}
+                />
+              </details>
             </div>
           ) : null}
         </div>

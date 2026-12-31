@@ -52,9 +52,18 @@ function useInvalidateProspect() {
   const qc = useQueryClient();
   return () =>
     Promise.all(
-      [["dialer"], ["sourcing"], ["call-log"], ["team-performance"], ["tasks"]].map((k) =>
-        qc.invalidateQueries({ queryKey: k }),
-      ),
+      [
+        ["dialer"],
+        ["sourcing"],
+        ["call-log"],
+        ["tasks"],
+        ["home"],
+        ["team-performance"],
+        ["unified-day-plan"],
+        ["unified-daily"],
+        ["unified-overview"],
+        ["outreach-report"],
+      ].map((k) => qc.invalidateQueries({ queryKey: k })),
     );
 }
 
