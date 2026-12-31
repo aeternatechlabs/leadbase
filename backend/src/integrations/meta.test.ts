@@ -16,8 +16,11 @@ function setup() {
     },
     fetchMeta,
   );
-  const payload = (index = 0): Record<string, unknown> =>
-    JSON.parse(String(fetchMeta.mock.calls[index]?.[1]?.body)) as Record<string, unknown>;
+  function payload(index = 0): Record<string, unknown> {
+    const body = fetchMeta.mock.calls[index]?.[1]?.body;
+    if (typeof body !== "string") throw new Error("Expected a JSON request body.");
+    return JSON.parse(body) as Record<string, unknown>;
+  }
   return { meta, fetchMeta, payload };
 }
 
