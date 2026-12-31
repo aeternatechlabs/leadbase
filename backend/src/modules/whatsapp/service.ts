@@ -71,6 +71,11 @@ export type WhatsappDeps = {
 };
 
 const PROVIDER = "meta";
+
+/** An Inbox thread may be keyed by a phone or by a scoped ID when Meta hid the phone. */
+function conversationAddress(c: { e164: string; whatsappUserId: string | null }) {
+  return c.e164.startsWith("bsuid:") ? (c.whatsappUserId ?? c.e164) : c.e164;
+}
 /** Meta error: the message could not be delivered, mostly a number not on WhatsApp. */
 const META_UNREACHABLE = 131026;
 /** An automatic send still "sending" after this long was cut off by a crash. */
@@ -646,7 +651,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
             : {
                 next: "opt_out" as const,
                 conversationId: already.conversationId,
-                address: already.conversation.whatsappUserId ?? already.conversation.e164,
+                address: conversationAddress(already.conversation),
               };
         }
         if (already.conversation.status === "human") return { next: "none" as const };
@@ -866,7 +871,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       : wa.outOfHoursReply.replaceAll("{start}", hours.support.start);
     await sendAndRecord({
       conversationId,
-      to: conversation.whatsappUserId ?? conversation.e164,
+      to: conversationAddress(conversation),
       body,
       sentBy: "system",
     }).catch(() => undefined);
@@ -886,7 +891,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     if (!isWindowOpen(conversation.windowExpiresAt, new Date())) return;
     const suppressed = await deps.consent.isSuppressed(
       prisma,
-      { e164: conversation.e164 },
+      { e164: conversation.e164, whatsappUserId: conversation.whatsappUserId },
       "whatsapp",
     );
     if (suppressed) return;
@@ -989,7 +994,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
     }
     await sendAndRecord({
       conversationId,
-      to: conversation.whatsappUserId ?? conversation.e164,
+      to: conversationAddress(conversation),
       body: result.reply.reply,
       sentBy: "ai",
     });
@@ -1315,7 +1320,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         const body = fillTemplate(template.body, params);
         const sent = await sendAndRecord({
           conversationId: c.id,
-          to: c.whatsappUserId ?? row.address,
+          to: row.address,
           body,
           sentBy: "system",
           onQueued: async (messageId) => {
@@ -1501,7 +1506,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       const names = (template.variables as { name: string }[]).map((value) => value.name);
       const sent = await sendAndRecord({
         conversationId: c.id,
-        to: c.whatsappUserId ?? attempt.flow.address,
+        to: attempt.flow.address,
         body: fillTemplate(template.body, params),
         sentBy: "system",
         onQueued: async (messageId) => {
@@ -1882,7 +1887,7 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
       });
       return sendAndRecord({
         conversationId,
-        to: c.whatsappUserId ?? c.e164,
+        to: conversationAddress(c),
         body,
         sentBy: "user",
         sentById: meta.actorId,
@@ -1922,11 +1927,9 @@ export function createWhatsappService(prisma: PrismaClient, deps: WhatsappDeps) 
         include: { phones: { orderBy: { primary: "desc" } } },
       });
       if (!contact) throw notFound("Contact");
-      const address =
-        conversation?.whatsappUserId ??
-        conversation?.e164 ??
-        contact.whatsappUserId ??
-        contact.phones[0]?.e164;
+      const address = conversation
+        ? conversationAddress(conversation)
+        : (contact.phones[0]?.e164 ?? contact.whatsappUserId);
       if (!address) throw new AppError("conflict", "This contact has no WhatsApp address.");
       if (
         await deps.consent.isSuppressed(

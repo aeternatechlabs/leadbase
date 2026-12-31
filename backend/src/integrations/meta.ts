@@ -75,8 +75,13 @@ export type MetaConfig = {
   graphVersion: string;
 };
 
-/** Meta wants the number without "+". */
-const waNumber = (e164: string) => e164.replace(/^\+/, "");
+/** The Cloud API accepts a phone in "to" or an intact business-scoped ID in "recipient". */
+function recipientFields(address: string): { to: string } | { recipient: string } {
+  if (/^\+?[1-9]\d{7,14}$/.test(address)) return { to: address.replace(/^\+/, "") };
+  const scopedId = address.replace(/^bsuid:/, "");
+  if (/^[A-Z]{2}\.\d+$/.test(scopedId)) return { recipient: scopedId };
+  throw new MetaApiError(400, undefined, "Invalid WhatsApp recipient address.");
+}
 
 export function createMetaClient(cfg: MetaConfig, fetchImpl: typeof fetch = fetch): MetaClient {
   const base = `${GRAPH}/${cfg.graphVersion}`;
@@ -111,11 +116,11 @@ export function createMetaClient(cfg: MetaConfig, fetchImpl: typeof fetch = fetc
   }
 
   return {
-    sendText: (to, body) =>
-      send({ to: waNumber(to), type: "text", text: { body, preview_url: false } }),
-    sendTemplate: (to, t) =>
+    sendText: async (to, body) =>
+      send({ ...recipientFields(to), type: "text", text: { body, preview_url: false } }),
+    sendTemplate: async (to, t) =>
       send({
-        to: waNumber(to),
+        ...recipientFields(to),
         type: "template",
         template: {
           name: t.name,
@@ -214,7 +219,8 @@ export type MetaStatus = {
   id: string;
   status: "sent" | "delivered" | "read" | "failed";
   timestamp: string;
-  recipient_id: string;
+  recipient_id?: string;
+  recipient_user_id?: string;
   errors?: { code: number; title: string; message?: string }[];
 };
 
@@ -223,7 +229,7 @@ export type MetaWebhookChange = {
   value: {
     messaging_product?: string;
     metadata?: { phone_number_id: string; display_phone_number: string };
-    contacts?: { wa_id: string; profile?: { name?: string } }[];
+    contacts?: { wa_id?: string; profile?: { name?: string } }[];
     messages?: MetaInboundMessage[];
     statuses?: MetaStatus[];
     // message_template_status_update

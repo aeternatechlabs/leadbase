@@ -113,10 +113,10 @@ let admin: Agent;
 
 function inbound(
   text: string,
-  over: { id?: string; from?: string; type?: string } = {},
+  over: { id?: string; from?: string | null; type?: string; fromUserId?: string } = {},
 ): MetaWebhook {
   const id = over.id ?? `wamid.in.${randomUUID()}`;
-  const from = over.from ?? CUSTOMER;
+  const from = over.from === null ? undefined : (over.from ?? CUSTOMER);
   const message =
     over.type === "image"
       ? {
@@ -145,7 +145,7 @@ function inbound(
               messaging_product: "whatsapp",
               metadata: { phone_number_id: "1", display_phone_number: "15551694573" },
               contacts: [{ wa_id: from, profile: { name: "Priya Shah" } }],
-              messages: [message],
+              messages: [{ ...message, from_user_id: over.fromUserId }],
             },
           },
         ],
@@ -154,7 +154,11 @@ function inbound(
   };
 }
 
-function statusUpdate(id: string, status: "delivered" | "read" | "failed"): MetaWebhook {
+function statusUpdate(
+  id: string,
+  status: "delivered" | "read" | "failed",
+  scopedId?: string,
+): MetaWebhook {
   return {
     object: "whatsapp_business_account",
     entry: [
@@ -170,7 +174,7 @@ function statusUpdate(id: string, status: "delivered" | "read" | "failed"): Meta
                   id,
                   status,
                   timestamp: String(Math.floor(Date.now() / 1000)),
-                  recipient_id: CUSTOMER,
+                  ...(scopedId ? { recipient_user_id: scopedId } : { recipient_id: CUSTOMER }),
                 },
               ],
             },
@@ -322,6 +326,40 @@ describe("inbound message (Â§11.2)", () => {
     const run = await prisma.aiRun.findFirstOrThrow();
     expect(run).toMatchObject({ decision: "replied", inputTokens: 4000, outputTokens: 100 });
     expect(run.costMicroUsd).toBe(1150);
+  });
+
+  it("uses the matching phone for AI and Inbox replies when Meta also supplies a scoped ID", async () => {
+    const scopedId = "IN.13491208655302741918";
+    await deliver(inbound("Hi", { fromUserId: scopedId }));
+    const c = await conversation();
+    expect(c.whatsappUserId).toBe(scopedId);
+    expect(sent[0]).toMatchObject({ to: CUSTOMER_E164, kind: "text" });
+    const reply = await post(admin, `/api/inbox/${c.id}/messages`, {
+      body: "Hello from the team.",
+    });
+    expect(reply.status).toBe(201);
+    expect(sent[1]).toMatchObject({ to: CUSTOMER_E164, kind: "text" });
+    expect((await conversation()).status).toBe("human");
+    await deliver(inbound("Thanks", { fromUserId: scopedId }));
+    expect(sent).toHaveLength(2);
+    expect((await post(admin, `/api/inbox/${c.id}/status`, { status: "ai" })).status).toBe(200);
+    await deliver(inbound("What services do you offer?", { fromUserId: scopedId }));
+    expect(sent[2]).toMatchObject({ to: CUSTOMER_E164, kind: "text", body: answer().reply });
+  });
+
+  it("replies to a username-only contact and records the provider delivery status", async () => {
+    const scopedId = "IN.13491208655302741918";
+    await deliver(inbound("Hi", { from: null, fromUserId: scopedId }));
+    const c = await prisma.conversation.findUniqueOrThrow({ where: { whatsappUserId: scopedId } });
+    expect(c.e164).toBe(`bsuid:${scopedId}`);
+    expect(sent[0]).toMatchObject({ to: scopedId, kind: "text" });
+    const outgoing = await prisma.message.findFirstOrThrow({
+      where: { conversationId: c.id, direction: "out" },
+    });
+    await deliver(statusUpdate(outgoing.waMessageId!, "delivered", scopedId));
+    expect(await prisma.message.findUnique({ where: { id: outgoing.id } })).toMatchObject({
+      status: "delivered",
+    });
   });
 
   it("copies media to file storage at once", async () => {
