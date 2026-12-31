@@ -296,6 +296,19 @@ afterAll(async () => {
 });
 
 describe("automatic first reply (§11.1 step 6)", () => {
+  it("uses the website enquiry phone even when its conversation has a scoped ID", async () => {
+    const scopedId = "IN.13491208655302741918";
+    const contact = await prisma.contact.create({
+      data: { name: "Priya", source: "manual", phones: { create: { e164: E164 } } },
+    });
+    await prisma.conversation.create({
+      data: { contactId: contact.id, e164: E164, whatsappUserId: scopedId },
+    });
+    expect((await submit(form())).body.status).toBe("accepted");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ to: E164, kind: "template" });
+  });
+
   it("sends one template with clean variables, as system, and keeps the conversation with the AI", async () => {
     expect((await submit(form())).body.status).toBe("accepted");
     expect(sent).toEqual([
