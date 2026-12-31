@@ -39,6 +39,7 @@ import {
 } from "@/lib/sourcing-api";
 import { useUrlState } from "@/lib/url-state";
 import { useUnifiedDaily, type DailyMetric } from "@/lib/unified-api";
+import { LeaderboardPanel } from "./leaderboard-panel";
 
 // Team performance (MASTER-PLAN §11.5 steps 8, 12 and 13). Admin sees everyone, a manager their
 // team, an agent only their own row. Three groups (owner decision, 5 Dec 2026): Pending now is
@@ -308,8 +309,7 @@ export function PerformanceView() {
   const team = params.get("team");
   const member = params.get("member");
   const rawView = url.get("view");
-  // Old call and outcome links resolve to Performance. Other old views resolve to Workload.
-  const tab: "workload" | "activity" = rawView === "workload" ? "workload" : "activity";
+  const tab = rawView === "workload" || rawView === "leaderboard" ? rawView : "activity";
   const setTab = (next: typeof tab) => url.set({ view: next });
   const lineQ = line ? `&line=${line}` : "";
   const range = from && to ? rangeLabel(from, to) : "";
@@ -561,7 +561,7 @@ export function PerformanceView() {
         <ListSkeleton label="Loading team performance" rows={5} />
       ) : report.isError ? (
         <ListError error={report.error} onRetry={() => void report.refetch()} />
-      ) : rows.length === 0 ? (
+      ) : rows.length === 0 && tab !== "leaderboard" ? (
         <EmptyState
           icon={ChartColumn}
           title="Nobody works prospects yet"
@@ -579,6 +579,7 @@ export function PerformanceView() {
               [
                 ["workload", "Current workload"],
                 ["activity", "Performance"],
+                ["leaderboard", "Recognition"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -599,6 +600,14 @@ export function PerformanceView() {
               </button>
             ))}
           </div>
+          {tab === "leaderboard" ? (
+            <LeaderboardPanel
+              line={line || undefined}
+              team={team ?? undefined}
+              week={url.get("week") || undefined}
+              onWeekChange={(week) => url.set({ week })}
+            />
+          ) : null}
           {tab === "workload" ? (
             <div id="tp-panel-workload" role="tabpanel" aria-labelledby="tp-tab-workload">
               <Group

@@ -465,6 +465,14 @@ function Dashboard({ me }: { me: Me }) {
             My pending sales handoffs
           </Link>
           <DailyProgress />
+          {can(me.permissions, "sourcing.work") ? (
+            <Link
+              className="text-sm text-primary hover:underline"
+              href="/team-performance/?view=leaderboard"
+            >
+              Weekly recognition
+            </Link>
+          ) : null}
         </>
       ) : (
         <SummaryBand

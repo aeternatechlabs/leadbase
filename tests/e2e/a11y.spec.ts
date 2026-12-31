@@ -48,6 +48,13 @@ test.describe("signed-in pages pass axe", () => {
     ).toBeVisible();
     await expect(page.getByRole("button", { name: "Refresh", exact: true })).toBeVisible();
     await expectAccessible(page);
+    await page.goto("/team-performance/?view=leaderboard");
+    await expect(page.getByRole("tab", { name: "Recognition" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    await expect(page.getByRole("tabpanel", { name: "Recognition" })).toBeVisible();
+    await expectAccessible(page);
   });
 
   test("Settings - Cold email", async ({ page }) => {
