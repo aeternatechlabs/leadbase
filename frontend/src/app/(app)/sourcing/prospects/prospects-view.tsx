@@ -174,6 +174,12 @@ function ProspectsMobileList({
   return (
     <ul aria-label="Prospects" className="divide-y divide-border">
       {rows.map((p) => {
+        if (p.historicalOnly)
+          return (
+            <li key={p.id} className="px-4 py-3 text-text-muted">
+              Historical prospect
+            </li>
+          );
         const selected = selection.has(p.id);
         const place = [p.businessCity ?? p.area, states[p.stateCode as keyof typeof states]]
           .filter(Boolean)
@@ -313,6 +319,13 @@ export function ProspectsView() {
     if (playerCoach && url.isBare && url.get("view") !== "mine")
       url.set({ view: "mine", tab: "my_work", status: null });
   }, [playerCoach, url]);
+  const reportLink = Boolean(
+    url.get("act") ||
+    url.get("pending") ||
+    url.get("next") ||
+    url.get("attention") ||
+    url.get("handoff"),
+  );
   const activeTab = startsInPersonalQueue ? "my_work" : tabNow;
   const baseQuery = withoutPanel(
     url.query,
@@ -325,10 +338,12 @@ export function ProspectsView() {
     params.delete("status");
   }
   // A Team Lead works their own queue by default. Team inventory is an explicit scope switch.
-  if (playerCoach && !startsInPersonalQueue && !params.has("view")) params.set("view", "mine");
-  if (playerCoach && params.get("view") === "mine" && !activeTab) params.set("tab", "my_work");
+  if (!reportLink && playerCoach && !startsInPersonalQueue && !params.has("view"))
+    params.set("view", "mine");
+  if (!reportLink && playerCoach && params.get("view") === "mine" && !activeTab)
+    params.set("tab", "my_work");
   // Agents always start with their own open work. Managers see the team inventory by default.
-  if (!canManage && !activeTab) params.set("tab", "my_work");
+  if (!reportLink && !canManage && !activeTab) params.set("tab", "my_work");
   const query = params.toString();
   // Wait for the viewer role before asking for rows; a remembered team URL must never flash the
   // whole team inventory while a Team Lead's personal default is being established.
@@ -363,7 +378,7 @@ export function ProspectsView() {
   emptyStateFilters.delete("view");
   if (emptyStateFilters.get("tab") === "my_work") emptyStateFilters.delete("tab");
   const filtered = emptyStateFilters.size > 0;
-  const allIds = rows.map((p) => p.id);
+  const allIds = rows.filter((p) => !p.historicalOnly).map((p) => p.id);
   const allSelected = allIds.length > 0 && allIds.every((id) => selection.has(id));
 
   /** Why a prospect breaks its line's website rule, for the "Outside line rule" badge. */
@@ -377,9 +392,16 @@ export function ProspectsView() {
 
   async function refresh() {
     await Promise.all(
-      ["sourcing", "dialer", "team-performance", "unified-day-plan"].map((k) =>
-        qc.invalidateQueries({ queryKey: [k] }),
-      ),
+      [
+        "sourcing",
+        "dialer",
+        "home",
+        "team-performance",
+        "unified-day-plan",
+        "unified-daily",
+        "unified-overview",
+        "outreach-report",
+      ].map((k) => qc.invalidateQueries({ queryKey: [k] })),
     );
   }
 
@@ -433,7 +455,11 @@ export function ProspectsView() {
   return (
     <>
       <PageHeader
-        title="Prospects"
+        title={
+          url.get("handoff") === "pending"
+            ? "Qualified prospects awaiting CRM handoff"
+            : "Prospects"
+        }
         description={
           prospects.data ? `${total} ${total === 1 ? "prospect" : "prospects"}` : undefined
         }
@@ -635,173 +661,191 @@ export function ProspectsView() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {rows.map((p) => (
-                    <TableRow key={p.id}>
-                      {canManage ? (
-                        <TableCell pin="select">
-                          <Checkbox
-                            aria-label={`Select ${p.name}`}
-                            checked={selection.has(p.id)}
-                            onCheckedChange={(v) => selection.toggle(p.id, v === true)}
-                          />
-                        </TableCell>
-                      ) : null}
-                      <TableCell pin={canManage ? "afterSelect" : "lead"}>
-                        <Link
-                          href={`/sourcing/prospects/detail/?id=${p.id}`}
-                          data-row-link
-                          title={p.name}
-                          className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                  {rows.map((p) =>
+                    p.historicalOnly ? (
+                      <TableRow key={p.id}>
+                        <TableCell
+                          colSpan={
+                            1 +
+                            Number(canManage) +
+                            columns.filter((column) => cols.isVisible(column.id)).length
+                          }
                         >
-                          {p.name}
-                        </Link>
-                      </TableCell>
-                      {cols.isVisible("phone") ? (
-                        <TableCell className="max-w-44 whitespace-normal text-13">
-                          <span className="font-mono"> {formatPhone(p.e164)}</span>
-                          {p.additionalPhones?.length ? (
-                            <details className="text-13">
-                              <summary className="cursor-pointer">
-                                +{p.additionalPhones.length} more
-                              </summary>
-                              {p.additionalPhones.map((n) => (
-                                <div key={n} className="font-mono">
-                                  {formatPhone(n)}
-                                </div>
-                              ))}
-                            </details>
-                          ) : null}
-                          {p.phoneType && p.phoneType !== "mobile" ? (
-                            <Badge className="ml-2">
-                              {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
-                            </Badge>
-                          ) : null}
+                          Historical prospect
                         </TableCell>
-                      ) : null}
-                      {cols.isVisible("contactName") ? (
-                        <TableCell>
-                          {p.contactName?.trim() || "—"}
-                          {p.contactName?.trim() && (
-                            <span className="block text-13 text-text-muted">
-                              {p.verified ? "Confirmed" : "Reported"}
-                            </span>
-                          )}
+                      </TableRow>
+                    ) : (
+                      <TableRow key={p.id}>
+                        {canManage ? (
+                          <TableCell pin="select">
+                            <Checkbox
+                              aria-label={`Select ${p.name}`}
+                              checked={selection.has(p.id)}
+                              onCheckedChange={(v) => selection.toggle(p.id, v === true)}
+                            />
+                          </TableCell>
+                        ) : null}
+                        <TableCell pin={canManage ? "afterSelect" : "lead"}>
+                          <Link
+                            href={`/sourcing/prospects/detail/?id=${p.id}`}
+                            data-row-link
+                            title={p.name}
+                            className="inline-block max-w-48 truncate align-middle font-medium text-text hover:text-primary hover:underline sm:max-w-64"
+                          >
+                            {p.name}
+                          </Link>
                         </TableCell>
-                      ) : null}
-                      {cols.isVisible("jobTitle") ? (
-                        <TableCell>{p.jobTitle?.trim() || "—"}</TableCell>
-                      ) : null}
-                      {cols.isVisible("companySize") ? (
-                        <TableCell className="whitespace-nowrap tabular-nums">
-                          {p.sizeLow == null
-                            ? "—"
-                            : p.sizeHigh == null
-                              ? `${p.sizeLow}+`
-                              : p.sizeLow === p.sizeHigh
-                                ? p.sizeLow
-                                : `${p.sizeLow}–${p.sizeHigh}`}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("category") ? (
-                        <TableCell className="max-w-64 whitespace-normal">
-                          <span>{p.category ?? p.industry ?? "—"}</span>
-                          {p.suitabilityTags?.length ? (
-                            <span className="mt-1 flex flex-wrap gap-1">
-                              {p.suitabilityTags.map((tag) => (
-                                <Badge key={tag} tone="neutral">
-                                  {tag}
-                                </Badge>
-                              ))}
-                            </span>
-                          ) : null}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("area") ? (
-                        <TableCell className="max-w-56 whitespace-normal">
-                          {[p.businessCity ?? p.area, states[p.stateCode as keyof typeof states]]
-                            .filter(Boolean)
-                            .join(", ") || "—"}
-                          {p.pincode ? (
-                            <span className="ml-1 text-text-muted">{p.pincode}</span>
-                          ) : null}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("rating") ? (
-                        <TableCell className="tabular-nums">
-                          {p.rating === null
-                            ? "—"
-                            : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("website") ? (
-                        <TableCell className="max-w-44 truncate">
-                          {p.website ? (
-                            <a
-                              href={p.website}
-                              target="_blank"
-                              rel="noreferrer noopener"
-                              className="block truncate text-primary hover:underline"
-                            >
-                              {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
-                            </a>
-                          ) : (
-                            "—"
-                          )}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("line") ? <TableCell>{p.businessLine.name}</TableCell> : null}
-                      {cols.isVisible("owner") ? (
-                        <TableCell>
-                          {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("status") ? (
-                        <TableCell className="max-w-44 whitespace-normal">
-                          <StatusBadge p={p} />
-                          {p.workDay &&
-                          p.workDay >
-                            new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" }) ? (
-                            <div className="text-13 text-text-muted">
-                              Scheduled {formatDate(p.workDay + "T12:00:00+05:30")}
-                            </div>
-                          ) : null}
-                          {p.outsideRule ? (
-                            <Tooltip
-                              content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
-                            >
-                              <span tabIndex={0} className="mt-1 inline-flex">
-                                <Badge tone="neutral">Outside line rule</Badge>
+                        {cols.isVisible("phone") ? (
+                          <TableCell className="max-w-44 whitespace-normal text-13">
+                            <span className="font-mono"> {formatPhone(p.e164)}</span>
+                            {p.additionalPhones?.length ? (
+                              <details className="text-13">
+                                <summary className="cursor-pointer">
+                                  +{p.additionalPhones.length} more
+                                </summary>
+                                {p.additionalPhones.map((n) => (
+                                  <div key={n} className="font-mono">
+                                    {formatPhone(n)}
+                                  </div>
+                                ))}
+                              </details>
+                            ) : null}
+                            {p.phoneType && p.phoneType !== "mobile" ? (
+                              <Badge className="ml-2">
+                                {phoneTypeLabels[p.phoneType as PhoneType] ?? p.phoneType}
+                              </Badge>
+                            ) : null}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("contactName") ? (
+                          <TableCell>
+                            {p.contactName?.trim() || "—"}
+                            {p.contactName?.trim() && (
+                              <span className="block text-13 text-text-muted">
+                                {p.verified ? "Confirmed" : "Reported"}
                               </span>
-                            </Tooltip>
-                          ) : null}
-                          {p.notTheirLine ? (
-                            <Badge tone="warning" className="mt-1">
-                              Not your line any more
-                            </Badge>
-                          ) : null}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("nextStep") ? (
-                        <TableCell className="max-w-40 whitespace-normal text-13">
-                          {p.nextStep ? (
-                            <span className="flex flex-col">
-                              <span>
-                                {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
+                            )}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("jobTitle") ? (
+                          <TableCell>{p.jobTitle?.trim() || "—"}</TableCell>
+                        ) : null}
+                        {cols.isVisible("companySize") ? (
+                          <TableCell className="whitespace-nowrap tabular-nums">
+                            {p.sizeLow == null
+                              ? "—"
+                              : p.sizeHigh == null
+                                ? `${p.sizeLow}+`
+                                : p.sizeLow === p.sizeHigh
+                                  ? p.sizeLow
+                                  : `${p.sizeLow}–${p.sizeHigh}`}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("category") ? (
+                          <TableCell className="max-w-64 whitespace-normal">
+                            <span>{p.category ?? p.industry ?? "—"}</span>
+                            {p.suitabilityTags?.length ? (
+                              <span className="mt-1 flex flex-wrap gap-1">
+                                {p.suitabilityTags.map((tag) => (
+                                  <Badge key={tag} tone="neutral">
+                                    {tag}
+                                  </Badge>
+                                ))}
                               </span>
-                              <span className="text-text-muted">
-                                {dueLabel(p.nextStep.dueAt).text}
+                            ) : null}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("area") ? (
+                          <TableCell className="max-w-56 whitespace-normal">
+                            {[p.businessCity ?? p.area, states[p.stateCode as keyof typeof states]]
+                              .filter(Boolean)
+                              .join(", ") || "—"}
+                            {p.pincode ? (
+                              <span className="ml-1 text-text-muted">{p.pincode}</span>
+                            ) : null}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("rating") ? (
+                          <TableCell className="tabular-nums">
+                            {p.rating === null
+                              ? "—"
+                              : `${p.rating.toFixed(1)} (${String(p.reviewCount ?? 0)})`}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("website") ? (
+                          <TableCell className="max-w-44 truncate">
+                            {p.website ? (
+                              <a
+                                href={p.website}
+                                target="_blank"
+                                rel="noreferrer noopener"
+                                className="block truncate text-primary hover:underline"
+                              >
+                                {p.website.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}
+                              </a>
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("line") ? (
+                          <TableCell>{p.businessLine.name}</TableCell>
+                        ) : null}
+                        {cols.isVisible("owner") ? (
+                          <TableCell>
+                            {p.owner?.name ?? <span className="text-text-muted">Pool</span>}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("status") ? (
+                          <TableCell className="max-w-44 whitespace-normal">
+                            <StatusBadge p={p} />
+                            {p.workDay &&
+                            p.workDay >
+                              new Date().toLocaleDateString("en-CA", {
+                                timeZone: "Asia/Kolkata",
+                              }) ? (
+                              <div className="text-13 text-text-muted">
+                                Scheduled {formatDate(p.workDay + "T12:00:00+05:30")}
+                              </div>
+                            ) : null}
+                            {p.outsideRule ? (
+                              <Tooltip
+                                content={`Not handed out automatically: ${outsideReason(p.businessLine.id)}`}
+                              >
+                                <span tabIndex={0} className="mt-1 inline-flex">
+                                  <Badge tone="neutral">Outside line rule</Badge>
+                                </span>
+                              </Tooltip>
+                            ) : null}
+                            {p.notTheirLine ? (
+                              <Badge tone="warning" className="mt-1">
+                                Not your line any more
+                              </Badge>
+                            ) : null}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("nextStep") ? (
+                          <TableCell className="max-w-40 whitespace-normal text-13">
+                            {p.nextStep ? (
+                              <span className="flex flex-col">
+                                <span>
+                                  {taskTypeLabels[p.nextStep.type as TaskType] ?? p.nextStep.type}
+                                </span>
+                                <span className="text-text-muted">
+                                  {dueLabel(p.nextStep.dueAt).text}
+                                </span>
                               </span>
-                            </span>
-                          ) : (
-                            "—"
-                          )}
-                        </TableCell>
-                      ) : null}
-                      {cols.isVisible("imported") ? (
-                        <TableCell>{formatDate(p.createdAt)}</TableCell>
-                      ) : null}
-                    </TableRow>
-                  ))}
+                            ) : (
+                              "—"
+                            )}
+                          </TableCell>
+                        ) : null}
+                        {cols.isVisible("imported") ? (
+                          <TableCell>{formatDate(p.createdAt)}</TableCell>
+                        ) : null}
+                      </TableRow>
+                    ),
+                  )}
                 </TableBody>
               </Table>
             ) : (

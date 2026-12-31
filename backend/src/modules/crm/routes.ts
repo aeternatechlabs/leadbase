@@ -1,5 +1,5 @@
 import type { PrismaClient } from "@leadbase/db";
-import { can } from "@leadbase/shared";
+import { can, istDate } from "@leadbase/shared";
 import { Router, type Request, type RequestHandler, type Response } from "express";
 import { z } from "zod";
 import { requestMeta, writeAudit } from "../../lib/audit.js";
@@ -690,23 +690,11 @@ export function crmRoutes({
         l.stages as { key: string; label: string; kind: string }[];
       // A lead with no line belongs to the default line, as everywhere else.
       const lineOf = (id: string | null) => id ?? DEFAULT_LINE_ID;
-      // Unassigned: no owner and in an open stage of its own line (owner decision, 11 Dec 2026).
-      const openWhere = lines.map((l) => {
-        const open = stagesOf(l)
-          .filter((st) => st.kind === "open")
-          .map((st) => st.key);
-        return l.id === DEFAULT_LINE_ID
-          ? {
-              OR: [{ businessLineId: l.id }, { businessLineId: null }],
-              stage: { in: open },
-            }
-          : { businessLineId: l.id, stage: { in: open } };
-      });
       const todayWhere = {
         ...(auth.user.isGuest ? { AND: [guestTaskWhere(auth)] } : {}),
         assigneeId: auth.user.id,
         status: "open" as const,
-        dueAt: { gte: today, lt: tomorrow },
+        dueAt: { gte: now, lt: tomorrow },
       };
       const [dueTodayCount, dueToday, overdue, byLine, newToday, unassigned, activeUsers] =
         await Promise.all([
@@ -732,11 +720,13 @@ export function crmRoutes({
             : Promise.resolve([]),
           canLeads
             ? prisma.lead.count({
-                where: { AND: [s.leads.where(auth, {}), { createdAt: { gte: today } }] },
+                where: {
+                  AND: [s.leads.where(auth, {}), { createdAt: { gte: today, lt: tomorrow } }],
+                },
               })
             : 0,
-          can(auth.permissions, "leads.assign")
-            ? prisma.lead.count({ where: { ownerId: null, OR: openWhere } })
+          canLeads && can(auth.permissions, "leads.assign")
+            ? prisma.lead.count({ where: s.leads.where(auth, { owner: "none" }) })
             : null,
           // The admin's "Set up your team" card goes once there is a team (11 Dec 2026).
           can(auth.permissions, "users.manage")
@@ -744,6 +734,7 @@ export function crmRoutes({
             : null,
         ]);
       res.json({
+        today: istDate(now),
         dueToday,
         dueTodayCount,
         overdue,

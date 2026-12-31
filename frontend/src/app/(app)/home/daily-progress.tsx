@@ -69,7 +69,6 @@ export function DailyProgress() {
     worked: r.worked,
     fullDay: r.day,
   }));
-  const weekTotal = rows.reduce((n, r) => n + r.worked, 0);
 
   return (
     <section
@@ -84,7 +83,7 @@ export function DailyProgress() {
                 Today&apos;s plan
               </h2>
               <p className="mt-1.5 text-sm text-text-muted">
-                {p.plan.reserved} of {p.plan.limit} new prospects assigned · {p.openOwnership} open
+                {p.plan.reserved} of {p.plan.limit} assignment slots used · {p.openOwnership} open
                 in total
               </p>
             </div>
@@ -144,11 +143,11 @@ export function DailyProgress() {
         </div>
         <div className="relative min-w-0 border-t border-border pt-5 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
           <h3 className="text-base font-semibold text-text">Worked in the last 7 days</h3>
-          <p className="mt-1.5 text-sm text-text-muted">
-            Distinct prospects with a saved outcome each IST day. Daily values do not sum to a
-            weekly unique total. Week shown: <span className="tabular-nums">{weekTotal}</span>{" "}
-            person-prospect days.
-          </p>
+          {daily.data ? (
+            <p className="mt-1.5 text-sm text-text-muted">
+              {daily.data.total} unique prospects worked across the week
+            </p>
+          ) : null}
           {daily.isPending ? (
             <p className="mt-2 text-13 text-text-muted">Loading trend…</p>
           ) : daily.isError ? (

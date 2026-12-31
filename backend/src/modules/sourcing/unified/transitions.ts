@@ -421,7 +421,7 @@ async function transition(
             userId: targetId,
             actorId: req.actorId,
             kind: "assigned",
-            detail: "manual",
+            detail: "line_transfer",
           });
         }
         await tx.prospectEvent.createMany({ data: events });

@@ -1,3 +1,10 @@
+import {
+  answeredAttempt,
+  callReadWhere,
+  historicalLine,
+  reportAttempts,
+  reportCallRange,
+} from "../sourcing/metrics.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { MANUAL_CALL_LABEL, can, callViews, leadStages } from "@leadbase/shared";
 import { z } from "zod";
@@ -47,6 +54,7 @@ export const callQuerySchema = z.object({
   connected: z.enum(["yes", "no"]).optional(),
   /** Calls to prospects only, as Team performance counts them */
   prospects: z.enum(["yes"]).optional(),
+  metric: z.enum(["attempts"]).optional(),
   /**
    * The call's status (5 Dec 2026): Team performance counts No answer, Busy, Declined and DND
    * blocked by status, so its links filter by status, and a DND-blocked call has no outcome.
@@ -78,21 +86,13 @@ export function createRecordingService(
   const { settings, store, logger } = deps;
 
   /** Calls the user may see (§8.2 calls.read): their own calls, plus contacts in their scope. */
-  function scopeWhere(auth: AuthContext): Prisma.CallWhereInput {
-    const scope = requireScope(auth, "calls.read");
-    if (scope === "all") return {};
-    // Team scope covers the team's own calls too (5 Dec 2026): a prospect call has no contact, so
-    // without this a team lead opening an agent's Calls number saw fewer calls than it counted.
-    return {
-      OR: [
-        { agentId: auth.user.id },
-        { contact: contactOwnerWhere(auth, scope) },
-        ...(scope === "team" && auth.user.teamId ? [{ agent: { teamId: auth.user.teamId } }] : []),
-      ],
-    };
-  }
+  const scopeWhere = callReadWhere;
 
-  function filters(auth: AuthContext, q: CallQuery, now: Date): Prisma.CallWhereInput {
+  async function filters(
+    auth: AuthContext,
+    q: CallQuery,
+    now: Date,
+  ): Promise<Prisma.CallWhereInput> {
     // A Manual call the agent has not saved yet is not a call until its outcome is saved.
     const and: Prisma.CallWhereInput[] = [scopeWhere(auth), { status: { not: "manual_pending" } }];
     if (q.view === "mine_today")
@@ -110,8 +110,16 @@ export function createRecordingService(
     // OUTREACH-BLUEPRINT §2.2: promotional calls made from ordinary numbers.
     if (q.view === "promotional_ordinary")
       and.push({ channel: "human", purpose: "promotional", numberSeries: "ordinary" });
-    if (q.from) and.push({ createdAt: { gte: istStart(q.from) } });
-    if (q.to) and.push({ createdAt: { lt: new Date(istStart(q.to).getTime() + DAY_MS) } });
+    const range = {
+      ...(q.from ? { gte: istStart(q.from) } : {}),
+      ...(q.to ? { lt: new Date(istStart(q.to).getTime() + DAY_MS) } : {}),
+    };
+    if (q.metric === "attempts") {
+      and.push(reportAttempts);
+      if (q.from || q.to) and.push(reportCallRange(range));
+    } else if (q.from || q.to) {
+      and.push({ createdAt: range });
+    }
     if (q.channel) and.push({ channel: q.channel });
     if (q.direction) and.push({ direction: q.direction });
     if (q.callType) and.push({ callType: q.callType });
@@ -128,16 +136,35 @@ export function createRecordingService(
     if (q.maxDuration !== undefined) and.push({ durationSec: { lte: q.maxDuration } });
     if (q.recorded === "yes") and.push({ recordings: { some: { status: "stored" } } });
     if (q.recorded === "no") and.push({ recordings: { none: { status: "stored" } } });
-    if (q.connected === "yes") and.push({ answeredAt: { not: null } });
-    if (q.connected === "no") and.push({ answeredAt: null });
+    if (q.connected === "yes") and.push(answeredAttempt);
+    if (q.connected === "no") and.push({ NOT: answeredAttempt });
     if (q.prospects === "yes") and.push({ prospectId: { not: null } });
     if (q.status?.length) and.push({ status: { in: q.status } });
     if (q.manual === "yes") and.push({ manual: true });
     if (q.manual === "no") and.push({ manual: false });
-    if (q.line) and.push({ prospect: { businessLineId: q.line } });
+    if (q.line && !q.metric) and.push({ prospect: { businessLineId: q.line } });
     if (q.language) and.push({ language: q.language });
     if (q.tag) and.push({ contact: { tags: { some: { tagId: q.tag } } } });
     if (q.q) and.push({ transcript: { text: { contains: q.q, mode: "insensitive" } } });
+    if (q.line && q.metric === "attempts") {
+      const rows = await prisma.call.findMany({
+        where: { AND: and, prospectId: { not: null } },
+        select: { id: true, prospectId: true, startedAt: true, createdAt: true },
+      });
+      const lineAt = await historicalLine(prisma, [
+        ...new Set(rows.flatMap((row) => (row.prospectId ? [row.prospectId] : []))),
+      ]);
+      and.push({
+        id: {
+          in: rows
+            .filter(
+              (row) =>
+                row.prospectId && lineAt(row.prospectId, row.startedAt ?? row.createdAt) === q.line,
+            )
+            .map((row) => row.id),
+        },
+      });
+    }
     return { AND: and };
   }
 
@@ -243,7 +270,7 @@ export function createRecordingService(
 
   return {
     async list(auth: AuthContext, q: CallQuery, now = new Date()) {
-      const where = filters(auth, q, now);
+      const where = await filters(auth, q, now);
       const field = q.sort.replace(/^-/, "");
       const dir: "asc" | "desc" = q.sort.startsWith("-") ? "desc" : "asc";
       const [rows, total, rules] = await Promise.all([
@@ -277,7 +304,7 @@ export function createRecordingService(
       if (!can(auth.permissions, "data.export"))
         throw new AppError("forbidden", "You do not have permission to export data.");
       const rows = await prisma.call.findMany({
-        where: filters(auth, q, new Date()),
+        where: await filters(auth, q, new Date()),
         include,
         orderBy: { createdAt: "desc" },
         take: 5000,

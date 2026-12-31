@@ -1,3 +1,11 @@
+import {
+  activityPredicates,
+  activityProspects,
+  historicalLine,
+  latestClosures,
+  reportScope,
+  prospectWorkerRole,
+} from "./metrics.js";
 import type { Prospect as StoredProspect, SourcingCellHistory } from "@leadbase/db";
 import {
   allowance as mailboxAllowance,
@@ -213,10 +221,7 @@ const MAX_ITEMS = 5_000;
  * People who receive and work prospects (owner decision, 2 Dec 2026): roles with sourcing.work,
  * except Admin, which always holds every permission. Admins and managers supervise.
  */
-export const agentRole = {
-  name: { not: "Admin" },
-  permissions: { some: { permission: "sourcing.work" } },
-} satisfies Prisma.RoleWhereInput;
+export const agentRole = prospectWorkerRole;
 
 const prospectAgentFilter = {
   roleRef: agentRole,
@@ -385,8 +390,12 @@ export const prospectQuerySchema = z.object({
    * Team performance "Pending now" (owner decision, 5 Dec 2026): a person's untouched prospects,
    * retries, or open prospects whose next step is due by today or later. Live, not by dates.
    */
-  pending: z.enum(["untouched", "retry", "due", "later", "follow_up", "total"]).optional(),
+  pending: z
+    .enum(["untouched", "retry", "overdue", "today", "due", "later", "follow_up", "total"])
+    .optional(),
   pendingBy: z.string().max(64).optional(),
+  inventory: z.enum(["active_human"]).optional(),
+  handoff: z.enum(["pending"]).optional(),
   /** A "Needs attention" item; `attentionTeam` picks the team (admins and managers only) */
   attention: z.enum(["old_untouched", "recycled", "overdue"]).optional(),
   attentionTeam: z.string().max(64).optional(),
@@ -409,6 +418,7 @@ export const prospectQuerySchema = z.object({
       "recycled",
     ])
     .optional(),
+  actReason: z.string().max(64).optional(),
   actBy: z.string().max(64).optional(),
   actFrom: z.iso.date().optional(),
   actTo: z.iso.date().optional(),
@@ -506,29 +516,6 @@ export const rebalanceInputSchema = z.object({ userId: z.string().min(1).max(64)
  * The event behind each Team performance number, so its prospect list shows exactly what it
  * counts (owner decision, 4 Dec 2026). Kept in step with performance.ts.
  */
-export function actEvent(act: NonNullable<ProspectQuery["act"]>): Prisma.ProspectEventWhereInput {
-  switch (act) {
-    case "assigned":
-      return { kind: "assigned", OR: [{ detail: null }, { detail: { not: "transfer" } }] };
-    case "worked":
-      return { kind: "outcome" };
-    case "interested":
-      return { kind: "outcome", detail: { in: ["interested", "booked"] } };
-    case "callback":
-      return { kind: "outcome", detail: "callback" };
-    case "closed":
-      return {
-        kind: "outcome",
-        result: { in: ["not_interested", "wrong_number", "do_not_contact", "unreachable"] },
-      };
-    case "unreachable":
-      return { kind: "outcome", result: "unreachable" };
-    case "converted":
-      return { kind: "converted" };
-    case "recycled":
-      return { kind: "recycled" };
-  }
-}
 
 /**
  * "Needs attention" (5 Dec 2026): one query per item, used both to count it and to list it, so a
@@ -609,6 +596,14 @@ export function pendingWhere(
     retry: { ...retryWhere, ownerId: userId },
     follow_up: { ...followUpWhere, ownerId: userId },
     due: { ...open, tasks: { some: { status: "open", dueAt: { lte: endOfToday } } } },
+    overdue: { ...open, tasks: { some: { status: "open", dueAt: { lt: now } } } },
+    today: {
+      ...open,
+      tasks: {
+        some: { status: "open", dueAt: { gte: now, lte: endOfToday } },
+        none: { status: "open", dueAt: { lt: now } },
+      },
+    },
     later: {
       ...open,
       AND: [
@@ -1710,10 +1705,7 @@ export function createSourcingService(
    * Prospect read scope: admins and managers see all; a team lead sees their team's prospects
    * and the unassigned pool in their team's lines; agents see the prospects they own.
    */
-  async function scopeWhere(
-    auth: AuthContext,
-    ownActivity?: Prisma.ProspectWhereInput | null,
-  ): Promise<Prisma.ProspectWhereInput> {
+  async function scopeWhere(auth: AuthContext): Promise<Prisma.ProspectWhereInput> {
     // Retain historical attribution, but never expose expired v2 research through the prospect endpoints.
     const owner = await ownerScope(auth);
     const assigned = auth.user.businessLineIds ?? [];
@@ -1724,7 +1716,7 @@ export function createSourcingService(
         ...(restricted
           ? [{ businessLineId: { in: assigned }, businessLine: { active: true } }]
           : []),
-        ownActivity ? { OR: [owner, ownActivity] } : owner,
+        owner,
       ],
     };
   }
@@ -1769,27 +1761,77 @@ export function createSourcingService(
     };
   }
 
+  async function reportMember(auth: AuthContext, id: string) {
+    if (id === auth.user.id) return;
+    const scope = reportScope(auth);
+    if (scope === "all") return;
+    const member =
+      scope === "team" &&
+      (await prisma.user.findFirst({
+        where: { id, teamId: { in: scopeTeamIds(auth) } },
+        select: { id: true },
+      }));
+    if (!member)
+      throw new AppError("forbidden", "You can only view your own or managed team activity.");
+  }
+
   async function prospectWhere(
     auth: AuthContext,
     q: Partial<ProspectQuery>,
   ): Promise<Prisma.ProspectWhereInput> {
-    // A person's own historical activity stays visible to them after the prospect leaves their
-    // ownership (§4.2, T02): the event filter is part of the permitted scope for that person.
-    const ownAct =
-      q.act && q.actBy && q.actFrom && q.actTo
-        ? {
-            events: {
-              some: {
-                userId: q.actBy,
-                createdAt: { gte: istDayStart(q.actFrom), lte: istDayEnd(q.actTo) },
-                ...actEvent(q.act),
-              },
-            },
-          }
+    const now = new Date();
+    const { act, actBy, actFrom, actTo } = q;
+    const activity = act && actBy && actFrom && actTo;
+    const and: Prisma.ProspectWhereInput[] = [];
+    if (act || actBy || actFrom || actTo) {
+      if (!act || !actBy || !actFrom || !actTo || actFrom > actTo)
+        throw new AppError(
+          "validation_failed",
+          "Choose an employee and ordered dates for activity.",
+        );
+      await reportMember(auth, actBy);
+      const range = { gte: istDayStart(actFrom), lte: istDayEnd(actTo) };
+      const visible = activityProspects(auth, now);
+      const events = await prisma.prospectEvent.findMany({
+        where: { userId: actBy, createdAt: range, prospect: visible },
+        select: {
+          id: true,
+          kind: true,
+          detail: true,
+          result: true,
+          data: true,
+          prospectId: true,
+          createdAt: true,
+        },
+      });
+      const selected = events.filter(activityPredicates[act]);
+      const callbacks =
+        act === "callback"
+          ? await prisma.task.findMany({
+              where: { type: "callback", createdAt: range, assigneeId: actBy, prospect: visible },
+              select: { prospectId: true, createdAt: true },
+            })
+          : [];
+      const candidates = [...selected, ...callbacks];
+      const lineAt = q.line
+        ? await historicalLine(prisma, [
+            ...new Set(candidates.flatMap((row) => (row.prospectId ? [row.prospectId] : []))),
+          ])
         : null;
-    const and: Prisma.ProspectWhereInput[] = [
-      await scopeWhere(auth, !auth.user.isGuest && q.actBy === auth.user.id ? ownAct : null),
-    ];
+      const inLine = (row: { prospectId: string | null; createdAt: Date }) =>
+        !lineAt || (row.prospectId !== null && lineAt(row.prospectId, row.createdAt) === q.line);
+      const matched =
+        act === "closed" && q.actReason
+          ? latestClosures(selected.filter(inLine)).filter((event) => event.result === q.actReason)
+          : candidates.filter(inLine);
+      const ids = matched.flatMap((row) => (row.prospectId ? [row.prospectId] : []));
+      and.push(visible, { id: { in: [...new Set(ids)] } });
+    } else if (q.pending && q.pendingBy) {
+      await reportMember(auth, q.pendingBy);
+      and.push(activityProspects(auth, now));
+    } else {
+      and.push(await scopeWhere(auth));
+    }
     // Places waiting for review or discarded are shown only when asked for by status.
     if (!q.status?.some((st) => st === "review" || st === "discarded"))
       and.push({ status: { notIn: ["review", "discarded"] } });
@@ -1835,7 +1877,15 @@ export function createSourcingService(
           { address: { contains: q.area, mode: "insensitive" } },
         ],
       });
-    if (q.line) and.push({ businessLineId: q.line });
+    if (q.inventory === "active_human") and.push({ businessLine: { active: true } });
+    if (q.handoff === "pending")
+      and.push({
+        ownerId: { not: null },
+        qualifiedAt: { not: null },
+        convertedLeadId: null,
+        status: { in: [...ownedStatuses] },
+      });
+    if (q.line && !activity) and.push({ businessLineId: q.line });
     if (q.search) and.push({ searchId: q.search });
     if (q.from) and.push({ createdAt: { gte: istDayStart(q.from) } });
     if (q.to) and.push({ createdAt: { lte: istDayEnd(q.to) } });
@@ -1850,7 +1900,7 @@ export function createSourcingService(
       throw new AppError("forbidden", "You do not have permission to view team prospects.");
     if (q.view === "pool") and.push({ status: "pool" });
     if (q.assignedBefore) and.push({ assignedAt: { lt: istDayStart(q.assignedBefore) } });
-    if (ownAct) and.push(ownAct);
+
     if (q.view === "follow_ups") and.push({ ownerId: auth.user.id, ...tabWhere("follow_ups") });
     if (q.tab)
       and.push(
@@ -1862,24 +1912,11 @@ export function createSourcingService(
         select: { businessLineIds: true },
       });
       and.push(
-        pendingWhere(q.pending, q.pendingBy, new Date()),
+        pendingWhere(q.pending, q.pendingBy, now),
         employeeWorkLines(employee?.businessLineIds ?? []),
       );
     }
-    if (q.next) {
-      const today = istDay(new Date());
-      and.push({
-        tasks: {
-          some: {
-            status: "open",
-            dueAt:
-              q.next === "today"
-                ? { gte: istDayStart(today), lte: istDayEnd(today) }
-                : { lt: istDayStart(today) },
-          },
-        },
-      });
-    }
+    if (q.next) and.push(pendingWhere(q.next, auth.user.id, now));
     // "Needs attention" opens exactly what it counts (5 Dec 2026): the same query, for the same
     // people. A team lead sees their own team; admins and managers pick a team or everyone.
     if (q.attention) {
@@ -8312,6 +8349,35 @@ export function createSourcingService(
      * Home's lead-gen figures (owner decision, 11 Dec 2026). Each one is the same query as the
      * list its card opens, so the number always equals the rows there.
      */
+    async overviewWhere(auth: AuthContext, q: { team?: string; line?: string }) {
+      const scope = await scopeWhere(auth);
+      const teams = q.team ? [q.team] : [];
+      return {
+        AND: [
+          scope,
+          {
+            businessLine: { active: true },
+            ...(q.line ? { businessLineId: q.line } : {}),
+            status: { notIn: ["review", "discarded"] },
+          },
+          ...(teams.length
+            ? [
+                {
+                  OR: [
+                    { owner: { teamId: { in: teams } } },
+                    {
+                      status: "pool" as const,
+                      OR: [{ strictTeamId: null }, { strictTeamId: { in: teams } }],
+                      businessLineId: { in: await teamLines(teams, await settings.sourcing()) },
+                    },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      } satisfies Prisma.ProspectWhereInput;
+    },
+
     async home(auth: AuthContext, now = new Date()) {
       const today = istDay(now);
       const count = async (q: Partial<ProspectQuery>) =>
@@ -8399,43 +8465,62 @@ export function createSourcingService(
           }),
         ),
       ]);
-      const numbers = await businessPhones(rows);
+      const allowed = q.act
+        ? new Set(
+            (
+              await prisma.prospect.findMany({
+                where: {
+                  AND: [await scopeWhere(auth), { id: { in: rows.map((row) => row.id) } }],
+                },
+                select: { id: true },
+              })
+            ).map((row) => row.id),
+          )
+        : null;
+      const numbers = await businessPhones(
+        allowed ? rows.filter((row) => allowed.has(row.id)) : rows,
+      );
       const lines = Object.fromEntries(byLine.map((g) => [g.businessLineId, g._count]));
       return {
-        prospects: rows.map(({ tasks, owner, domain, businessLine, ...p }) => ({
-          ...p,
-          businessLine: { id: businessLine.id, name: businessLine.name },
-          industry:
-            industriesOf(businessLine.industries).find((industry) => industry.id === p.industryId)
-              ?.name ?? null,
-          suitabilityTags: [
-            domain ? "Has website" : "No website",
-            ...(p.reviewCount !== null && p.reviewCount >= 100 ? ["100+ reviews"] : []),
-            ...(industriesOf(businessLine.industries).find(
-              (industry) => industry.id === p.industryId,
-            )?.name
-              ? [
+        prospects: rows.map(({ tasks, owner, domain, businessLine, ...p }) =>
+          allowed && !allowed.has(p.id)
+            ? { id: p.id, historicalOnly: true, name: "Historical prospect" }
+            : {
+                ...p,
+                businessLine: { id: businessLine.id, name: businessLine.name },
+                industry:
                   industriesOf(businessLine.industries).find(
                     (industry) => industry.id === p.industryId,
-                  )?.name ?? "",
-                ]
-              : []),
-          ],
-          additionalPhones: numbers.get(p.id)?.filter((n) => n !== p.e164),
-          /**
-           * Breaks its line's current website rule (an older import, or the rule changed later), so
-           * it is not handed out automatically (owner decision, 11 Dec 2026)
-           */
-          outsideRule: !matchesWebsiteRule(domain, rules.get(businessLine.id) ?? "any"),
-          owner: owner ? { id: owner.id, name: owner.name } : null,
-          /** The open next step: its type and due date (owner decision, 5 Dec 2026) */
-          nextStep: tasks[0] ? { type: tasks[0].type, dueAt: tasks[0].dueAt } : null,
-          /** A follow-up its owner keeps after their line was taken away (5 Dec 2026) */
-          notTheirLine:
-            Boolean(owner) &&
-            p.status === "follow_up" &&
-            !linesOf(owner ?? { businessLineIds: [] }, s).includes(businessLine.id),
-        })),
+                  )?.name ?? null,
+                suitabilityTags: [
+                  domain ? "Has website" : "No website",
+                  ...(p.reviewCount !== null && p.reviewCount >= 100 ? ["100+ reviews"] : []),
+                  ...(industriesOf(businessLine.industries).find(
+                    (industry) => industry.id === p.industryId,
+                  )?.name
+                    ? [
+                        industriesOf(businessLine.industries).find(
+                          (industry) => industry.id === p.industryId,
+                        )?.name ?? "",
+                      ]
+                    : []),
+                ],
+                additionalPhones: numbers.get(p.id)?.filter((n) => n !== p.e164),
+                /**
+                 * Breaks its line's current website rule (an older import, or the rule changed later), so
+                 * it is not handed out automatically (owner decision, 11 Dec 2026)
+                 */
+                outsideRule: !matchesWebsiteRule(domain, rules.get(businessLine.id) ?? "any"),
+                owner: owner ? { id: owner.id, name: owner.name } : null,
+                /** The open next step: its type and due date (owner decision, 5 Dec 2026) */
+                nextStep: tasks[0] ? { type: tasks[0].type, dueAt: tasks[0].dueAt } : null,
+                /** A follow-up its owner keeps after their line was taken away (5 Dec 2026) */
+                notTheirLine:
+                  Boolean(owner) &&
+                  p.status === "follow_up" &&
+                  !linesOf(owner ?? { businessLineIds: [] }, s).includes(businessLine.id),
+              },
+        ),
         total,
         /** Per line, and every line together, for the line chips */
         lines,
@@ -8592,7 +8677,7 @@ export function createSourcingService(
       if (!can(auth.permissions, "data.export"))
         throw new AppError("forbidden", "You do not have permission to export data.");
       const rows = await prisma.prospect.findMany({
-        where: await prospectWhere(auth, q),
+        where: { AND: [await prospectWhere(auth, q), await scopeWhere(auth)] },
         select: {
           ...prospectSelect,
           tasks: {

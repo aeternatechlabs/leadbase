@@ -1,7 +1,18 @@
+import {
+  activityPredicates,
+  activityProspects,
+  historicalLine,
+  latestClosures,
+  isAttempt,
+  isConnected,
+  reportCallAccess,
+  reportCallRange,
+  reportScope,
+} from "./metrics.js";
 import { workloadFor } from "./unified/workload.js";
-import { employeeWorkLines, isUntouched, visibleHumanProspect } from "./definitions.js";
+import { employeeWorkLines, isUntouched } from "./definitions.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
-import { can } from "@leadbase/shared";
+import { can, istNextDayStart } from "@leadbase/shared";
 import { z } from "zod";
 import { AppError } from "../../lib/errors.js";
 import { scopeTeamIds } from "../access/scope.js";
@@ -22,6 +33,7 @@ export const performanceQuerySchema = z.object({
   line: z.string().max(64).optional(),
   /** Admins and managers without a team pick one (owner decision, 4 Dec 2026) */
   team: z.string().max(64).optional(),
+  member: z.string().max(64).optional(),
 });
 export type PerformanceQuery = z.infer<typeof performanceQuerySchema>;
 
@@ -29,14 +41,14 @@ export type Scope = "own" | "team" | "all";
 
 /** Who this user may see on the dashboard. */
 export function dashboardScope(auth: AuthContext): Scope {
-  if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
-  // Admins and Managers hold all scope and see everyone. Team-scoped leads see their own team and
-  // the teams they manage (OUTREACH-BLUEPRINT §3.2, §3.4).
-  const manage = auth.permissions["sourcing.manage"];
-  if (manage === "all") return "all";
-  if (manage) return scopeTeamIds(auth).length ? "team" : "own";
-  if (can(auth.permissions, "sourcing.work")) return "own";
-  throw new AppError("forbidden", "You do not have permission to do this.");
+  const scope = reportScope(auth);
+  if (
+    scope === "own" &&
+    !can(auth.permissions, "sourcing.work") &&
+    !can(auth.permissions, "sourcing.manage")
+  )
+    throw new AppError("forbidden", "You do not have permission to view sourcing performance.");
+  return scope;
 }
 
 /**
@@ -52,6 +64,8 @@ export function reportDates(
   if (fromDay > toDay)
     throw new AppError("validation_failed", "The start date is after the end date.");
   if (toDay > today) throw new AppError("validation_failed", "Choose dates up to today.");
+  if (istNextDayStart(toDay).getTime() - istDayStart(fromDay).getTime() > 366 * 86_400_000)
+    throw new AppError("validation_failed", "Choose a date range of up to 366 days.");
   return { fromDay, toDay };
 }
 
@@ -65,12 +79,15 @@ export function createPerformanceService(
       const today = istDay(now);
       const { fromDay, toDay } = reportDates(q, today);
       const from = istDayStart(fromDay);
-      const to = istDayEnd(toDay);
+      const to = istNextDayStart(toDay);
       const s = await deps.settings.sourcing();
-      const range = { gte: from, lte: to };
+      const range = { gte: from, lt: to };
+      const visible = activityProspects(auth, now);
       const teamIds = scopeTeamIds(auth);
       if (scope === "team" && q.team && !teamIds.includes(q.team))
         throw new AppError("forbidden", "You can only see your own and managed teams.");
+      if (scope === "own" && q.member && q.member !== auth.user.id)
+        throw new AppError("forbidden", "You can only see your own activity.");
       const scopeWhere: Prisma.UserWhereInput =
         scope === "own"
           ? { id: auth.user.id }
@@ -84,6 +101,7 @@ export function createPerformanceService(
         isBreakGlass: false,
         roleRef: agentRole,
         ...scopeWhere,
+        ...(q.member ? { AND: [{ id: q.member }] } : {}),
       };
       const agentSelect = {
         id: true,
@@ -111,7 +129,7 @@ export function createPerformanceService(
         }),
         prisma.call.findMany({
           where: {
-            createdAt: range,
+            ...reportCallRange(range),
             channel: "human",
             direction: "outbound",
             agentId: { not: null },
@@ -134,6 +152,7 @@ export function createPerformanceService(
               isBreakGlass: false,
               roleRef: agentRole,
               ...scopeWhere,
+              ...(q.member ? { AND: [{ id: q.member }] } : {}),
             },
             orderBy: { name: "asc" },
             select: agentSelect,
@@ -146,8 +165,9 @@ export function createPerformanceService(
       const agents = [...agentById.values()].sort((a, b) => a.name.localeCompare(b.name));
       const ids = agents.map((a) => a.id);
       const rawEvents = await prisma.prospectEvent.findMany({
-        where: { userId: { in: ids }, createdAt: range },
+        where: { userId: { in: ids }, createdAt: range, prospect: visible },
         select: {
+          id: true,
           userId: true,
           prospectId: true,
           kind: true,
@@ -165,10 +185,11 @@ export function createPerformanceService(
           prospectId: { not: null },
           // A Manual call not saved yet is not a call until its outcome is saved.
           status: { not: "manual_pending" },
-          createdAt: range,
+          AND: [reportCallAccess(auth), reportCallRange(range)],
         },
         select: {
           agentId: true,
+          startedAt: true,
           status: true,
           outcome: true,
           answeredAt: true,
@@ -180,68 +201,41 @@ export function createPerformanceService(
           _count: { select: { recordings: true } },
         },
       });
+      const callbackTasks = await prisma.task.findMany({
+        where: { type: "callback", createdAt: range, assigneeId: { in: ids }, prospect: visible },
+        select: { assigneeId: true, prospectId: true, createdAt: true },
+      });
       const prospectIds = [
         ...new Set([
           ...rawEvents.map((e) => e.prospectId),
+          ...callbackTasks.flatMap((task) => (task.prospectId ? [task.prospectId] : [])),
           ...rawCalls.flatMap((c) => (c.prospectId ? [c.prospectId] : [])),
         ]),
       ];
-      const [prospectLines, lineChanges, periods, callbackTasks, todayEvents] = await Promise.all([
-        prisma.prospect.findMany({
-          where: { id: { in: prospectIds } },
-          select: { id: true, businessLineId: true },
-        }),
-        prisma.prospectEvent.findMany({
-          where: { prospectId: { in: prospectIds }, kind: "line_changed" },
-          select: { prospectId: true, createdAt: true, data: true },
-          orderBy: { createdAt: "desc" },
-        }),
+      const [lineAt, periods, todayEvents] = await Promise.all([
+        q.line ? historicalLine(prisma, prospectIds) : null,
         prisma.prospectAssignment.findMany({
           where: { prospectId: { in: prospectIds } },
           select: { prospectId: true, ownerId: true, startedAt: true, endedAt: true },
           orderBy: { startedAt: "asc" },
-        }),
-        prisma.task.findMany({
-          where: {
-            type: "callback",
-            createdAt: range,
-            assigneeId: { in: ids },
-            prospectId: { not: null },
-          },
-          select: { assigneeId: true, prospectId: true, createdAt: true },
         }),
         // Today's progress: worked today out of the daily limit ("12 of 20 worked").
         prisma.prospectEvent.findMany({
           where: {
             userId: { in: ids },
             kind: "outcome",
+            prospect: visible,
             createdAt: { gte: istDayStart(today), lte: istDayEnd(today) },
           },
           select: { userId: true, prospectId: true },
         }),
       ]);
-      // Attribute every event and call to the line it happened in. A later line change must not
-      // move historical credit, so walk the recorded line changes backwards from the current line.
-      const currentLine = new Map(prospectLines.map((p) => [p.id, p.businessLineId]));
-      const changesByProspect = new Map<string, { at: number; fromLineId: string }[]>();
-      for (const c of lineChanges) {
-        const data = (c.data ?? {}) as { fromLineId?: string };
-        if (!data.fromLineId) continue;
-        const arr = changesByProspect.get(c.prospectId) ?? [];
-        arr.push({ at: c.createdAt.getTime(), fromLineId: data.fromLineId });
-        changesByProspect.set(c.prospectId, arr);
-      }
-      const lineAt = (prospectId: string, at: Date): string | null => {
-        let line = currentLine.get(prospectId) ?? null;
-        for (const c of changesByProspect.get(prospectId) ?? []) {
-          if (at.getTime() < c.at) line = c.fromLineId;
-          else break;
-        }
-        return line;
-      };
-      const inLine = (prospectId: string, at: Date) => !q.line || lineAt(prospectId, at) === q.line;
+      const inLine = (id: string, at: Date) => !q.line || lineAt?.(id, at) === q.line;
       const events = rawEvents.filter((e) => inLine(e.prospectId, e.createdAt));
-      const calls = rawCalls.filter((c) => c.prospectId && inLine(c.prospectId, c.createdAt));
+      const filteredCalls = rawCalls.filter(
+        (c) => c.prospectId && inLine(c.prospectId, c.startedAt ?? c.createdAt),
+      );
+      const calls = filteredCalls.filter(isAttempt);
       // Counts each prospect once, however many outcomes it had (retries, follow-ups).
       const setBy = (pred: (e: (typeof events)[number]) => boolean) => {
         const m = new Map<string, Set<string>>();
@@ -254,13 +248,29 @@ export function createPerformanceService(
         return m;
       };
       const num = (m: Map<string, Set<string>>, id: string) => m.get(id)?.size ?? 0;
-      const assigned = setBy((e) => e.kind === "assigned" && e.detail !== "transfer");
-      const worked = setBy((e) => e.kind === "outcome");
-      const recycled = setBy((e) => e.kind === "recycled");
-      const converted = setBy((e) => e.kind === "converted");
-      const interested = setBy(
-        (e) => e.kind === "outcome" && ["interested", "booked"].includes(e.detail ?? ""),
-      );
+      const { assigned, worked, recycled, converted, interested, closed, unreachable } =
+        Object.fromEntries(
+          (
+            [
+              "assigned",
+              "worked",
+              "recycled",
+              "converted",
+              "interested",
+              "closed",
+              "unreachable",
+            ] as const
+          ).map((key) => [key, setBy(activityPredicates[key])]),
+        ) as Record<
+          | "assigned"
+          | "worked"
+          | "recycled"
+          | "converted"
+          | "interested"
+          | "closed"
+          | "unreachable",
+          ReturnType<typeof setBy>
+        >;
       // Callback scheduled includes Interested -> Callback, recorded as a callback task or event.
       const callbacksMap = new Map<string, Set<string>>();
       const addCallback = (userId: string, prospectId: string, at: Date) => {
@@ -273,9 +283,7 @@ export function createPerformanceService(
         if (t.prospectId) addCallback(t.assigneeId, t.prospectId, t.createdAt);
       }
       for (const e of events) {
-        if (!e.userId || e.kind !== "outcome") continue;
-        const data = (e.data ?? {}) as { nextStep?: string };
-        if (e.detail === "callback" || (e.result !== "closed" && data.nextStep === "callback"))
+        if (e.userId && activityPredicates.callback(e))
           addCallback(e.userId, e.prospectId, e.createdAt);
       }
       const todayWorked = new Map<string, Set<string>>();
@@ -304,7 +312,7 @@ export function createPerformanceService(
       }
       const firstCallByProspect = new Map<string, { at: Date; agentId: string }>();
       for (const c of rawCalls) {
-        if (!c.prospectId || !c.agentId) continue;
+        if (!c.prospectId || !c.agentId || !isAttempt(c)) continue;
         const prev = firstCallByProspect.get(c.prospectId);
         if (!prev || c.createdAt < prev.at) {
           firstCallByProspect.set(c.prospectId, { at: c.createdAt, agentId: c.agentId });
@@ -318,7 +326,7 @@ export function createPerformanceService(
         where: {
           status: { in: ["assigned", "retry", "follow_up"] },
           AND: [
-            visibleHumanProspect(now),
+            visible,
             { OR: agents.map((a) => ({ ownerId: a.id, ...employeeWorkLines(a.businessLineIds) })) },
             ...(q.line ? [{ businessLineId: q.line }] : []),
           ],
@@ -338,12 +346,17 @@ export function createPerformanceService(
         },
       });
       const pendingOf = (id: string) => {
-        const p = { untouched: 0, retry: 0, due: 0, later: 0, total: 0 };
+        const p = { untouched: 0, retry: 0, overdue: 0, today: 0, due: 0, later: 0, total: 0 };
         for (const x of open) {
           if (x.ownerId !== id) continue;
           const next = x.tasks[0]?.dueAt;
-          if (next && next.getTime() <= endOfToday.getTime()) p.due++;
-          else if (next) p.later++;
+          if (next && next < now) {
+            p.overdue++;
+            p.due++;
+          } else if (next && next <= endOfToday) {
+            p.today++;
+            p.due++;
+          } else if (next) p.later++;
           // One set of definitions (OUTREACH-BLUEPRINT §9.4): untouched means no attempt ever.
           else if (isUntouched({ ...x, openTasks: 0 })) p.untouched++;
           else if (x.status === "assigned" || x.status === "retry") p.retry++;
@@ -356,7 +369,7 @@ export function createPerformanceService(
         agents.map(async (a) => {
           const pending = pendingOf(a.id);
           const mine = calls.filter((c) => c.agentId === a.id);
-          const connected = mine.filter((c) => c.answeredAt);
+          const connected = mine.filter(isConnected);
           // Manual calls count as calls and outcomes, with no talk time (§11.5 step 11), so the
           // average talk time is over dialer calls only.
           const timed = connected.filter((c) => !c.manual);
@@ -386,15 +399,8 @@ export function createPerformanceService(
           }
           const mineEvents = events.filter((e) => e.userId === a.id);
           const closedBy: Record<string, number> = {};
-          for (const e of mineEvents) {
-            if (
-              e.kind === "outcome" &&
-              e.result &&
-              ["not_interested", "wrong_number", "do_not_contact", "unreachable"].includes(e.result)
-            ) {
-              closedBy[e.result] = (closedBy[e.result] ?? 0) + 1;
-            }
-          }
+          for (const e of latestClosures(mineEvents))
+            closedBy[e.result] = (closedBy[e.result] ?? 0) + 1;
           const work = await workloadFor(prisma, a, s, today);
           return {
             agent: {
@@ -408,20 +414,20 @@ export function createPerformanceService(
             worked: num(worked, a.id),
             carriedOver: carried.find((c) => c.ownerId === a.id)?._count ?? 0,
             lostToRecycling: num(recycled, a.id),
-            closed: Object.values(closedBy).reduce((n, v) => n + v, 0),
+            closed: num(closed, a.id),
             closedBy,
             interested: num(interested, a.id),
             callbacks: callbacksMap.get(a.id)?.size ?? 0,
-            unreachable: mineEvents.filter(
-              (e) => e.kind === "outcome" && e.result === "unreachable",
-            ).length,
+            unreachable: num(unreachable, a.id),
             converted: num(converted, a.id),
             callsMade: mine.length,
             connected: connected.length,
             noAnswer: mine.filter((c) => c.status === "no_answer").length,
             busy: mine.filter((c) => c.status === "busy").length,
             declined: mine.filter((c) => c.status === "declined").length,
-            dndBlocked: mine.filter((c) => c.status === "dnd_blocked").length,
+            dndBlocked: filteredCalls.filter(
+              (c) => c.agentId === a.id && c.status === "dnd_blocked",
+            ).length,
             talkTimeSec: talk,
             avgTalkSec: timed.length ? Math.round(talk / timed.length) : 0,
             manualCalls: mine.filter((c) => c.manual).length,
@@ -442,7 +448,19 @@ export function createPerformanceService(
           };
         }),
       );
-      return { scope, from: fromDay, to: toDay, rows };
+      const distinct = (index: Map<string, Set<string>>) =>
+        new Set([...index.values()].flatMap((prospects) => [...prospects])).size;
+      const totals = {
+        assigned: distinct(assigned),
+        worked: distinct(worked),
+        interested: distinct(interested),
+        callbacks: distinct(callbacksMap),
+        converted: distinct(converted),
+        closed: distinct(closed),
+        callsMade: calls.length,
+        connected: calls.filter(isConnected).length,
+      };
+      return { scope, asOf: now.toISOString(), from: fromDay, to: toDay, rows, totals };
     },
   };
 }

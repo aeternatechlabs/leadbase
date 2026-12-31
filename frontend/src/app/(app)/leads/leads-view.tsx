@@ -466,6 +466,7 @@ function LeadsBoard({ query }: { query: string }) {
     return p.toString();
   }, [query, lineId]);
   const leads = useLeads(boardQuery);
+  const stageCounts = useLeadCounts(boardQuery);
   const qc = useQueryClient();
   const router = useRouter();
 
@@ -566,7 +567,9 @@ function LeadsBoard({ query }: { query: string }) {
                 className="flex items-center justify-between px-1 text-13 font-semibold text-text"
               >
                 {stageLabel(stage)}
-                <span className="font-normal tabular-nums text-text-muted">{items.length}</span>
+                <span className="font-normal tabular-nums text-text-muted">
+                  {stageCounts.data?.counts[stage] ?? items.length}
+                </span>
               </h2>
               {items.length ? (
                 <ul className="flex flex-col gap-2">
@@ -754,7 +757,6 @@ export function LeadsView() {
   const leads = useLeads(view === "table" ? listQuery : "");
   const allStages = useAllStages();
   const lineList = useBusinessLines().data?.lines ?? [];
-  const counts = useLeadCounts(listQuery);
   const [selection, setSelection] = useState<RowSelectionState>({});
   // The column picker is a personal preference, kept in this browser.
   const [visibility, setVisibility] = useState<ColumnVisibilityState>(readVisibility);
@@ -811,11 +813,7 @@ export function LeadsView() {
     <>
       <PageHeader
         title="Leads"
-        description={
-          counts.data
-            ? leadCountLabel(Object.values(counts.data.counts).reduce((a, b) => a + (b ?? 0), 0))
-            : "Loading leads…"
-        }
+        description={view === "table" && leads.data ? leadCountLabel(total) : undefined}
         actions={
           <>
             {canWrite ? <NewLeadDialog /> : null}

@@ -1,6 +1,6 @@
 "use client";
 
-import { can, worksProspects } from "@leadbase/shared";
+import { can, istDate, worksProspects } from "@leadbase/shared";
 import {
   Avatar,
   Badge,
@@ -40,9 +40,9 @@ import { PageHeader } from "@/components/app-shell";
 import { ListError, ListSkeleton } from "@/components/list-states";
 import { useMe, type Me } from "@/lib/auth";
 import { useHome, useHomeSourcing, type HomeSummary } from "@/lib/crm-api";
-import { LeadMix, TeamTrend } from "./dashboard-charts";
+import { TeamTrend } from "./dashboard-charts";
 import { DailyProgress } from "./daily-progress";
-import { RecognitionSummary } from "./recognition-summary";
+import { usePerformance } from "@/lib/sourcing-api";
 import { dueLabel } from "@/lib/format";
 
 function greeting(date = new Date()): string {
@@ -135,20 +135,25 @@ function SourcingStats({ me }: { me: Me }) {
       items={[
         {
           icon: PhoneOutgoing,
-          label: "To call",
+          label: "First calls pending",
           value: h.toCall,
           href: list("view=mine&tab=to_call"),
         },
-        { icon: RotateCcw, label: "Retry", value: h.retry, href: list("view=mine&tab=retry") },
+        {
+          icon: RotateCcw,
+          label: "Retries pending",
+          value: h.retry,
+          href: list("view=mine&tab=retry"),
+        },
         {
           icon: CalendarClock,
-          label: "Next steps today",
+          label: "Follow-ups later today",
           value: h.dueToday,
           href: list("view=mine&next=today"),
         },
         {
           icon: CircleAlert,
-          label: "Overdue next steps",
+          label: "Overdue follow-ups",
           value: h.overdue,
           href: list("view=mine&next=overdue"),
           tone: "danger",
@@ -295,11 +300,134 @@ function TaskList({ home }: { home: HomeSummary }) {
   );
 }
 
+function TeamSummary({ me }: { me: Me }) {
+  const today = istDate(new Date());
+  const team = me.user.role.name === "Lead gen team lead" ? me.user.teamId : null;
+  const query = new URLSearchParams({ from: today, to: today });
+  const member = me.user.role.name === "Lead gen team lead" && !team ? me.user.id : undefined;
+  if (team) query.set("team", team);
+  if (member) query.set("member", member);
+  const report = usePerformance(query.toString());
+  if (report.isPending) return <ListSkeleton label="Loading team activity" rows={2} />;
+  if (report.isError)
+    return <ListError error={report.error} onRetry={() => void report.refetch()} />;
+  const { rows, asOf, totals, scope } = report.data;
+  const performance = `/team-performance/?${query}&view=activity`;
+  const workload = `/team-performance/?${query}&view=workload`;
+  const pending = (key: "untouched" | "retry" | "overdue" | "today" | "later" | "total") =>
+    rows.reduce((sum, row) => sum + row.pending[key], 0);
+  const updated = new Intl.DateTimeFormat("en-IN", {
+    timeStyle: "short",
+    timeZone: "Asia/Kolkata",
+  }).format(new Date(asOf));
+  return (
+    <div className="grid gap-5">
+      <section aria-label="Today's activity" className="grid gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-semibold">
+            {member || scope === "own"
+              ? "My activity today"
+              : team || scope === "team"
+                ? "My team today"
+                : "Organisation today"}
+          </h2>
+          <p className="text-sm text-text-muted">Updated {updated} IST</p>
+        </div>
+        <SummaryBand
+          wide
+          items={[
+            {
+              icon: UserRoundPlus,
+              label: "New assignments",
+              value: totals.assigned,
+              href: performance,
+            },
+            {
+              icon: CheckCheck,
+              label: "Prospects worked",
+              value: totals.worked,
+              href: performance,
+            },
+            {
+              icon: PhoneOutgoing,
+              label: "Outbound calls",
+              value: totals.callsMade,
+              href: performance,
+            },
+            {
+              icon: Users,
+              label: "Interested prospects",
+              value: totals.interested,
+              href: performance,
+            },
+            {
+              icon: Columns3,
+              label: "Prospects converted",
+              value: totals.converted,
+              href: performance,
+            },
+          ]}
+        />
+      </section>
+      <section aria-label="Current workload" className="grid gap-2">
+        <h2 className="font-semibold">Current workload</h2>
+        <SummaryBand
+          wide
+          items={[
+            {
+              icon: PhoneOutgoing,
+              label: "First calls pending",
+              value: pending("untouched"),
+              href: workload,
+            },
+            { icon: RotateCcw, label: "Retries pending", value: pending("retry"), href: workload },
+            {
+              icon: CircleAlert,
+              label: "Overdue follow-ups",
+              value: pending("overdue"),
+              href: workload,
+              tone: "danger",
+            },
+            {
+              icon: CalendarClock,
+              label: "Follow-ups later today",
+              value: pending("today"),
+              href: workload,
+            },
+            { icon: ListChecks, label: "Open prospects", value: pending("total"), href: workload },
+          ]}
+        />
+      </section>
+      <div className="flex flex-wrap gap-2">
+        <Button asChild variant="secondary">
+          <Link href={performance}>View team performance</Link>
+        </Button>
+        <Button asChild variant="secondary">
+          <Link href="/sourcing/daily-plan/">View sourcing plan</Link>
+        </Button>
+        <Button asChild variant="secondary">
+          <Link href="/sourcing/prospects/?view=team&handoff=pending">Review sales handoffs</Link>
+        </Button>
+      </div>
+      <details className="rounded-card border border-border bg-surface p-4">
+        <summary className="cursor-pointer font-medium">Seven-day activity</summary>
+        <TeamTrend
+          team={Boolean(team) || scope === "team"}
+          teamId={team ?? undefined}
+          member={member}
+        />
+      </details>
+    </div>
+  );
+}
+
 function Dashboard({ me }: { me: Me }) {
   const home = useHome();
   const canLeads = can(me.permissions, "leads.read");
   const supervises = can(me.permissions, "sourcing.manage");
   const sourcing = worksProspects(me.permissions, me.user.role.name);
+  const [personal, setPersonal] = useState(false);
+  const showTeam = supervises && (!sourcing || !personal);
 
   if (home.isPending) return <ListSkeleton label="Loading your day" rows={4} />;
   if (home.isError) return <ListError error={home.error} onRetry={() => void home.refetch()} />;
@@ -307,9 +435,35 @@ function Dashboard({ me }: { me: Me }) {
 
   return (
     <div className="flex flex-col gap-6">
-      {sourcing ? (
+      {supervises && sourcing ? (
+        <div role="group" aria-label="Dashboard scope" className="flex gap-2">
+          <Button
+            variant={showTeam ? "primary" : "secondary"}
+            aria-pressed={showTeam}
+            onClick={() => setPersonal(false)}
+          >
+            My team
+          </Button>
+          <Button
+            variant={personal ? "primary" : "secondary"}
+            aria-pressed={personal}
+            onClick={() => setPersonal(true)}
+          >
+            My work
+          </Button>
+        </div>
+      ) : null}
+      {showTeam ? (
+        <TeamSummary me={me} />
+      ) : sourcing ? (
         <>
           <SourcingStats me={me} />
+          <Link
+            className="text-sm font-medium text-primary hover:underline"
+            href="/sourcing/prospects/?view=mine&handoff=pending"
+          >
+            My pending sales handoffs
+          </Link>
           <DailyProgress />
         </>
       ) : (
@@ -317,13 +471,13 @@ function Dashboard({ me }: { me: Me }) {
           items={[
             {
               icon: CalendarCheck,
-              label: "Due today",
+              label: "My tasks later today",
               value: h.dueTodayCount ?? h.dueToday.length,
-              href: "/tasks/?due=today",
+              href: "/tasks/?due=remaining_today",
             },
             {
               icon: CircleAlert,
-              label: "Overdue tasks",
+              label: "My overdue tasks",
               value: h.overdue,
               href: "/tasks/?due=overdue",
               tone: "danger",
@@ -332,9 +486,9 @@ function Dashboard({ me }: { me: Me }) {
               ? [
                   {
                     icon: UserRoundPlus,
-                    label: "New leads today",
+                    label: "New CRM leads today",
                     value: h.newToday,
-                    href: "/leads/?sort=-createdAt",
+                    href: `/leads/?createdFrom=${h.today}&createdTo=${h.today}`,
                   },
                 ]
               : []),
@@ -342,7 +496,7 @@ function Dashboard({ me }: { me: Me }) {
               ? [
                   {
                     icon: UserRoundSearch,
-                    label: "Unassigned leads",
+                    label: "Unassigned CRM leads",
                     value: h.unassigned,
                     href: "/leads/?owner=none",
                     tone: "danger" as const,
@@ -359,12 +513,24 @@ function Dashboard({ me }: { me: Me }) {
           canLeads && h.pipelines.length > 0 && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]",
         )}
       >
-        {(canLeads && h.pipelines.length) || sourcing ? (
+        {canLeads && h.pipelines.length ? (
           <div className="grid min-w-0 gap-6 max-lg:order-last">
-            {canLeads && h.pipelines.length > 0 ? <LeadMix pipelines={h.pipelines} /> : null}
-            {canLeads && h.pipelines.length ? <Pipeline me={me} pipelines={h.pipelines} /> : null}
-
-            {sourcing ? <RecognitionSummary /> : null}
+            {showTeam ? (
+              <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
+                <Link
+                  className="text-primary hover:underline"
+                  href={`/leads/?createdFrom=${h.today}&createdTo=${h.today}`}
+                >
+                  {h.newToday} new CRM leads today
+                </Link>
+                {h.unassigned !== null ? (
+                  <Link className="text-primary hover:underline" href="/leads/?owner=none">
+                    {h.unassigned} unassigned CRM leads
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
+            <Pipeline me={me} pipelines={h.pipelines} />
           </div>
         ) : null}
         <div className="grid min-w-0 gap-6">
@@ -373,12 +539,12 @@ function Dashboard({ me }: { me: Me }) {
               <div className="min-w-0">
                 <CardTitle id="today-title" className="flex items-center gap-2">
                   <ListChecks aria-hidden className="size-5 text-primary" />
-                  Today&apos;s tasks
+                  My tasks later today
                 </CardTitle>
                 <p className="mt-1 text-13 text-text-muted">Follow-ups and callbacks, in IST</p>
               </div>
               <Link
-                href="/tasks/"
+                href="/tasks/?due=remaining_today"
                 className="whitespace-nowrap text-13 font-medium text-primary hover:underline"
               >
                 View all<span className="sr-only"> tasks</span>
@@ -386,7 +552,6 @@ function Dashboard({ me }: { me: Me }) {
             </CardHeader>
             <TaskList home={h} />
           </Card>
-          {supervises ? <TeamTrend team={me.permissions["sourcing.manage"] === "team"} /> : null}
         </div>
       </div>
     </div>

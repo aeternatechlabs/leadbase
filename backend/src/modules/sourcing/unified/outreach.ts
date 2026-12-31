@@ -1,3 +1,13 @@
+import {
+  activityPredicates,
+  activityProspects,
+  historicalLine,
+  isConnected,
+  reportAttempts,
+  reportCallAccess,
+  reportCallRange,
+  prospectWorkerRole,
+} from "../metrics.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import { addDays, can, istDate, istDayStart, istNextDayStart } from "@leadbase/shared";
 import { z } from "zod";
@@ -8,7 +18,6 @@ import {
   completedWhere,
   convertedWhere,
   followUpWhere,
-  interestedOutcomes,
   previouslyAttemptedWhere,
   retryWhere,
   untouchedWhere,
@@ -41,7 +50,7 @@ export async function outreachReport(
     throw new AppError("forbidden", "Outreach reporting requires all-business sourcing access.");
   const to = query.to ?? istDate(now);
   const from = query.from ?? addDays(to, -29);
-  if (from > to || to > addDays(from, 365))
+  if (to > istDate(now) || from > to || to > addDays(from, 365))
     throw new AppError("validation_failed", "Choose an ordered date range of up to 366 days.");
   const range = { gte: istDayStart(from), lt: istNextDayStart(to) };
   const touched = {
@@ -80,12 +89,14 @@ export async function outreachReport(
       }),
       prisma.call.findMany({
         where: {
-          OR: [{ startedAt: range }, { startedAt: null, createdAt: range }],
-          channel: { in: ["ai", "human"] },
-          status: { not: "manual_pending" },
+          direction: "outbound",
+          AND: [reportAttempts, reportCallRange(range)],
+          OR: [{ channel: "ai" }, { channel: "human", AND: [reportCallAccess(auth)] }],
         },
         select: {
           id: true,
+          startedAt: true,
+          createdAt: true,
           channel: true,
           outcome: true,
           status: true,
@@ -168,6 +179,8 @@ export async function outreachReport(
       followUps: 0,
       completed: 0,
       converted: 0,
+      newInboundLeads: 0,
+      newlyQualified: 0,
       attempts: 0,
       emailSent: 0,
       emailBounced: 0,
@@ -205,13 +218,49 @@ export async function outreachReport(
     events: { some: { kind: "converted", createdAt: range } },
   });
   for (const g of conversions)
-    if (g.operation === "human" || g.operation === "ai" || g.operation === "email")
+    if (g.operation === "ai" || g.operation === "email")
       entry(g.operation, g.businessLineId).converted = g._count._all;
   const qualified = await prisma.prospect.findMany({
     where: { qualifiedAt: range, operation: { in: ["human", "ai", "email"] } },
     select: { id: true, operation: true, businessLineId: true },
   });
-  for (const p of qualified) entry(p.operation as Operation, p.businessLineId).interested.add(p.id);
+  for (const p of qualified) {
+    const r = entry(p.operation as Operation, p.businessLineId);
+    r.newlyQualified++;
+    if (p.operation !== "human") r.interested.add(p.id);
+  }
+
+  const workers = await prisma.user.findMany({
+    where: { roleRef: prospectWorkerRole, isBreakGlass: false },
+    select: { id: true },
+  });
+  const humanOutcomes = await prisma.prospectEvent.findMany({
+    where: {
+      kind: { in: ["outcome", "converted"] },
+      createdAt: range,
+      userId: { in: workers.map((worker) => worker.id) },
+      prospect: activityProspects(auth, now),
+    },
+    select: { prospectId: true, createdAt: true, kind: true, detail: true, result: true },
+  });
+  const lineAt = await historicalLine(prisma, [
+    ...new Set([
+      ...humanOutcomes.map((e) => e.prospectId),
+      ...calls.flatMap((c) => (c.prospectId ? [c.prospectId] : [])),
+    ]),
+  ]);
+  const conversionsByEntry = new Map<ReturnType<typeof row>, Set<string>>();
+  for (const event of humanOutcomes) {
+    if (!activityPredicates.interested(event) && !activityPredicates.converted(event)) continue;
+    const r = entry("human", lineAt(event.prospectId, event.createdAt) ?? null);
+    if (activityPredicates.interested(event)) r.interested.add(event.prospectId);
+    if (activityPredicates.converted(event)) {
+      const ids = conversionsByEntry.get(r) ?? new Set<string>();
+      ids.add(event.prospectId);
+      conversionsByEntry.set(r, ids);
+    }
+  }
+  for (const [r, ids] of conversionsByEntry) r.converted = ids.size;
 
   for (const run of runs) {
     if (run.operation === "human" || run.operation === "ai" || run.operation === "email")
@@ -226,18 +275,17 @@ export async function outreachReport(
           : "human";
     const r = entry(
       operation,
-      call.prospect?.businessLineId ??
+      (call.prospectId ? lineAt(call.prospectId, call.startedAt ?? call.createdAt) : null) ??
         call.lead?.businessLineId ??
         call.campaign?.programme?.businessLineId ??
         null,
     );
+    if (operation === "human" && !call.prospectId) continue;
     r.attempts++;
-    if (call.outcome !== "voicemail" && (call.answeredAt || call.status === "connected"))
-      r.connected++;
+    if (isConnected(call)) r.connected++;
     if (call.purpose === "promotional" && call.numberSeries === "ordinary") r.promotionalOrdinary++;
     if (operation === "ai") r.channelMicroInr += call.costMicroInr;
-    const interested = operation === "ai" ? aiInterestedOutcomes : interestedOutcomes;
-    if (interested.some((value) => value === call.outcome))
+    if (operation === "ai" && aiInterestedOutcomes.some((value) => value === call.outcome))
       r.interested.add(call.prospectId ?? call.leadId ?? call.contactId ?? call.e164);
   }
   for (const message of messages) {
@@ -250,8 +298,7 @@ export async function outreachReport(
   }
   for (const lead of inbound) {
     const r = entry("whatsapp", lead.businessLineId);
-    r.converted++;
-    r.completed++;
+    r.newInboundLeads++;
     r.followUps += lead.tasks.length;
   }
 

@@ -176,7 +176,7 @@ export const taskQuerySchema = z.object({
   q: z.string().trim().max(100).optional(),
   type: csv(taskTypeSchema).optional(),
   status: z.enum(["open", "done", "all"]).default("open"),
-  due: z.enum(["overdue", "today", "upcoming"]).optional(),
+  due: z.enum(["overdue", "today", "remaining_today", "upcoming"]).optional(),
   dueFrom: z.iso.date().optional(),
   dueTo: z.iso.date().optional(),
   /** "me" (the default), "any" (every task you may see) or a colleague's id. */
@@ -274,6 +274,7 @@ export function taskWhere(auth: AuthContext, q: Partial<TaskQuery>): Prisma.Task
   const tomorrow = new Date(today.getTime() + DAY);
   if (q.due === "overdue") and.push({ dueAt: { lt: now } });
   else if (q.due === "today") and.push({ dueAt: { gte: today, lt: tomorrow } });
+  else if (q.due === "remaining_today") and.push({ dueAt: { gte: now, lt: tomorrow } });
   else if (q.due === "upcoming") and.push({ dueAt: { gte: tomorrow } });
   if (q.dueFrom) and.push({ dueAt: { gte: istDayStart(q.dueFrom) } });
   if (q.dueTo) and.push({ dueAt: { lte: istDayEnd(q.dueTo) } });

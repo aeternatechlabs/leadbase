@@ -26,7 +26,10 @@ export function useLiveUpdates(enabled: boolean) {
         // A malformed event only skips the toast.
       }
     };
-    const onLead = () => void qc.invalidateQueries({ queryKey: ["leads"] });
+    const onLead = () => {
+      void qc.invalidateQueries({ queryKey: ["leads"] });
+      void qc.invalidateQueries({ queryKey: crmKeys.home });
+    };
     const onTask = () => {
       void qc.invalidateQueries({ queryKey: ["tasks"] });
       void qc.invalidateQueries({ queryKey: crmKeys.home });

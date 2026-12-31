@@ -142,7 +142,7 @@ export function useUnifiedOverview(
   return useQuery({
     queryKey: ["unified-overview", q],
     queryFn: () => api<OverviewResponse>(`/api/unified/overview${qs(q)}`),
-    placeholderData: (previous) => previous,
+    refetchInterval: 60_000,
     enabled,
   });
 }
@@ -256,6 +256,7 @@ export function useRecognitionReview(
 export function useUnifiedDayPlan(day?: string, enabled = true) {
   return useQuery({
     queryKey: ["unified-day-plan", day],
+    refetchInterval: 60_000,
     queryFn: () => api<DayPlanResponse>(`/api/unified/day-plan${qs({ day })}`),
     enabled,
   });
@@ -266,7 +267,8 @@ export type DailyMetric = "worked" | "assigned" | "qualified" | "converted" | "c
 export type DailyResponse = {
   asOf: string;
   definitionVersion: string;
-  unit: "prospects";
+  unit: "prospects" | "calls";
+  total: number;
   from: string;
   to: string;
   timezone: string;
@@ -298,6 +300,7 @@ export function useUnifiedDaily(
 ) {
   return useQuery({
     queryKey: ["unified-daily", q],
+    refetchInterval: 60_000,
     queryFn: () =>
       api<DailyResponse>(
         `/api/unified/daily${qs({

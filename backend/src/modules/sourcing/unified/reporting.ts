@@ -1,3 +1,15 @@
+import { tabWhere } from "../service.js";
+import {
+  activityPredicates,
+  activityProspects,
+  historicalLine,
+  isConnected,
+  prospectWorkerRole,
+  reportAttempts,
+  reportCallAccess,
+  reportCallRange,
+  reportScope,
+} from "../metrics.js";
 import { recordDayPlan, workloadFor } from "./workload.js";
 import type { Prisma, PrismaClient } from "@leadbase/db";
 import {
@@ -55,12 +67,15 @@ const recognitionSettingSchema = z.object({
 });
 
 export function reportingScope(auth: AuthContext): Scope {
-  if (auth.user.roleName === "Admin" || can(auth.permissions, "sourcing.settings")) return "all";
-  const manage = auth.permissions["sourcing.manage"];
-  if (manage === "all") return "all";
-  if (manage) return manage === "team" && scopeTeamIds(auth).length ? "team" : "own";
-  if (can(auth.permissions, "sourcing.work") || can(auth.permissions, "reports.read")) return "own";
-  throw new AppError("forbidden", "You do not have permission to do this.");
+  const scope = reportScope(auth);
+  if (
+    scope === "own" &&
+    !can(auth.permissions, "sourcing.work") &&
+    !can(auth.permissions, "reports.read") &&
+    !can(auth.permissions, "sourcing.manage")
+  )
+    throw new AppError("forbidden", "You do not have permission to do this.");
+  return scope;
 }
 
 /** Team IDs the caller may report on; an explicit team is checked before it is used. */
@@ -104,7 +119,7 @@ async function scopedMembers(
       ...(scope === "own" ? { id: auth.user.id } : {}),
       ...(teamIds ? { teamId: { in: teamIds } } : {}),
       ...(q.member ? { id: q.member } : {}),
-      roleRef: { name: { in: ["Lead gen agent", "Lead gen team lead"] } },
+      roleRef: prospectWorkerRole,
     },
     select: {
       id: true,
@@ -132,7 +147,16 @@ async function scopedMembers(
   };
 }
 
-export function createUnifiedService(prisma: PrismaClient, deps: { settings: SettingsService }) {
+export function createUnifiedService(
+  prisma: PrismaClient,
+  deps: {
+    settings: SettingsService;
+    overviewWhere: (
+      auth: AuthContext,
+      q: { team?: string; line?: string },
+    ) => Promise<Prisma.ProspectWhereInput>;
+  },
+) {
   const transitions = createUnifiedTransitions(prisma);
 
   async function recognitionSettings() {
@@ -256,35 +280,58 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         orderBy: [{ sortOrder: "asc" }, { id: "asc" }],
         select: { id: true, name: true },
       });
-      const teamWhere: Prisma.ProspectWhereInput = teamIds
-        ? { OR: [{ ownerId: null }, { owner: { teamId: { in: teamIds } } }] }
-        : {};
-      const all = await prisma.prospect.findMany({
-        where: { ...teamWhere, ...(q.line ? { businessLineId: q.line } : {}) },
-        select: {
-          id: true,
-          businessLineId: true,
-          status: true,
-          ownerId: true,
-          assignedAt: true,
-          convertedLeadId: true,
-          qualifiedAt: true,
-          createdAt: true,
-          _count: { select: { tasks: { where: { status: "open" } } } },
-        },
-      });
-      const lineRows = lines.map((line) => {
-        const own = all.filter((p) => p.businessLineId === line.id);
-        const counts = countInventory(
-          own.map((p) => ({
-            status: p.status,
-            ownerId: p.ownerId,
-            assignedAt: p.assignedAt,
-            openTasks: p._count.tasks,
-            convertedLeadId: p.convertedLeadId,
+      const where = await deps.overviewWhere(auth, q);
+      const queues = {
+        unassigned: "unassigned",
+        awaiting_first_action: "awaiting",
+        retry: "retry",
+        follow_up: "follow_ups",
+        converted: "converted",
+        closed: "closed",
+      } as const;
+      const [all, grouped] = await Promise.all([
+        prisma.prospect.findMany({
+          where,
+          select: {
+            id: true,
+            businessLineId: true,
+            status: true,
+            ownerId: true,
+            assignedAt: true,
+            convertedLeadId: true,
+            qualifiedAt: true,
+            createdAt: true,
+          },
+        }),
+        Promise.all(
+          Object.entries(queues).map(async ([key, tab]) => ({
+            key,
+            counts: await prisma.prospect.groupBy({
+              by: ["businessLineId"],
+              where: { AND: [where, tabWhere(tab)] },
+              _count: true,
+            }),
           })),
-        );
-        return { lineId: line.id, name: line.name, counts };
+        ),
+      ]);
+      const lineRows = lines.map((line) => {
+        const bins = Object.fromEntries(
+          grouped.map(({ key, counts }) => [
+            key,
+            counts.find((count) => count.businessLineId === line.id)?._count ?? 0,
+          ]),
+        ) as Record<keyof typeof queues, number>;
+        const total = Object.values(bins).reduce((sum, count) => sum + count, 0);
+        return {
+          lineId: line.id,
+          name: line.name,
+          counts: {
+            ...bins,
+            total,
+            restricted: 0,
+            repair: Math.max(0, all.filter((p) => p.businessLineId === line.id).length - total),
+          },
+        };
       });
       const cohort = all.filter((p) => p.createdAt >= from && p.createdAt < toEnd);
       const cohortIds = cohort.map((p) => p.id);
@@ -455,22 +502,20 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
     ) {
       const today = istDayString(new Date());
       const toDay = q.to ?? today;
-      const scoped = Boolean(q.metric || q.member || q.team || q.line);
+      if (toDay > today) throw new AppError("validation_failed", "Choose dates up to today.");
+      const visible = activityProspects(auth, new Date());
+      const scoped = Boolean(q.metric || q.member || q.team || q.line || q.from);
       if (scoped) {
         if (q.from && q.from > toDay) {
           throw new AppError("validation_failed", "The start date is after the end date.");
         }
         const days = q.from
-          ? Math.min(
-              92,
-              Math.max(
-                1,
-                Math.round(
-                  (istDayStart(toDay).getTime() - istDayStart(q.from).getTime()) / 86_400_000,
-                ) + 1,
-              ),
-            )
+          ? Math.round(
+              (istDayStart(toDay).getTime() - istDayStart(q.from).getTime()) / 86_400_000,
+            ) + 1
           : Math.min(Math.max(1, Math.floor(q.days ?? 7)), 92);
+        if (days > 366)
+          throw new AppError("validation_failed", "Choose a date range of up to 366 days.");
         const fromDay = q.from ?? addDaysStr(toDay, -(days - 1));
         const from = istDayStart(fromDay);
         const to = istNextDayStart(toDay);
@@ -480,10 +525,10 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           member: q.member,
         });
         const ids = users.map((u) => u.id);
-        const line = q.line ? { prospect: { businessLineId: q.line } } : {};
+
         const range = { gte: from, lt: to };
-        const events = await prisma.prospectEvent.findMany({
-          where: { userId: { in: ids }, createdAt: range, ...line },
+        const allEvents = await prisma.prospectEvent.findMany({
+          where: { userId: { in: ids }, createdAt: range, prospect: visible },
           select: {
             userId: true,
             prospectId: true,
@@ -493,7 +538,7 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
             createdAt: true,
           },
         });
-        const calls =
+        const allCalls =
           metric === "calls"
             ? await prisma.call.findMany({
                 where: {
@@ -501,13 +546,24 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
                   direction: "outbound",
                   agentId: { in: ids },
                   prospectId: { not: null },
-                  status: { notIn: ["manual_pending", "cancelled"] },
-                  createdAt: range,
-                  ...(q.line ? { prospect: { businessLineId: q.line } } : {}),
+                  AND: [reportAttempts, reportCallAccess(auth), reportCallRange(range)],
                 },
-                select: { createdAt: true },
+                select: { createdAt: true, startedAt: true, prospectId: true },
               })
             : [];
+        const idsInRange = [
+          ...allEvents.map((e) => e.prospectId),
+          ...allCalls.flatMap((c) => (c.prospectId ? [c.prospectId] : [])),
+        ];
+        const lineAt = q.line ? await historicalLine(prisma, [...new Set(idsInRange)]) : null;
+        const events = allEvents.filter(
+          (e) => !lineAt || lineAt(e.prospectId, e.createdAt) === q.line,
+        );
+        const calls = allCalls.filter(
+          (c) =>
+            !lineAt ||
+            (c.prospectId && lineAt(c.prospectId, c.startedAt ?? c.createdAt) === q.line),
+        );
         const dayOf = (d: Date) => istDayString(d);
         const distinctByDay = (test: (e: (typeof events)[number]) => boolean) => {
           const m = new Map<string, Set<string>>();
@@ -520,25 +576,18 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           }
           return (day: string) => m.get(day)?.size ?? 0;
         };
-        const workedAt = distinctByDay(
-          (e) =>
-            e.kind === "outcome" ||
-            e.result === "closed" ||
-            e.result === "converted" ||
-            e.kind === "converted",
-        );
+        const workedAt = distinctByDay(activityPredicates.worked);
         const valueAt = (() => {
           if (metric === "worked") return workedAt;
-          if (metric === "assigned")
-            return distinctByDay((e) => e.kind === "assigned" && e.detail !== "transfer");
-          if (metric === "qualified")
-            return distinctByDay(
-              (e) => e.kind === "outcome" && ["interested", "booked"].includes(e.detail ?? ""),
-            );
-          if (metric === "converted") return distinctByDay((e) => e.kind === "converted");
+          if (metric === "assigned") return distinctByDay(activityPredicates.assigned);
+          if (metric === "qualified") return distinctByDay(activityPredicates.interested);
+          if (metric === "converted") return distinctByDay(activityPredicates.converted);
           const counts = new Map<string, number>();
           for (const c of calls)
-            counts.set(dayOf(c.createdAt), (counts.get(dayOf(c.createdAt)) ?? 0) + 1);
+            counts.set(
+              dayOf(c.startedAt ?? c.createdAt),
+              (counts.get(dayOf(c.startedAt ?? c.createdAt)) ?? 0) + 1,
+            );
           return (day: string) => counts.get(day) ?? 0;
         })();
         const rows = Array.from({ length: days }, (_, i) => {
@@ -557,7 +606,15 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         return {
           asOf: nowIso(),
           definitionVersion: POLICY_VERSION,
-          unit: "prospects",
+          unit: metric === "calls" ? "calls" : "prospects",
+          total:
+            metric === "calls"
+              ? calls.length
+              : new Set(
+                  events
+                    .filter(activityPredicates[metric === "qualified" ? "interested" : metric])
+                    .map((e) => e.prospectId),
+                ).size,
           from: fromDay,
           to: toDay,
           timezone: "Asia/Kolkata",
@@ -578,11 +635,8 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         where: {
           userId: auth.user.id,
           createdAt: { gte: from, lt: to },
-          OR: [
-            { kind: "outcome" },
-            { result: { in: ["closed", "converted"] } },
-            { kind: "converted" },
-          ],
+          kind: "outcome",
+          prospect: visible,
         },
         select: { prospectId: true, createdAt: true },
       });
@@ -623,6 +677,7 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         to: toDay,
         timezone: "Asia/Kolkata",
         metric: "worked" as const,
+        total: new Set(events.map((e) => e.prospectId)).size,
         rows,
         note: "Each day counts distinct prospects with a saved human outcome in IST. Daily values do not sum to a weekly unique total.",
       };
@@ -751,10 +806,13 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
       const from = istDayStart(fromDay);
       const to = istNextDayStart(toDay);
       const ids = users.map((u) => u.id);
-      const line = q.line ? { prospect: { businessLineId: q.line } } : {};
       const range = { gte: from, lt: to };
-      const events = await prisma.prospectEvent.findMany({
-        where: { userId: { in: ids }, createdAt: range, ...line },
+      const allEvents = await prisma.prospectEvent.findMany({
+        where: {
+          userId: { in: ids },
+          createdAt: range,
+          prospect: activityProspects(auth, new Date()),
+        },
         select: {
           userId: true,
           prospectId: true,
@@ -764,26 +822,38 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           createdAt: true,
         },
       });
-      const calls = await prisma.call.findMany({
+      const allCalls = await prisma.call.findMany({
         where: {
           channel: "human",
           direction: "outbound",
           agentId: { in: ids },
           prospectId: { not: null },
-          status: { notIn: ["manual_pending", "cancelled"] },
-          createdAt: range,
-          ...(q.line ? { prospect: { businessLineId: q.line } } : {}),
+          AND: [reportAttempts, reportCallAccess(auth), reportCallRange(range)],
         },
         select: {
           agentId: true,
           status: true,
           answeredAt: true,
           durationSec: true,
+          startedAt: true,
+          outcome: true,
           manual: true,
           createdAt: true,
           prospect: { select: { id: true, e164: true, firstCallAt: true } },
         },
       });
+      const idsInRange = [
+        ...allEvents.map((e) => e.prospectId),
+        ...allCalls.flatMap((c) => (c.prospect ? [c.prospect.id] : [])),
+      ];
+      const lineAt = q.line ? await historicalLine(prisma, [...new Set(idsInRange)]) : null;
+      const events = allEvents.filter(
+        (e) => !lineAt || lineAt(e.prospectId, e.createdAt) === q.line,
+      );
+      const calls = allCalls.filter(
+        (c) =>
+          !lineAt || (c.prospect && lineAt(c.prospect.id, c.startedAt ?? c.createdAt) === q.line),
+      );
       // First legitimate attempt delay uses the matching ownership period start, not mutable assignedAt.
       const firstCallByProspect = new Map<string, Date>();
       for (const c of calls) {
@@ -804,7 +874,7 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
         const distinct = (test: (e: (typeof mine)[number]) => boolean) =>
           new Set(mine.filter(test).map((e) => e.prospectId)).size;
         const myCalls = calls.filter((c) => c.agentId === u.id);
-        const connected = myCalls.filter((c) => c.answeredAt);
+        const connected = myCalls.filter(isConnected);
         const timed = connected.filter((c) => !c.manual);
         const talk = timed.reduce((n, c) => n + (c.durationSec ?? 0), 0);
         const delays: number[] = [];
@@ -819,13 +889,11 @@ export function createUnifiedService(prisma: PrismaClient, deps: { settings: Set
           );
           if (period) delays.push(firstAt.getTime() - period.startedAt.getTime());
         }
-        const assigned = distinct((e) => e.kind === "assigned" && e.detail !== "transfer");
-        const worked = distinct((e) => e.kind === "outcome");
-        const recycled = distinct((e) => e.kind === "recycled");
-        const converted = distinct((e) => e.kind === "converted");
-        const interested = distinct(
-          (e) => e.kind === "outcome" && ["interested", "booked"].includes(e.detail ?? ""),
-        );
+        const assigned = distinct(activityPredicates.assigned);
+        const worked = distinct(activityPredicates.worked);
+        const recycled = distinct(activityPredicates.recycled);
+        const converted = distinct(activityPredicates.converted);
+        const interested = distinct(activityPredicates.interested);
         return {
           agent: {
             id: u.id,

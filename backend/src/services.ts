@@ -246,7 +246,10 @@ export function createServices(prisma: PrismaClient, deps: ServiceDeps = {}) {
     operations,
     notice,
     sourcing,
-    unified: createUnifiedService(prisma, { settings }),
+    unified: createUnifiedService(prisma, {
+      settings,
+      overviewWhere: (auth, query) => sourcing.overviewWhere(auth, query),
+    }),
     unifiedCampaigns: createUnifiedCampaigns(prisma, {
       settings,
       provider: deps.campaignProvider,

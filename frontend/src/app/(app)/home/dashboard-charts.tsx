@@ -22,10 +22,18 @@ const series = [
   { key: "converted", label: "Converted" },
 ] as const;
 
-export function TeamTrend({ team }: { team: boolean }) {
+export function TeamTrend({
+  team,
+  teamId,
+  member,
+}: {
+  team: boolean;
+  teamId?: string;
+  member?: string;
+}) {
   const [metric, setMetric] = useState<(typeof series)[number]["key"]>("worked");
   // Supplying a metric selects the scoped reporting path. Unfiltered daily is personal.
-  const daily = useUnifiedDaily({ days: 7, metric });
+  const daily = useUnifiedDaily({ days: 7, metric, team: teamId, member });
   const rows =
     daily.data?.rows.map((r) => ({
       ...r,

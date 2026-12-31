@@ -132,7 +132,7 @@ function QueueSummary({ data }: { data: OverviewResponse }) {
       {queues.map(({ label, count, tab, icon: Icon }) => (
         <Link
           key={tab}
-          href={`/sourcing/prospects/?tab=${tab}`}
+          href={`/sourcing/prospects/?view=team&inventory=active_human&tab=${tab}`}
           className="group flex min-w-0 items-center gap-3 bg-surface p-4 transition-colors hover:bg-subtle focus-visible:-outline-offset-2 sm:p-5"
         >
           <span className="grid size-10 shrink-0 place-items-center rounded-input bg-primary-tint text-primary">
@@ -188,7 +188,7 @@ function Inventory({ data }: { data: OverviewResponse }) {
               <li key={lineId}>
                 <div className="mb-2 flex items-start justify-between gap-3">
                   <Link
-                    href={`/sourcing/prospects/?line=${encodeURIComponent(lineId)}`}
+                    href={`/sourcing/prospects/?view=team&inventory=active_human&line=${encodeURIComponent(lineId)}`}
                     className="break-words font-medium text-text hover:text-primary hover:underline"
                   >
                     {name}
